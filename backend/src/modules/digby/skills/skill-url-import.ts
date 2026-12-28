@@ -210,7 +210,14 @@ export async function fetchAndVerifySkillFromUrl(
         throw new AppError(400, 'Invalid redirect target while fetching remote SKILL.md.');
       }
       const nextHost = nextUrl.hostname.toLowerCase().replace(/\.$/, '');
-      if (nextUrl.protocol !== 'https:' || nextUrl.username || nextUrl.password || isBlockedHost(nextHost) || !allowed.has(nextHost)) {
+      if (
+        nextUrl.protocol !== 'https:' ||
+        (nextUrl.port && nextUrl.port !== '443') ||
+        nextUrl.username ||
+        nextUrl.password ||
+        isBlockedHost(nextHost) ||
+        !allowed.has(nextHost)
+      ) {
         throw new AppError(400, `Refused redirect to disallowed host "${nextHost}".`);
       }
       currentUrl = nextUrl.toString();
@@ -229,7 +236,36 @@ export async function fetchAndVerifySkillFromUrl(
     throw new AppError(400, `Remote SKILL.md exceeds the ${Math.round(SKILL_LIMITS.fileMaxBytes / 1024)} KB limit.`);
   }
 
-  const content = await res.text();
+  let content: string;
+  if (res.body && typeof (res.body as any).getReader === 'function') {
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > SKILL_LIMITS.fileMaxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new AppError(400, `Remote SKILL.md exceeds the ${Math.round(SKILL_LIMITS.fileMaxBytes / 1024)} KB limit.`);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    content = new TextDecoder('utf-8').decode(merged);
+  } else {
+    content = await res.text();
+  }
   if (utf8Bytes(content) > SKILL_LIMITS.fileMaxBytes) {
     throw new AppError(400, `Remote SKILL.md exceeds the ${Math.round(SKILL_LIMITS.fileMaxBytes / 1024)} KB limit.`);
   }

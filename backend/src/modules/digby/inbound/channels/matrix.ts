@@ -205,6 +205,8 @@ export class MatrixSyncClient {
   private stopped = false;
   private since: string | null = null;
   private abort: AbortController | null = null;
+  private readonly directRoomIds = new Set<string>();
+  private readonly joinedMemberCount = new Map<string, number>();
 
   constructor(
     private readonly deps: {
@@ -220,6 +222,52 @@ export class MatrixSyncClient {
     this.stopped = false;
     void this.loop(cfg);
     return true;
+  }
+
+  /** Update cached `m.direct` rooms and per-room joined-member counts from any `/sync` batch (initial or incremental). */
+  private updateRoomMetadata(data: any): void {
+    const acctEvents = Array.isArray(data?.account_data?.events) ? data.account_data.events : [];
+    for (const ev of acctEvents) {
+      if (ev?.type !== 'm.direct' || !ev.content || typeof ev.content !== 'object') continue;
+      this.directRoomIds.clear();
+      for (const roomList of Object.values<any>(ev.content)) {
+        if (!Array.isArray(roomList)) continue;
+        for (const rid of roomList) {
+          if (typeof rid === 'string' && rid.trim()) this.directRoomIds.add(rid.trim());
+        }
+      }
+    }
+
+    const joined = data?.rooms?.join;
+    if (joined && typeof joined === 'object') {
+      for (const [roomId, roomData] of Object.entries<any>(joined)) {
+        const summaryCount = roomData?.summary?.['m.joined_member_count'];
+        if (typeof summaryCount === 'number' && Number.isFinite(summaryCount) && summaryCount >= 0) {
+          this.joinedMemberCount.set(roomId, summaryCount);
+          continue;
+        }
+        // Fallback only when summary is absent and state.events actually carries join events
+        if (!this.joinedMemberCount.has(roomId) && Array.isArray(roomData?.state?.events)) {
+          const members = roomData.state.events.filter(
+            (e: any) => e?.type === 'm.room.member' && e?.content?.membership === 'join',
+          ).length;
+          if (members > 0) this.joinedMemberCount.set(roomId, members);
+        }
+      }
+    }
+
+    const left = data?.rooms?.leave;
+    if (left && typeof left === 'object') {
+      for (const roomId of Object.keys(left)) {
+        this.joinedMemberCount.delete(roomId);
+      }
+    }
+  }
+
+  private isDirectRoom(roomId: string): boolean {
+    if (this.directRoomIds.has(roomId)) return true;
+    const count = this.joinedMemberCount.get(roomId);
+    return count !== undefined && count > 0 && count <= 2;
   }
 
   private async loop(cfg: MatrixInboundConfig): Promise<void> {
@@ -239,17 +287,15 @@ export class MatrixSyncClient {
         const data: any = await res.json();
         const wasInitial = this.since === null;
         if (typeof data?.next_batch === 'string') this.since = data.next_batch;
+        this.updateRoomMetadata(data);
         backoffMs = 2_000;
-        if (wasInitial) continue; // skip pre-start backlog
+        if (wasInitial) continue; // skip pre-start backlog (metadata already cached above)
 
         const joined = data?.rooms?.join;
         if (joined && typeof joined === 'object') {
           for (const [roomId, roomData] of Object.entries<any>(joined)) {
             const events = Array.isArray(roomData?.timeline?.events) ? roomData.timeline.events : [];
-            const members = Array.isArray(roomData?.state?.events)
-              ? roomData.state.events.filter((e: any) => e?.type === 'm.room.member' && e?.content?.membership === 'join').length
-              : 0;
-            const isDirectRoom = members > 0 && members <= 2;
+            const isDirectRoom = this.isDirectRoom(roomId);
             for (const ev of events) {
               const parsed = parseMatrixRoomEvent(roomId, ev, {
                 botUserId: cfg.userId,

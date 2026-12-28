@@ -93,6 +93,16 @@ describe('fetchAndVerifySkillFromUrl', () => {
       fetchAndVerifySkillFromUrl('https://agentskills.io/skills/x/SKILL.md', { fetch: redirectFetch }),
     ).rejects.toThrow(/disallowed host/i);
 
+    const redirectPortFetch = jest.fn(async () => ({
+      ok: false,
+      status: 302,
+      headers: new Headers({ location: 'https://raw.githubusercontent.com:8443/a/b/main/SKILL.md' }),
+      text: async () => '',
+    }) as any);
+    await expect(
+      fetchAndVerifySkillFromUrl('https://agentskills.io/skills/x/SKILL.md', { fetch: redirectPortFetch }),
+    ).rejects.toThrow(/disallowed host/i);
+
     const bigFetch = jest.fn(async () => ({
       ok: true,
       status: 200,
@@ -102,6 +112,27 @@ describe('fetchAndVerifySkillFromUrl', () => {
     await expect(
       fetchAndVerifySkillFromUrl('https://agentskills.io/skills/x/SKILL.md', { fetch: bigFetch }),
     ).rejects.toThrow(/64 KB/i);
+
+    // Oversized stream without Content-Length cancels early instead of buffering everything
+    let cancelled = false;
+    const chunk = new Uint8Array(40 * 1024);
+    let reads = 0;
+    const streamFetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: async () => (++reads <= 2 ? { done: false, value: chunk } : { done: true, value: undefined }),
+          cancel: async () => { cancelled = true; },
+          releaseLock: () => {},
+        }),
+      },
+    }) as any);
+    await expect(
+      fetchAndVerifySkillFromUrl('https://agentskills.io/skills/x/SKILL.md', { fetch: streamFetch }),
+    ).rejects.toThrow(/64 KB/i);
+    expect(cancelled).toBe(true);
   });
 
   it('blocks remote SKILL.md files carrying hidden bidi controls via SkillScanError', async () => {

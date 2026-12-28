@@ -64,10 +64,10 @@ describe('execution-backend pure helpers & config validation', () => {
 });
 
 describe('SshExecutionBackend', () => {
-  it('enforces StrictHostKeyChecking=yes, BatchMode=yes, and executes via execFile without local shell', async () => {
-    const calls: Array<{ file: string; args: readonly string[] }> = [];
-    const mockExec: ExecFileLike = async (file, args) => {
-      calls.push({ file, args });
+  it('enforces StrictHostKeyChecking=yes, BatchMode=yes, pipes scripts over stdin without leaking env in argv', async () => {
+    const calls: Array<{ file: string; args: readonly string[]; stdin?: string }> = [];
+    const mockExec: ExecFileLike = async (file, args, options) => {
+      calls.push({ file, args, stdin: options.stdin });
       if (args[args.length - 1].includes('echo READY')) {
         return { stdout: 'READY\n', stderr: '', exitCode: 0, timedOut: false };
       }
@@ -95,8 +95,13 @@ describe('SshExecutionBackend', () => {
     expect(calls[0].args).toContain('-i');
     expect(calls[0].args).toContain('/run/secrets/ssh_key');
 
-    const out = await backend.exec('sess_abc123', 'uname -a', '/ignored', 30_000, { FOO: 'bar' });
+    const out = await backend.exec('sess_abc123', 'uname -a', '/ignored', 30_000, { FOO: 'env-val-1' });
     expect(out).toEqual({ stdout: 'hello from ssh\n', stderr: '' });
+    expect(calls[1].args[calls[1].args.length - 1]).toBe('bash -s');
+    expect(calls[1].args.join(' ')).not.toContain('FOO');
+    expect(calls[1].args.join(' ')).not.toContain('env-val-1');
+    expect(calls[1].stdin).toContain("export FOO='env-val-1'");
+    expect(calls[1].stdin).toContain('uname -a');
   });
 
   it('fails closed when CODING_SSH_HOST is missing and stamps [exit: N] on remote failures', async () => {

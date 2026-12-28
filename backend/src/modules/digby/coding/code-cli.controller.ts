@@ -530,7 +530,7 @@ class CodeCliController {
         return res.status(err.statusCode).json({ error: err.message });
       }
       logger.warn(`code-cli importSkillFromUrl failed: ${err?.message ?? err}`);
-      return res.status(502).json({ error: err?.message || 'Failed to import skill from URL' });
+      return res.status(502).json({ error: 'Failed to import skill from URL' });
     }
   }
 

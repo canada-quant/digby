@@ -206,6 +206,7 @@ export class DiscordGatewayClient {
 
   private connect(cfg: DiscordGatewayConfig, WsCtor: typeof WebSocket): void {
     if (this.stopped) return;
+    this.seq = null;
     const ws = new WsCtor(cfg.gatewayUrl);
     this.ws = ws;
 

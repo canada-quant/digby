@@ -87,7 +87,9 @@ export function parseHomeAssistantWebhook(body: any, now = new Date()): HomeAssi
 
   const userId = String(body.user_id ?? body.sender ?? body.device_id ?? 'ha-default').trim().slice(0, 128);
   const conversationId = String(body.conversation_id ?? body.thread_id ?? `ha:${userId}`).trim().slice(0, 160);
-  const eventId = String(body.id ?? body.event_id ?? `${conversationId}:${now.getTime()}:${crypto.createHash('sha1').update(text).digest('hex').slice(0, 8)}`);
+  const eventId = String(
+    body.id ?? body.event_id ?? `${conversationId}:${now.getTime()}:${crypto.createHash('sha1').update(text).digest('hex').slice(0, 8)}`,
+  ).trim().slice(0, 128);
   const deviceLabel = typeof body.device_name === 'string' && body.device_name.trim()
     ? body.device_name.trim().slice(0, 80)
     : undefined;

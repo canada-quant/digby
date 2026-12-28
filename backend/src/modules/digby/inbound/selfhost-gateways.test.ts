@@ -25,6 +25,7 @@ import {
   verifySignalWebhookAuth,
 } from './channels/signal';
 import {
+  MatrixSyncClient,
   matrixInboundConfig,
   matrixSendMessage,
   parseMatrixRoomEvent,
@@ -290,6 +291,84 @@ describe('Matrix Client-Server v3 adapter', () => {
       body: 'all green',
       'm.relates_to': { 'm.in_reply_to': { event_id: '$e3' } },
     });
+  });
+
+  it('MatrixSyncClient preserves DM detection across incremental /sync batches when state.events is empty', async () => {
+    let callNum = 0;
+    let stopClient: (() => void) | null = null;
+    const received: any[] = [];
+    const fetchMock = jest.fn(async () => {
+      callNum += 1;
+      if (callNum === 1) {
+        // Initial /sync carries m.direct account_data and lazy-loaded summary counts
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            next_batch: 'tok-1',
+            account_data: {
+              events: [{ type: 'm.direct', content: { '@alice:example.test': ['!dm-acct:example.test'] } }],
+            },
+            rooms: {
+              join: {
+                '!dm-summary:example.test': { summary: { 'm.joined_member_count': 2 }, state: { events: [] }, timeline: { events: [] } },
+                '!grp5:example.test': { summary: { 'm.joined_member_count': 5 }, state: { events: [] }, timeline: { events: [] } },
+              },
+            },
+          }),
+        } as any;
+      }
+      if (callNum === 2) {
+        // Incremental /sync: state.events is [] for all rooms (normal Matrix delta behavior)
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            next_batch: 'tok-2',
+            rooms: {
+              join: {
+                '!dm-acct:example.test': {
+                  state: { events: [] },
+                  timeline: { events: [{ type: 'm.room.message', sender: '@alice:example.test', event_id: '$d1', content: { msgtype: 'm.text', body: 'hello from m.direct' } }] },
+                },
+                '!dm-summary:example.test': {
+                  state: { events: [] },
+                  timeline: { events: [{ type: 'm.room.message', sender: '@bob:example.test', event_id: '$d2', content: { msgtype: 'm.text', body: 'hello from 2-member summary' } }] },
+                },
+                '!grp5:example.test': {
+                  state: { events: [] },
+                  timeline: { events: [{ type: 'm.room.message', sender: '@carol:example.test', event_id: '$g1', content: { msgtype: 'm.text', body: 'unmentioned group chatter' } }] },
+                },
+              },
+            },
+          }),
+        } as any;
+      }
+      stopClient?.();
+      throw new Error('stopped');
+    });
+
+    const client = new MatrixSyncClient({
+      onMessage: async (msg) => {
+        received.push(msg);
+        return {};
+      },
+      env: {
+        MATRIX_HOMESERVER_URL: 'https://matrix.example.test',
+        MATRIX_ACCESS_TOKEN: 'test-mx-tok',
+        MATRIX_USER_ID: '@digby:example.test',
+      },
+      fetch: fetchMock,
+    });
+    stopClient = () => client.stop();
+    expect(client.start()).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    client.stop();
+
+    expect(received.map((m) => ({ room: m.externalThreadId, text: m.text, isPublic: m.isPublic }))).toEqual([
+      { room: '!dm-acct:example.test', text: 'hello from m.direct', isPublic: false },
+      { room: '!dm-summary:example.test', text: 'hello from 2-member summary', isPublic: false },
+    ]);
   });
 });
 

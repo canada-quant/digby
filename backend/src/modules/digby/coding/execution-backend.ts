@@ -67,7 +67,7 @@ export interface RemoteExecutionBackend {
 export type ExecFileLike = (
   file: string,
   args: readonly string[],
-  options: { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv },
+  options: { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv; stdin?: string },
 ) => Promise<{ stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }>;
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -144,10 +144,10 @@ export function buildRemoteShellScript(
 function defaultExecFile(
   file: string,
   args: readonly string[],
-  options: { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv },
+  options: { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv; stdin?: string },
 ): Promise<{ stdout: string; stderr: string; exitCode: number | null; timedOut: boolean }> {
   return new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       file,
       [...args],
       {
@@ -172,6 +172,10 @@ function defaultExecFile(
         });
       },
     );
+    if (options.stdin !== undefined && child.stdin) {
+      child.stdin.on('error', () => { /* ignore EPIPE if remote exits early */ });
+      child.stdin.end(options.stdin, 'utf8');
+    }
   });
 }
 
@@ -300,12 +304,12 @@ export class SshExecutionBackend implements RemoteExecutionBackend {
     }
     const remoteDir = this.sessionDir(sessionId);
     const script = buildRemoteShellScript(command, remoteDir, extraEnv);
-    const b64 = Buffer.from(script, 'utf8').toString('base64');
-    const remoteCmd = `printf '%s' ${posixShellQuote(b64)} | base64 -d | bash`;
-    const args = this.buildSshArgs(remoteCmd);
+    // Stream script over ssh stdin (`bash -s`) so exported env credentials never appear in argv / `ps`.
+    const args = this.buildSshArgs('bash -s');
     const res = await this.execFileImpl('ssh', args, {
       timeout: Math.max(1_000, Math.min(timeoutMs, 600_000)),
       maxBuffer: MAX_OUTPUT_BUFFER,
+      stdin: `${script}\n`,
     });
     return formatOutcome(res, 'ssh backend');
   }
