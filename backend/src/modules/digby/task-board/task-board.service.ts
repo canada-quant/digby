@@ -34,6 +34,7 @@ import {
   type FindingKind,
 } from '../named-agents/proactive/proactive-limits';
 import { listPendingConfirmationsForUser } from '../platform/pending-confirmations';
+import { invalidateCommitmentsCacheForUser } from '../memory/commitments-cache';
 
 // ── Bounds ───────────────────────────────────────────────────────────────────
 
@@ -856,6 +857,9 @@ export async function actOnTaskBoardFinding(
     data,
   });
   if (count === 0) throw new AppError(404, 'Finding not found');
+
+  // Keep cross-chat active commitments awareness fresh immediately after resolution.
+  invalidateCommitmentsCacheForUser(userId);
 
   return {
     id: existing.id,

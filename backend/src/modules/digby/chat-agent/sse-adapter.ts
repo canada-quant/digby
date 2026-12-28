@@ -32,6 +32,7 @@
 
 import { hideReasoningDisabled } from '../coding/reasoning-wire';
 import { STATUS, chatStatusFilterDisabled, chatStatusForAgentProgress } from './status-voice';
+import { isLookupToolName, lookupRoundLine, startsLookupRound } from './turn-progress';
 import { ANSWER_HOLDBACK_CHARS, FOLLOWUPS_MARKER_RE } from './answer-holdback';
 
 export type LegacySend = (type: string, data: any) => void;
@@ -270,6 +271,9 @@ export class ChatAgentSSEAdapter {
   private lastThinking = 0;
   private sources = new Set<string>();
   private searchCount = 0;
+  // Multi-round lookup progress (turn-progress.ts): counts opened web-lookup
+  // rounds so multi-round verification visibly advances ("… — lookup 2…").
+  private lookupRound = 0;
   private lastProgress = '';      // last status line sent (de-dupes repeated beats)
   private hadToolActivity = false; // keeps post-tool reasoning from overwriting tool afterResult lines
   // FIRST-WORD OPENER (ticket 4f7263e4): the attempt's first pre-tool segment is
@@ -533,25 +537,30 @@ export class ChatAgentSSEAdapter {
     // task — owner directive 2026-08-30: no canned "Digby is checking X…"
     // when the actual argument is right here).
     // Copy: status-voice.ts STATUS.tool (one voice for every status line).
+    if (startsLookupRound(name)) this.lookupRound += 1;
+    const isLookup = isLookupToolName(name);
+    const line = (message: string, stage: string) =>
+      this.progress(isLookup ? lookupRoundLine(message, this.lookupRound) : message, stage);
+
     if (name === 'search_memory') {
-      this.progress(STATUS.tool.memory(args?.query), 'agent');
+      line(STATUS.tool.memory(args?.query), 'agent');
     } else if (name === 'web_pipe') {
-      this.progress(STATUS.tool.research(args?.query, Array.isArray(args?.urls) ? args.urls.length : 0), 'model-searching');
+      line(STATUS.tool.research(args?.query, Array.isArray(args?.urls) ? args.urls.length : 0), 'model-searching');
     } else if (/search/i.test(name)) {
       this.searchCount += 1;
-      this.progress(STATUS.tool.search(args?.query), 'model-searching');
+      line(STATUS.tool.search(args?.query), 'model-searching');
     } else if (name.startsWith('scrape')) {
-      this.progress(STATUS.tool.read(hostOf(args?.url)), 'model-searching');
+      line(STATUS.tool.read(hostOf(args?.url)), 'model-searching');
     } else if (name === 'browser_task') {
-      this.progress(STATUS.tool.browse(args?.task), 'model-searching');
+      line(STATUS.tool.browse(args?.task), 'model-searching');
     } else if (name === RUN_PYTHON_TOOL_NAME) {
-      this.progress(STATUS.tool.python(), 'agent');
+      line(STATUS.tool.python(), 'agent');
     } else if (name === 'delegate' || name === 'delegate_parallel') {
-      this.progress(STATUS.tool.delegate(Array.isArray(args?.tasks) ? args.tasks.length : 0, args?.task || args?.title), 'agent');
+      line(STATUS.tool.delegate(Array.isArray(args?.tasks) ? args.tasks.length : 0, args?.task || args?.title), 'agent');
     } else {
       const d = toolDetail(name, args);
       // No raw tool ids in the status line (owner directive 2026-07-24; 2026-09-15).
-      this.progress(STATUS.tool.other(d && d !== name ? d : ''), 'agent');
+      line(STATUS.tool.other(d && d !== name ? d : ''), 'agent');
     }
   }
 

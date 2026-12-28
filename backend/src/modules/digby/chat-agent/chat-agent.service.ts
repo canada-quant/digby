@@ -219,6 +219,7 @@ import { quickLaneBrief } from './quick-lane-note';
 // Self-host setup hardening (2026-10-20): the Quick lane brief must not order a search on an instance with none.
 import { webSearchMissingOnInstance } from '../platform/instance-setup';
 import { firstWordNote, quickFirstWordNote } from './first-word-note';
+import { freshnessDefaultNote, timeSensitiveQuestion } from './freshness-default';
 // Ticket e3113ec9 (2026-11-01): a video ask must disclose the gap in the FIRST
 // line, not after several turns of reference frames — a turn-scoped note, so it
 // costs nothing on any other turn.
@@ -3877,8 +3878,17 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   });
   const messagingVoiceBlock = messagingChannel ? messagingChannelVoiceBlock(messagingChannel) : '';
   const voiceBlock = [baseVoiceBlock, messagingVoiceBlock].filter(Boolean).join('\n\n');
+  // Freshness by default: a human plain-chat turn whose question text carries a
+  // time-sensitive cue receives the turn-scoped freshness doctrine note (kept
+  // out of messages[0] when useKvCacheSplit is active so multi-turn KV prefix
+  // stays byte-stable).
+  const freshnessCue = !runIsMachineTriggered && !isSupervisorChat && !isCouncil && !args.escalation
+    && timeSensitiveQuestion(ctx.queryMessage);
+  const freshnessNote = freshnessCue
+    ? freshnessDefaultNote({ webSearchConfigured: !webSearchMissingOnInstance() })
+    : '';
   const buildVolatileTurnDoctrineNotes = () => (useKvCacheSplit
-    ? [videoNote, youtubeNote, deadlineNote].filter(Boolean).join('\n\n')
+    ? [freshnessNote, videoNote, youtubeNote, deadlineNote].filter(Boolean).join('\n\n')
     : '');
   const buildDoctrine = () => (isCouncil
     ? councilLeadDoctrine({
@@ -3887,7 +3897,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       autonomousStarted: isCouncil && councilPeers.length > 0,
       ...platformDoctrine,
     })
-    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', useKvCacheSplit ? '' : videoNote, useKvCacheSplit ? '' : youtubeNote, consultRow].filter(Boolean).join('\n\n'), deadlineNote: useKvCacheSplit ? '' : deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine }));
+    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', useKvCacheSplit ? '' : freshnessNote, useKvCacheSplit ? '' : videoNote, useKvCacheSplit ? '' : youtubeNote, consultRow].filter(Boolean).join('\n\n'), deadlineNote: useKvCacheSplit ? '' : deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine }));
   let doctrine = buildDoctrine();
 
   // Checker-draft injection (the forced-SERP handoff is gone — owner
