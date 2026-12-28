@@ -889,3 +889,257 @@ export function workspaceGuardRefusalMessage(v: WorkspaceGuardVerdict, scope: Wo
     message: `This shell can see a shared volume that holds OTHER users' sessions; commands may only touch this session's own worktree (${norm(scope.worktree)})${scope.allowed.length > 1 ? `, its project mirror and its home` : ''}. Other sessions are never yours to read — work inside the worktree (relative paths), use the file / search tools, or ask the owning lane via send_chat_message. To search code for this path as a literal string, use the grep / search tools instead of the shell.`,
   }, null, 1);
 }
+
+// ── Shared-mirror worktree mutation guard (scoped containers) ────────────────
+
+export type SharedMirrorWorktreeAction = 'prune' | 'unlock' | 'remove';
+
+export interface SharedMirrorWorktreeScope {
+  /** This session's own worktree path (the shell's starting cwd). */
+  worktree: string;
+  /** Optional workspace volume root (e.g. /app/coding-workspaces). */
+  root?: string | null;
+  /** Optional shared project bare mirror path. */
+  mirror?: string | null;
+}
+
+export interface SharedMirrorWorktreeVerdict {
+  refused: boolean;
+  action?: SharedMirrorWorktreeAction;
+  /** Short description of the refused git worktree invocation. */
+  matched?: string;
+}
+
+const TEMP_ROOTS = ['/tmp', '/var/tmp'];
+
+function isIsolatedTempPath(candidate: string | null, protectedRoots: string[]): boolean {
+  if (!candidate || !candidate.startsWith('/')) return false;
+  const n = norm(candidate);
+  const underTemp = TEMP_ROOTS.some((t) => within(n, t) && n !== t);
+  if (!underTemp) return false;
+  return !protectedRoots.some((r) => within(n, r) || within(r, n));
+}
+
+function unquoteShellToken(tok: string): string {
+  if (tok.length >= 2 && ((tok.startsWith("'") && tok.endsWith("'")) || (tok.startsWith('"') && tok.endsWith('"')))) {
+    return tok.slice(1, -1);
+  }
+  return tok;
+}
+
+function extractHeredocCommandSubsts(body: string): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < body.length) {
+    const c = body[i];
+    if (c === '\\') { i += 2; continue; }
+    if (c === '$' && body[i + 1] === '(') {
+      let depth = 1;
+      let j = i + 2;
+      let q: string | null = null;
+      while (j < body.length && depth > 0) {
+        const ch = body[j];
+        if (q) {
+          if (ch === '\\' && q === '"') { j += 2; continue; }
+          if (ch === q) q = null;
+          j += 1;
+          continue;
+        }
+        if (ch === '\\') { j += 2; continue; }
+        if (ch === "'" || ch === '"') { q = ch; j += 1; continue; }
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth -= 1;
+        j += 1;
+      }
+      if (depth === 0) {
+        out.push(body.slice(i + 2, j - 1));
+        i = j;
+        continue;
+      }
+      out.push(body.slice(i + 2));
+      break;
+    }
+    if (c === '`') {
+      let j = i + 1;
+      while (j < body.length) {
+        if (body[j] === '\\') { j += 2; continue; }
+        if (body[j] === '`') break;
+        j += 1;
+      }
+      if (j < body.length) {
+        out.push(body.slice(i + 1, j));
+        i = j + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Inspect a shell command for `git worktree prune` (non-dry-run), `git worktree
+ * unlock`, or `git worktree remove` targeting a path outside this session's own
+ * worktree (and outside an isolated `/tmp`/`/var/tmp` scratch repo). Pure and
+ * never throws.
+ */
+export function checkSharedMirrorWorktreeMutation(
+  command: string,
+  scope: SharedMirrorWorktreeScope,
+): SharedMirrorWorktreeVerdict {
+  try {
+    if (!command || typeof command !== 'string' || !/\bworktree\b/.test(command)) {
+      return { refused: false };
+    }
+    const worktree = norm(scope.worktree);
+    const protectedRoots = [worktree, scope.mirror ? norm(scope.mirror) : '', scope.root ? norm(scope.root) : ''].filter(Boolean);
+
+    let hit: SharedMirrorWorktreeVerdict | null = null;
+    const resolveRel = (raw: string, base: string | null): string | null => {
+      const p = unquoteShellToken(raw);
+      if (!p || p.startsWith('~') || p.startsWith('$') || p.includes(CWD_TOKEN)) return null;
+      if (p.startsWith('/')) return norm(p);
+      if (base === null) return null;
+      return norm(path.posix.join(base, p));
+    };
+
+    const analyze = (input: string, startCwd: string | null, depth: number): void => {
+      if (hit || depth > 4 || !/\bworktree\b/.test(input)) return;
+      const { text: noDocs, docs } = extractHeredocs(input);
+      const s = blankRemoteExecArgs(noDocs);
+      const { text: shellText, spans } = extractQuotedSpans(s);
+      const restorePh = (tok: string): string => tok.replace(PH_RE, (_all, k: string, n: string) => {
+        if (k === 'Q') return spans[Number(n)]?.text ?? '';
+        return '';
+      });
+
+      let cwd: string | null = startCwd;
+      for (const seg of segments(shellText)) {
+        if (hit) return;
+        const embedded: Array<{ kind: string; idx: number }> = [];
+        seg.replace(PH_RE, (_all, k: string, n: string) => { embedded.push({ kind: k, idx: Number(n) }); return ''; });
+        const ws = wordsDataAware(seg);
+        if (!ws.length && !embedded.length) continue;
+        const { prog, argStart } = programOf(ws);
+
+        if (prog === 'git') {
+          let k = argStart;
+          let repoDir: string | null = cwd;
+          let explicitExternalRepo = false;
+          while (k < ws.length) {
+            const rawTok = restorePh(ws[k]);
+            if (!rawTok.startsWith('-')) break;
+            k += 1;
+            if (rawTok === '--') break;
+            if (rawTok === '-C' && k < ws.length) {
+              const dir = resolveRel(restorePh(ws[k]), repoDir);
+              k += 1;
+              repoDir = dir;
+              explicitExternalRepo = isIsolatedTempPath(repoDir, protectedRoots);
+            } else if (/^-C.+/.test(rawTok)) {
+              repoDir = resolveRel(rawTok.slice(2), repoDir);
+              explicitExternalRepo = isIsolatedTempPath(repoDir, protectedRoots);
+            } else if (rawTok === '--git-dir' && k < ws.length) {
+              const dir = resolveRel(restorePh(ws[k]), repoDir);
+              k += 1;
+              repoDir = dir;
+              explicitExternalRepo = isIsolatedTempPath(repoDir, protectedRoots);
+            } else if (/^--git-dir=/.test(rawTok)) {
+              repoDir = resolveRel(rawTok.slice('--git-dir='.length), repoDir);
+              explicitExternalRepo = isIsolatedTempPath(repoDir, protectedRoots);
+            } else if (!rawTok.includes('=') && GIT_GLOBAL_OPT_WITH_ARG.has(rawTok) && k < ws.length) {
+              k += 1;
+            }
+          }
+          const subcmd = k < ws.length ? restorePh(ws[k]) : '';
+          if (subcmd === 'worktree') {
+            k += 1;
+            while (k < ws.length && restorePh(ws[k]).startsWith('-')) k += 1;
+            const action = k < ws.length ? restorePh(ws[k]) : '';
+            const actionArgs = ws.slice(k + 1).map(restorePh);
+            const hasHelp = actionArgs.some((a) => a === '-h' || a === '--help');
+            const isolatedRepo = explicitExternalRepo || isIsolatedTempPath(repoDir, protectedRoots);
+            if (!hasHelp && !isolatedRepo) {
+              if (action === 'prune') {
+                const dryRun = actionArgs.some((a) => a === '-n' || a === '--dry-run' || /^-[A-Za-z]*n[A-Za-z]*$/.test(a));
+                if (!dryRun) {
+                  hit = { refused: true, action: 'prune', matched: 'git worktree prune' };
+                  return;
+                }
+              } else if (action === 'unlock') {
+                hit = { refused: true, action: 'unlock', matched: 'git worktree unlock' };
+                return;
+              } else if (action === 'remove') {
+                let pastDash = false;
+                let targetRaw = '';
+                for (const a of actionArgs) {
+                  if (!pastDash && a === '--') { pastDash = true; continue; }
+                  if (!pastDash && a.startsWith('-')) continue;
+                  targetRaw = a;
+                  break;
+                }
+                if (targetRaw) {
+                  const targetAbs = resolveRel(targetRaw, repoDir);
+                  const safeOwnSubtree = targetAbs !== null && within(targetAbs, worktree) && targetAbs !== worktree;
+                  const safeIsolatedTemp = isIsolatedTempPath(targetAbs, protectedRoots);
+                  if (!safeOwnSubtree && !safeIsolatedTemp) {
+                    hit = { refused: true, action: 'remove', matched: `git worktree remove ${targetRaw}` };
+                    return;
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (embedded.length) {
+          const runner = SCRIPT_RUNNERS.has(prog) ? path.posix.basename(ws.slice(argStart).find((w) => !w.startsWith('-')) ?? '') : '';
+          const remote = REMOTE_EXEC.has(prog) || REMOTE_EXEC.has(runner);
+          const raw = rawProgramOf(ws);
+          for (const e of embedded) {
+            if (hit) return;
+            if (e.kind === 'H') {
+              const d = docs[e.idx];
+              if (!d || remote) continue;
+              if (LOCAL_SHELLS.has(raw.prog)) { analyze(d.body, cwd, depth + 1); continue; }
+              if (!d.quoted) for (const sub of extractHeredocCommandSubsts(d.body)) analyze(sub, cwd, depth + 1);
+            } else {
+              const sp = spans[e.idx];
+              if (!sp) continue;
+              if (sp.hasSubst) { analyze(sp.text, cwd, depth + 1); continue; }
+              if (remote) continue;
+              if (raw.prog === 'eval' || (LOCAL_SHELLS.has(raw.prog) && raw.flags.some((f) => /^-[A-Za-z]*c[A-Za-z]*$/.test(f)))) {
+                analyze(sp.text, cwd, depth + 1);
+              }
+            }
+          }
+        }
+
+        if (prog === 'cd' || prog === 'pushd') {
+          const target = ws.slice(argStart).find((a) => !a.startsWith('-'));
+          if (!target) cwd = null;
+          else cwd = resolveRel(restorePh(target), cwd);
+        }
+      }
+    };
+
+    analyze(command, worktree, 0);
+    return hit ?? { refused: false };
+  } catch {
+    return { refused: false };
+  }
+}
+
+export function sharedMirrorWorktreeRefusalMessage(v: SharedMirrorWorktreeVerdict): string {
+  return `[command REFUSED — shared-mirror worktree guard] NOTHING was executed.\n` + JSON.stringify({
+    ok: false,
+    reason: 'run_command_shared_mirror_worktree',
+    action: v.action ?? 'prune',
+    matched: v.matched ?? 'git worktree',
+    message:
+      'Other live coding sessions share this repository\'s bare mirror, and scoped containers intentionally hide sibling worktrees — ' +
+      'running `git worktree prune`, `git worktree unlock`, or removing another session\'s worktree deletes concurrent sessions\' `.git` admin directories mid-run. ' +
+      'If `git checkout <branch>` says the branch is already checked out in another worktree, do NOT prune or unlock it: ' +
+      'use `git checkout --detach origin/<branch>` (or `git checkout -B work/<name> origin/<branch>`) and push with `git push origin HEAD:<branch>`.',
+  }, null, 1);
+}

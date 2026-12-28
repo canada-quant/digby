@@ -699,6 +699,7 @@ async function reapOrphanWorktreeDirs(
         .catch(() => '');
       await fs.rm(wt, { recursive: true, force: true });
       if (gitdir && /[\\/]worktrees[\\/][^\\/]+$/.test(gitdir)) {
+        await fs.unlink(path.join(gitdir, 'locked')).catch(() => {});
         await git(['worktree', 'prune'], path.dirname(path.dirname(gitdir))).catch(() => {});
       }
       reaped++;

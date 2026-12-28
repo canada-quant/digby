@@ -455,8 +455,13 @@ async function ensureRunnable(session: CodingSessionShape, userId: string, resto
     // legacy short-circuit.
     const provider = session.project?.provider;
     if (!provider || provider === 'blank') return { error: null, reprovisioned: false };
-    const { isUsableWorktree } = await import('./workspace.service');
-    if (await isUsableWorktree(session.worktreePath!)) return { error: null, reprovisioned: false };
+    const ws = await import('./workspace.service');
+    if (await ws.isUsableWorktree(session.worktreePath!)) {
+      if (typeof ws.ensureWorktreeLocked === 'function') {
+        await ws.ensureWorktreeLocked(session.worktreePath!).catch(() => {});
+      }
+      return { error: null, reprovisioned: false };
+    }
     logger.warn(`coding workspace: session ${session.id} worktree exists but is not a usable git repo — re-provisioning from the mirror (#142)`);
   }
   const project = session.project;
