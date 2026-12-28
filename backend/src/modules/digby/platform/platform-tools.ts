@@ -1970,7 +1970,6 @@ export const TARGET_SCOPED_CONSEQUENTIAL_TOOLS = new Set([
   // control tools (2026-09-24): chat-targeted (stop_run / answer_chat_question /
   // approve_request) or schedule-targeted (pause_schedule / resume_schedule).
   ...CONTROL_TOOL_NAMES,
-  'local_write_file',
 ]);
 
 /** Loop-context guard for the fleet list tools (goal_list/todo_list/hook_list) — same idea as list_chats' 50-row page cap. */
