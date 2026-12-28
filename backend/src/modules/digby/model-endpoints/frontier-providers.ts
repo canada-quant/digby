@@ -142,6 +142,8 @@ export function frontierProviderForBaseUrl(baseUrl: string | undefined | null): 
   return undefined;
 }
 
+import { pickProviderKey } from '../coding/provider-key-pool';
+
 /**
  * Auth headers for GET `<baseUrl>/models`.
  * Anthropic's `/v1/models` endpoint requires `x-api-key` + `anthropic-version`
@@ -151,15 +153,16 @@ export function endpointModelsHeaders(
   baseUrl: string,
   apiKey: string | null | undefined,
 ): Record<string, string> {
-  if (!apiKey) return {};
+  const key = pickProviderKey(apiKey, baseUrl);
+  if (!key) return {};
   if (isAnthropicHost(baseUrl)) {
     return {
-      'x-api-key': apiKey,
+      'x-api-key': key,
       'anthropic-version': '2023-06-01',
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${key}`,
     };
   }
-  return { Authorization: `Bearer ${apiKey}` };
+  return { Authorization: `Bearer ${key}` };
 }
 
 /**

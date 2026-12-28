@@ -1,0 +1,60 @@
+{
+  "agentVersion": "0.9.47",
+  "generatedAt": "2026-12-10T00:00:00.000Z",
+  "source": "cli-context",
+  "daemon": null,
+  "binary": {
+    "path": "/Applications/Digby.app/Contents/Resources/imessage-agent/DigbyHelper",
+    "tccName": "DigbyHelper"
+  },
+  "macosVersion": 15,
+  "permissions": {
+    "accessibility": {
+      "granted": false,
+      "probe": "AXIsProcessTrusted preflight (non-requesting)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Accessibility",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    },
+    "screen-recording": {
+      "granted": false,
+      "probe": "CGPreflightScreenCaptureAccess + capture-truth latch (non-requesting, never probes on poll)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Screen & System Audio Recording",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    },
+    "full-disk-access": {
+      "granted": true,
+      "probe": "chat.db open inside this CLI process (the launching shell's TCC context)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Full Disk Access",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+    },
+    "input-monitoring": {
+      "granted": false,
+      "probe": "CGPreflightListenEventAccess (non-requesting)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Input Monitoring",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+    },
+    "calendars": {
+      "granted": null,
+      "probe": "calendar read latch — real EventKit read outcomes (never probed)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Calendars",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
+    },
+    "automation": {
+      "granted": false,
+      "probe": "observed automation attempts (never freshly probed — a probe would fire a TCC prompt)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Automation",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+    }
+  },
+  "tccRows": null,
+  "consentEpisode": null,
+  "warnings": [
+    "⚠ daemon not reachable — these verdicts are the CLI process's own TCC context, NOT the daemon's. A terminal shell can read denied while the launchd-run DigbyAgent daemon is granted. Start the daemon: launchctl kickstart -k gui/$(id -u)/com.digby.agent (or reboot), then re-run."
+  ]
+}

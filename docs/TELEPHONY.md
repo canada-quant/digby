@@ -111,11 +111,26 @@ texts are split into segments by the carrier.
    text-to-speech seat.
 3. **Interrupt it any time**: when you start talking, it stops and listens.
 
-A call is meant to be quick. **It has no tools**: it can't send, book, buy, change or look up anything in
+A call is meant to be quick. **By default it has no tools**: it can't send, book, buy, change or look up anything in
 your accounts. When you (or an allowed caller) ask for something like that, it says it will pass it on, and
 you get **a card in your inbox** naming the request. Answer the card in Digby to have the agent do it, under
 your approval rules. This holds even when the call comes from your own verified phone, because caller ID can
 be spoofed.
+
+To opt in to bounded read-only calendar and notes lookups (`calendar_list_events`, `calendar_free_busy`,
+`list_notes`, 2.5 s timeout cap) on inbound calls whose caller ID matches your registered phone, **both** an
+instance admin and the line owner must explicitly enable it:
+
+1. An admin enables `ownerVoiceTools: "calendar_notes"` via `PUT /api/digby/telephony/admin/settings` (stored
+   in the database, so it works across Docker Compose, air-gap, Helm, and Digby Lite without extra environment
+   variables).
+2. The line owner enables **Your connected apps** (`allowConnectors: true`) on that specific line
+   (`PUT /api/digby/telephony/me/line` or `PUT /api/digby/named-agents/:id/phone`), keeping other users' lines
+   tool-less on multi-user instances.
+
+Even when both are enabled, mailbox reads (Gmail), personal memory reads, and all write actions remain strictly
+blocked on the phone channel — write requests are saved to your Digby inbox (capped at 3 per call) for your
+explicit approval in the app.
 
 On a call from you, the agent may use its own memory. On a call from an allowed caller, only the facts you
 marked shareable. Your own memory is never read on a call.
@@ -358,12 +373,14 @@ meetings.
 
 **Calls** (`voice-calls.ts`, `media-server.ts`, `voice-session.ts`): the voice webhook answers with a media
 stream (Twilio `<Connect><Stream>`, Telnyx Call Control `answer` with bidirectional PCMU streaming) carrying a
-short-lived HMAC call token; the media WebSocket (`/api/{crossmodel,digby}/telephony/media/{twilio,telnyx}`)
+short-lived HMAC call token; the media WebSocket (`/api/digby/telephony/media/{twilio,telnyx}`)
 bridges nothing until a valid token arrives, and each token works once. The session runs voice-activity and
 turn detection on 8 kHz μ-law, speech-to-text on the ASR seat (16 kHz WAV), one short utility-seat turn
-(`voice-agent.ts`, no tools), text-to-speech on the TTS seat (WAV, transcoded to 8 kHz μ-law), paced playback
+(`voice-agent.ts`, tool-less by default; opt-in bounded calendar/notes lookups via `voice-tools.ts` when
+`TELEPHONY_OWNER_VOICE_TOOLS=calendar_notes`), text-to-speech on the TTS seat (WAV, transcoded to 8 kHz μ-law), paced playback
 with marks, and `clear` for barge-in. Latency budgets are constants (`telephony-limits.ts`:
-end-of-speech 700 ms, speech-to-text 1.2 s, model 2 s, first audio 1 s, 4.5 s in total) and every turn logs
+end-of-speech 700 ms, speech-to-text 1.2 s, model 2 s, first audio 1 s, 4.5 s in total — and 5 s / 7.5 s with
+an 18.5 s hard turn cap when opt-in owner lookup turns run) and every turn logs
 its numbers (no words); a stage over budget logs a warning.
 
 **Outbound** (`outbound.ts`, `telephony-tools.ts`): the `send_sms` and `place_phone_call` tools are offered to

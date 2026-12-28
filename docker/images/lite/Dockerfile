@@ -107,8 +107,8 @@ ENV NEXT_PUBLIC_API_URL=/api \
     NODE_OPTIONS="--max-old-space-size=4096"
 RUN set -eux; \
     npm run build; \
-    # The digby.ai-only installers and update feeds never ship in a self-host image (frontend/Dockerfile does the same).
-    rm -f public/Digby.dmg public/Digby-Setup.exe public/DigbyAgent.pkg public/digby-imessage-agent.tar.gz public/desktop-latest.json public/windows-latest.json; \
+    # The digby.ai-only signed installers and update feeds never ship in a self-host image; keep the MIT Mac agent tarball (frontend/Dockerfile does the same).
+    rm -f public/Digby.dmg public/Digby-Setup.exe public/DigbyAgent.pkg public/desktop-latest.json public/windows-latest.json; \
     rm -rf .next/standalone/public .next/standalone/*/public; \
     test -f .next/standalone/server.js
 

@@ -26,13 +26,20 @@ export default function A11yTargetsBoot() {
     const cached = readCachedLargeTargets();
     if (cached !== null) applyLargeTargets(cached);
     // 2) the live preference (source of truth; fail-open to the cached value).
-    preferencesApi.get()
-      .then((p) => {
-        if (alive && typeof p.a11yLargeTargetsEnabled === 'boolean') applyLargeTargets(p.a11yLargeTargetsEnabled);
-      })
-      .catch(() => {
-        /* offline / signed out: the cached value stands */
-      });
+    // Skip when signed out so guest pages do not fire an unnecessary 401 on boot.
+    let hasToken = true;
+    try {
+      if (typeof window !== 'undefined' && !window.localStorage.getItem('accessToken')) hasToken = false;
+    } catch { /* storage blocked */ }
+    if (hasToken) {
+      preferencesApi.get()
+        .then((p) => {
+          if (alive && typeof p.a11yLargeTargetsEnabled === 'boolean') applyLargeTargets(p.a11yLargeTargetsEnabled);
+        })
+        .catch(() => {
+          /* offline / signed out: the cached value stands */
+        });
+    }
     // 3) live updates in this tab and across tabs.
     const onEvent = (e: Event) => {
       const enabled = (e as CustomEvent<{ enabled: boolean }>).detail?.enabled;

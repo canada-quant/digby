@@ -18,6 +18,7 @@ export const MEETING_PLATFORM_LABEL: Readonly<Record<MeetingPlatform, string>> =
   meet: 'Google Meet',
   zoom: 'Zoom',
   teams: 'Microsoft Teams',
+  local: 'Local audio',
 });
 
 const TEAMS_HOSTS = new Set(['teams.microsoft.com', 'teams.live.com', 'teams.microsoft.us', 'gov.teams.microsoft.us', 'dod.teams.microsoft.us']);
@@ -80,13 +81,14 @@ export const MEETING_STATE_CLASS: Readonly<Record<MeetingState, string>> = Objec
   joining: 'border-line text-ink-2',
   lobby: 'border-warn/40 bg-warn/10 text-warn-ink',
   joined: 'border-success-border bg-success-soft text-success-strong',
+  in_meeting: 'border-success-border bg-success-soft text-success-strong',
   leaving: 'border-line text-ink-2',
   ended: 'border-line text-ink-3',
   failed: 'border-destructive/40 text-destructive',
 });
 
 export function isLiveState(s: MeetingState): boolean {
-  return s === 'joining' || s === 'lobby' || s === 'joined' || s === 'leaving';
+  return s === 'joining' || s === 'lobby' || s === 'joined' || s === 'in_meeting' || s === 'leaving';
 }
 
 const SKIP_REASONS = ['off', 'no_link', 'cancelled', 'declined', 'all_day', 'too_late', 'not_organizer', 'no_external', 'keyword'] as const;

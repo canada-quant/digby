@@ -117,17 +117,26 @@ export async function summaryForMeetingChat(meetingId: string, deps: FinalizeDep
 }
 
 /**
- * Deliver the after-meeting summary exactly once. Returns what happened.
+ * Deliver the after-meeting summary exactly once. Returns what happened:
+ *   - 'delivered': summary composed, saved and posted;
+ *   - 'notice': failure notice posted for a meeting that never joined;
+ *   - 'skipped': already finalized (or claimed by another worker), or ineligible;
+ *   - 'failed': composing or posting failed before delivery — `summaryPostedAt`
+ *     is released back to null so the cron / next retry can try again.
  * Never throws.
  */
-export async function finalizeMeeting(meetingId: string, deps: FinalizeDeps = {}): Promise<'delivered' | 'notice' | 'skipped'> {
+export async function finalizeMeeting(meetingId: string, deps: FinalizeDeps = {}): Promise<'delivered' | 'notice' | 'skipped' | 'failed'> {
+  let claimedAt: Date | null = null;
+  let deliveredToChat = false;
   try {
     // CLAIM: one finalizer per meeting, whichever pump sees the end first.
+    const claimTs = new Date();
     const claimed = await prisma.meeting.updateMany({
       where: { id: meetingId, summaryPostedAt: null, state: { in: ['ended', 'failed'] } },
-      data: { summaryPostedAt: new Date() },
+      data: { summaryPostedAt: claimTs },
     });
     if (claimed.count !== 1) return 'skipped';
+    claimedAt = claimTs;
     const first = await prisma.meeting.findUnique({ where: { id: meetingId }, select: MEETING_SELECT }) as LoadedMeeting | null;
     if (!first) return 'skipped';
     const [agent, owner, settings] = await Promise.all([
@@ -141,8 +150,14 @@ export async function finalizeMeeting(meetingId: string, deps: FinalizeDeps = {}
 
     if (first.state === 'failed' || !first.joinedAt) {
       const line = `I couldn't take notes in ${what}: ${endReasonSentence(first.endReason)}`;
-      if (first.chatId) await ops.postChatNote({ ownerId: first.ownerId, chatId: first.chatId, meetingId, kind: 'meeting_notice', content: line });
-      if (agent.homeChatId) await ops.postChatNote({ ownerId: first.ownerId, chatId: agent.homeChatId, meetingId, kind: 'meeting_notice', content: line });
+      if (first.chatId) {
+        await ops.postChatNote({ ownerId: first.ownerId, chatId: first.chatId, meetingId, kind: 'meeting_notice', content: line });
+        deliveredToChat = true;
+      }
+      if (agent.homeChatId) {
+        await ops.postChatNote({ ownerId: first.ownerId, chatId: agent.homeChatId, meetingId, kind: 'meeting_notice', content: line });
+        deliveredToChat = true;
+      }
       return 'notice';
     }
 
@@ -212,9 +227,11 @@ export async function finalizeMeeting(meetingId: string, deps: FinalizeDeps = {}
         kind: 'meeting_summary',
         content: m.chatId === agent.homeChatId ? homeMarkdown : markdown,
       });
+      deliveredToChat = true;
     }
     if (agent.homeChatId && agent.homeChatId !== m.chatId) {
       await ops.postChatNote({ ownerId: m.ownerId, chatId: agent.homeChatId, meetingId, kind: 'meeting_summary', content: homeMarkdown });
+      deliveredToChat = true;
     }
     if (settings?.emailSummary && owner.email) {
       const r = await ops.emailOwner({
@@ -227,7 +244,13 @@ export async function finalizeMeeting(meetingId: string, deps: FinalizeDeps = {}
     }
     return 'delivered';
   } catch (err: any) {
+    if (claimedAt && !deliveredToChat) {
+      await prisma.meeting.updateMany({
+        where: { id: meetingId, summaryPostedAt: claimedAt },
+        data: { summaryPostedAt: null },
+      }).catch(() => undefined);
+    }
     logger.warn(`meetings: finalize ${meetingId.slice(0, 8)} failed: ${err?.message ?? err}`);
-    return 'skipped';
+    return 'failed';
   }
 }
