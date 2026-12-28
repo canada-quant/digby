@@ -398,6 +398,7 @@ describe('LOOP_METRIC_KINDS', () => {
       CAPACITY_DEV_MEMORY: 'capacity_dev_memory',
       CAPACITY_TICKET_QUEUE: 'capacity_ticket_queue',
       MACHINE_START_DEFERRED_RETIRING: 'machine_start_deferred_retiring',
+      MACHINE_START_REFUSED: 'machine_start_refused',
       PRODUCT_ALERT: 'product_alert',
       // 2026-11-09 (goal 7ee40dc6 / todo 16c321e5): the post-import re-embed repair. A
       // project bundle carries chunk TEXT and never the vector (embeddings are
