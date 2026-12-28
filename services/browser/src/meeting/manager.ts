@@ -14,7 +14,7 @@
 import type { BrowserContextManager, PlaywrightContext } from '../core';
 import { MEETING_ADAPTERS } from './adapters';
 import { MeetingSession, type MeetingEndReason, type MeetingPage, type MeetingStartOptions, type MeetingTimings } from './session';
-import { parseMeetingUrl, type MeetingPlatform } from './shared';
+import { parseMeetingUrl, type RemoteMeetingPlatform } from './shared';
 
 export const MEETING_KEY_PREFIX = 'meeting:';
 
@@ -46,7 +46,7 @@ export class MeetingManager {
     if (!key.startsWith(MEETING_KEY_PREFIX)) return { ok: false, status: 400, error: `sessionId must start with ${MEETING_KEY_PREFIX}` };
     const existing = this.sessions.get(key);
     if (existing?.active) return { ok: true, state: existing.state, existing: true };
-    const platform = input.platform as MeetingPlatform;
+    const platform = input.platform as RemoteMeetingPlatform;
     if (!MEETING_ADAPTERS[platform]) return { ok: false, status: 400, error: 'platform must be meet, zoom or teams' };
     const parsed = parseMeetingUrl(String(input.url ?? ''));
     if (!parsed || parsed.platform !== platform) return { ok: false, status: 400, error: 'url is not a join link for that platform' };

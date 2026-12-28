@@ -79,9 +79,10 @@ describe('meeting state machine', () => {
   });
 
   it('every end reason reads as a sentence', () => {
-    for (const r of ['ended', 'removed', 'alone', 'leave_command', 'requested', 'owner_left', 'lobby_timeout', 'denied', 'sign_in_required', 'join_failed', 'max_duration', 'lost', 'error', 'whatever']) {
+    for (const r of ['ended', 'removed', 'alone', 'leave_command', 'requested', 'owner_left', 'owner_stopped', 'local_idle_timeout', 'lobby_timeout', 'denied', 'sign_in_required', 'join_failed', 'max_duration', 'lost', 'error', 'whatever']) {
       expect(endReasonSentence(r)).toMatch(/\.$/);
     }
     expect(endReasonSentence('leave_command')).toContain('Digby leave');
+    expect(endReasonSentence('local_idle_timeout')).toContain('inactivity');
   });
 });
