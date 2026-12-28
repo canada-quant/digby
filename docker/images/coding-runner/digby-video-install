@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# digby-video-install — the OPT-IN local install of the video-generation model.
+#
+# The runner image deliberately ships NO video-model weights and NO torch: the
+# weights are multi-GB (the default model is ~14 GB) and the image must stay a
+# lean node:20 superset. THIS script is the operator's explicit local action
+# that turns the image's video-generation seat on — free/local ONLY:
+#
+#   * installs a pinned pip set into its own venv (never the system python);
+#   * downloads the pinned model weights from Hugging Face (Apache-2.0,
+#     public — no account, no token, no signup);
+#   * writes $DIGBY_VIDEO_MODEL_DIR/installed.json, which digby-video-serve
+#     reads to answer submits.
+#
+# It never touches a paid provider, never needs a credential, and never runs at
+# build time. Idempotent (re-running resumes the download). --verify checks an
+# existing install without changing anything.
+#
+# Hardware honesty (the model card's own numbers for
+# Wan-AI/Wan2.1-T2V-1.3B-Diffusers): 8.19 GB VRAM, ~4 min per 5 s 480p clip on
+# an RTX 4090. CPU works but a 5 s clip can take HOURS — a CUDA GPU is the
+# practical path. Disk: ~25 GB free (weights ~14 GB + venv ~6-10 GB).
+#
+# Usage:
+#   digby-video-install                       # CPU torch, default model
+#   digby-video-install --torch cu124         # CUDA 12.4 wheels (recommended)
+#   digby-video-install --dir /data/digby-video
+#   digby-video-install --verify
+#
+# Env: HF_TOKEN optionally authenticates the (public) weight download.
+set -euo pipefail
+
+DIR=${DIGBY_VIDEO_MODEL_DIR:-/opt/digby-video}
+TORCH_FLAVOR=cpu
+MODEL_REPO='Wan-AI/Wan2.1-T2V-1.3B-Diffusers'
+VERIFY_ONLY=0
+
+# Pinned pip set — every version verified to exist on PyPI (2026-11-23). The
+# diffusers 0.33.x line is the first with the Wan pipeline.
+TORCH_VERSION=2.6.0
+DIFFUSERS_VERSION=0.33.1
+TRANSFORMERS_VERSION=4.49.0
+ACCELERATE_VERSION=1.3.0
+SAFETENSORS_VERSION=0.5.2
+SENTENCEPIECE_VERSION=0.2.0
+OPENCV_VERSION=4.11.0.86
+IMAGEIO_VERSION=2.36.1
+IMAGEIO_FFMPEG_VERSION=0.5.1
+PILLOW_VERSION=11.1.0
+HUB_VERSION=0.29.3
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) DIR=$2; shift 2 ;;
+    --torch) TORCH_FLAVOR=$2; shift 2 ;;
+    --verify) VERIFY_ONLY=1; shift ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    *) echo "digby-video-install: unknown argument $1 (see --help)" >&2; exit 2 ;;
+  esac
+done
+
+PY=python3
+command -v "$PY" >/dev/null 2>&1 || { echo "digby-video-install: python3 not found" >&2; exit 1; }
+
+fail() { echo "digby-video-install: $*" >&2; exit 1; }
+
+if [ "$VERIFY_ONLY" = 1 ]; then
+  [ -f "$DIR/installed.json" ] || fail "no install at $DIR (installed.json missing)"
+  "$PY" - "$DIR" <<'EOF'
+import json, os, sys
+d = json.load(open(os.path.join(sys.argv[1], 'installed.json')))
+ok = True
+for key, path in (('venv python', os.path.join(d['venv'], 'bin', 'python')),
+                  ('engine', d['engine']),
+                  ('weights', d['weights'])):
+    there = os.path.isfile(path) if 'weights' not in key else os.path.isdir(path)
+    print(('  ok  ' if there else '  MISSING  ') + key + ': ' + path)
+    ok = ok and there
+print(('  ok  ' if os.path.isfile(os.path.join(d['weights'], 'model_index.json')) else '  MISSING  ') + 'model_index.json')
+sys.exit(0 if ok and os.path.isfile(os.path.join(d['weights'], 'model_index.json')) else 1)
+EOF
+  echo "verify ok: $DIR"
+  exit 0
+fi
+
+# writability (root, or a dir the operator owns — e.g. a volume mount)
+if [ -e "$DIR" ] && [ ! -w "$DIR" ]; then
+  fail "$DIR is not writable (run as root, or pass --dir to a path you own)"
+fi
+mkdir -p "$DIR"
+
+# disk headroom: weights ~14 GB + venv 6-10 GB
+free_kb=$(df -Pk "$DIR" 2>/dev/null | awk 'NR==2{print $4}')
+if [ -n "${free_kb:-}" ] && [ "$free_kb" -lt 26214400 ]; then
+  echo "digby-video-install: WARNING: only $((free_kb / 1024 / 1024)) GB free under $DIR — the install needs ~25 GB" >&2
+fi
+
+echo "==> venv at $DIR/venv"
+[ -x "$DIR/venv/bin/python" ] || "$PY" -m venv "$DIR/venv"
+VPIP="$DIR/venv/bin/pip"
+
+echo "==> pinned pip set (torch $TORCH_FLAVOR $TORCH_VERSION, diffusers $DIFFUSERS_VERSION, ...)"
+case "$TORCH_FLAVOR" in
+  cpu) "$VPIP" install --disable-pip-version-check "torch==$TORCH_VERSION" ;;
+  cu*|rocm*) "$VPIP" install --disable-pip-version-check \
+      --index-url "https://download.pytorch.org/whl/$TORCH_FLAVOR" "torch==$TORCH_VERSION" ;;
+  *) fail "unknown --torch flavor '$TORCH_FLAVOR' (cpu | cu121 | cu124 | cu126)" ;;
+esac
+"$VPIP" install --disable-pip-version-check \
+  "diffusers==$DIFFUSERS_VERSION" "transformers==$TRANSFORMERS_VERSION" \
+  "accelerate==$ACCELERATE_VERSION" "safetensors==$SAFETENSORS_VERSION" \
+  "sentencepiece==$SENTENCEPIECE_VERSION" "opencv-python-headless==$OPENCV_VERSION" \
+  "imageio==$IMAGEIO_VERSION" "imageio-ffmpeg==$IMAGEIO_FFMPEG_VERSION" \
+  "pillow==$PILLOW_VERSION" "huggingface_hub==$HUB_VERSION"
+
+echo "==> weights: $MODEL_REPO (Apache-2.0, public, ~14 GB) → $DIR/weights"
+"$DIR/venv/bin/python" - "$MODEL_REPO" "$DIR/weights" <<'EOF'
+import sys
+from huggingface_hub import snapshot_download
+path = snapshot_download(
+    repo_id=sys.argv[1],
+    local_dir=sys.argv[2],
+    allow_patterns=['*.json', '*.txt', '*model*.safetensors', 'tokenizer/*', 'scheduler/*',
+                    'text_encoder/*', 'transformer/*', 'vae/*'],
+)
+print('weights at %s' % path)
+EOF
+
+[ -f "$DIR/weights/model_index.json" ] || fail "weights download incomplete: no model_index.json under $DIR/weights"
+
+# the engine shipped in the image (same bytes the server invokes)
+ENGINE="$DIR/engine.py"
+[ -f "$ENGINE" ] || ENGINE="$(dirname "$0")/digby-video-engine.py"
+[ -f "$ENGINE" ] || fail "engine not found (expected $DIR/engine.py)"
+
+"$PY" - "$DIR" "$MODEL_REPO" "$ENGINE" <<'EOF'
+import datetime, json, os, sys
+d, repo, engine = sys.argv[1], sys.argv[2], sys.argv[3]
+marker = {
+    'model': repo,
+    'weights': os.path.join(d, 'weights'),
+    'venv': os.path.join(d, 'venv'),
+    'engine': engine,
+    'animate': False,  # the default T2V weights cannot animate a still
+    'installedAt': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+}
+with open(os.path.join(d, 'installed.json'), 'w', encoding='utf-8') as f:
+    json.dump(marker, f, indent=2)
+print('installed.json written')
+EOF
+
+echo "==> install complete. Next:"
+echo "    digby-video-serve --host 0.0.0.0 --port 8945     # from this image"
+echo "    # then on the Digby backend (free/local path — no provider key):"
+echo "    DIGBY_VIDEO_LOCAL_URL=http://<this-host>:8945     # video-generate.ts LOCAL leg"
+echo "    # animate installs (image-to-video): swap the weights repo for I2V weights"
+echo "    # and set DIGBY_VIDEO_LOCAL_ANIMATE=1 — see docs/CODING_RUNNER_IMAGE.md"

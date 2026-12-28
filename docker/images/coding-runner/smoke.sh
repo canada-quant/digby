@@ -22,14 +22,16 @@
 #     uid 1001 with no network, in a worktree with no node_modules/typescript
 #     (so the TypeScript server must find the bundled TypeScript). node:20 has
 #     no language servers, so this part is specific to this image.
-#  4. CHAT CODE INTERPRETER: a container created the way run_python creates one
+#  4. CHAT CODE INTERPRETER (run_python, public b0e2d93 / #106): a container
+#     created the way run_python creates one
 #     (backend/src/modules/digby/coding/chat-python-sandbox.ts
 #     chatPythonCreateArgs: no network, uid 1001, read-only root, tmpfs /work
 #     and /tmp, 2 GB / 1 CPU / 256 pids, no capabilities), the program on stdin
 #     under `timeout` exactly as the tool runs it: numpy, pandas, matplotlib
 #     (a PNG chart), openpyxl (an xlsx round trip) and pyarrow (a parquet round
 #     trip); the network is unreachable, the root is read-only, and the
-#     wall-clock kill answers 124.
+#     wall-clock kill answers 124. node:20 has none of the libraries, so this
+#     part is specific to this image too.
 set -euo pipefail
 IMG=${1:?image}; LEGACY=${2:-node:24}
 n=digby-runner-smoke-$$; v=$n-ws
@@ -144,7 +146,7 @@ run "PG=\$(cat '$P/pgid'); kill -0 -\"\$PG\" && kill -TERM -\"\$PG\" && for i in
 
 # python3, then offline package and native builds.
 run 'python3 -c "import sqlite3, ssl, json, hashlib; print(sqlite3.sqlite_version)"' >/dev/null || fail python3
-run 'python3 -c "import numpy, pandas, matplotlib, openpyxl, pyarrow"' || fail 'data-analysis libraries (numpy, pandas, matplotlib, openpyxl, pyarrow)'
+run 'python3 -c "import numpy, pandas, matplotlib, openpyxl, pyarrow, scipy, seaborn, statsmodels, pypdf, docx, xlrd, bs4, tabulate, PIL"' || fail 'data-analysis libraries (numpy, pandas, matplotlib, openpyxl, pyarrow, scipy, seaborn, statsmodels, pypdf, python-docx, xlrd, beautifulsoup4, tabulate, Pillow)'
 run 'cd vendor/smoke-dep && npm pack --silent --pack-destination .. >/dev/null' || fail 'npm pack'
 run 'cd app && npm install --offline --no-audit --no-fund --silent && rm -rf node_modules && npm ci --offline --no-audit --no-fund --silent' || fail 'npm ci (offline)'
 [ "$(run 'cd app && node -p "require(\"smoke-dep\")" && npx --no-install smoke-dep && npm run --silent hello && yarn --offline run --silent hello' | tr '\n' ' ')" = 'dep-ok cli-ok 42 42 ' ] || fail 'installed dep / npx / npm run / yarn run'
@@ -162,7 +164,8 @@ echo "language servers (uid 1001, no network): ok ($(run 'echo "typescript-langu
 echo "session (uid 1001, no network): ok ($(run 'echo "node $(node --version) npm $(npm --version) yarn $(yarn --version) corepack $(corepack --version) $(python3 --version) $(git --version | cut -d" " -f3 | sed "s/^/git /") $(g++ -dumpversion | sed "s/^/g++ /")"'))"
 
 # ── 4. the chat code interpreter's sandbox (run_python) ─────────────────────
-# chat-python-sandbox.ts chatPythonCreateArgs, flag for flag.
+# chat-python-sandbox.ts chatPythonCreateArgs, flag for flag (HARDENED_CREATE_ARGS
+# with the pid ceiling tightened to CHAT_PYTHON_LIMITS.pids, plus SANDBOX_ENV).
 docker run -d --name $n-py --label digby.chat.python=chat-py-smoke --label digby.chat.python.chat=smoke \
   --init --user 1001:1001 --network none --read-only \
   --tmpfs /work:rw,nosuid,nodev,size=1g,uid=1001,gid=1001,mode=0700 \
@@ -176,7 +179,7 @@ docker exec $n-py mkdir -p /work/input /work/output
 # Inputs arrive on stdin (docker cp cannot write into a tmpfs mount).
 printf 'month,total\nJan,1200\nFeb,1350\nMar,990\n' | docker exec -i $n-py sh -c 'cat > "$1"' sh /work/input/sales.csv
 py_out=$(docker exec -i -w /work $n-py timeout -k 3 60 python3 -u - <<'PY'
-import numpy as np, pandas as pd, matplotlib.pyplot as plt, pyarrow  # noqa: F401
+import numpy as np, pandas as pd, matplotlib.pyplot as plt, pyarrow, scipy, seaborn, statsmodels.api as sm, pypdf, docx, xlrd, bs4, tabulate, PIL  # noqa: F401
 df = pd.read_csv('/work/input/sales.csv')
 ax = df.plot(x='month', y='total', kind='bar'); plt.savefig('/work/output/chart.png')
 df.to_excel('/work/output/sales.xlsx', index=False)
@@ -206,4 +209,31 @@ echo 'import time; time.sleep(30)' | docker exec -i -w /work $n-py timeout -k 3 
 rc=$?
 set -e
 [ "$rc" = 124 ] || fail "wall-clock kill answered $rc, not 124"
-echo "chat code interpreter sandbox (no network, read-only root): ok ($(docker exec $n-py python3 -c 'import numpy, pandas, matplotlib, openpyxl, pyarrow; print(f"numpy {numpy.__version__} pandas {pandas.__version__} matplotlib {matplotlib.__version__} openpyxl {openpyxl.__version__} pyarrow {pyarrow.__version__}")'))"
+echo "chat code interpreter sandbox (no network, read-only root): ok ($(docker exec $n-py python3 -c 'import numpy, pandas, matplotlib, openpyxl, pyarrow, scipy, seaborn, statsmodels, pypdf, docx, xlrd, bs4, tabulate; print(f"numpy {numpy.__version__} pandas {pandas.__version__} scipy {scipy.__version__} matplotlib {matplotlib.__version__} seaborn {seaborn.__version__} statsmodels {statsmodels.__version__} openpyxl {openpyxl.__version__} pyarrow {pyarrow.__version__} pypdf {pypdf.__version__}")'))"
+
+# ── 5. the LOCAL video-generation model seat (free/local, opt-in weights) ────
+# digby-video-serve must answer the OpenAI-Videos contract the backend's LOCAL
+# leg speaks (video-generate.ts DIGBY_VIDEO_LOCAL_URL) — with NO weights in the
+# image: the selftest proves the full job lifecycle against a stub engine, and
+# a live server on loopback (no external network) answers /health honestly,
+# 503s every submit with the install hint, and 404s unknown jobs. The weights
+# themselves are the operator's digby-video-install step (multi-GB, opt-in) —
+# never a build-time layer and never a paid provider.
+[ "$(sh_in "$IMG" 'digby-video-serve --selftest')" ] || fail 'video seat selftest produced no output'
+sh_in "$IMG" 'digby-video-serve --selftest' >/dev/null || fail 'video seat selftest failed'
+[ "$(sh_in "$IMG" 'python3 /opt/digby-video/engine.py --plan --prompt x --out /dev/null')" != '' ] || fail 'video engine --plan produced no output'
+live=$(docker run --rm --network none --entrypoint sh "$IMG" -c '
+  digby-video-serve --host 127.0.0.1 --port 8945 >/tmp/video-serve.log 2>&1 &
+  srv=$!
+  for i in $(seq 1 50); do curl -fsS http://127.0.0.1:8945/health >/dev/null 2>&1 && break; sleep 0.1; done
+  echo "health=$(curl -fsS http://127.0.0.1:8945/health)"
+  echo "submit=$(curl -sS -o /tmp/submit.body -w "%{http_code}" -H "Content-Type: application/json" -d "{\"model\":\"wan2.1-t2v-1.3b\",\"prompt\":\"a smoke test clip\",\"seconds\":\"5\",\"size\":\"832x480\"}" http://127.0.0.1:8945/videos) $(head -c 120 /tmp/submit.body)"
+  echo "job404=$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8945/videos/deadbeef01)"
+  kill $srv 2>/dev/null
+  wait $srv 2>/dev/null
+  exit 0')
+echo "$live" | grep -q 'health={"ok": true, "installed": false' || fail "video seat health: $live"
+echo "$live" | grep -q '^submit=503 ' || fail "video seat submit (no weights) must answer 503: $live"
+echo "$live" | grep -q 'not installed' || fail "video seat 503 must carry the install hint: $live"
+echo "$live" | grep -q '^job404=404' || fail "video seat unknown job must 404: $live"
+echo "video-generation seat (local, no weights — honest 503 + contract): ok"
