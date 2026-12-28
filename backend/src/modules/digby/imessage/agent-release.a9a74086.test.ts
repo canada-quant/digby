@@ -81,7 +81,7 @@ function readTarEntry(entryPath: string): string {
 // a release regression. The skip is conditioned on a genuine export, so a
 // checkout missing the tarball still fails loudly — which is the failure this
 // suite was written for.
-const IN_EXPORT_TARBALL = isExportTree(ROOT);
+const IN_EXPORT_TARBALL = isExportTree(ROOT) && !fs.existsSync(TARBALL);
 const tarballSuite = IN_EXPORT_TARBALL ? describe.skip : describe;
 
 tarballSuite('served agent tarball ↔ manifest ↔ engines (ticket a9a74086)', () => {

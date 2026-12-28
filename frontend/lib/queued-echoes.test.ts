@@ -363,7 +363,9 @@ describe('reconcilePendingEchoes (ticket 81b229e1 — "Send now" showed the mess
     // Preserves localPreview because server row does not carry fileId yet
     expect(pendingRows[0].plainMeta?.attachments?.[0]?.localPreview).toBe('blob:local-1');
 
-    // When server row DOES carry durable fileId, do NOT re-inject localPreview
+    // Wave 9C (Bug 5.3): even when the server row DOES carry durable fileId,
+    // preserve localPreview alongside fileId so AuthedFileImage paints the
+    // blob thumbnail continuously while fetching (zero loading-box flash).
     const serverRowWithFileId: EchoRow = {
       ...serverRowNoFileId,
       plainMeta: {
@@ -373,7 +375,39 @@ describe('reconcilePendingEchoes (ticket 81b229e1 — "Send now" showed the mess
     const res2 = reconcilePendingEchoes([echo], [serverRowWithFileId], { isQueueEcho: isPlainQueueEchoId });
     expect(res2.messages).toEqual([]);
     expect(res2.pendingRows[0].plainMeta?.attachments?.[0]?.fileId).toBe('cf-1');
-    expect(res2.pendingRows[0].plainMeta?.attachments?.[0]?.localPreview).toBeUndefined();
+    expect(res2.pendingRows[0].plainMeta?.attachments?.[0]?.localPreview).toBe('blob:local-1');
+  });
+
+  it('reconcileQueuedEchoes carries localPreview onto same-id non-echo rows (e.g. question_answered re-keyed photo answers) with zero flash', () => {
+    const isLocalEcho = (id: string) => /^(tmp-|steer-)/.test(id);
+    // Already re-keyed from tmp-* to server messageId by onQuestionAnswered, carrying localPreview
+    const prevRow: EchoRow = {
+      id: 'srv-msg-qa-1',
+      role: 'user',
+      content: 'Here is the screenshot',
+      createdAt: at('00'),
+      plainMeta: {
+        attachments: [{ filename: 'shot.png', type: 'image', uploadId: 'up-qa-1', localPreview: 'blob:qa-shot' }],
+      },
+    };
+    // Subsequent reloadPlain returns the same server id with durable fileId (no localPreview)
+    const freshServerRow: EchoRow = {
+      id: 'srv-msg-qa-1',
+      role: 'user',
+      content: 'Here is the screenshot',
+      createdAt: at('00'),
+      plainMeta: {
+        attachments: [{ filename: 'shot.png', type: 'image', uploadId: 'up-qa-1', fileId: 'cf-qa-1', mimeType: 'image/png' }],
+      },
+    };
+    const { messages } = reconcileQueuedEchoes([prevRow], [freshServerRow], new Set(), {
+      isLocalEcho,
+      windowBeforeMs: 60_000,
+      windowAfterMs: Number.POSITIVE_INFINITY,
+    });
+    expect(messages).toHaveLength(1);
+    expect(messages[0].plainMeta?.attachments?.[0]?.fileId).toBe('cf-qa-1');
+    expect(messages[0].plainMeta?.attachments?.[0]?.localPreview).toBe('blob:qa-shot');
   });
 
   it('reconcileQueuedEchoes matches attachment-only echoes to persisted server rows by uploadId and preserves localPreview when fileId is missing', () => {

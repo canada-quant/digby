@@ -1582,21 +1582,22 @@ from your own origin and passes your `/api` as the pairing URL —
 A hand-typed install must pass the same second argument, or the agent pairs
 with digby.ai.
 
-Self-contained installs need the agent tarball at `/digby-imessage-agent.tar.gz`
-on your own origin. A stock Self-Hosted image does **not** include it (see the
-desktop paragraph below) — publish your own build there, or use the pairing
-flow your instance documents for a tarball hosted elsewhere. Agent
-self-updates come from your server too — only when `SELFHOST_PUBLIC_URL` is
-https; on a plain-http instance the agent ignores update adverts.
+Self-contained installs serve the MIT source tarball directly from
+`/digby-imessage-agent.tar.gz` on your own origin — it is included in the
+Self-Hosted frontend image so Connect Device (iMessage, browser, computer use)
+works out of the box without talking to digby.ai. Agent self-updates come from
+your server too — only when `SELFHOST_PUBLIC_URL` is https; on a plain-http
+instance the agent ignores update adverts.
 
-**The desktop app and the published installers** (`Digby.dmg`,
-`Digby-Setup.exe`, `DigbyAgent.pkg`, `digby-imessage-agent.tar.gz`) and the two
-update feeds (`desktop-latest.json`, `windows-latest.json`) are production
-builds: the apps sign into digby.ai and each feed's `url` is an absolute
-`https://digby.ai/...` origin. A Self-Hosted build does not ship them — the
-image removes all six from `public/` at build time, and the Integrations tab and
-the public site hide the download links. Use the browser (Add to Home Screen on
-phones) or rebuild the app with your own home / update URLs
+**The production desktop installers** (`Digby.dmg`, `Digby-Setup.exe`,
+`DigbyAgent.pkg`) and the two update feeds (`desktop-latest.json`,
+`windows-latest.json`) are production builds: those apps sign into digby.ai and
+each feed's `url` is an absolute `https://digby.ai/...` origin. A Self-Hosted
+build does not ship them — the image removes all five from `public/` at build
+time (keeping `install-digby-agent.sh` and `digby-imessage-agent.tar.gz`), and
+the Integrations tab and the public site hide the production download links. Use
+the self-hosted macOS app from GitHub Releases, the browser (Add to Home Screen
+on phones), or rebuild the app with your own home / update URLs
 (`apps/macos/README.md`).
 
 Two details worth knowing:

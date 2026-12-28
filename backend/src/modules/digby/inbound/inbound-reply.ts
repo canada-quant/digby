@@ -40,6 +40,9 @@ import logger from '../../../utils/logger';
 import { redactOutboundSecrets } from '../platform/secret-scan';
 import { emailReply } from './channels/email';
 import { discordReply } from './channels/discord';
+import { homeassistantReply } from './channels/homeassistant';
+import { matrixSendMessage } from './channels/matrix';
+import { signalSendMessage } from './channels/signal';
 import { slackPostMessage } from './channels/slack';
 import { whatsappSend } from './channels/whatsapp';
 import { inboundRefOf, steeredTitleOf } from './frame';
@@ -64,6 +67,12 @@ export function replyGate(target: ReplyTarget, text: string): { tool: string; ar
   if (target.channel === 'discord' && target.isGuild) {
     return { tool: 'discord_send_message', args: { channelId: target.channelId, text } };
   }
+  if (target.channel === 'signal' && target.groupId) {
+    return { tool: 'signal_post_group_message', args: { groupId: target.groupId, text } };
+  }
+  if (target.channel === 'matrix' && target.isPublic) {
+    return { tool: 'matrix_post_room_message', args: { roomId: target.roomId, text } };
+  }
   if (target.channel === 'imessage') {
     return {
       tool: 'imessage_send',
@@ -82,6 +91,8 @@ export function isPublicReplyTarget(target: ReplyTarget): boolean {
   return (
     (target.channel === 'slack' && !target.isDm) ||
     (target.channel === 'discord' && target.isGuild) ||
+    (target.channel === 'signal' && Boolean(target.groupId)) ||
+    (target.channel === 'matrix' && target.isPublic) ||
     (target.channel === 'imessage' && (target.isGroup === true || !!target.chatGuid)) ||
     (target.channel === 'whatsapp' && target.isGroup === true)
   );
@@ -97,6 +108,12 @@ async function sendOnChannel(target: ReplyTarget, text: string, chatId: string, 
       return whatsappSend(target, text);
     case 'email':
       return emailReply(target, text, chatId);
+    case 'signal':
+      return signalSendMessage(target, text);
+    case 'matrix':
+      return matrixSendMessage(target, text);
+    case 'homeassistant':
+      return homeassistantReply(target, text);
     case 'imessage': {
       const chatGuid = typeof target.chatGuid === 'string' ? target.chatGuid.trim() : '';
       if ((!target.to && !chatGuid) || !userId) return false;

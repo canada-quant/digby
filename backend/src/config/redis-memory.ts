@@ -953,6 +953,111 @@ return 1`,
       return 0;
     },
   },
+  {
+    // modules/digby/chat-agent/chat-busy.ts REFRESH_IF_OWNER_LUA.
+    // ARGV = owner value, createIfAbsent ('1'|'0'), ttlSec.
+    // Returns 1 on owner TTL refresh, 2 on NX re-acquire of absent key, 0 on mismatch/denied.
+    name: 'chat-busy:refresh-if-owner',
+    source: "local v = redis.call('get', KEYS[1]); if v == ARGV[1] then redis.call('set', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[3])); return 1 elseif not v and ARGV[2] == '1' then if redis.call('set', KEYS[1], ARGV[1], 'NX', 'EX', tonumber(ARGV[3])) then return 2 end end; return 0",
+    run: (s, [key], [token, createIfAbsent, ttlS]) => {
+      const v = s.luaGet(key);
+      const ttl = Math.trunc(tonumber(ttlS));
+      if (v === token) {
+        s.set(key, token, { EX: ttl });
+        return 1;
+      }
+      if (v === null && createIfAbsent === '1') {
+        return s.set(key, token, { NX: true, EX: ttl }) === 'OK' ? 2 : 0;
+      }
+      return 0;
+    },
+  },
+  {
+    // modules/digby/chat-agent/chat-busy.ts GET_DEL_LUA.
+    name: 'chat-busy:get-del',
+    source: "local v = redis.call('get', KEYS[1]); if v then redis.call('del', KEYS[1]) end; return v",
+    run: (s, [key]) => {
+      const v = s.luaGet(key);
+      if (v !== null) s.del([key]);
+      return v;
+    },
+  },
+  {
+    // modules/digby/chat-agent/chat-busy.ts TAKE_STOP_IF_MATCH_LUA. ARGV = expectedToken.
+    name: 'chat-busy:take-stop-if-match',
+    source: "local v = redis.call('get', KEYS[1]); if not v then return 0 end; if v == ARGV[1] or v == '*' or v == '1' or ARGV[1] == '' then redis.call('del', KEYS[1]); return 1 else return 0 end",
+    run: (s, [key], [expectedToken]) => {
+      const v = s.luaGet(key);
+      if (v === null) return 0;
+      if (v === expectedToken || v === '*' || v === '1' || expectedToken === '') {
+        s.del([key]);
+        return 1;
+      }
+      return 0;
+    },
+  },
+  {
+    // modules/digby/chat-agent/run-event-mirror.ts MIRROR_PUSH_IF_GEN_LUA.
+    // KEYS = listKey, genKey; ARGV = marker, payload, maxEvents, ttlSec.
+    name: 'run-event-mirror:push-if-gen',
+    source: "local cur = redis.call('get', KEYS[2]); if cur and cur ~= ARGV[1] then return 0 end; if not cur then redis.call('set', KEYS[2], ARGV[1], 'EX', tonumber(ARGV[4])) end; redis.call('rpush', KEYS[1], ARGV[2]); redis.call('ltrim', KEYS[1], -tonumber(ARGV[3]), -1); redis.call('expire', KEYS[1], tonumber(ARGV[4])); return 1",
+    run: (s, [listKey, genKey], [marker, payload, maxS, ttlS]) => {
+      const cur = s.luaGet(genKey);
+      if (cur !== null && cur !== marker) return 0;
+      const ttl = Math.trunc(tonumber(ttlS));
+      if (cur === null) s.set(genKey, marker, { EX: ttl });
+      s.rPush(listKey, payload);
+      s.lTrim(listKey, -Math.trunc(tonumber(maxS)), -1);
+      s.expire(listKey, ttl);
+      return 1;
+    },
+  },
+  {
+    // modules/digby/coding/session-run-lock.ts REFRESH_LOCK_LUA. ARGV = token, ttlSec.
+    name: 'session-run-lock:refresh',
+    source: "local cur = redis.call('GET', KEYS[1]); if not cur then redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2])); return {'reacquired'} end; if cur == ARGV[1] then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2])); return {'refreshed'} end; return {'mismatch', cur}",
+    run: (s, [key], [token, ttlS]) => {
+      const cur = s.luaGet(key);
+      const ttl = Math.trunc(tonumber(ttlS));
+      if (cur === null) {
+        s.set(key, token, { EX: ttl });
+        return ['reacquired'];
+      }
+      if (cur === token) {
+        s.expire(key, ttl);
+        return ['refreshed'];
+      }
+      return ['mismatch', cur];
+    },
+  },
+  {
+    // modules/digby/coding/session-run-lock.ts RELEASE_LOCK_LUA. ARGV = token.
+    name: 'session-run-lock:release',
+    source: "local cur = redis.call('GET', KEYS[1]); if not cur then return {'missing'} end; if cur == ARGV[1] then redis.call('DEL', KEYS[1]); return {'released'} end; return {'mismatch', cur}",
+    run: (s, [key], [token]) => {
+      const cur = s.luaGet(key);
+      if (cur === null) return ['missing'];
+      if (cur === token) {
+        s.del([key]);
+        return ['released'];
+      }
+      return ['mismatch', cur];
+    },
+  },
+  {
+    // modules/digby/coding/session-run-lock.ts TAKE_CANCEL_LUA. ARGV = expectedRunId ('' = any).
+    name: 'session-run-lock:take-cancel',
+    source: "local v = redis.call('GET', KEYS[1]); if not v then return nil end; if (not ARGV[1]) or ARGV[1] == '' or v == ARGV[1] or v == '1' or v == '*' then redis.call('DEL', KEYS[1]); return v end; return nil",
+    run: (s, [key], [expected]) => {
+      const v = s.luaGet(key);
+      if (v === null) return null;
+      if (!expected || v === expected || v === '1' || v === '*') {
+        s.del([key]);
+        return v;
+      }
+      return null;
+    },
+  },
 ];
 
 const LUA_BY_SOURCE = new Map(LUA_SCRIPTS.map((sc) => [normalizeLua(sc.source), sc]));

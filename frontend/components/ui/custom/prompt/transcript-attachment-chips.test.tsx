@@ -86,6 +86,23 @@ describe('TranscriptAttachmentChips — SSR chip rows', () => {
     expect(html).not.toContain('data-authed-file-image');
   });
 
+  it('Wave 9C Bug 5.3: an image chip with BOTH fileId and localPreview paints the blob fallback immediately (zero loading flash)', () => {
+    const html = render([
+      {
+        filename: 'photo.png',
+        type: 'image',
+        uploadId: 'u1',
+        fileId: FILE_ID,
+        mimeType: 'image/png',
+        localPreview: 'blob:http://localhost/instant',
+      },
+    ]);
+    expect(html).toContain('data-authed-file-image="fallback"');
+    expect(html).toContain('src="blob:http://localhost/instant"');
+    expect(html).not.toContain('data-authed-file-image="loading"');
+    expect(html).toContain('photo.png');
+  });
+
   it('preserves both chip skins (bubble = bordered muted, overlay = on-violet)', () => {
     const bubble = render([{ filename: 'a.png', type: 'image' }], 'bubble');
     expect(bubble).toContain('rounded-xl border bg-muted/40');

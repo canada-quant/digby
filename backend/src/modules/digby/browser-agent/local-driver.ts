@@ -19,14 +19,17 @@
  */
 
 import logger from '../../../utils/logger';
+import { logExternal } from '../../../utils/log-level';
 import { agentBroker, agentVersionAtLeast } from '../imessage/agent-link';
+import { isTargetUnreachableNavigation } from './navigation-unreachable';
 import { BrowserAction, BrowserDriver, BrowserObservation, LiveViewFrame } from './types';
+import { reduceErrorText } from './report-guard';
 
 const BROWSER_OP_TIMEOUT_MS = 45000;
 /** e6b16c4e: same per-observation page-content cap the agent sides (mac/win
  *  browser.ts) and CloudBrowserDriver apply — defense in depth against an
  *  unclipped payload from an old/buggy agent build (see execute()). */
-const MAX_CONTENT_CHARS = 8000;
+const MAX_CONTENT_CHARS = 12_000;
 /** Live-view capture (browser panel only) — a Playwright screenshot is fast;
  *  never let it eat the step budget. */
 const LIVE_VIEW_TIMEOUT_MS = 12000;
@@ -92,8 +95,17 @@ export class LocalBrowserDriver implements BrowserDriver {
       url: action.url,
       format: action.format,
       selector: action.selector,
+      ...(action.ref ? { ref: action.ref } : {}),
+      ...(action.element ? { element: action.element } : {}),
       text: action.text,
+      ...(typeof action.clear === 'boolean' ? { clear: action.clear } : {}),
       submit: action.submit,
+      ...(action.value !== undefined ? { value: action.value } : {}),
+      ...(action.label !== undefined ? { label: action.label } : {}),
+      ...(typeof action.index === 'number' ? { index: action.index } : {}),
+      ...(action.key ? { key: action.key } : {}),
+      ...(Array.isArray(action.modifiers) && action.modifiers.length ? { modifiers: action.modifiers } : {}),
+      ...(typeof action.seconds === 'number' ? { seconds: action.seconds } : {}),
       direction: action.direction,
       amount: action.amount,
       instruction: action.instruction,
@@ -102,11 +114,15 @@ export class LocalBrowserDriver implements BrowserDriver {
       // master switch, so this param alone never enables attach.
       attach: this.attachAllowed() ? true : undefined,
     };
+    const dispatchTimeoutMs =
+      action.name === 'wait'
+        ? Math.max(BROWSER_OP_TIMEOUT_MS, Math.round(Math.max(0.5, Math.min(10, Number(action.seconds) || 2)) * 1000) + 15_000)
+        : BROWSER_OP_TIMEOUT_MS;
     try {
       // capability (W1, 2026-09-25): browser-tagged commands stay queued for a
       // browser-capable poller — a device advertising a capability set WITHOUT
       // 'browser' requeues instead of claiming (a legacy Mac claims as before).
-      const res: any = await agentBroker.dispatch(this.agentId, method, params, BROWSER_OP_TIMEOUT_MS, { capability: 'browser' });
+      const res: any = await agentBroker.dispatch(this.agentId, method, params, dispatchTimeoutMs, { capability: 'browser' });
       // The agent returns a BrowserObservation-shaped object; normalize defensively.
       // e6b16c4e: cap page content at the same 8k the agent sides (mac/win
       // browser.ts) and the cloud driver apply. Every shipped agent clips, but
@@ -135,8 +151,53 @@ export class LocalBrowserDriver implements BrowserDriver {
         mode: res?.mode === 'attached' || res?.mode === 'digby-profile' ? res.mode : undefined,
       };
     } catch (e: any) {
-      logger.warn(`LocalBrowserDriver: ${method} failed: ${e?.message || e}`);
-      return { ok: false, driver: 'local', action: action.name, error: e?.message || String(e) };
+      // 2c0fbdcb (log-signal family, 2026-11-28): a Playwright verdict that the
+      // navigation TARGET is unreachable / refused / never-answering is the
+      // target's own availability, not a platform fault — the browser loop is
+      // designed to survive it (the observation returns ok:false with the
+      // error, the calling agent adapts, no run fails), so the row is tagged
+      // logClass:'external' (0dc8c577/c3bad3f0 precedent) instead of filed as
+      // a weekly framework defect while the user's host is simply down.
+      // NARROW BY PREDICATE (996a3e2c review-B1): ONLY the net::ERR
+      // target-unreachable family and the page.goto timeout are tagged —
+      // broker dispatch failures, "Unknown method", agent-offline errors and
+      // every other action failure stay plain logger.warn and sweep-worthy.
+      // logExternal is the OBJECT form, so a printf token in the error text
+      // can never splat the tag away (5ae52ca3). Level and source are UNCHANGED and
+      // the fingerprint survives; only the tag moves. The message text is NOT
+      // unchanged: the URL in it is reduced first (ticket eebeef31).
+      // Pin: log-signal-family.2c0fbdcb.pin.test.ts.
+      const errMsg = String(e?.message || e);
+      // Graceful backward compatibility for older paired desktop agents that
+      // don't yet implement browser_wait / browser_select_option / browser_press_key.
+      if (/unknown method|not yet available/i.test(errMsg)) {
+        if (action.name === 'wait') {
+          const secs = Math.max(0.5, Math.min(10, Number(action.seconds) || 2));
+          await new Promise((r) => setTimeout(r, Math.round(secs * 1000)));
+          return this.execute({ name: 'get_content', format: 'snapshot' });
+        }
+        if (action.name === 'select_option') {
+          return {
+            ok: false,
+            driver: 'local',
+            action: action.name,
+            error: 'This desktop agent build does not support browser_select_option yet — click the dropdown selector and click the target option text instead.',
+          };
+        }
+        if (action.name === 'press_key') {
+          return {
+            ok: false,
+            driver: 'local',
+            action: action.name,
+            error: 'This desktop agent build does not support browser_press_key yet — use click or type(submit=true) instead.',
+          };
+        }
+      }
+      const reducedMsg = reduceErrorText(errMsg);
+      const failure = `LocalBrowserDriver: ${method} failed: ${reducedMsg}`;
+      if (isTargetUnreachableNavigation(e?.message)) logExternal(failure);
+      else logger.warn(failure);
+      return { ok: false, driver: 'local', action: action.name, error: reducedMsg };
     }
   }
 
@@ -158,14 +219,14 @@ export class LocalBrowserDriver implements BrowserDriver {
     try {
       const res: any = await agentBroker.dispatch(this.agentId, 'browser_pop_out', {}, POP_OUT_TIMEOUT_MS, { capability: 'browser' });
       if (res?.ok === false) {
-        logger.info(`LocalBrowserDriver: browser_pop_out declined by agent: ${res?.error || 'no reason given'}`);
+        logger.info(`LocalBrowserDriver: browser_pop_out declined by agent: ${reduceErrorText(res?.error) || 'no reason given'}`);
         return false;
       }
       return true;
     } catch (e: any) {
       // Never fail the session over the pop-out — an unknown-version old agent
       // answers "Unknown method: browser_pop_out"; treat every error as a no-op.
-      logger.warn(`LocalBrowserDriver: browser_pop_out failed (non-fatal): ${e?.message || e}`);
+      logger.warn(`LocalBrowserDriver: browser_pop_out failed (non-fatal): ${reduceErrorText(e?.message || e)}`);
       return false;
     }
   }
@@ -193,7 +254,7 @@ export class LocalBrowserDriver implements BrowserDriver {
         url: typeof res.url === 'string' ? res.url : undefined,
       };
     } catch (e: any) {
-      logger.info(`LocalBrowserDriver: live-view capture skipped: ${e?.message || e}`);
+      logger.info(`LocalBrowserDriver: live-view capture skipped: ${reduceErrorText(e?.message || e)}`);
       return null;
     }
   }

@@ -55,6 +55,19 @@ test('handles normalise and match like the backend (phones by last 10 digits, em
   assert.equal(inbound.handlesMatch('+15551234567', '+15559999999'), false);
 });
 
+test('control and format characters REJECT a handle instead of folding it into an allowlisted one (ticket abd3deba)', () => {
+  // Each of these digit-strips to the allowlisted +15551234567 — before the
+  // guard, that let a smuggled control char pass the sender allowlist.
+  for (const bad of ['+1555\u00001234567', '+1555\u200B1234567', '+1555\u202E1234567', '+1555\n1234567', '\u007F+15551234567', '\u00AD+15551234567']) {
+    assert.equal(inbound.normalizeHandle(bad), '', JSON.stringify(bad));
+  }
+  assert.equal(inbound.normalizeHandle('friend\u200B@example.com'), '');
+  assert.equal(inbound.handlesMatch('+1555\u00001234567', '+15551234567'), false);
+  // Plain handles are untouched.
+  assert.equal(inbound.normalizeHandle('+1 (555) 123-4567'), '+15551234567');
+  assert.equal(inbound.normalizeHandle('friend@example.com'), 'friend@example.com');
+});
+
 test('only allowlisted, non-empty, non-group (unless opted in) messages may leave the Mac', () => {
   const cfg = { enabled: true, allowlist: ['+15551234567'], allowGroups: false, pollSeconds: 10 };
   const rows = [row(1), row(2, { handle: '+15559999999' }), row(3, { text: '   ' }), row(4, { isGroup: true }), row(5, { guid: '' })];

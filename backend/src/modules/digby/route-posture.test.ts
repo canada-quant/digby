@@ -159,6 +159,7 @@ jest.mock('./inbound/inbound.controller', () => {
     __esModule: true,
     slackEvents: ok, discordInteractions: ok, whatsappVerify: ok, whatsappWebhook: ok, inboundEmail: ok,
     slackInteractivity: ok, teamsMessages: ok, // SUP-3: offer buttons (Slack signature) + Teams activities (Bot Framework JWT)
+    signalWebhook: ok, matrixEvents: ok, homeassistantWebhook: ok, // Self-host gateways (token/HMAC verified inside handler)
     listChannels: ok, createPairingCode: ok, updateChannel: ok, unlinkChannel: ok,
     imessageInbound: ok, imessageInboundConfig: ok,
   };
@@ -177,9 +178,10 @@ jest.mock('./skills/user-skills.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return {
     __esModule: true,
-    listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok,
+    listSkills: ok, createSkill: ok, importSkill: ok, importSkillFromUrl: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok,
     getSkillRoi: ok, recordSkillRoiOutcome: ok, getSkillCurator: ok, postSkillCuratorAction: ok, learnSkillFromChat: ok,
     listSkillRevisionsHandler: ok, rollbackSkillRevisionHandler: ok, listRevisionsForSkillHandler: ok, listReferencesForSkillHandler: ok,
+    previewSkillBlueprintHandler: ok, getSkillHygieneHandler: ok, exportSkillBlueprintHandler: ok,
   };
 });
 // Skill registry + suggestions + registry admin (ENG-20): the real router, zod
@@ -266,7 +268,7 @@ jest.mock('./named-agents/team/team.controller', () => {
 // leave lifecycle and the settings are covered by meetings/meetings.routes.test.ts).
 jest.mock('./meetings/meetings.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
-  return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok };
+  return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok, localStart: ok, localLines: ok, localFinish: ok };
 });
 
 // Telephony (SUP-7): the signed-in routes — the real router, zod schemas and
@@ -587,6 +589,9 @@ describe('app-level authenticate guard — authed posture preserved', () => {
   const SKILL_ID = '123e4567-e89b-12d3-a456-426614174001';
   const SKILL_ROUTES: Array<[string, string, unknown?]> = [
     ['GET', '/api/digby/skills'],
+    ['GET', '/api/digby/skills/hygiene'],
+    ['POST', '/api/digby/skills/blueprint/preview', { content: '---\nname: a\ndescription: d\n---\nbody\n' }],
+    ['GET', `/api/digby/skills/${SKILL_ID}/blueprint`],
     ['POST', '/api/digby/skills', { name: 'release-notes', description: 'Write release notes.', body: '1. List PRs' }],
     ['POST', '/api/digby/skills/import', { content: '---\nname: a\ndescription: d\n---\nbody\n' }],
     ['GET', '/api/digby/skills/revisions'],
@@ -834,6 +839,9 @@ describe('app-level authenticate guard — authed posture preserved', () => {
   const MEETING_ROUTES: Array<[string, string, unknown?]> = [
     ['GET', '/api/digby/meetings/meta'],
     ['PUT', '/api/digby/meetings/admin', { announceOnJoin: true }],
+    ['POST', '/api/digby/meetings/local/start', { title: 'Local sync' }],
+    ['POST', `/api/digby/meetings/local/${MEETING_ID}/lines`, { lines: [{ speaker: 'You', text: 'Hello' }] }],
+    ['POST', `/api/digby/meetings/local/${MEETING_ID}/finish`],
     ['GET', `/api/digby/named-agents/${AGENT_ID}/meetings?limit=10`],
     ['POST', `/api/digby/named-agents/${AGENT_ID}/meetings`, { url: 'https://meet.google.com/abc-defg-hij', title: 'Weekly sync' }],
     ['GET', `/api/digby/named-agents/${AGENT_ID}/meetings/upcoming`],

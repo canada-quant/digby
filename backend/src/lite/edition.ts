@@ -18,8 +18,8 @@ export function isDigbyLite(env: NodeJS.ProcessEnv = process.env): boolean {
 
 /** Why a feature that needs an extra container is unavailable — user-safe, no env names. */
 export const LITE_CODING_UNAVAILABLE =
-  'Coding sessions are not part of Digby Lite: they need a Docker sandbox and the coding worker, which only the full self-host stack runs. ' +
-  'See Help → Digby Lite for how to move this instance to the full stack.';
+  'Server-side Docker coding sandboxes are not part of Digby Lite: they need the full self-host stack. ' +
+  'You can still run coding sessions on your own machine with `digby code --local` or `digby acp`, or see Help → Digby Lite to move to the full stack.';
 
 /**
  * Express middleware: answer 503 with the Lite explanation instead of letting

@@ -7,14 +7,16 @@
  * a session belongs to one server.
  */
 
-import React, { useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
-import { useRouter } from 'expo-router';
+import React, { useEffect, useState } from 'react';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useNavigation, useRouter } from 'expo-router';
 import { fetch as expoFetch } from 'expo/fetch';
 import { useAuth } from '../lib/auth-context';
 import { useTheme } from '../lib/theme';
 import { useT } from '../lib/i18n';
 import { DEFAULT_SERVER_URL, displayHost, isDefaultServer, normalizeServerUrl, type ServerUrlError } from '../lib/server-url';
+import { computeStackHeaderKeyboardOffset } from '../lib/keyboard-avoidance';
 import { Button, Card } from '../components/ui';
 
 const isDev = typeof __DEV__ !== 'undefined' && __DEV__;
@@ -39,11 +41,32 @@ async function looksLikeDigby(origin: string): Promise<boolean> {
 export default function ServerSettings() {
   const { serverUrl, changeServer } = useAuth();
   const router = useRouter();
+  const navigation = useNavigation();
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
   const t = useT('server');
+  const tc = useT('common');
   const [value, setValue] = useState(isDefaultServer(serverUrl) ? '' : serverUrl);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+
+  useEffect(() => {
+    if (Platform.OS !== 'ios' || !router.canGoBack()) return;
+    navigation.setOptions({
+      headerRight: () => (
+        <Pressable
+          onPress={() => router.back()}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={tc('close')}
+          style={{ paddingHorizontal: 4, paddingVertical: 6 }}
+        >
+          <Text style={{ color: colors.text, fontSize: 16, fontWeight: '600' }}>{tc('done')}</Text>
+        </Pressable>
+      ),
+    });
+  }, [colors.text, navigation, router, tc]);
 
   const messageFor = (e: ServerUrlError) =>
     e === 'https_only' ? t('httpsOnly') : e === 'localhost_dev_only' ? t('localhostDevOnly') : e === 'credentials' ? t('noCredentials') : t('invalid');
@@ -70,9 +93,25 @@ export default function ServerSettings() {
     void apply(isDefaultServer(r.url) ? null : r.url);
   };
 
+  const keyboardOffset = computeStackHeaderKeyboardOffset({
+    platform: Platform.OS,
+    topInset: insets.top,
+    width: winWidth,
+    height: winHeight,
+    isPad: Platform.OS === 'ios' && Platform.isPad,
+    modal: true,
+  });
+
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: colors.bg }}
+      behavior="padding"
+      keyboardVerticalOffset={keyboardOffset}
+    >
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: Math.max(insets.bottom + 16, 24) }]}
+        keyboardShouldPersistTaps="handled"
+      >
         <Card>
           <Text style={[styles.body, { color: colors.textMuted }]}>{t('hint')}</Text>
           <Text style={[styles.body, { color: colors.text }]}>{t('current', { host: displayHost(serverUrl) })}</Text>

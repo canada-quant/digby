@@ -47,6 +47,8 @@ import generatedFilesPublicRoutes from './modules/digby/generated-files-public.r
 import canvasRoutes from './modules/digby/canvas.routes';
 import cappedCheckoutRoutes from './modules/digby/commerce/capped-checkout.routes';
 import taskBoardRoutes from './modules/digby/task-board/task-board.routes';
+import accountWatchRoutes from './modules/digby/proactive/account-watch.routes';
+import instanceBackupRoutes from './modules/digby/migration/instance-backup.routes';
 import homePanelsRoutes from './modules/digby/home-panels/home-panels.routes';
 import { sovereignStrictMode } from './modules/digby/platform/sovereign-strict';
 import { eventWatchAuthedRoutes, eventWatchWebhookRoutes } from './modules/digby/push-triggers/event-watch.routes';
@@ -93,6 +95,7 @@ import { licenceRoutes } from './modules/digby/org/licence.routes';
 import { orgBrandingRoutes } from './modules/digby/org/org-branding.routes';
 import { orgSpendBudgetRoutes } from './modules/digby/org/org-spend-budget.routes';
 import { brandingPackPublicRoutes, brandingPackAdminRoutes } from './modules/digby/branding/branding-pack.routes';
+import obsidianVaultRoutes from './modules/digby/obsidian/obsidian-vault.routes';
 import { clientIpForHash } from './modules/digby/visitors/visitor.service';
 import { hashIp } from './modules/digby/visitors/ip-hash';
 import { streamLimiterSkip, uploadLimiterSkip, guestStreamAttachLimiterSkip, guestStreamAttachLimiterKey, authLimiterKey } from './middleware/rate-limit-paths';
@@ -695,6 +698,7 @@ mountApi(app, '', actionRuleRoutes); // SUP-1 — the caller's approval rules (A
 mountApi(app, '', namedAgentRoutes); // SUP-2 — the caller's named agents ("Agents": responsibilities, tools, memory, schedules, tighten-only rules, hand-off, pause / stop, the activity feed); owner-only, per-route rejectChild
 mountApi(app, '', meetingRoutes); // SUP-4 — meetings: send a named agent to a Google Meet / Zoom / Teams meeting (now or by its calendar opt-in), transcripts, summaries, per-agent meeting settings; owner-only, per-route rejectChild
 mountApi(app, '', noteRoutes); // CHAT-15 — notes: the caller's markdown notes (list / search / CRUD, revision history with restore and undo, attach to chats); owner-only, per-route rejectChild
+mountApi(app, '', obsidianVaultRoutes); // Opt-in Obsidian Vault Sync plugin (bidirectional Notes + read-only Memory mirror); owner-only, per-route rejectChild
 mountApi(app, '', telephonyRoutes); // SUP-7 — telephony: Account → Phone (verify your number, your own Digby line), an agent's phone settings, call transcripts, Admin → Phone (provider status, numbers, caps, metadata-only log); per-route rejectChild
 mountApi(app, '', workSyncRoutes); // AGT-8 — permission-aware work sync: the caller's "Sync my files" sources (Microsoft 365 / Google Drive) and the admin's org work sources; per-route rejectChild, admin routes checked in the handler
 mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins, private sign-in form, saved-login confirm, in-app takeover (owner-only); per-route rejectChild
@@ -703,6 +707,8 @@ mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: 
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', cappedCheckoutRoutes); // capped checkout / commerce limits; owner-only, per-route rejectChild
 mountApi(app, '', taskBoardRoutes); // state-only user task board & home action feed; owner-only, per-route rejectChild
+mountApi(app, '', accountWatchRoutes); // account-level ambient mail, calendar & personal context watch; owner-only, per-route rejectChild
+mountApi(app, '', instanceBackupRoutes); // portable self-host account backup & restore; owner-only, per-route rejectChild
 mountApi(app, '', homePanelsRoutes); // live home panels; owner-only, per-route rejectChild
 mountApi(app, '', eventWatchAuthedRoutes); // real-time push event watch management; owner-only, per-route rejectChild
 mountApi(app, '', userMcpOAuthAuthedRoutes); // MCP OAuth 2.1 flow start; owner-only, per-route rejectChild

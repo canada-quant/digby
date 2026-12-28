@@ -1,51 +1,37 @@
-# Digby mobile (M0, M1, M1.5 shipped in code; M2 "ship it" = SUP-8)
+# Digby mobile (`apps/mobile`, v1.0.3)
 
-Expo app for iOS + Android — Workstream B of the client-platforms roadmap
-(§3; roadmap §3.4 carries the milestone ladder with ship ticks). The
-user-facing guide is [docs/MOBILE.md](../../docs/MOBILE.md) (also at /help/mobile).
+Pure native Expo / React Native app for iOS and Android with full Digby Frontier web parity (never a WebView wrapper). The user-facing guide is [`docs/MOBILE.md`](../../docs/MOBILE.md) (also published at `/help/mobile`).
 
-- **Stack:** Expo SDK 57 (expo `~57.0.25`, React Native 0.86.3, React 19.2) +
-  expo-router + TypeScript — the roadmap §3.1 decision.
-- **API:** the shared typed client in [`packages/api`](../../packages/api)
-  (`@digby/api`): auth, chats + SSE, push (+ SUP-8 notification settings),
-  agents (list, detail, activity, findings, hand-off, pause / resume, widget
-  summary) and the inbox (approvals, "needs you").
-- **Auth:** email/password against `/api/auth/*`. The 15-min access token lives
-  in memory only; the refresh token persists in `expo-secure-store`
-  (Keychain/Keystore), is sent in the **body** of `/auth/refresh`, and every
-  rotated token is stored (the backend deletes the presented one). One shared
-  client per process (`lib/session.ts`) so the UI and background work never
-  race a rotation. `Authorization: Bearer` rides both SSE legs.
+- **Stack:** Expo SDK 58 (`expo` `~58.1.0`, React Native `0.88.1`, React `19.3.0`) + `expo-router` + TypeScript (`lucide-react-native`, `expo-audio`, `expo-web-browser`, `react-native-enriched-markdown`, KaTeX).
+- **API:** the shared typed client in [`packages/api`](../../packages/api) (`@digby/api`): auth, chats + SSE streaming, home panels (daily briefing, Today calendar, weather), voice dictation / TTS, projects & folders, templates, notes, memory, workspace drawer, push notification preferences, agents, task board, and inbox approvals.
+- **Auth:** email/password against `/api/auth/*`. The 15-min access token lives in memory only; the refresh token persists in `expo-secure-store` (Keychain/Keystore), is sent in the **body** of `/auth/refresh`, and every rotated token is stored (the backend deletes the presented one). One shared client per process (`lib/session.ts`) so the UI and background work never race a rotation. `Authorization: Bearer` rides both SSE legs.
+- **Fleet & folder hygiene:** automatically hides fleet, framework, supervisor, archived-folder, and child machine sessions (`workspace.getFleetHidden()` + `folder-tree.ts`), and renders monochrome folder icons only (no folder emojis).
 
-## Milestones
+## What's shipped
 
-| Milestone | State | What |
-|---|---|---|
-| M0 | shipped | Sign-in, chat list, chat detail with live SSE streaming, image attachments |
-| M1 | shipped | Expo Push registration, run-finished push, backgrounding / re-attach |
-| M1.5 (+ M2-prep) | code shipped; builds gated | Android-first internal rollout: EAS profiles, the notification soft-prompt; M2-prep store items (privacy manifest, in-app account deletion, content reports). First EAS builds wait on the owner-console gates below |
-| **M2 (SUP-8)** | **code shipped; store submission gated** | Agents + Inbox + Settings screens, home-screen widget per agent (iOS + Android), Shortcuts / App Intents and Android launcher shortcuts, per-agent push preferences with Open / Review / Snooze, self-host server address, en-CA + fr-CA, dark mode, store readiness |
-| M2.5 | next | Play production + Android-only monetization |
+- **Frontier chat-first UI:** Personalized Home (starter prompts, daily briefing, Today calendar, weather), full SSE streaming chat with markdown/LaTeX/code/charts, camera & photo/file attachments, Ghost Mode, voice dictation, Read aloud TTS, hands-free voice mode, and right-side Workspace drawer.
+- **Workspace surfaces:** Projects/folders, Templates & saved prompts, Notes, Memory, Files, Schedules, Inbox (biometric-gated approvals & questions), Agents, Live Activities (iOS), home-screen widgets (iOS WidgetKit + Android App Widget), iOS App Intents / Shortcuts, Android static + pinned shortcuts, Share Sheet intake (`digby://share`, Android `ACTION_SEND`), and self-host server selection.
+- **Native external links (`lib/external-links.ts`):** `http(s):` links open in `expo-web-browser` (SFSafariViewController / Chrome Custom Tabs); `mailto:` / `tel:` / `sms:` open via `Linking.openURL`.
 
 ## What's here
 
 | Path | Purpose |
 |---|---|
-| `index.ts` | Entry: defines the background tasks (TaskManager), registers the Android widget renderer + its configuration screen, then `expo-router/entry` |
-| `app/_layout.tsx` | Root stack, `AuthProvider`, foreground sync, the push soft-prompt |
-| `app/(tabs)/` | **Agents** · **Inbox** (badge = what waits on you) · **Chats** · **Settings** |
-| `app/agent/[id].tsx` | Agent detail: status + pause / resume, hand off work, activity feed, open findings (done / snooze / dismiss), pin to launcher shortcuts |
-| `app/(tabs)/inbox.tsx` | Approvals and "needs you": Approve (device auth) / Deny staged actions, answer or dismiss questions, open the chat for live waits |
-| `app/notification-settings.tsx` | Per-agent categories, quiet hours, show previews, OS permission state |
-| `app/server.tsx` | Self-host server address (HTTPS only; `http://localhost` in dev builds), probed via `/api/health` |
-| `app/intent/[id].tsx` | Completes an iOS Shortcuts action (verified App Group hand-over) |
-| `app/new-chat.tsx` | `digby://new-chat` (Android "New chat" shortcut) |
-| `app/chat/[id].tsx` | Chat detail (M0) — now localized and themed |
-| `lib/` | Pure, unit-tested logic (`*.test.ts`) + the React/Expo glue (session, push, notifications, widgets, background) |
-| `widgets/` | Android widget (react-native-android-widget): renderer, task handler, "Which agent?" screen |
-| `targets/widget/` | iOS WidgetKit extension (@bacons/apple-targets) + `_shared/` Swift linked into the app too |
-| `plugins/` | Local config plugins: App Intents into the main target; Android static shortcuts |
-| `modules/digby-native/` | Local Expo module (Android): SharedPreferences for the widget snapshot, dynamic launcher shortcuts |
+| `index.ts` | Entry: registers background tasks (`TaskManager`), Android widget renderer & config screen, then `expo-router/entry` |
+| `app/_layout.tsx` | Root stack, `AuthProvider`, foreground sync, push soft-prompt |
+| `app/index.tsx` | Frontier Home & primary chat launcher |
+| `app/chats.tsx` & `app/chat/[id].tsx` | Chat list, live SSE streaming chat detail, voice mode, attachments, right-side Workspace drawer |
+| `app/files.tsx` · `app/notes.tsx` · `app/memory.tsx` | Files, standalone Notes, and Memory management |
+| `app/prompts.tsx` · `app/schedules.tsx` | Saved prompts / templates and scheduled routines |
+| `app/inbox.tsx` | Approvals (biometric-gated) and owner questions |
+| `app/agents.tsx` · `app/agent/[id].tsx` · `app/finding/` | Background agents, activity feed, and findings |
+| `app/settings.tsx` · `app/notification-settings.tsx` · `app/server.tsx` | Account settings, per-agent push preferences & quiet hours, self-host server origin |
+| `app/share.tsx` · `app/new-chat.tsx` · `app/intent/[id].tsx` | Share Sheet / Side-Chat intake, launcher shortcut, iOS App Intents completion |
+| `lib/` | Pure unit-tested logic (`*.test.ts`), i18n (`en-CA`/`fr-CA`), external-link resolver, voice/session/push/widget/background glue |
+| `widgets/` | Android widget (`react-native-android-widget`): renderer, task handler, picker |
+| `targets/widget/` | iOS WidgetKit extension (`@bacons/apple-targets`) + `_shared/` Swift |
+| `plugins/` | Local Expo config plugins (iOS App Intents, Live Activities, Android shortcuts) |
+| `modules/digby-native/` | Local native module (Android SharedPreferences widget snapshot, dynamic launcher shortcuts, Share intake) |
 
 ## Widgets (one per agent)
 
@@ -92,6 +78,33 @@ dynamic shortcuts for **pinned** agents (agent detail → Pin to shortcuts).
 
 **No action approves anything** — not a Shortcut, a widget, a deep link or a
 notification. "Show my approvals" opens the Inbox.
+
+## Share Sheet & Side Chat (`app/share.tsx`, `lib/share-intake.ts`)
+
+Users can share URLs, text snippets, photos, or PDFs directly into a **New Side
+Chat** (leaving their main thread intact on the navigation stack) or an existing
+visible chat:
+
+- **Android (`app.json` + `DigbyNativeModule`):** `app.json` registers an
+  `ACTION_SEND` intent filter (`text/plain`, `image/*`, `application/pdf`,
+  category `DEFAULT`). `DigbyNativeModule` captures incoming `ACTION_SEND` /
+  `ACTION_SEND_MULTIPLE` extras (`EXTRA_TEXT`, `EXTRA_SUBJECT`, `EXTRA_STREAM`
+  metadata) and hands them to `app/share.tsx` once per share.
+- **iOS (`digby://share` + App Group handoff):** Works immediately via
+  `digby://share?url=...&text=...&title=...` (for example from an Apple
+  Shortcuts Share Sheet action). When adding a dedicated iOS Share Extension
+  target in Xcode / `@bacons/apple-targets`, configure its `Info.plist` with:
+  - `NSExtensionPointIdentifier = com.apple.share-services`
+  - `NSExtensionActivationRule` permitting web URLs (`NSExtensionActivationSupportsWebURLWithMaxCount = 1`),
+    plain text (`NSExtensionActivationSupportsText = true`), images
+    (`NSExtensionActivationSupportsImageWithMaxCount = 4`), and PDFs
+    (`public.pdf` via `SUBQUERY(extensionItems, ...)`),
+  - App Group entitlement `group.ai.digby.mobile`, writing a short-lived JSON
+    handoff to `UserDefaults(suiteName: "group.ai.digby.mobile")` key
+    `digby.pendingShare.v1` (`{ id, createdAt, url?, title?, text?, attachments? }`)
+    and opening `digby://share?handoff=<id>`. `app/share.tsx` verifies the ID
+    and 2-minute freshness window via `checkPendingShareHandoff` and clears the
+    slot on read (no session tokens are ever shared with the extension).
 
 ## Push (SUP-8)
 
@@ -145,18 +158,18 @@ The build default comes from `EXPO_PUBLIC_API_BASE_URL` (eas.json `base` →
 
 ## Store readiness
 
-- **Version:** `expo.version` `1.0.0` (marketing version). Build numbers are
+- **Version:** `expo.version` `1.0.4` (marketing version). Build numbers are
   **remote** (`eas.json` `appVersionSource: remote`, production
-  `autoIncrement`); `ios.buildNumber` / `android.versionCode` in app.json are
-  only the seed for the first EAS build.
+  `autoIncrement`); `ios.buildNumber` / `android.versionCode` in `app.json` are
+  only the seed for the first EAS build. Configure your App Store Connect `ascAppId` in `eas.json`.
 - **EAS profiles:** `development` (dev client; iOS simulator), `preview`
-  (internal APK), `production` (AAB / App Store; submit: Play internal track as
-  a draft). All extend `base` (Node 22, `EXPO_PUBLIC_API_BASE_URL`).
+  (internal APK), `production` (AAB / App Store; submit: Play internal track / TestFlight). All extend `base` (Node `22.23.4`, `EXPO_PUBLIC_API_BASE_URL`). Never commit Apple Team IDs or Firebase/Play credentials — supply signing config via EAS env vars or shell env only.
 - **Export compliance:** `ITSAppUsesNonExemptEncryption = false` (HTTPS only).
 - **iOS privacy manifest:** `PrivacyInfo.xcprivacy` (app) — email, user ID,
-  user content, photos, device ID (push token); no tracking. UserDefaults
-  reasons `CA92.1` + `1C8F.1` (App Group shared with the widget).
-  `targets/widget/PrivacyInfo.xcprivacy` (extension) — collects nothing; `1C8F.1`.
+  user content, photos, audio data, device ID (push token), and unlinked crash
+  data; no tracking. UserDefaults reasons `CA92.1` + `1C8F.1` (App Group shared
+  with the widget). `targets/widget/PrivacyInfo.xcprivacy` (extension) — collects
+  nothing; `1C8F.1`.
 - **Android data safety (Play Console form — fill in from this):**
   | Data type | Collected | Shared | Purpose | Optional | Notes |
   |---|---|---|---|---|---|
@@ -187,15 +200,14 @@ Each needs the owner at a vendor console. The code that consumes each is done.
 4. **App Group + widget bundle id** — register `group.ai.digby.mobile` and the
    extension id `ai.digby.mobile.widget` (EAS creates them on the first build
    when the account allows it; otherwise in the Apple Developer portal).
-5. **App Store Connect app record** — create it and put its id in
-   `eas.json` `submit.production.ios.ascAppId` (placeholder today).
+5. **App Store Connect app record** — configure your app ID in `eas.json` `submit.production.ios.ascAppId`.
 6. **Play Console organization account + D-U-N-S number** — $25 one-time;
    then the store listing, content rating and the data-safety form above.
 
 ## Release checklist
 
 1. `npm ci` at the repo root; `npx expo install --check` in `apps/mobile` to
-   take the latest SDK 57 patch releases (expo-doctor flags 7 patch bumps today).
+   verify SDK 58 dependency alignment.
 2. `npx tsc --noEmit` and `npm test` in `apps/mobile`; `npx tsc --noEmit` in
    `packages/api`; `npx expo-doctor`.
 3. Backend: run `prisma migrate deploy` (includes `20261121240000_mobile_push_prefs`).
@@ -247,7 +259,3 @@ npx expo prebuild --clean && npx expo run:android   # or run:ios on a Mac
 ```sh
 cd apps/mobile && npx tsc --noEmit && npm test
 ```
-
-## License
-
-MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../../LICENSE-COMMERCIAL.md).

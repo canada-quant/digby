@@ -19,7 +19,7 @@ globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
 
 const api = vi.hoisted(() => ({
-  meta: vi.fn(), setAdmin: vi.fn(), list: vi.fn(), start: vi.fn(), upcoming: vi.fn(), settings: vi.fn(), updateSettings: vi.fn(), get: vi.fn(), leave: vi.fn(),
+  meta: vi.fn(), setAdmin: vi.fn(), list: vi.fn(), start: vi.fn(), upcoming: vi.fn(), settings: vi.fn(), updateSettings: vi.fn(), get: vi.fn(), leave: vi.fn(), finishLocal: vi.fn(),
 }));
 vi.mock('@/lib/api/meetings', async (orig) => ({ ...(await orig<typeof import('@/lib/api/meetings')>()), meetingsApi: api }));
 const agentsApi = vi.hoisted(() => ({
@@ -217,6 +217,32 @@ describe('the live view', () => {
     await click(document.querySelector('[role="alertdialog"] [role="switch"]'));
     await click(document.querySelector('[data-confirm-leave]'));
     expect(api.leave).toHaveBeenCalledWith('live1', { postSummary: true });
+  });
+
+  it('shows Recording locally for an in_meeting local capture and finishes via finishLocal without postSummary switch', async () => {
+    const localSummary = summary({
+      id: 'local1', platform: 'local', platformLabel: 'Local audio', urlRedacted: 'local://audio',
+      state: 'in_meeting', live: true, endReason: null, endSentence: null, endedAt: null, hasSummary: false, captionsSource: 'audio',
+    });
+    const localDetail = detail({
+      ...localSummary, summary: null, openQuestions: [],
+    });
+    api.list.mockResolvedValue({ meetings: [localSummary], nextBefore: null });
+    api.get.mockResolvedValue(localDetail);
+    api.finishLocal.mockResolvedValue({
+      id: 'local1', agentId: 'ag1', chatId: 'chat-mt1', title: 'Q3 planning',
+      state: 'ended', endReason: 'owner_stopped', endedAt: '2026-11-20T15:45:00Z',
+      transcriptLineCount: 2, summary: null, finalized: 'queued',
+    });
+    await mount(createElement(AgentMeetings, { agent: agent() }));
+    const live = q('[data-live-meeting]')!;
+    expect(live.querySelector('[data-meeting-live]')?.getAttribute('data-meeting-live')).toBe('true');
+    expect(live.querySelector('[data-meeting-state="in_meeting"]')?.textContent).toBe('Recording locally');
+    await click(live.querySelector('[data-leave-meeting]'));
+    expect(document.querySelector('[role="alertdialog"] [role="switch"]')).toBeNull();
+    await click(document.querySelector('[data-confirm-leave]'));
+    expect(api.finishLocal).toHaveBeenCalledWith('local1');
+    expect(api.leave).not.toHaveBeenCalled();
   });
 
   it('polls a live meeting and appends new lines', async () => {

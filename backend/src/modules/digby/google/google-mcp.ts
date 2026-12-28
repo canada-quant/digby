@@ -616,6 +616,22 @@ export async function getGmailMessages(
 }
 
 /**
+ * The allow-list a fan-out answer's `--- Label (email) ---` section headers are
+ * trusted against (a divider a message body quotes is never an account).
+ * Each account contributes its lower-cased label, email AND the exact
+ * `label (email)` divider identity so parsers can require both to match the
+ * same connected account.
+ */
+export async function listGoogleAccountKeys(userId: string): Promise<string[]> {
+  const accounts = await getAllValidTokens(userId);
+  return [...new Set(accounts.flatMap((a) => {
+    const label = a.label.toLowerCase();
+    const email = a.email?.toLowerCase();
+    return email ? [label, email, `${label} (${email})`] : [label];
+  }))];
+}
+
+/**
  * Read a single Gmail message by ID. Returns formatted text. Pass label to read
  * from a specific connected account; without it, tries every connected account
  * (message IDs are account-specific — the old first-connected default 404'd

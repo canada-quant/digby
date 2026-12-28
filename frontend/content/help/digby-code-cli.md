@@ -9,6 +9,14 @@ The agent itself (the model, the plan, the memory, the guards) always runs on yo
 
 ## Install
 
+Every Digby instance serves a one-line POSIX installer script pre-configured with its own URL:
+
+```bash
+curl -fsSL https://your-digby.example.com/api/digby/coding/cli/install.sh | sh
+```
+
+Once published to npm, you can also install globally:
+
 ```bash
 npm install -g @digby/cli
 digby --version
@@ -83,6 +91,18 @@ Local sessions default to **Ask** mode. `--mode plan` is read-only, and `--mode 
 
 Each checkout gets its own folder in Digby (named "`<dir>` (local)"), so project memory stays per repository. In the browser, these sessions carry a **client** badge.
 
+### Local repo skills & instructions
+
+Local sessions automatically discover repository-level `AGENTS.override.md` / `AGENTS.md` (falling back to `CLAUDE.md`), `.digby/notes/learnings.md`, `.digby/rules/*.md`, and repository `SKILL.md` skills under `.digby/skills/` and `.claude/skills/` directly from your checkout (symlinks and secret paths are refused), alongside your Account → Skills.
+
+### Importing configs from Hermes, Claude Code, Cursor, Codex, or OpenClaw
+
+```bash
+digby import ~/.hermes --source hermes            # dry-run preview (all secrets scrubbed locally)
+digby import ~/.hermes --source hermes --apply    # upload discovered skills to your Digby account
+digby import .                                    # auto-detect .claude / .cursor / .codex / .openclaw / .hermes
+```
+
 ### What is not available locally
 
 The server-side extras need the server workspace, so they are not offered (and refused by name): push, pull requests, CI checks, `verify`, background processes and dev servers, language-server tools, AST search and rewrite, the semantic code index, rewind checkpoints, `view_image`, and the web / YouTube pipes. Digby commits locally with `git_commit` when you ask, and you push.
@@ -108,6 +128,22 @@ What the server enforces:
 - **Auth and ownership.** Every CLI endpoint needs a user session or an agent token with `code:run`, refuses child accounts, and is owner-only per session (another user's session is a 404). An operation's reply is accepted only from the client it was sent to, and only once.
 
 **CLI runs are user turns.** The person at the terminal is typing prompts and answering approvals, so a CLI run is anchored like a browser send (origin `user`). That is deliberately different from the platform API's message endpoint, where an agent token always sends as `agent`. Grant `code:run` only to tokens used by people at a terminal.
+
+## Skills CLI (`digby skills`)
+
+Manage your personal `SKILL.md` library and Digby's self-proposed skills directly from the terminal:
+
+```sh
+digby skills list
+digby skills install https://agentskills.io/skills/deploy-check
+digby skills install https://github.com/owner/repo/blob/main/skills/audit/SKILL.md
+digby skills import ./my-skills
+digby skills review
+digby skills review --accept <id-prefix>
+digby skills review --reject <id-prefix>
+```
+
+Remote `SKILL.md` URLs are restricted to allowlisted HTTPS hosts (`agentskills.io`, `github.com`, `raw.githubusercontent.com`, `gist.githubusercontent.com`, plus any comma-separated hosts in `SKILL_URL_IMPORT_EXTRA_HOSTS`), reject private/loopback IPs and off-allowlist redirects, enforce the 64 KB cap, ignore `allowed-tools`, and run Digby's secret and hidden-Unicode scanner before saving.
 
 ## Protocol
 

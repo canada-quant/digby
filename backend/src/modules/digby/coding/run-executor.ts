@@ -100,7 +100,7 @@ import {
 import type { CodingSessionShape } from './coding-data.service';
 import {
   acquireSessionRunLock, refreshSessionRunLock, releaseSessionRunLock, runLockOwnerToken,
-  takeRunCancelRequest, drainSteerMessages, drainResolutions, readRunCancelActor,
+  takeRunCancelRequest, clearRunCancel, drainSteerMessages, drainResolutions, readRunCancelActor,
 } from './session-run-lock';
 import { hookAlarmCauseAwareDisabled, terminalRunCauseExtra } from '../platform/alarm-cause';
 import { applyApprovalResolution, denyPendingForSession } from './approval-registry';
@@ -455,8 +455,13 @@ async function ensureRunnable(session: CodingSessionShape, userId: string, resto
     // legacy short-circuit.
     const provider = session.project?.provider;
     if (!provider || provider === 'blank') return { error: null, reprovisioned: false };
-    const { isUsableWorktree } = await import('./workspace.service');
-    if (await isUsableWorktree(session.worktreePath!)) return { error: null, reprovisioned: false };
+    const ws = await import('./workspace.service');
+    if (await ws.isUsableWorktree(session.worktreePath!)) {
+      if (typeof ws.ensureWorktreeLocked === 'function') {
+        await ws.ensureWorktreeLocked(session.worktreePath!).catch(() => {});
+      }
+      return { error: null, reprovisioned: false };
+    }
     logger.warn(`coding workspace: session ${session.id} worktree exists but is not a usable git repo — re-provisioning from the mirror (#142)`);
   }
   const project = session.project;
@@ -1166,7 +1171,9 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   // see coalesced frames. Ordering is preserved: any non-delta event flushes
   // the buffer first, and 'complete'/'error' (below) flush via the same path.
   // accumulate() stays per-delta — the persisted transcript is lossless.
-  const coalescer = createDeltaCoalescer((kind, delta) => pushRunEvent(id, kind, { delta }));
+  const coalescer = createDeltaCoalescer((kind, delta, workerHandle) =>
+    pushRunEvent(id, kind, workerHandle ? { delta, handle: workerHandle } : { delta }),
+  );
   // Review 2026-09-13 issue 10: coalesce subagent deltas too. Workers stream
   // 'subagent:text'/'subagent:reasoning' per provider chunk in the SAME
   // {delta} shape, and they bypassed the coalescer — 89% of a day's ~2.5M
@@ -1195,10 +1202,8 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   const emit = (type: string, data: any) => {
     if (type === 'context' && typeof data?.usage?.totalCostUsd === 'number' && Number.isFinite(data.usage.totalCostUsd)) runSpendUsd = data.usage.totalCostUsd;
     if (COALESCED_DELTA_KINDS.has(type)) {
-      // Review 2026-09-13 issue 10: the coalescer compares kinds by equality
-      // only; its DeltaKind type predates the subagent kinds (widening it is a
-      // delta-coalescer.ts follow-up), hence the cast.
-      coalescer.push(type as DeltaKind, data?.delta || '');
+      const workerHandle = typeof data?.handle === 'string' && data.handle ? data.handle : undefined;
+      coalescer.push(type as DeltaKind, data?.delta || '', workerHandle);
     } else {
       coalescer.flush();
       pushRunEvent(id, type, data);
@@ -1511,7 +1516,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   // otherwise a run parked inside awaitApproval/awaitAnswer sits out the
   // 14-min/60-min registry timeout before finalizing (LEG 2c).
   const cancelPoll = setInterval(() => {
-    void takeRunCancelRequest(id).then(requested => {
+    void takeRunCancelRequest(id, claimed.id).then(requested => {
       if (!requested) return;
       cancelRun(id);
       denyPendingForSession(id);   // parked approval waits → 'deny' now
@@ -3346,6 +3351,9 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
         : undefined;
       const finalStatus = runError ? 'failed' : isRunCancelled(id) ? 'cancelled' : providerKilledCause ? 'failed' : 'completed';
       await finalizeAgentRun(claimed.id, finalStatus, causeChain ?? providerKilledCause).catch(() => {});
+      // Wave 9B Class 2.2: clear any unconsumed run-scoped cancel key after
+      // terminal finalize so stale stop requests cannot linger in Redis.
+      await clearRunCancel(id, claimed.id).catch(() => {});
       // Ticket ff262da5 (todo 4ecfd309, 2026-10-16): the shared dev container
       // outlives sessions, so this run's untracked background processes would
       // survive it forever (the 2026-10-16 census: 54 session daemons, 311

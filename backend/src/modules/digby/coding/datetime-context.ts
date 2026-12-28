@@ -20,6 +20,8 @@
 
 import prisma from '../../../config/database';
 import { buildDateTimeBlock } from '../chat-agent/chat-context';
+import { utcOffsetLabel } from '../chat-agent/datetime-block';
+import { resolveUserTimezone } from '../live-location';
 
 /** Validate an IANA timezone string (Intl throws on garbage like "Not/AZone"). */
 export function isValidTimezone(tz: string): boolean {
@@ -38,12 +40,21 @@ export function isValidTimezone(tz: string): boolean {
  * break a run, so every failure mode collapses to undefined.
  */
 export async function loadUserTimezone(userId: string): Promise<string | undefined> {
+  let memoryTz: string | undefined;
   try {
     const mem = await prisma.userMemory.findUnique({ where: { userId }, select: { facts: true } });
     const tz = String((mem?.facts as Record<string, unknown> | null)?.timezone || '').trim();
-    return tz && isValidTimezone(tz) ? tz : undefined;
+    memoryTz = tz && isValidTimezone(tz) ? tz : undefined;
   } catch {
-    return undefined;
+    memoryTz = undefined;
+  }
+  // 2026-11-24: the zone the user's own device reported (live-location.ts)
+  // outranks the memory fact, which nothing has refreshed since the browser
+  // location effect died on 2026-07-21. Falls back to the fact on any failure.
+  try {
+    return (await resolveUserTimezone(userId, memoryTz)) ?? memoryTz;
+  } catch {
+    return memoryTz;
   }
 }
 
@@ -62,7 +73,7 @@ const CLOCK_DISCIPLINE =
   'For a CURRENT-time ("now") citation, use the latest [HARNESS CLOCK] note (refreshed every turn) or a tool-printed clock verbatim — NEVER estimate "now" by adding elapsed minutes to the block above; it is run-start time and goes stale mid-run.';
 
 const userTsRule = (tz: string) =>
-  `Timestamp rule: timestamps written FOR THE USER (chat replies, run reports, summaries, PR/issue bodies) render BOTH clocks — the USER LOCAL time above (${tz}) first, with the UTC instant in parentheses, e.g. "10:30 PM PDT (05:30Z)" — never a bare Zulu-only or local-only timestamp; when citing any stored UTC instant to the user (a past run, a deploy, a log timestamp), convert it to ${tz} for the local half (mind DST — the offset above is today's). Machine-to-machine content (hook payloads, log lines, schedule prompts, audit trails, file names) stays UTC / ISO-8601 only. ${CLOCK_DISCIPLINE}`;
+  `Timestamp rule: timestamps written FOR THE USER (chat replies, run reports, summaries, PR/issue bodies) render BOTH clocks — the USER LOCAL time above (${tz}) first, with the UTC instant in parentheses, e.g. "10:30 PM PDT (05:30Z)" — never a bare Zulu-only or local-only timestamp; when citing any stored UTC instant to the user (a past run, a deploy, a log timestamp), convert it to ${tz} for the local half (mind DST — the offset above is today's; copy the exact zone abbreviation from [HARNESS CLOCK], e.g. PDT vs PST, never substitute from memory). Machine-to-machine content (hook payloads, log lines, schedule prompts, audit trails, file names) stays UTC / ISO-8601 only. ${CLOCK_DISCIPLINE}`;
 
 const UTC_TS_RULE =
   'Timestamp rule: the user\'s timezone is not known — use UTC (ISO-8601) everywhere, and label times "UTC" when writing for the user. Machine-to-machine content (hook payloads, log lines, schedule prompts) stays UTC. ' + CLOCK_DISCIPLINE;
@@ -101,7 +112,12 @@ function buildClockNote(userTimezone: string | undefined, runStartLabel: string)
         timeZone: tz, hour12: true, timeZoneName: 'short',
       });
       const date = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: tz });
-      local = ` / ${time} ${date} (${tz})`;
+      // Ticket 460cef8f: the numeric UTC offset rides in the parens so the
+      // local clock is verifiable against the ISO instant — models with
+      // pre-2026 DST memory "corrected" Vancouver's permanent-DST UTC-7
+      // winter clock (BC law, IANA tzdata 2026b) and mis-timed a meeting.
+      const offset = utcOffsetLabel(now, tz);
+      local = ` / ${time} ${date} (${tz}${offset ? `, ${offset}` : ''})`;
     } catch {
       // Invalid timezone string — UTC-only note
     }

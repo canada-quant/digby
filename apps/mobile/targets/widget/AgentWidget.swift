@@ -131,5 +131,8 @@ struct AgentWidget: Widget {
 struct DigbyWidgetBundle: WidgetBundle {
   var body: some Widget {
     AgentWidget()
+    if #available(iOS 16.2, *) {
+      BrowserLiveActivityWidget()
+    }
   }
 }
