@@ -322,18 +322,30 @@ describe('log-signal 1ece90ad — llm.example.test gateway 502 flap (2026-10-24)
     expect(cooldownMetrics).toHaveLength(1);
     expect(cooldownMetrics[0].meta).toMatchObject({ provider: 'llm-exampleorg (custom endpoint)', httpStatus: 502 });
 
+    // The same third run ALSO trips the cross-process seat breaker — HTTP 502
+    // is a hard failure, and 3 consecutive ones quarantine the spec (15 min,
+    // doubling). Its consult runs FIRST at run start and owns the observable
+    // swap row with the real httpStatus (502) and latchedUntil.
+    const breakerMetrics = mockRecordLoopMetric.mock.calls
+      .map((c: any[]) => c[0])
+      .filter((m: any) => m?.kind === 'seat_quarantine');
+    expect(breakerMetrics).toHaveLength(1);
+    expect(breakerMetrics[0].meta).toMatchObject({ role: 'coding_default', spec: 'llm-exampleorg:api-optimize-zai-glm-5.3', reason: 'HTTP 502', consecutive: 3, trips: 1 });
+
     // Fourth run: the breaker holds — NO probe of the gateway at all.
     mockRunModelTurn.mockResolvedValue(FINAL);
+    mockNoteSeatFallback.mockClear();
     const result = await runCodingAgent(makeInput('llm-exampleorg:api-optimize-zai-glm-5.3'));
     expect(result.finalText).toContain('Done — the work is finished.');
     expect(mockRunModelTurn).toHaveBeenCalledTimes(1);
     expect(mockRunModelTurn.mock.calls[0][0].url).toContain('api.z.ai');
     expect(mockRunModelTurn.mock.calls.every((c: any[]) => !String(c[0]?.url ?? '').includes('llm.example.test'))).toBe(true);
-    // httpStatus 429 here is the cooldown CLASS the run-start pre-seat stamps
-    // (agent.ts run-start lane) — the 502s that tripped it are in the warn above.
-    expect(result.seatFallback).toMatchObject({ role: 'coding_default', from: 'llm-exampleorg:api-optimize-zai-glm-5.3', to: 'glm-5.3', status: 'recovered', httpStatus: 429 });
+    expect(result.seatFallback).toMatchObject({ role: 'coding_default', from: 'llm-exampleorg:api-optimize-zai-glm-5.3', to: 'glm-5.3', status: 'recovered', httpStatus: 502 });
+    expect(mockNoteSeatFallback).toHaveBeenCalledTimes(1);
     expect(mockNoteSeatFallback).toHaveBeenCalledWith(expect.objectContaining({
-      role: 'coding_default', to: 'glm-5.3', reason: 'HTTP 429 (provider cooldown)', caller: 'lead',
+      role: 'coding_default', to: 'glm-5.3', caller: 'lead', httpStatus: 502,
+      reason: expect.stringMatching(/^seat breaker: quarantined after 3 consecutive hard failures \(HTTP 502\) until /),
+      latchedUntil: expect.any(String),
     }));
   });
 });
