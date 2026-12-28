@@ -100,6 +100,9 @@ describe('macOS self-host native split-sidebar browser pins', () => {
     expect(SIDEBAR_SWIFT).toContain('navigationAction.targetFrame?.isMainFrame == true');
     expect(SIDEBAR_SWIFT).toContain('message.frameInfo.securityOrigin.host');
     expect(SIDEBAR_SWIFT).toContain('if cookie.isSecure && !isHttps { return false }');
+    expect(SIDEBAR_SWIFT).toContain('willPerformHTTPRedirection');
+    expect(SIDEBAR_SWIFT).toContain('static func cookieHeader(for targetURL: URL, cookies: [HTTPCookie])');
+    expect(SIDEBAR_SWIFT).toContain('(rawName as NSString).lastPathComponent');
 
     // Minors 3-5: bounded streaming downloads, per-download destination map, superseding nav resolution
     expect(SIDEBAR_SWIFT).toContain('final class BoundedAgentDownloadDelegate');
