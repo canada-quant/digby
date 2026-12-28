@@ -1551,3 +1551,72 @@ describe('web_pipe fast-fail attribution across post-unwrap filters', () => {
     expect(mockMcp).not.toHaveBeenCalled();
   });
 });
+
+describe('Wave 9B Class 4.1 & 4.2 — shared HostGate across standalone calls & abort on straggler/deadline cut', () => {
+  test('4 parallel standalone runWebPipe calls targeting the same host serialize on the shared HostGate', async () => {
+    let activeOnSameHost = 0;
+    let maxActiveOnSameHost = 0;
+    mockMcp.mockImplementation(async (tool: string, args: any) => {
+      if (tool !== 'scrape_as_markdown') return null;
+      activeOnSameHost += 1;
+      maxActiveOnSameHost = Math.max(maxActiveOnSameHost, activeOnSameHost);
+      await new Promise((r) => setTimeout(r, 25));
+      activeOnSameHost -= 1;
+      return `Body for ${args.url}. `.repeat(30);
+    });
+
+    const results = await Promise.all([
+      runWebPipe('sess-shared-gate', { urls: ['https://shared-politeness.example/p1'] }, undefined, { sameHostGapMs: 0 }),
+      runWebPipe('sess-shared-gate', { urls: ['https://shared-politeness.example/p2'] }, undefined, { sameHostGapMs: 0 }),
+      runWebPipe('sess-shared-gate', { urls: ['https://shared-politeness.example/p3'] }, undefined, { sameHostGapMs: 0 }),
+      runWebPipe('sess-shared-gate', { urls: ['https://shared-politeness.example/p4'] }, undefined, { sameHostGapMs: 0 }),
+    ]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(maxActiveOnSameHost).toBe(1);
+  });
+
+  test('straggler cut immediately aborts losing in-flight scrapeOne via AbortSignal and releases the shared HostGate', async () => {
+    let slowSignal: AbortSignal | undefined;
+    mockMcp.mockImplementation(async (tool: string, args: any, _timeout: number, opts?: { signal?: AbortSignal }) => {
+      if (tool === 'search_engine') {
+        return JSON.stringify({
+          organic: [
+            { link: 'https://fast1.example/a', title: 'Fast 1' },
+            { link: 'https://fast2.example/b', title: 'Fast 2' },
+            { link: 'https://slow-straggler.example/c', title: 'Slow Straggler' },
+          ],
+        });
+      }
+      if (tool === 'scrape_as_markdown') {
+        if (String(args.url).includes('slow-straggler.example')) {
+          slowSignal = opts?.signal;
+          return new Promise<string | null>((resolve) => {
+            opts?.signal?.addEventListener('abort', () => resolve(null), { once: true });
+          });
+        }
+        return `Rich article body for ${args.url}. `.repeat(40);
+      }
+      return null;
+    });
+
+    const r = await runWebPipe('sess-cut-abort', { query: 'test cut abort' }, undefined, {
+      sameHostGapMs: 0,
+      stragglerGraceMs: 10,
+      stragglerMinInflightMs: 10,
+      protectedMinInflightMs: 10,
+    });
+    expect(r.ok).toBe(true);
+    expect(slowSignal).toBeDefined();
+    expect(slowSignal!.aborted).toBe(true);
+
+    // HostGate must be released immediately so a follow-up scrape of the same host proceeds without hanging
+    mockMcp.mockImplementationOnce(async () => 'Follow-up recovered body. '.repeat(30));
+    const followUp = await runWebPipe(
+      'sess-cut-abort-2',
+      { urls: ['https://slow-straggler.example/d'] },
+      undefined,
+      { sameHostGapMs: 0 },
+    );
+    expect(followUp.ok).toBe(true);
+  });
+});

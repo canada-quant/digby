@@ -163,7 +163,7 @@ describe("computer handoff (router kind 'computer')", () => {
     (selectBrowserDriver as jest.Mock).mockResolvedValue({
       driver: null, kind: 'computer', reason: 'Needs your real desktop.', localStatus: 'connected (Windows agent v0.9.10)', computerStatus: 'connected (Windows agent v0.9.10)',
     });
-    mockRunComputer.mockResolvedValue({ finalResponse: 'Reached #announcements.', elapsed: 9000, steps: 3, localStatus: 'connected (Windows agent v0.9.10)', device: 'examplelabtenant-msi-win', platform: 'windows' });
+    mockRunComputer.mockResolvedValue({ finalResponse: 'Reached #announcements.', elapsed: 9000, steps: 3, localStatus: 'connected (Windows agent v0.9.10)', device: 'win-agent-test-1', platform: 'windows' });
 
     const r = await run();
     expect(r.driverUsed).toBe('computer');

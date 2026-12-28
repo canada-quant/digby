@@ -15,6 +15,7 @@
  * makes the inert state loud and greppable.
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import { BrowserContextManager, createServer } from './core';
 import { chromium } from 'playwright';
@@ -74,14 +75,23 @@ const meetings = new MeetingManager(mgr, {
   log: (msg) => console.log(`browser-service: ${msg}`),
 });
 
-const server = createServer(mgr, { routes: [meetingRoutes(mgr, meetings)], healthExtra: () => meetings.stats() });
+// Production (one browser service per box): a random id for THIS process,
+// reported on /health and by /v1/meeting/start, so the backend pins a meeting
+// to the service it runs in and only that box's processes pump it. A restart
+// changes the id — exactly when its in-memory meetings are gone.
+const INSTANCE_ID = crypto.randomUUID();
+
+const server = createServer(mgr, {
+  routes: [meetingRoutes(mgr, meetings, { instanceId: INSTANCE_ID })],
+  healthExtra: () => ({ ...meetings.stats(), instanceId: INSTANCE_ID }),
+});
 server.listen(PORT, '0.0.0.0', () => {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   console.log(`browser-service: listening on 0.0.0.0:${PORT} (contexts max ${CONTEXTS_MAX}, idle ${IDLE_MS}ms, data ${DATA_DIR}${SECRET ? '' : ', INERT — no secret'})`);
 });
 mgr.startReaper();
 
-// Graceful shutdown: persist + close every context (PR #260 / ea3ad8a8).
+// Graceful shutdown: persist + close every context (main product line / ea3ad8a8).
 const shutdown = async (sig: string) => {
   console.log(`browser-service: ${sig} — persisting + closing contexts`);
   server.close();

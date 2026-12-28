@@ -209,6 +209,28 @@ export function fetchDigbyChats(client: DigbyApiClient) {
       });
       return res.data;
     },
+
+    /** POST /api/digby/chats/:chatId/queue/:pendingId/promote — promote a queued message to run next (and optionally interrupt the active run atomically). */
+    async promoteQueueItem(
+      chatId: string,
+      pendingId: string,
+      opts?: { interrupt?: boolean }
+    ): Promise<ChatQueuedItem[]> {
+      const res = await client.request<ApiEnvelope<{ queue?: ChatQueuedItem[] }>>(
+        `/api/digby/chats/${encodeURIComponent(chatId)}/queue/${encodeURIComponent(pendingId)}/promote`,
+        { method: 'POST', body: opts?.interrupt ? { interrupt: true } : {} }
+      );
+      return Array.isArray(res.data?.queue) ? res.data.queue : [];
+    },
+
+    /** Alias of `promoteQueueItem` matching web `promoteChatQueueItem` naming. */
+    async promoteChatQueueItem(
+      chatId: string,
+      pendingId: string,
+      opts?: { interrupt?: boolean }
+    ): Promise<ChatQueuedItem[]> {
+      return this.promoteQueueItem(chatId, pendingId, opts);
+    },
   };
 }
 

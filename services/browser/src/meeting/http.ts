@@ -5,12 +5,16 @@
  *
  *   POST /v1/meeting/start   { sessionId, platform, url, botName, announce?, wakeWords?,
  *                              lobbyTimeoutMs?, aloneTimeoutMs?, emptyTimeoutMs?, maxDurationMs?,
- *                              captions?, audioFallback?, audioSegmentMs? }       → { ok, state, existing }
+ *                              captions?, audioFallback?, audioSegmentMs? }       → { ok, state, existing, instanceId? }
  *   POST /v1/meeting/events  { sessionId, after }  → { state, ended, endReason, selectorVersion, events, nextSeq, gap }
  *   POST /v1/meeting/chat    { sessionId, text }   → { ok }   (409 when not in the meeting)
  *   POST /v1/meeting/leave   { sessionId, reason?, message? } → { ok }
  *
  * Nothing here logs a URL, a caption or a chat line.
+ *
+ * `instanceId` (production adaptation): this service process's random id,
+ * returned by start so the backend can pin the meeting to the box it runs in
+ * (the same id is on /health).
  */
 
 import type * as http from 'http';
@@ -22,7 +26,7 @@ type Handler = (req: http.IncomingMessage, res: http.ServerResponse, url: URL) =
 
 const LEAVE_REASONS: ReadonlySet<string> = new Set(['requested', 'leave_command', 'max_duration']);
 
-export function meetingRoutes(mgr: BrowserContextManager, meetings: MeetingManager): Handler {
+export function meetingRoutes(mgr: BrowserContextManager, meetings: MeetingManager, opts: { instanceId?: string } = {}): Handler {
   return async (req, res, url) => {
     if (!url.pathname.startsWith('/v1/meeting/') || req.method !== 'POST') return false;
     const raw = await readBody(req, 64 * 1024);
@@ -37,7 +41,7 @@ export function meetingRoutes(mgr: BrowserContextManager, meetings: MeetingManag
       case '/v1/meeting/start': {
         const r = meetings.start(body as any);
         if (!r.ok) send(res, r.status, { ok: false, error: r.error });
-        else send(res, 200, r);
+        else send(res, 200, { ...r, ...(opts.instanceId ? { instanceId: opts.instanceId } : {}) });
         return true;
       }
       case '/v1/meeting/events': {

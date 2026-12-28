@@ -13,6 +13,7 @@
  * web_unlocker1) — passed to the backend container via docker-compose.app.yml.
  */
 
+import * as https from 'node:https';
 import axios from 'axios';
 import logger from '../../utils/logger';
 import { logExternal } from '../../utils/log-level';
@@ -546,6 +547,86 @@ function parseRetryAfterMs(err: any): number | null {
 
 const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
 
+const makeCancelErr = () => Object.assign(new Error('BrightData direct canceled'), { code: 'ERR_CANCELED' });
+
+/** Bounded keep-alive HTTPS agent for BrightData direct calls (Wave 9B Class 4.1). */
+export const bdHttpsAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 24,
+  maxTotalSockets: 64,
+});
+
+/** Process-wide BrightData direct HTTP concurrency ceiling (Wave 9B Class 4.1). */
+export const BD_MAX_INFLIGHT = 16;
+
+interface BdSlotWaiter {
+  resolve: () => void;
+  reject: (err: Error) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}
+
+let bdInFlight = 0;
+const bdWaitQueue: BdSlotWaiter[] = [];
+
+/** Test seam: observe live in-flight BrightData slot count. */
+export function __getBdInflightForTest(): number {
+  return bdInFlight;
+}
+
+function releaseBdSlot(): void {
+  while (bdWaitQueue.length > 0) {
+    const next = bdWaitQueue.shift()!;
+    if (next.signal && next.onAbort) {
+      next.signal.removeEventListener('abort', next.onAbort);
+    }
+    if (next.signal?.aborted) {
+      next.reject(makeCancelErr());
+      continue;
+    }
+    // Hand off the slot directly to this waiter — bdInFlight stays unchanged
+    // so concurrent wakeups can never overshoot BD_MAX_INFLIGHT.
+    next.resolve();
+    return;
+  }
+  bdInFlight = Math.max(0, bdInFlight - 1);
+}
+
+async function acquireBdSlot(signal?: AbortSignal): Promise<() => void> {
+  if (signal?.aborted) throw makeCancelErr();
+  const makeReleaser = () => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      releaseBdSlot();
+    };
+  };
+  if (bdInFlight < BD_MAX_INFLIGHT) {
+    bdInFlight += 1;
+    return makeReleaser();
+  }
+  await new Promise<void>((resolve, reject) => {
+    const waiter: BdSlotWaiter = { resolve, reject, signal };
+    if (signal) {
+      const onAbort = () => {
+        const idx = bdWaitQueue.indexOf(waiter);
+        if (idx >= 0) bdWaitQueue.splice(idx, 1);
+        reject(makeCancelErr());
+      };
+      waiter.onAbort = onAbort;
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    bdWaitQueue.push(waiter);
+  });
+  const release = makeReleaser();
+  if (signal?.aborted) {
+    release();
+    throw makeCancelErr();
+  }
+  return release;
+}
+
 async function bdRequest(
   body: Record<string, any>,
   timeoutMs: number,
@@ -555,17 +636,25 @@ async function bdRequest(
 ): Promise<string> {
   const deadline = Date.now() + Math.round(timeoutMs * BD_TOTAL_BUDGET_FACTOR);
   for (let attempt = 1; attempt <= BD_MAX_ATTEMPTS; attempt++) {
-    if (signal?.aborted) throw Object.assign(new Error('BrightData direct canceled'), { code: 'ERR_CANCELED' });
+    if (signal?.aborted) throw makeCancelErr();
     try {
-      const r = await axios.post(BD_REQUEST_URL, body, {
-        headers: { Authorization: `Bearer ${creds ? creds.token : TOKEN}`, 'Content-Type': 'application/json' },
-        // Per-attempt timeout never exceeds what's left of the overall budget.
-        timeout: Math.max(1, Math.min(timeoutMs, deadline - Date.now())),
-        ...(signal ? { signal } : {}),
-        // BrightData returns the target's body (string) with format:'raw'.
-        responseType: 'text',
-        transformResponse: [(d: any) => d],
-      });
+      const releaseSlot = await acquireBdSlot(signal);
+      let r: any;
+      try {
+        r = await axios.post(BD_REQUEST_URL, body, {
+          headers: { Authorization: `Bearer ${creds ? creds.token : TOKEN}`, 'Content-Type': 'application/json' },
+          // Per-attempt timeout never exceeds what's left of the overall budget.
+          timeout: Math.max(1, Math.min(timeoutMs, deadline - Date.now())),
+          ...(signal ? { signal } : {}),
+          httpsAgent: bdHttpsAgent,
+          // BrightData returns the target's body (string) with format:'raw'.
+          responseType: 'text',
+          transformResponse: [(d: any) => d],
+        });
+      } finally {
+        releaseSlot();
+      }
+      if (signal?.aborted) throw makeCancelErr();
       // BrightData's API wraps zone-level rejections (IP not whitelisted, zone
       // suspended, bad credentials) as HTTP 200 + empty body + structured error
       // headers. Classify on the headers FIRST so an upstream rejection is always
@@ -932,6 +1021,7 @@ export async function directScreenshotPng(url: string, timeoutMs = 30_000): Prom
       headers: { Authorization: `Bearer ${creds.token}`, 'Content-Type': 'application/json' },
       timeout: timeoutMs,
       responseType: 'arraybuffer',
+      httpsAgent: bdHttpsAgent,
       validateStatus: (s) => s >= 200 && s < 300,
     });
     const errCode = r.headers?.['x-brd-err-code'];
