@@ -40,3 +40,13 @@ export function normalizeMathDelimiters(src: string): string {
   }
   return out + convertProse(src.slice(last));
 }
+
+/**
+ * True when the (already delimiter-normalized) source can contain a math node
+ * at all. Single-dollar math is off, so a message without `$$` never needs
+ * KaTeX — the renderer uses this to fetch the KaTeX chunk (JS + CSS) only for
+ * messages that actually carry math.
+ */
+export function mayContainMath(src: string): boolean {
+  return !!src && src.includes('$$');
+}

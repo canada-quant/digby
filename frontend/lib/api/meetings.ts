@@ -10,6 +10,9 @@
  *   PUT  /digby/named-agents/:id/meeting-settings      → the agent's meeting settings
  *   GET  /digby/meetings/:meetingId?after=             → the meeting with its transcript page
  *   POST /digby/meetings/:meetingId/leave              → the meeting  { postSummary? }
+ *   POST /digby/meetings/local/start                   → local capture session (201) + whispers
+ *   POST /digby/meetings/local/:id/lines               → ingest local transcript lines + whispers
+ *   POST /digby/meetings/local/:id/finish              → end local capture & queue finalization
  *
  * Every route is owner-only server-side; child accounts are refused. Join links
  * come back only in their redacted form.
@@ -17,8 +20,8 @@
 
 import apiClient from '../api-client';
 
-export type MeetingPlatform = 'meet' | 'zoom' | 'teams';
-export type MeetingState = 'joining' | 'lobby' | 'joined' | 'leaving' | 'ended' | 'failed';
+export type MeetingPlatform = 'meet' | 'zoom' | 'teams' | 'local';
+export type MeetingState = 'joining' | 'lobby' | 'joined' | 'in_meeting' | 'leaving' | 'ended' | 'failed';
 
 export interface MeetingSummary {
   id: string;
@@ -133,4 +136,17 @@ export const meetingsApi = {
 
   leave: async (meetingId: string, input: { postSummary?: boolean } = {}): Promise<MeetingDetail> =>
     (await apiClient.post(`/digby/meetings/${enc(meetingId)}/leave`, input)).data.data,
+
+  finishLocal: async (meetingId: string): Promise<{
+    id: string;
+    agentId: string;
+    chatId: string | null;
+    title: string;
+    state: MeetingState;
+    endReason: string | null;
+    endedAt: string | null;
+    transcriptLineCount: number;
+    summary: string | null;
+    finalized: 'delivered' | 'notice' | 'skipped' | 'failed' | 'queued';
+  }> => (await apiClient.post(`/digby/meetings/local/${enc(meetingId)}/finish`, {})).data.data,
 };

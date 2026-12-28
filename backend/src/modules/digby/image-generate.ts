@@ -77,6 +77,7 @@ import axios from 'axios';
 import logger from '../../utils/logger';
 import { sniffMime } from './coding/chat-images';
 import { externalProviderEnvKey, isExternalThirdPartyVendorUrl, sovereignStrictMode } from './platform/sovereign-strict';
+import { providerAuthHeaders } from './coding/provider-key-pool';
 
 /** Same native route speech.ts uses for TTS — duplicated literal on purpose (both modules are leaves). */
 const DASHSCOPE_MULTIMODAL_URL = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
@@ -768,7 +769,7 @@ async function dashscopeImageLeg(leg: ImageLeg, req: LegRequest, size: string, t
     },
   };
   const resp = await axios.post(DASHSCOPE_MULTIMODAL_URL, body, {
-    headers: { 'Authorization': `Bearer ${leg.apiKey}`, 'Content-Type': 'application/json' },
+    headers: providerAuthHeaders(leg.apiKey, DASHSCOPE_MULTIMODAL_URL, { 'Content-Type': 'application/json' }),
     timeout: timeoutMs,
     maxBodyLength: 20 * 1024 * 1024,
   });
@@ -831,7 +832,7 @@ async function openaiImagesEditLeg(leg: ImageLeg, req: LegRequest, size: string,
   // reference request that carries one. The field is documented as
   // "supported by the DashScope models; ignored elsewhere".
   const resp = await axios.post(leg.editsUrl!, form, {
-    headers: { ...(leg.apiKey ? { 'Authorization': `Bearer ${leg.apiKey}` } : {}), ...form.getHeaders() },
+    headers: providerAuthHeaders(leg.apiKey, leg.editsUrl!, form.getHeaders()),
     timeout: timeoutMs,
     maxContentLength: 2 * MAX_IMAGE_OUTPUT_BYTES,
     // The reference uploads ride this request too — an explicit body cap
@@ -870,7 +871,7 @@ async function openaiImagesLeg(leg: ImageLeg, req: LegRequest, size: string, tim
   // Z.AI glm-image: `quality: 'hd'` is ~3× slower for the same price — only when the caller asked for polish.
   if (leg.provider === 'zai' && leg.model === 'glm-image' && req.polish && !req.probe) body.quality = 'hd';
   const resp = await axios.post(leg.imagesUrl!, body, {
-    headers: { ...(leg.apiKey ? { 'Authorization': `Bearer ${leg.apiKey}` } : {}), 'Content-Type': 'application/json' },
+    headers: providerAuthHeaders(leg.apiKey, leg.imagesUrl!, { 'Content-Type': 'application/json' }),
     timeout: timeoutMs,
     maxContentLength: 2 * MAX_IMAGE_OUTPUT_BYTES,
   });
@@ -1016,7 +1017,7 @@ async function pollAsyncImageJob(leg: ImageLeg, statusUrl: string, jobIdOrRef: s
     let resp: any;
     try {
       resp = await axios.get(statusUrl, {
-        headers: { ...((leg.apiKey && pollAuth) ? { 'Authorization': `Bearer ${leg.apiKey}` } : {}) },
+        headers: pollAuth ? providerAuthHeaders(leg.apiKey, leg.imagesUrl!) : {},
         timeout: clampToDeadline(IMAGE_ASYNC_POLL_TIMEOUT_MS, req.deadline),
         maxContentLength: 2 * MAX_IMAGE_OUTPUT_BYTES,
         responseType: 'arraybuffer',

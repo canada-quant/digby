@@ -141,7 +141,7 @@ const diskSrcFiles = fs
 // before the "tarball exists" assertion below could ever report it. Guarding the
 // call is what keeps the failure meaningful: in an export there is no artifact
 // to compare, in a checkout a missing one still throws here.
-const IN_EXPORT = isExportTree(ROOT);
+const IN_EXPORT = isExportTree(ROOT) && !fs.existsSync(TARBALL);
 const servedSrcFiles = IN_EXPORT ? [] : tarSrcEntries();
 
 const artifactSuite = IN_EXPORT ? describe.skip : describe;

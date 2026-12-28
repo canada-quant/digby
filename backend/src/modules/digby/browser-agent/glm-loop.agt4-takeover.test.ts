@@ -132,12 +132,16 @@ describe('takeover through the loop', () => {
 
 describe('takeover state machine (takeover.ts)', () => {
   it('hands control back on its own after the idle window and cleans up', async () => {
-    await putTakeover({ runId: 'br_idle', userId: USER, state: 'requested', requestedAt: Date.now(), lastActivityAt: Date.now() });
+    let clock = 1_000_000;
+    await putTakeover({ runId: 'br_idle', userId: USER, state: 'requested', requestedAt: clock, lastActivityAt: clock });
     const { driver } = mkDriver({ kind: 'hosted', pages: ['Still here.'], takeover: true });
     const cap = capture();
     const out = await runPendingTakeover({
       runId: 'br_idle', userId: USER, driver, driverKind: 'hosted', sendEvent: cap.sendEvent,
-      scrub: (s) => s, emitLiveFrame: async () => {}, pollMs: 5, idleMs: 40,
+      scrub: (s) => s, emitLiveFrame: async () => {},
+      now: () => clock,
+      sleep: async (ms) => { clock += ms; },
+      pollMs: 5, idleMs: 40,
     });
     expect(out?.reason).toBe('idle');
     expect(out?.note).toContain('stopped giving input, so control returned automatically');
@@ -154,21 +158,64 @@ describe('takeover state machine (takeover.ts)', () => {
   });
 
   it('input keeps the takeover alive (each event stamps lastActivityAt)', async () => {
-    const now = Date.now();
-    await putTakeover({ runId: 'br_busy', userId: USER, state: 'requested', requestedAt: now, lastActivityAt: now });
+    // Drive deterministically with a virtual clock + sleep callback so CI event-loop
+    // jitter can never starve the keepalive stamp and trip the 40ms idle cutoff early.
+    let clock = 2_000_000;
+    await putTakeover({ runId: 'br_busy', userId: USER, state: 'requested', requestedAt: clock, lastActivityAt: clock });
     const { driver } = mkDriver({ kind: 'hosted', takeover: true });
     let stamps = 0;
-    const keepAlive = setInterval(async () => {
-      const t = await getTakeover('br_busy');
-      if (!t || t.state !== 'active') return;
-      if (stamps++ < 6) await putTakeover({ ...t, lastActivityAt: Date.now() });
-      else await putTakeover({ ...t, state: 'handed_back' });
-    }, 10);
     const out = await runPendingTakeover({
-      runId: 'br_busy', userId: USER, driver, driverKind: 'hosted', sendEvent: () => {}, scrub: (s) => s, emitLiveFrame: async () => {}, pollMs: 5, idleMs: 40,
+      runId: 'br_busy', userId: USER, driver, driverKind: 'hosted', sendEvent: () => {}, scrub: (s) => s, emitLiveFrame: async () => {},
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+        const t = await getTakeover('br_busy');
+        if (!t || t.state !== 'active') return;
+        if (stamps++ < 6) await putTakeover({ ...t, lastActivityAt: clock });
+        else await putTakeover({ ...t, state: 'handed_back' });
+      },
+      pollMs: 10, idleMs: 40,
     });
-    clearInterval(keepAlive);
     expect(out?.reason).toBe('handed_back');
     expect(out!.pausedMs).toBeGreaterThanOrEqual(40);
+  });
+
+  it('proactive request_takeover hands control to the user for Google OAuth and resumes logged in', async () => {
+    const { driver } = mkDriver({
+      kind: 'hosted',
+      takeover: true,
+      url: 'https://oplaytcg.com/play',
+      pages: ['Welcome back, Paul!'],
+    });
+    (selectBrowserDriver as jest.Mock).mockResolvedValue({ driver, kind: 'hosted', reason: 'hosted' });
+    (glmChat as jest.Mock)
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [{ id: 'tc1', function: { name: 'request_takeover', arguments: JSON.stringify({ reason: 'Sign into Google to continue on oplaytcg.com' }) } }],
+      })
+      .mockResolvedValueOnce({
+        content: '',
+        tool_calls: [{ id: 'tc2', function: { name: 'done', arguments: JSON.stringify({ message: 'Signed into OPlayTCG!' }) } }],
+      });
+
+    const events: Array<{ type: string; data: any }> = [];
+    const sendEvent = (type: string, data: any) => {
+      events.push({ type, data });
+      if (type === 'browser-observation' && data?.action === 'takeover' && data?.takeover?.state === 'offered') {
+        const rid = data.runId;
+        void putTakeover({ runId: rid, userId: USER, state: 'requested', requestedAt: Date.now(), lastActivityAt: Date.now() });
+      }
+      if (type === 'browser-observation' && data?.action === 'takeover' && data?.takeover?.state === 'active') {
+        const rid = data.runId;
+        void getTakeover(rid).then((t) => t && putTakeover({ ...t, state: 'handed_back' }));
+      }
+    };
+
+    const r = await runBrowserAgentSession({
+      userId: USER, chatId: 'c-oauth', sessionKey: `user:${USER}`, message: 'Log into oplaytcg.com with Google', maxSteps: 5, sendEvent,
+    });
+    expect(r.finalResponse).toContain('Signed into OPlayTCG!');
+    expect(events.some((e) => e.type === 'browser-observation' && e.data?.takeover?.state === 'offered' && e.data?.takeover?.reason?.includes('Google'))).toBe(true);
+    expect(events.some((e) => e.type === 'browser-observation' && e.data?.takeover?.state === 'active')).toBe(true);
   });
 });

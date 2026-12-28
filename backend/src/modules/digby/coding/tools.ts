@@ -82,7 +82,13 @@ import { buildAstGrepCommand, parseAstGrepOutput, astGrepUnavailableReason, pars
 import { VIEW_IMAGE_SCHEMA, runViewImage } from './view-image';
 import { answerKeyCommandPre, answerKeyCommandPost, answerKeyCommandMessage, answerKeyArgsMatch, answerKeyBlockedMessage, answerKeyGuardEnabled, type AnswerKeyBlock } from './answer-key-guard';
 import { scheduleArmOwnerAuthored } from './schedule-provenance';
-import { checkCommandWorkspaceScope, runCommandWorkspaceGuardDisabled, workspaceGuardRefusalMessage } from './workspace-path-guard';
+import {
+  checkCommandWorkspaceScope,
+  runCommandWorkspaceGuardDisabled,
+  workspaceGuardRefusalMessage,
+  checkSharedMirrorWorktreeMutation,
+  sharedMirrorWorktreeRefusalMessage,
+} from './workspace-path-guard';
 import { credentialNearMisses, credentialNearMissNotice, credentialNameGuardDisabled } from './credential-name-guard'; // ticket aa6b6da2: a misspelled credential name reads as EMPTY — disambiguate at the point of failure
 import type { ToolReceipt } from './run-receipts';
 import type { ClientWorkspace } from './client-workspace'; // ENG-12 — type only: the adapter's tool routing is loaded lazily below
@@ -189,6 +195,47 @@ async function workspaceScopeRefusal(ctx: ToolContext, command: string, tool: st
   }
 }
 
+async function sharedMirrorWorktreeRefusal(ctx: ToolContext, command: string, tool: string): Promise<string | null> {
+  try {
+    if (!/\bworktree\b/.test(command)) return null;
+    let root: string | null = null;
+    let mirror: string | null = null;
+    try {
+      const ws = await import('./workspace.service');
+      root = ws.WORKSPACE_ROOT ?? null;
+      if (ctx.projectId && typeof ws.repoMirrorPath === 'function') {
+        mirror = ws.repoMirrorPath(ctx.projectId);
+      }
+    } catch { /* pure fallback */ }
+    if (!mirror) {
+      const gitFile = await fs.readFile(path.join(ctx.worktree, '.git'), 'utf8').catch(() => '');
+      const m = gitFile.match(/^gitdir:\s*(.+?)[\\/]worktrees[\\/][^/\n\\]+\s*$/m);
+      mirror = m ? m[1].trim() : null;
+    }
+    const verdict = checkSharedMirrorWorktreeMutation(command, { worktree: ctx.worktree, root, mirror });
+    if (!verdict.refused) return null;
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.GUARD_STRIKE,
+      sessionId: ctx.sessionId,
+      runId: ctx.runId ?? undefined,
+      meta: {
+        seam: 'run_command_shared_mirror_worktree',
+        state: 'refused',
+        outcome: 'refused',
+        tool,
+        action: verdict.action,
+        matched: verdict.matched,
+        machine: !ctx.userTurnAt,
+        command: command.slice(0, 160),
+      },
+    });
+    logHandled(`coding tools: ${tool} refused for session ${ctx.sessionId} — shared-mirror worktree mutation (${verdict.matched})`);
+    return sharedMirrorWorktreeRefusalMessage(verdict);
+  } catch {
+    return null;
+  }
+}
+
 export interface ToolContext {
   worktree: string;
   sessionId: string;
@@ -222,6 +269,8 @@ export interface ToolContext {
   getGithubToken?: () => Promise<string | null>;
   /** Emit a structured event to the SSE stream. */
   emit: (event: string, data: any) => void;
+  /** Per-call abort signal for parallel read segments & bounded batch reads (Wave 9B). */
+  signal?: AbortSignal;
   /** Interactive plain-chat deadline cutoff (epoch ms) for web_pipe. */
   webPipeDeadlineMs?: number;
   /** Interactive plain-chat per-call source cap for web_pipe (undefined ⇒ full default). */
@@ -3660,6 +3709,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
           const scopeRefusal = await workspaceScopeRefusal(ctx, command, 'run_command');
           if (scopeRefusal) return scopeRefusal;
         }
+        {
+          const wtGuardRefusal = await sharedMirrorWorktreeRefusal(ctx, command, 'run_command');
+          if (wtGuardRefusal) return wtGuardRefusal;
+        }
         // ANSWER-KEY GUARD (2026-10-03, opt-in ANSWER_KEY_GUARD=1): a command
         // whose TEXT names a deny-listed benchmark answer-key URL / host path is
         // refused before anything executes; `akPost` withholds the output of a
@@ -5061,6 +5114,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         {
           const scopeRefusal = await workspaceScopeRefusal(ctx, String(args.command || ''), 'start_background_process');
           if (scopeRefusal) return scopeRefusal;
+        }
+        {
+          const wtGuardRefusal = await sharedMirrorWorktreeRefusal(ctx, String(args.command || ''), 'start_background_process');
+          if (wtGuardRefusal) return wtGuardRefusal;
         }
         // ANSWER-KEY GUARD (opt-in): same command-text pre-check as run_command.
         {

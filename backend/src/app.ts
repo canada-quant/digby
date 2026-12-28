@@ -47,6 +47,7 @@ import generatedFilesPublicRoutes from './modules/digby/generated-files-public.r
 import canvasRoutes from './modules/digby/canvas.routes';
 import cappedCheckoutRoutes from './modules/digby/commerce/capped-checkout.routes';
 import taskBoardRoutes from './modules/digby/task-board/task-board.routes';
+import instanceBackupRoutes from './modules/digby/migration/instance-backup.routes';
 import homePanelsRoutes from './modules/digby/home-panels/home-panels.routes';
 import { sovereignStrictMode } from './modules/digby/platform/sovereign-strict';
 import { eventWatchAuthedRoutes, eventWatchWebhookRoutes } from './modules/digby/push-triggers/event-watch.routes';
@@ -703,6 +704,7 @@ mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: 
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', cappedCheckoutRoutes); // capped checkout / commerce limits; owner-only, per-route rejectChild
 mountApi(app, '', taskBoardRoutes); // state-only user task board & home action feed; owner-only, per-route rejectChild
+mountApi(app, '', instanceBackupRoutes); // portable self-host account backup & restore; owner-only, per-route rejectChild
 mountApi(app, '', homePanelsRoutes); // live home panels; owner-only, per-route rejectChild
 mountApi(app, '', eventWatchAuthedRoutes); // real-time push event watch management; owner-only, per-route rejectChild
 mountApi(app, '', userMcpOAuthAuthedRoutes); // MCP OAuth 2.1 flow start; owner-only, per-route rejectChild
