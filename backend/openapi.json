@@ -110,6 +110,9 @@
       "name": "notes"
     },
     {
+      "name": "notifications"
+    },
+    {
       "name": "observability"
     },
     {
@@ -22743,6 +22746,79 @@
         "summary": "Send a test notification to the caller's browsers (spaced: one per 10 s).",
         "tags": [
           "push"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/notifications/ntfy": {
+      "get": {
+        "summary": "Read caller's self-hosted ntfy push notification configuration (token masked)",
+        "tags": [
+          "notifications"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "put": {
+        "summary": "Configure caller's self-hosted ntfy push notification server and topic",
+        "tags": [
+          "notifications"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/notifications/ntfy/test": {
+      "post": {
+        "summary": "Send a test push notification to the caller's configured ntfy topic",
+        "tags": [
+          "notifications"
         ],
         "security": [
           {

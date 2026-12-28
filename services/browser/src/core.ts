@@ -34,6 +34,12 @@ import {
   UnsafeBrowserUrlError,
   type DnsResolver,
 } from './url-safety';
+import {
+  BASE_CHROMIUM_ARGS,
+  BASE_STEALTH_INIT_SCRIPT,
+  resolveStealthLaunch,
+  type StealthLaunchResolution,
+} from './stealth';
 
 export { detectBotBlock, isRetriableBlockedNavError, extractHostname } from './brightdata-proxy';
 export {
@@ -59,14 +65,19 @@ export interface ServiceConfig {
   dnsResolver?: DnsResolver;
 }
 
+export interface PlaywrightLauncher {
+  launch(opts: {
+    headless: boolean;
+    executablePath?: string;
+    args?: string[];
+    proxy?: { server: string; username?: string; password?: string; bypass?: string };
+  }): Promise<PlaywrightBrowser>;
+}
+
 export interface PlaywrightModule {
-  chromium: {
-    launch(opts: {
-      headless: boolean;
-      args?: string[];
-      proxy?: { server: string; username?: string; password?: string; bypass?: string };
-    }): Promise<PlaywrightBrowser>;
-  };
+  chromium: PlaywrightLauncher;
+  /** Optional Firefox launcher used when `BROWSER_STEALTH_ENGINE=camoufox`. */
+  firefox?: PlaywrightLauncher;
 }
 
 export interface PlaywrightBrowser {
@@ -259,22 +270,11 @@ export function attachDialogAutoCapture(
   return handle;
 }
 
-const STEALTH_INIT_SCRIPT = `(() => {
-  try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch {}
-  try { if (!window.chrome) window.chrome = { runtime: {} }; } catch {}
-  try { Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] }); } catch {}
-})();`;
+const STEALTH_INIT_SCRIPT = BASE_STEALTH_INIT_SCRIPT;
 
 // ── Context manager ──────────────────────────────────────────────────────────
 
-const CHROMIUM_LAUNCH_ARGS = [
-  '--no-first-run',
-  '--no-default-browser-check',
-  '--disable-background-timer-throttling',
-  '--disable-backgrounding-occluded-windows',
-  '--disable-dev-shm-usage',
-  '--disable-blink-features=AutomationControlled',
-];
+const CHROMIUM_LAUNCH_ARGS = [...BASE_CHROMIUM_ARGS];
 
 const BLOCKED_HOST_TTL_MS = 6 * 60 * 60_000;
 const BLOCKED_HOST_MAX = 256;
@@ -407,17 +407,34 @@ export class BrowserContextManager {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
 
+  /** Resolve active stealth profile from env (`BROWSER_STEALTH_ENGINE`, `BROWSER_EXECUTABLE_PATH`). */
+  stealthProfile(): StealthLaunchResolution {
+    return resolveStealthLaunch({
+      engineEnv: process.env.BROWSER_STEALTH_ENGINE,
+      executablePathEnv: process.env.BROWSER_EXECUTABLE_PATH,
+      hasFirefoxLauncher: Boolean(this.cfg.playwright.firefox),
+    });
+  }
+
   private async ensureBrowser(): Promise<PlaywrightBrowser> {
     if (this.browser) return this.browser;
     if (this.launching) return this.launching;
     const parsedEnvProxy = parseProxyUrl(process.env.BROWSER_PROXY_URL);
-    this.launching = this.cfg.playwright.chromium
+    const stealth = this.stealthProfile();
+    if (stealth.fallbackReason) {
+      console.warn(`browser-service: ${stealth.fallbackReason}`);
+    }
+    const launcher = stealth.browserFamily === 'firefox' && this.cfg.playwright.firefox
+      ? this.cfg.playwright.firefox
+      : this.cfg.playwright.chromium;
+    this.launching = launcher
       .launch({
         headless: true,
+        ...(stealth.executablePath ? { executablePath: stealth.executablePath } : {}),
         // Hardened defaults: no first-run noise, no background throttling of
         // agent-driven pages, sandbox on (the container runs as non-root),
         // AutomationControlled blink feature off for stealth compatibility.
-        args: CHROMIUM_LAUNCH_ARGS,
+        ...(stealth.args.length > 0 ? { args: stealth.args } : {}),
         ...(parsedEnvProxy
           ? {
             proxy: {
@@ -558,12 +575,12 @@ export class BrowserContextManager {
           browser = await this.ensureBrowser();
         }
 
+        const stealth = this.stealthProfile();
         const stateFile = this.statePath(key);
         const opts: Record<string, unknown> = {
           viewport: { width: 1280, height: 900 },
           locale: 'en-US',
-          userAgent:
-            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+          userAgent: stealth.userAgent,
           ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
         };
         const hadState = fs.existsSync(stateFile);
@@ -580,7 +597,7 @@ export class BrowserContextManager {
             proxyZone,
           };
           if (typeof context.addInitScript === 'function') {
-            await context.addInitScript(STEALTH_INIT_SCRIPT).catch(() => {});
+            await context.addInitScript(stealth.initScript || STEALTH_INIT_SCRIPT).catch(() => {});
           }
           // Network-level SSRF guard on real Playwright contexts: enforces BOTH
           // synchronous syntax/single-label/IP checks AND async DNS resolution
