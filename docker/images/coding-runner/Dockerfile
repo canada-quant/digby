@@ -15,12 +15,23 @@
 #     none, so its boot script installs it at run time);
 #   - the coding agent's language servers (typescript-language-server with a
 #     bundled TypeScript, and pyright-langserver), sha512-pinned npm tarballs —
-#     node:20 has none, and on it the lsp_* tools answer "not available".
+#     node:20 has none, and on it the lsp_* tools are not offered at all
+#     (backend/src/modules/digby/coding/lsp/availability.ts);
 #   - a data-analysis set for the chat code interpreter (run_python —
 #     backend/src/modules/digby/code-interpreter.ts, which runs this image
 #     with no network): numpy, pandas, matplotlib, openpyxl and pyarrow, every
 #     wheel sha256-pinned in data-requirements.txt and installed with
-#     `pip --require-hashes` in a build stage (pip never reaches this image).
+#     `pip --require-hashes` in a build stage (pip never reaches this image);
+#   - the LOCAL video-generation model SEAT (docs/CODING_RUNNER_IMAGE.md §
+#     "The video-generation model seat"): digby-video-serve, an
+#     OpenAI-Videos-API server (stdlib-only) the Video generator seat's LOCAL
+#     leg reaches at DIGBY_VIDEO_LOCAL_URL — free/local ONLY, no provider key,
+#     no paid path. The multi-GB weights and torch are deliberately NOT in the
+#     image: digby-video-install is the operator's explicit opt-in local action
+#     (an Apache-2.0 model from Hugging Face; until it runs, every submit
+#     answers an honest 503 "not installed" and the seat chain falls through).
+#     OFF by default: nothing here changes behavior until
+#     DIGBY_VIDEO_LOCAL_URL names a server.
 #
 # Users: the harness creates session containers with --user 1001:1001 and adds
 # the uid-1001 passwd row as root (session-user-row.ts); the shared dev container
@@ -58,6 +69,17 @@ ARG YARN_VERSION=1.22.22
 # (`npm view yarn@1.22.22 dist.integrity`, base64 → hex). Its files are
 # byte-identical to node:24's /opt/yarn-v1.22.22.
 ARG YARN_SHA512=a6b2f7906b721bba3d67d4aff083df04dad64c399707841b7acf00f6b133b7ac24255f2652fa22ae3534329dc6180534e98d17432037ff6fd140556e2bb3137e
+
+# The image's own revision. Bump it on ANY change to this directory: the
+# production tag is node<NODE_VERSION>-r<DIGBY_RUNNER_REVISION> (image-tag.sh),
+# container.service.ts DIGBY_CODING_RUNNER_IMAGE names exactly that tag, and
+# coding/runner-image.test.ts fails when the two drift — so a changed image can
+# never be switched on under the tag of an older push.
+ARG DIGBY_RUNNER_REVISION=2
+
+LABEL org.opencontainers.image.title="digby-coding-runner" \
+      org.opencontainers.image.description="Digby coding-session sandbox (node:24 superset)" \
+      ai.digby.runner.revision="${DIGBY_RUNNER_REVISION}"
 
 ENV NODE_VERSION=${NODE_VERSION} \
     YARN_VERSION=${YARN_VERSION}
@@ -146,14 +168,27 @@ RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
 
 # The data-analysis libraries (the pydata stage above), on Debian's python3 path
 # through a .pth file so no Python version is hard-coded here. Smoke-tested by
-# smoke.sh (imports, a chart, an xlsx and a parquet round trip under the chat
-# sandbox's own container flags).
+# smoke.sh section 4 (imports, a chart, an xlsx and a parquet round trip under
+# the chat sandbox's own container flags).
 COPY --from=pydata /opt/digby-pydata /opt/digby-pydata
 RUN set -eux; \
     site="$(python3 -c 'import site; print(site.getsitepackages()[0])')"; \
     mkdir -p "$site"; \
     echo /opt/digby-pydata > "$site/digby-pydata.pth"; \
     python3 -c 'import numpy, pandas, matplotlib, openpyxl, pyarrow; print("pydata", numpy.__version__, pandas.__version__, matplotlib.__version__, openpyxl.__version__, pyarrow.__version__)'
+
+# The LOCAL video-generation model seat (the runner image's free/local video
+# path): the stdlib-only server + the opt-in installer on PATH, the render
+# engine under the model dir the installer fills. Serving needs NO pip
+# packages — the render subprocess runs in the installer's own venv — and the
+# build-time selftest proves the contract (submit / poll / content / busy /
+# animate refusal / oversize / thread-start recovery) with no network and no
+# weights. The weights are NOT here: see digby-video-install (the operator's
+# explicit opt-in local action).
+COPY --chmod=0755 digby-video-serve digby-video-install /usr/local/bin/
+COPY --chmod=0644 digby-video-engine.py /opt/digby-video/engine.py
+ENV DIGBY_VIDEO_MODEL_DIR=/opt/digby-video
+RUN set -eux; digby-video-serve --selftest
 
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 

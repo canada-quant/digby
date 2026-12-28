@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""digby-video-serve — the LOCAL video-generation model seat's server.
+
+The coding-runner image's bundled video-generation seat (docs/CODING_RUNNER_IMAGE.md,
+§ "The video-generation model seat — free/local, off by default"): an
+OpenAI-Videos-API-compatible server over a LOCALLY-served model — free/local
+ONLY, never a paid provider and never a new signup. The backend's Video
+generator seat reaches it through the LOCAL leg (backend video-generate.ts,
+`DIGBY_VIDEO_LOCAL_URL`), which speaks exactly this contract:
+
+    POST {base}/videos            {"model": ..., "prompt": "...",
+                                   "seconds": "5", "size": "832x480",
+                                   "image_url": "data:image/png;base64,..."}
+                                 -> {"id": "<hex>", "status": "queued"}
+    GET  {base}/videos/{id}       -> {"id": ..., "status": "queued"|"processing"|
+                                      "completed"|"failed", "error": {...}?}
+    GET  {base}/videos/{id}/content -> the mp4 bytes (200 once completed)
+    GET  /health                  -> {"ok": true, "installed": bool, ...}
+
+`seconds` arrives as a STRING (the OpenAI Videos object types it so — measured
+on LiteLLM 1.92). The base may be rooted anywhere: the router keys on the path
+SUFFIX, so `DIGBY_VIDEO_LOCAL_URL=http://host:8945` and `…/v1` both work.
+
+THE WEIGHTS ARE NOT IN THE IMAGE. `digby-video-install` — the operator's
+EXPLICIT opt-in local action — installs the pinned model + pipeline under
+$DIGBY_VIDEO_MODEL_DIR and writes `installed.json`; until then every submit
+answers 503 with the honest "not installed" line and the seat chain falls
+through. ONE render at a time (a second submit answers 503 + Retry-After; the
+seat's custom legs treat that as busy and wait once — video-generate.ts runLeg).
+
+Stdlib only — serving needs no pip packages: the RENDER runs in the installer's
+own venv as a subprocess (engine.py), so this file stays import-light on
+purpose. `--selftest` exercises the whole contract in-process — submit, busy,
+poll, content, animate refusal, unknown job — without network, weights, or the
+real engine (a stub engine stands in), and exits non-zero on any miss.
+
+Env (config, not switches — none ends _DISABLED/_ENABLED/_ENFORCE):
+    DIGBY_VIDEO_MODEL_DIR            model home (default /opt/digby-video)
+    DIGBY_VIDEO_SERVE_HOST           bind address (default 127.0.0.1)
+    DIGBY_VIDEO_SERVE_PORT           port (default 8945; --port wins)
+    DIGBY_VIDEO_SERVE_RENDER_TIMEOUT hard per-render wall clock, seconds
+                                     (default 900, clamped [60, 3600])
+"""
+import base64
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+MODEL_DIR = os.environ.get('DIGBY_VIDEO_MODEL_DIR', '/opt/digby-video')
+
+
+def _env_int(name, default, lo, hi):
+    try:
+        v = int(os.environ.get(name, '') or default)
+    except ValueError:
+        v = default
+    return max(lo, min(hi, v))
+
+
+RENDER_TIMEOUT_S = _env_int('DIGBY_VIDEO_SERVE_RENDER_TIMEOUT', 900, 60, 3600)
+MAX_BODY_BYTES = 40 * 1024 * 1024        # the backend's own max submit body
+MAX_CLIP_BYTES = 96 * 1024 * 1024        # video-generate.ts MAX_VIDEO_OUTPUT_BYTES
+MAX_PROMPT_CHARS = 4000
+MAX_JOBS_KEPT = 64
+FPS = 16                                  # the Wan pipeline's native rate
+NOT_INSTALLED_HINT = ('the local video-generation model is not installed; run '
+                      'digby-video-install (the operator opt-in — docs/CODING_RUNNER_IMAGE.md, '
+                      '"The video-generation model seat")')
+
+
+class Job:
+    def __init__(self, job_id, prompt):
+        self.id = job_id
+        self.status = 'queued'          # queued | processing | completed | failed
+        self.error = None               # {"message": str} once failed
+        self.out_path = None
+        self.ref_path = None            # the decoded reference still, if any
+        self.created = time.time()
+        self.finished = None
+
+
+class SeatServer:
+    """The whole contract minus sockets. handle(method, path, body) →
+    (status, headers, body-bytes); the HTTP layer and --selftest both call it,
+    so the contract is tested exactly as served."""
+
+    def __init__(self, model_dir=MODEL_DIR, render_timeout_s=RENDER_TIMEOUT_S):
+        self.model_dir = model_dir
+        self.render_timeout_s = render_timeout_s
+        self.jobs = {}
+        self.jobs_lock = threading.Lock()
+        self.render_lock = threading.Lock()   # ONE render at a time
+        self._tmp = tempfile.mkdtemp(prefix='digby-video-serve-')
+
+    # ── install state ────────────────────────────────────────────────────────
+    def install(self):
+        """installed.json as written by digby-video-install, or None."""
+        try:
+            with open(os.path.join(self.model_dir, 'installed.json'), encoding='utf-8') as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            return None
+        venv_python = os.path.join(meta.get('venv', ''), 'bin', 'python')
+        if not (os.path.isfile(venv_python) and os.path.isfile(meta.get('engine', ''))):
+            return None
+        return meta
+
+    def _job_json(self, job):
+        out = {'id': job.id, 'status': job.status}
+        if job.status == 'failed' and job.error:
+            out['error'] = job.error
+        return out
+
+    # ── the render, as a background thread ──────────────────────────────────
+    def _render(self, job, engine_cmd, out_path):
+        try:
+            os.makedirs(os.path.dirname(out_path), exist_ok=True)
+            # own process group: the render spawns grandchildren (imageio's
+            # ffmpeg) — a kill on the engine alone would orphan them and hang
+            # the pipes (and the render lock)
+            proc = subprocess.Popen(engine_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    start_new_session=True)
+            job.status = 'processing'
+            try:
+                stdout, stderr = proc.communicate(timeout=self.render_timeout_s)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    proc.kill()
+                proc.communicate()
+                job.status = 'failed'
+                job.error = {'message': f'the local render exceeded the {self.render_timeout_s}s wall clock and was killed'}
+                return
+            if proc.returncode != 0:
+                tail = (stderr or b'').decode('utf-8', 'replace').strip().splitlines()[-5:]
+                job.status = 'failed'
+                job.error = {'message': 'the local render failed (exit %d): %s' % (proc.returncode, ' | '.join(tail)[-500:])}
+                return
+            if not os.path.isfile(out_path):
+                job.status = 'failed'
+                job.error = {'message': 'the local render reported success but wrote no clip'}
+                return
+            if os.path.getsize(out_path) > MAX_CLIP_BYTES:
+                job.status = 'failed'
+                job.error = {'message': 'the local render produced a clip over the %d MB cap' % (MAX_CLIP_BYTES // (1024 * 1024))}
+                return
+            job.out_path = out_path
+            job.status = 'completed'
+        finally:
+            job.finished = time.time()
+            self._prune_jobs()
+
+    def _prune_jobs(self):
+        with self.jobs_lock:
+            done = [j for j in self.jobs.values() if j.finished is not None]
+            done.sort(key=lambda j: j.finished)
+            for j in done[:-MAX_JOBS_KEPT]:
+                self._drop_job(j)
+
+    def _drop_job(self, job):
+        self.jobs.pop(job.id, None)
+        for path in (job.out_path, job.ref_path):
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+    # ── the contract ────────────────────────────────────────────────────────
+    def handle(self, method, path, body=b''):
+        try:
+            return self._handle(method, path, body)
+        except Exception as exc:  # never leak a traceback to the client
+            return 500, {'Content-Type': 'application/json'}, _err('internal error: %s' % exc)
+
+    def _handle(self, method, path, body):
+        path = '/' + (path or '/').strip('/')
+        if path == '/health':
+            if method != 'GET':
+                return 405, {'Content-Type': 'application/json'}, _err('health is a GET')
+            meta = self.install()
+            return 200, {'Content-Type': 'application/json'}, json.dumps({
+                'ok': True,
+                'installed': meta is not None,
+                'provider': 'local',
+                'model': (meta or {}).get('model', ''),
+                'animate': (meta or {}).get('animate', False) is True,
+                'busy': self.render_lock.locked(),
+            }).encode()
+
+        m = re.match(r'^/(?:v1/)?videos/([0-9a-f-]{8,64})$', path)
+        if m:
+            job_id = m.group(1)
+            job = self.jobs.get(job_id)
+            if job is None:
+                return 404, {'Content-Type': 'application/json'}, _err('no such video job %s' % job_id)
+            if method != 'GET':
+                return 405, {'Content-Type': 'application/json'}, _err('a job is a GET')
+            return 200, {'Content-Type': 'application/json'}, json.dumps(self._job_json(job)).encode()
+
+        m = re.match(r'^/(?:v1/)?videos/([0-9a-f-]{8,64})/content$', path)
+        if m:
+            job_id = m.group(1)
+            job = self.jobs.get(job_id)
+            if job is None:
+                return 404, {'Content-Type': 'application/json'}, _err('no such video job %s' % job_id)
+            if method != 'GET':
+                return 405, {'Content-Type': 'application/json'}, _err('content is a GET')
+            if job.status != 'completed' or not job.out_path or not os.path.isfile(job.out_path):
+                # a poll that wins the race with the renderer re-GETs (the seat retries)
+                return 404, {'Content-Type': 'application/json'}, _err('clip not ready (status %s)' % job.status)
+            with open(job.out_path, 'rb') as f:
+                return 200, {'Content-Type': 'video/mp4'}, f.read()
+
+        if re.match(r'^/(?:v1/)?videos$', path):
+            if method != 'POST':
+                return 405, {'Content-Type': 'application/json'}, _err('the videos route is a POST')
+            return self._submit(body)
+
+        return 404, {'Content-Type': 'application/json'}, _err('no such route %s' % path)
+
+    def _submit(self, body):
+        if len(body) > MAX_BODY_BYTES:
+            return 413, {'Content-Type': 'application/json'}, _err('submit body over %d MB' % (MAX_BODY_BYTES // (1024 * 1024)))
+        try:
+            req = json.loads(body.decode('utf-8')) if body else {}
+        except (UnicodeDecodeError, ValueError):
+            return 400, {'Content-Type': 'application/json'}, _err('submit body is not valid JSON')
+        if not isinstance(req, dict):
+            return 400, {'Content-Type': 'application/json'}, _err('submit body is not a JSON object')
+        prompt = str(req.get('prompt') or '').strip()
+        if not prompt:
+            return 400, {'Content-Type': 'application/json'}, _err('prompt is required')
+        if len(prompt) > MAX_PROMPT_CHARS:
+            return 400, {'Content-Type': 'application/json'}, _err('prompt over %d chars' % MAX_PROMPT_CHARS)
+
+        meta = self.install()
+        if meta is None:
+            return 503, {'Content-Type': 'application/json'}, _err(NOT_INSTALLED_HINT)
+
+        # `seconds` is a STRING on the wire (OpenAI Videos); accept both.
+        seconds = _to_int(req.get('seconds'), default=5)
+        seconds = max(1, min(60, seconds))
+        width, height = _parse_size(req.get('size'), default=(832, 480))
+
+        image_path = None
+        image_url = req.get('image_url')
+        if image_url:
+            if not str(image_url).startswith('data:'):
+                return 400, {'Content-Type': 'application/json'}, _err(
+                    'image_url must be a data: URL (this server is local-only; it fetches nothing)')
+            if meta.get('animate') is not True:
+                return 400, {'Content-Type': 'application/json'}, _err(
+                    'this local model cannot animate a still (image-to-video); call without image_url')
+
+        # ONE render at a time. The lock is taken BEFORE the reference decode so
+        # a busy-503 leaves no decoded-still orphan on disk, and it is released
+        # on EVERY path that does not hand it to the render thread.
+        if not self.render_lock.acquire(blocking=False):
+            return 503, {
+                'Content-Type': 'application/json',
+                'Retry-After': '3',
+            }, _err('one render at a time — the seat waits once and retries (503 busy)')
+
+        job = Job(uuid.uuid4().hex, prompt)
+        try:
+            if image_url:
+                try:
+                    job.ref_path = _decode_data_url(str(image_url), os.path.join(self._tmp, '%s-ref' % job.id))
+                except ValueError as exc:
+                    return 400, {'Content-Type': 'application/json'}, _err(str(exc))
+            out_path = os.path.join(self._tmp, '%s.mp4' % job.id)
+            engine_cmd = [
+                os.path.join(meta['venv'], 'bin', 'python'), meta['engine'],
+                '--prompt', prompt,
+                '--width', str(width), '--height', str(height),
+                '--frames', str(seconds * FPS + 1),
+                '--out', out_path,
+            ]
+            if job.ref_path:
+                engine_cmd += ['--image', job.ref_path]
+            with self.jobs_lock:
+                self.jobs[job.id] = job
+        except Exception as exc:
+            # nothing was handed to the render thread — clean up ourselves
+            self.render_lock.release()
+            self._drop_job(job)
+            return 500, {'Content-Type': 'application/json'}, _err('submit failed: %s' % exc)
+
+        def run():
+            try:
+                self._render(job, engine_cmd, out_path)
+            finally:
+                self.render_lock.release()
+
+        try:
+            threading.Thread(target=run, name='render-%s' % job.id, daemon=True).start()
+        except Exception as exc:
+            # thread exhaustion: the thread never took the lock's finally —
+            # release it HERE or the server 503-busies forever
+            job.status = 'failed'
+            job.error = {'message': 'could not start the render thread (%s)' % exc}
+            job.finished = time.time()
+            self.render_lock.release()
+            self._prune_jobs()
+        return 200, {'Content-Type': 'application/json'}, json.dumps(self._job_json(job)).encode()
+
+
+def _err(message):
+    return json.dumps({'error': {'message': message}}).encode()
+
+
+def _to_int(value, default):
+    try:
+        if isinstance(value, bool):
+            return default
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_size(value, default):
+    m = re.match(r'^\s*(\d{2,5})\s*[xX*]\s*(\d{2,5})\s*$', str(value or ''))
+    if not m:
+        return default
+    return int(m.group(1)), int(m.group(2))
+
+
+def _decode_data_url(url, out_path):
+    m = re.match(r'^data:([^;,]+);base64,(.*)$', url, re.S)
+    if not m:
+        raise ValueError('image_url is not a base64 data: URL')
+    try:
+        raw = base64.b64decode(m.group(2), validate=True)
+    except Exception as exc:
+        raise ValueError('image_url base64 is invalid (%s)' % exc)
+    if not raw:
+        raise ValueError('image_url decodes to an empty image')
+    with open(out_path, 'wb') as f:
+        f.write(raw)
+    return out_path
+
+
+# ── the HTTP layer ───────────────────────────────────────────────────────────
+def serve(host, port):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    server_state = SeatServer()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        server_version = 'digby-video-serve/1'
+
+        def _dispatch(self, method):
+            # cap BEFORE reading: an uncapped Content-Length must never be
+            # buffered (a 4 GB declaration would otherwise be read into memory
+            # before _submit's 413)
+            length = int(self.headers.get('Content-Length') or 0)
+            if length > MAX_BODY_BYTES:
+                status, headers, payload = 413, {'Content-Type': 'application/json'}, _err(
+                    'submit body over %d MB' % (MAX_BODY_BYTES // (1024 * 1024)))
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                if method != 'HEAD':
+                    self.wfile.write(payload)
+                return
+            body = self.rfile.read(length) if length else b''
+            status, headers, payload = server_state.handle(method, self.path.split('?')[0], body)
+            self.send_response(status)
+            for key, value in headers.items():
+                self.send_header(key, value)
+            self.send_header('Content-Length', str(len(payload)))
+            self.end_headers()
+            if method != 'HEAD':
+                self.wfile.write(payload)
+
+        def do_GET(self):
+            self._dispatch('GET')
+
+        def do_POST(self):
+            self._dispatch('POST')
+
+        def do_HEAD(self):
+            self._dispatch('HEAD')
+
+        def log_message(self, fmt, *args):
+            sys.stderr.write('digby-video-serve: %s\n' % (fmt % args))
+
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    print('digby-video-serve: listening on http://%s:%d (model dir %s, installed: %s)'
+          % (host, port, server_state.model_dir, server_state.install() is not None), flush=True)
+    httpd.serve_forever()
+
+
+# ── selftest: the whole contract, no network / weights / real engine ─────────
+def selftest():
+    """A stub engine stands in for the venv render, so the JOB lifecycle —
+    subprocess spawn, poll, content bytes, busy 503, animate refusal — is
+    exercised for real. Any miss exits non-zero."""
+    import shutil
+
+    tmp = tempfile.mkdtemp(prefix='digby-video-selftest-')
+    failures = []
+    checks_run = [0]
+
+    def check(name, got, want):
+        checks_run[0] += 1
+        if got != want:
+            failures.append('%s: got %r, want %r' % (name, got, want))
+
+    # a stub "install": a fake venv python (the stub engine IS the command's
+    # interpreter — python3 running engine.py) and a stub engine that writes a
+    # tiny well-formed-enough mp4 and prints the result line.
+    stub_engine = os.path.join(tmp, 'engine.py')
+    with open(stub_engine, 'w', encoding='utf-8') as f:
+        f.write("import sys, json\n"
+                "out = sys.argv[sys.argv.index('--out') + 1]\n"
+                "open(out, 'wb').write(b'\\x00\\x00\\x00\\x18ftypmp42stubclip')\n"
+                "print(json.dumps({'ok': True, 'out': out}))\n")
+    model_dir = os.path.join(tmp, 'model')
+    os.makedirs(model_dir)
+    fake_venv = os.path.join(tmp, 'venv-fake')
+    os.makedirs(os.path.join(fake_venv, 'bin'), exist_ok=True)
+    # the "venv python" is this interpreter; the server appends bin/python —
+    # point it at python3 via a tiny launcher so the shape stays honest.
+    launcher = os.path.join(fake_venv, 'bin', 'python')
+    with open(launcher, 'w', encoding='utf-8') as f:
+        f.write('#!/bin/sh\nexec %s "$@"\n' % sys.executable)
+    os.chmod(launcher, 0o755)
+    with open(os.path.join(model_dir, 'installed.json'), 'w', encoding='utf-8') as f:
+        json.dump({'model': 'stub', 'venv': fake_venv, 'engine': stub_engine,
+                   'animate': False, 'weights': os.path.join(model_dir, 'weights')}, f)
+
+    # 1) not installed → honest 503 + the remedy hint
+    bare = SeatServer(model_dir=os.path.join(tmp, 'absent'))
+    status, headers, body = bare.handle('POST', '/videos', b'{"prompt": "x"}')
+    check('not-installed status', status, 503)
+    check('not-installed hint', NOT_INSTALLED_HINT in json.loads(body)['error']['message'], True)
+    status, _, body = bare.handle('GET', '/health', b'')
+    check('health not installed', json.loads(body)['installed'], False)
+
+    # 2) installed → submit / poll / content, seconds AS A STRING (the wire shape)
+    server = SeatServer(model_dir=model_dir)
+    status, _, body = server.handle('POST', '/v1/videos',
+                                    json.dumps({'model': 'stub', 'prompt': 'a test clip',
+                                                'seconds': '5', 'size': '832x480'}).encode())
+    check('submit status', status, 200)
+    job = json.loads(body)
+    check('submit status field', job.get('status'), 'queued')
+    deadline = time.time() + 30
+    final = None
+    while time.time() < deadline:
+        status, _, body = server.handle('GET', '/v1/videos/%s' % job['id'], b'')
+        final = json.loads(body)
+        if final.get('status') in ('completed', 'failed'):
+            break
+        time.sleep(0.05)
+    check('poll completes', final.get('status'), 'completed')
+    status, headers, body = server.handle('GET', '/v1/videos/%s/content' % job['id'], b'')
+    check('content status', status, 200)
+    check('content type', headers.get('Content-Type'), 'video/mp4')
+    check('content bytes', body[:8], b'\x00\x00\x00\x18ftyp')
+    # the engine really got the CLI the server promises
+    status, _, body = server.handle('GET', '/health', b'')
+    check('health installed', json.loads(body)['installed'], True)
+    check('health busy after render', json.loads(body)['busy'], False)
+
+    # 3) unknown job → 404; wrong method → 405; bad body → 400
+    check('unknown job', server.handle('GET', '/videos/deadbeef', b'')[0], 404)
+    check('wrong method', server.handle('GET', '/videos', b'')[0], 405)
+    check('bad json', server.handle('POST', '/videos', b'not json')[0], 400)
+    check('no prompt', server.handle('POST', '/videos', b'{}')[0], 400)
+    check('unknown route', server.handle('GET', '/nope', b'')[0], 404)
+
+    # 4) a reference on a non-animate install → honest 400, never a silent
+    #    text-only render of "animate this picture"
+    status, _, body = server.handle('POST', '/videos', json.dumps({
+        'prompt': 'animate', 'image_url': 'data:image/png;base64,iVBORw0KGgo='}).encode())
+    check('animate refusal status', status, 400)
+    check('animate refusal honest', 'cannot animate' in body.decode(), True)
+
+    # 5) busy: hold the render lock, a second submit answers 503 + Retry-After
+    server.render_lock.acquire()
+    try:
+        status, headers, body = server.handle('POST', '/videos', b'{"prompt": "second"}')
+        check('busy status', status, 503)
+        check('busy retry-after', headers.get('Retry-After'), '3')
+    finally:
+        server.render_lock.release()
+
+    # 6) an animate-capable install takes the data URL (stub again)
+    with open(os.path.join(model_dir, 'installed.json'), 'w', encoding='utf-8') as f:
+        json.dump({'model': 'stub', 'venv': fake_venv, 'engine': stub_engine, 'animate': True}, f)
+    status, _, body = server.handle('POST', '/videos', json.dumps({
+        'prompt': 'animate', 'image_url': 'data:image/png;base64,iVBORw0KGgo='}).encode())
+    check('animate submit accepted', status, 200)
+    check('remote image refused', server.handle('POST', '/videos', json.dumps({
+        'prompt': 'x', 'image_url': 'http://example.com/a.png'}).encode())[0], 400)
+    # wait the animate render out BEFORE the next sections — the render lock
+    # must be free or the thread-start test below races a busy 503
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        st, _, jb = server.handle('GET', '/videos/%s' % json.loads(body)['id'], b'')
+        if json.loads(jb).get('status') in ('completed', 'failed'):
+            break
+        time.sleep(0.05)
+    check('animate render completes', json.loads(jb).get('status'), 'completed')
+
+    # 7) oversized submit bodies answer 413 (the HTTP layer caps the SAME limit
+    #    BEFORE reading — see _dispatch)
+    check('oversize body 413',
+          server.handle('POST', '/videos', b'{"prompt": "' + b'x' * (MAX_BODY_BYTES + 1) + b'"}')[0], 413)
+
+    # 8) a thread-start failure must NOT wedge the render lock forever (the
+    #    reviewer's reproduction: submit → 500/failed job, lock RELEASED, the
+    #    next submit is not busy)
+    real_thread = threading.Thread
+
+    class DeadThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError('thread exhaustion (simulated)')
+
+    threading.Thread = DeadThread  # type: ignore[assignment]
+    try:
+        status, _, body = server.handle('POST', '/videos', b'{"prompt": "no threads left"}')
+        check('thread-start failure answers', status, 200)  # the job is created, then failed
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            st, _, jb = server.handle('GET', '/videos/%s' % json.loads(body)['id'], b'')
+            if json.loads(jb).get('status') in ('completed', 'failed'):
+                break
+            time.sleep(0.05)
+        check('thread-start failure job fails', json.loads(jb).get('status'), 'failed')
+        check('thread-start failure honest', 'render thread' in jb.decode(), True)
+        st, _, hb = server.handle('GET', '/health', b'')
+        check('lock released after thread-start failure', json.loads(hb)['busy'], False)
+        st, _, _b = server.handle('POST', '/videos', b'{"prompt": "still works"}')
+        check('server not wedged after thread-start failure', st, 200)
+    finally:
+        threading.Thread = real_thread  # type: ignore[assignment]
+
+    if failures:
+        for f in failures:
+            print('SELFTEST FAIL: %s' % f, file=sys.stderr)
+        return 1
+    print('digby-video-serve selftest: %d checks ok (contract, lifecycle, busy, animate, '
+          'errors, oversize, thread-start recovery)' % (checks_run[0] - len(failures)))
+    return 0
+
+
+def main():
+    argv = sys.argv[1:]
+    if '--selftest' in argv:
+        sys.exit(selftest())
+    host = os.environ.get('DIGBY_VIDEO_SERVE_HOST', '127.0.0.1')
+    port = _to_int(os.environ.get('DIGBY_VIDEO_SERVE_PORT', '8945'), default=8945)
+    while argv:
+        arg = argv.pop(0)
+        if arg == '--host' and argv:
+            host = argv.pop(0)
+        elif arg == '--port' and argv:
+            port = _to_int(argv.pop(0), default=port)
+        elif arg in ('-h', '--help'):
+            print(__doc__)
+            return
+    serve(host, port)
+
+
+if __name__ == '__main__':
+    main()

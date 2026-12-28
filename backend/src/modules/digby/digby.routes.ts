@@ -113,6 +113,21 @@ router.post('/tts/stream', controller.textToSpeechStream);
 router.get('/speech/ghost-status', controller.ghostSpeechStatus);
 
 /**
+ * GET /api/digby/speech/status (ticket d6660cd9)
+ * Read-aloud state for this user's browser: { ttsAvailable, ttsSelfHosted, client, likelyProblem }.
+ * Booleans + the user's own browser report only — never a seat, model or key.
+ */
+router.get('/speech/status', controller.voiceStatus);
+
+/**
+ * POST /api/digby/speech/client-status (ticket d6660cd9)
+ * The chat UI reports its browser speech capability (speechSynthesis, voice counts, user gesture,
+ * AudioContext state) so get_instance_setup / get_account_overview can explain a silent read-aloud.
+ * Body: { speechSynthesis?, voiceCount?, localVoiceCount?, englishVoiceCount?, userActivation?, audioContextState? }
+ */
+router.post('/speech/client-status', controller.reportVoiceClientStatus);
+
+/**
  * GET /api/digby/speech/capabilities
  * What POST /transcribe with diarize: true would do here (CHAT-13): { diarization, reason, maxSpeakers }.
  * diarization = the Speech-to-text seat is self-hosted and its STT server separates speakers.

@@ -20,9 +20,22 @@
 import * as github from '../github/github-mcp';
 import * as google from '../google/google-mcp';
 import * as slack from '../slack/slack-mcp';
+import {
+  parseSlackPositiveInt, parseSlackChannel, parseSlackText,
+  parseSlackThreadTs, parseSlackTypes, parseSlackTimestampOrIso,
+} from '../slack/slack-validation';
 import * as discord from '../discord/discord-mcp';
 import * as asana from '../asana/asana-mcp';
+import {
+  parseAsanaExecutorId,
+  parseAsanaDueOn,
+  parseAsanaAssignee,
+  parseAsanaText,
+} from '../asana/asana-validation';
 import * as x from '../x/x-mcp';
+import {
+  parseXHandle, parseXTweetId, parseXWoeid, parseXText,
+} from '../x/x-validation';
 import * as xero from '../xero/xero-mcp';
 import * as plaid from '../plaid/plaid-mcp';
 import { selectAgent, agentDisplayName } from '../imessage/imessage.service';
@@ -239,11 +252,17 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         return note(true, `Sent via ${device} to ${to}: ${body}`, { device });
       }
       if (name === 'slack_post_message') {
-        const channel = S(args?.channel).trim(); const text = S(args?.text);
-        if (!channel || !text) return note(false, 'slack_post_message needs channel and text.', { reason: 'invalid' });
-        const r = await slack.postMessage(userId, channel, text, args?.thread_ts ? S(args.thread_ts) : undefined);
+        const ch = parseSlackChannel(args?.channel, name);
+        if (!ch.ok) return note(false, ch.error, { reason: 'invalid' });
+        const msg = parseSlackText(args?.text, 'text', name);
+        if (!msg.ok) return note(false, msg.error, { reason: 'invalid' });
+        const ts = parseSlackThreadTs(args?.thread_ts, name);
+        if (!ts.ok) return note(false, ts.error, { reason: 'invalid' });
+        const r = await slack.postMessage(userId, ch.value, msg.value, ts.value);
         if (r === null) return note(false, 'NOT POSTED: Slack is not connected for this user (Account → Integrations) or the Slack service did not answer.', { reason: 'not_connected' });
-        return note(!/^Error/i.test(r), r, /^Error/i.test(r) ? { reason: /chat:write|missing_scope/i.test(r) ? 'missing_scopes' : 'call_failed' } : {});
+        const isValidationErr = /^Tool\s+slack_\w+\s+failed:/i.test(r);
+        const isErr = isValidationErr || /^Error/i.test(r);
+        return note(!isErr, r, isErr ? { reason: /chat:write|missing_scope/i.test(r) ? 'missing_scopes' : isValidationErr ? 'invalid' : 'call_failed' } : {});
       }
       if (name === 'discord_send_message' || name === 'discord_send_dm') {
         const isDm = name === 'discord_send_dm';
@@ -254,20 +273,76 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         return note(!/^Error/i.test(r), r, /^Error/i.test(r) ? { reason: /401|403|Missing Permissions/i.test(r) ? 'missing_permissions' : 'call_failed' } : {});
       }
       if (name === 'asana_create_task' || name === 'asana_update_task') {
-        if (name === 'asana_create_task' && !S(args?.name).trim()) return note(false, 'asana_create_task needs name.', { reason: 'invalid' });
-        if (name === 'asana_update_task' && !S(args?.taskId).trim()) return note(false, 'asana_update_task needs taskId.', { reason: 'invalid' });
-        const r = name === 'asana_create_task'
-          ? await asana.createTask(userId, { name: S(args?.name), ...(args?.notes ? { notes: S(args.notes) } : {}), ...(args?.project ? { project: S(args.project) } : {}), ...(args?.workspace ? { workspace: S(args.workspace) } : {}), ...(args?.dueOn ? { dueOn: S(args.dueOn) } : {}), ...(args?.assignee ? { assignee: S(args.assignee) } : {}) })
-          : await asana.updateTask(userId, S(args?.taskId), { ...(args?.name !== undefined ? { name: S(args.name) } : {}), ...(args?.notes !== undefined ? { notes: S(args.notes) } : {}), ...(typeof args?.completed === 'boolean' ? { completed: args.completed } : {}), ...(args?.dueOn !== undefined ? { dueOn: args.dueOn === null ? null : S(args.dueOn) } : {}) });
+        let r: string | null;
+        if (name === 'asana_create_task') {
+          const taskName = parseAsanaText(args?.name, 'name', name);
+          if (!taskName.ok) return note(false, taskName.error, { reason: 'invalid' });
+          if (args?.notes !== undefined && typeof args.notes !== 'string') {
+            return note(false, 'Tool asana_create_task failed: notes must be a string.', { reason: 'invalid' });
+          }
+          const project = parseAsanaExecutorId(args?.project, 'project', name, false);
+          if (!project.ok) return note(false, project.error, { reason: 'invalid' });
+          const workspace = parseAsanaExecutorId(args?.workspace, 'workspace', name, false);
+          if (!workspace.ok) return note(false, workspace.error, { reason: 'invalid' });
+          const dueOn = parseAsanaDueOn(args?.dueOn, name, false);
+          if (!dueOn.ok) return note(false, dueOn.error, { reason: 'invalid' });
+          const assignee = parseAsanaAssignee(args?.assignee, name);
+          if (!assignee.ok) return note(false, assignee.error, { reason: 'invalid' });
+          r = await asana.createTask(userId, {
+            name: taskName.value,
+            ...(args?.notes !== undefined ? { notes: args.notes } : {}),
+            ...(project.value ? { project: project.value } : {}),
+            ...(workspace.value ? { workspace: workspace.value } : {}),
+            ...(dueOn.value ? { dueOn: dueOn.value } : {}),
+            ...(assignee.value ? { assignee: assignee.value } : {}),
+          });
+        } else {
+          const taskId = parseAsanaExecutorId(args?.taskId, 'taskId', name, true);
+          if (!taskId.ok) return note(false, taskId.error, { reason: 'invalid' });
+          if (args?.name !== undefined) {
+            const n = parseAsanaText(args.name, 'name', name);
+            if (!n.ok) return note(false, n.error, { reason: 'invalid' });
+          }
+          if (args?.notes !== undefined && typeof args.notes !== 'string') {
+            return note(false, 'Tool asana_update_task failed: notes must be a string.', { reason: 'invalid' });
+          }
+          if (args?.completed !== undefined && typeof args.completed !== 'boolean') {
+            return note(false, 'Tool asana_update_task failed: completed must be a boolean.', { reason: 'invalid' });
+          }
+          const dueOn = parseAsanaDueOn(args?.dueOn, name, true);
+          if (!dueOn.ok) return note(false, dueOn.error, { reason: 'invalid' });
+          const updates: { name?: string; notes?: string; completed?: boolean; dueOn?: string | null } = {
+            ...(args?.name !== undefined ? { name: args.name } : {}),
+            ...(args?.notes !== undefined ? { notes: args.notes } : {}),
+            ...(args?.completed !== undefined ? { completed: args.completed } : {}),
+            ...(dueOn.value !== undefined ? { dueOn: dueOn.value } : {}),
+          };
+          if (Object.keys(updates).length === 0) {
+            return note(false, 'Tool asana_update_task failed: provide at least one field to update (name, notes, completed, or dueOn).', { reason: 'invalid' });
+          }
+          r = await asana.updateTask(userId, taskId.value, updates);
+        }
         if (r === null) return note(false, 'NOT DONE: Asana is not connected for this user (Account → Integrations) or the Asana service did not answer.', { reason: 'not_connected' });
-        return note(!/^Error/i.test(r), r, /^Error/i.test(r) ? { reason: 'call_failed' } : {});
+        const isValidationErr = /^Tool\s+asana_\w+\s+failed:/i.test(r);
+        const isErr = isValidationErr || /^Error/i.test(r);
+        return note(!isErr, r, isErr ? { reason: isValidationErr ? 'invalid' : 'call_failed' } : {});
       }
       if (name === 'x_post') {
-        const text = S(args?.text);
-        if (!text.trim()) return note(false, 'x_post needs text.', { reason: 'invalid' });
-        const r = await x.postTweet(userId, text, { ...(args?.label ? { label: S(args.label) } : {}), ...(args?.replyToTweetId ? { replyToTweetId: S(args.replyToTweetId) } : {}), ...(args?.quoteTweetId ? { quoteTweetId: S(args.quoteTweetId) } : {}) });
+        const msg = parseXText(args?.text, 'text', name);
+        if (!msg.ok) return note(false, msg.error, { reason: 'invalid' });
+        const reply = parseXTweetId(args?.replyToTweetId, 'replyToTweetId', name, false);
+        if (!reply.ok) return note(false, reply.error, { reason: 'invalid' });
+        const quote = parseXTweetId(args?.quoteTweetId, 'quoteTweetId', name, false);
+        if (!quote.ok) return note(false, quote.error, { reason: 'invalid' });
+        if (args?.label !== undefined && args?.label !== null && (typeof args.label !== 'string' || !args.label.trim())) {
+          return note(false, 'Tool x_post failed: label must be a non-empty string.', { reason: 'invalid' });
+        }
+        const label = typeof args?.label === 'string' ? args.label.trim() : undefined;
+        const r = await x.postTweet(userId, msg.value, { ...(label ? { label } : {}), ...(reply.value ? { replyToTweetId: reply.value } : {}), ...(quote.value ? { quoteTweetId: quote.value } : {}) });
         if (r === null) return note(false, 'NOT POSTED: the user has not connected an X account (Account → Integrations) or the X service did not answer.', { reason: 'not_connected' });
-        return note(!/^(Error|Cannot post)/i.test(r), r, /^(Error|Cannot post)/i.test(r) ? { reason: 'call_failed' } : {});
+        const isValidationErr = /^Tool\s+x_\w+\s+failed:/i.test(r);
+        const isErr = isValidationErr || /^(Error|Cannot post)/i.test(r);
+        return note(!isErr, r, isErr ? { reason: isValidationErr ? 'invalid' : 'call_failed' } : {});
       }
     } catch (e: any) {
       return note(false, `${name} failed: ${String(e?.message ?? e).slice(0, 200)}`, { reason: 'error' });
@@ -463,8 +538,27 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         return (await google.listDriveFiles(userId, S(args.query), labelArg(args)))
           || 'No Google Drive files matched that query.';
       }
-      case 'slack_search':       return (await slack.searchMessages(userId, S(args.query))) || notFound('Slack');
-      case 'asana_search':       return (await asana.searchTasks(userId, S(args.query))) || notFound('Asana');
+      case 'slack_search': {
+        const q = parseSlackText(args.query, 'query', 'slack_search');
+        if (!q.ok) return q.error;
+        const rawCount = args.count !== undefined ? args.count : args.limit;
+        const cnt = parseSlackPositiveInt(rawCount, args.count !== undefined ? 'count' : 'limit', 1, 100, 'slack_search');
+        if (!cnt.ok) return cnt.error;
+        const res = cnt.value !== undefined
+          ? await slack.searchMessages(userId, q.value, cnt.value)
+          : await slack.searchMessages(userId, q.value);
+        return res || notFound('Slack');
+      }
+      case 'asana_search': {
+        const q = parseAsanaText(args.query, 'query', 'asana_search');
+        if (!q.ok) return q.error;
+        const ws = parseAsanaExecutorId(args.workspace, 'workspace', 'asana_search', false);
+        if (!ws.ok) return ws.error;
+        const res = ws.value
+          ? await asana.searchTasks(userId, q.value, ws.value)
+          : await asana.searchTasks(userId, q.value);
+        return res || notFound('Asana');
+      }
       case 'gmail_get_message': {
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
@@ -605,20 +699,85 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         // schema documents it but the executor dropped it, so a call with
         // types="public_channel,private_channel" was byte-identical to the
         // default (which includes im,mpim): the parameter looked like a no-op.
-        return (await slack.listChannels(userId, undefined, args.types ? S(args.types) : undefined)) || notFound('Slack');
+        const lim = parseSlackPositiveInt(args.limit, 'limit', 1, 1000, 'slack_list_channels');
+        if (!lim.ok) return lim.error;
+        const types = parseSlackTypes(args.types, 'slack_list_channels');
+        if (!types.ok) return types.error;
+        return (await slack.listChannels(userId, lim.value, types.value)) || notFound('Slack');
       }
-      case 'slack_get_channel_history': return (await slack.getChannelHistory(userId, S(args.channel), args.limit ? Number(args.limit) : undefined)) || notFound('Slack');
+      case 'slack_get_channel_history': {
+        const ch = parseSlackChannel(args.channel, 'slack_get_channel_history');
+        if (!ch.ok) return ch.error;
+        const lim = parseSlackPositiveInt(args.limit, 'limit', 1, 100, 'slack_get_channel_history');
+        if (!lim.ok) return lim.error;
+        const threadTs = parseSlackThreadTs(args.thread_ts, 'slack_get_channel_history');
+        if (!threadTs.ok) return threadTs.error;
+        const oldest = parseSlackTimestampOrIso(args.oldest, 'oldest', 'slack_get_channel_history');
+        if (!oldest.ok) return oldest.error;
+        const latest = parseSlackTimestampOrIso(args.latest, 'latest', 'slack_get_channel_history');
+        if (!latest.ok) return latest.error;
+        if (oldest.epochSec !== undefined && latest.epochSec !== undefined && oldest.epochSec > latest.epochSec) {
+          return 'Tool slack_get_channel_history failed: oldest must be less than or equal to latest.';
+        }
+        const hasOpts = Boolean(threadTs.value || oldest.value || latest.value);
+        const res = hasOpts
+          ? await slack.getChannelHistory(userId, ch.value, lim.value, {
+              ...(threadTs.value ? { threadTs: threadTs.value } : {}),
+              ...(oldest.value ? { oldest: oldest.value } : {}),
+              ...(latest.value ? { latest: latest.value } : {}),
+            })
+          : await slack.getChannelHistory(userId, ch.value, lim.value);
+        return res || notFound('Slack');
+      }
       case 'discord_list_guilds':  return (await discord.listGuilds(args.limit ? Number(args.limit) : undefined)) || notFound('Discord');
       case 'discord_list_channels': return (await discord.listChannels(S(args.guildId))) || notFound('Discord');
       case 'discord_channel_history': return (await discord.getChannelHistory(S(args.channelId), args.limit ? Number(args.limit) : undefined, args.before ? S(args.before) : undefined)) || notFound('Discord');
       case 'discord_list_dms':     return (await discord.listDms()) || notFound('Discord');
       case 'discord_scrape_channel': return (await discord.scrapeChannel(S(args.channelId), args.maxMessages ? Number(args.maxMessages) : undefined, args.before ? S(args.before) : undefined)) || notFound('Discord');
-      case 'asana_list_tasks':     return (await asana.listMyTasks(userId)) || notFound('Asana');
-      case 'asana_list_projects':  return (await asana.listProjects(userId)) || notFound('Asana');
+      case 'asana_list_tasks': {
+        const taskId = parseAsanaExecutorId(args.taskId, 'taskId', 'asana_list_tasks', false);
+        if (!taskId.ok) return taskId.error;
+        if (taskId.value) return (await asana.getTask(userId, taskId.value)) || notFound('Asana');
+        const ws = parseAsanaExecutorId(args.workspace, 'workspace', 'asana_list_tasks', false);
+        if (!ws.ok) return ws.error;
+        const proj = parseAsanaExecutorId(args.project, 'project', 'asana_list_tasks', false);
+        if (!proj.ok) return proj.error;
+        if (args.includeCompleted !== undefined && typeof args.includeCompleted !== 'boolean') {
+          return 'Tool asana_list_tasks failed: includeCompleted must be a boolean.';
+        }
+        const includeCompleted = args.includeCompleted === true;
+        const hasOpts = Boolean(proj.value || includeCompleted);
+        const res = hasOpts
+          ? await asana.listMyTasks(userId, ws.value, { ...(proj.value ? { project: proj.value } : {}), ...(includeCompleted ? { includeCompleted: true } : {}) })
+          : ws.value
+            ? await asana.listMyTasks(userId, ws.value)
+            : await asana.listMyTasks(userId);
+        return res || notFound('Asana');
+      }
+      case 'asana_list_projects': {
+        const ws = parseAsanaExecutorId(args.workspace, 'workspace', 'asana_list_projects', false);
+        if (!ws.ok) return ws.error;
+        const res = ws.value
+          ? await asana.listProjects(userId, ws.value)
+          : await asana.listProjects(userId);
+        return res || notFound('Asana');
+      }
       // X reads are app-level (Bright Data) — no user token needed, so no userId.
-      case 'x_search':           return (await x.search(S(args.query), userId)) || (await xReadFailed());
-      case 'x_get_user_profile': return (await x.getUserProfile(S(args.username), userId)) || (await xReadFailed());
-      case 'x_get_trends':       return (await x.getTrends(args.woeid ? S(args.woeid) : undefined, userId)) || (await xReadFailed());
+      case 'x_search': {
+        const q = parseXText(args.query, 'query', 'x_search');
+        if (!q.ok) return q.error;
+        return (await x.search(q.value, userId)) || (await xReadFailed());
+      }
+      case 'x_get_user_profile': {
+        const handle = parseXHandle(args.username, 'username', 'x_get_user_profile');
+        if (!handle.ok) return handle.error;
+        return (await x.getUserProfile(handle.value, userId)) || (await xReadFailed());
+      }
+      case 'x_get_trends': {
+        const woeid = parseXWoeid(args.woeid, 'x_get_trends');
+        if (!woeid.ok) return woeid.error;
+        return (await x.getTrends(woeid.value, userId)) || (await xReadFailed());
+      }
       case 'xero_get_organisation': return (await xero.getOrganisation(userId, args.label ? S(args.label) : undefined)) || notFound('Xero');
       case 'xero_get_contacts':    return (await xero.getContacts(userId, args.search ? S(args.search) : undefined, undefined, args.label ? S(args.label) : undefined)) || notFound('Xero');
       case 'xero_get_invoices':    return (await xero.getInvoices(userId, args.status ? S(args.status) : undefined, undefined, args.label ? S(args.label) : undefined)) || notFound('Xero');

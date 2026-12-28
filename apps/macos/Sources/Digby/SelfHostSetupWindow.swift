@@ -249,6 +249,32 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
                 self?.refreshStatus(installDir: dir)
             }
 
+        case "toggleAutoUpdate":
+            let enabled = (body["enabled"] as? Bool) ?? true
+            let dir = body["installDir"] as? String
+            SelfHostManager.shared.setAutoUpdateEnabled(enabled, installDir: dir) { [weak self] result in
+                switch result {
+                case .success(let msg):
+                    self?.sendToUI(type: "toast", payload: ["message": msg, "kind": "ok"])
+                case .failure(let err):
+                    self?.sendToUI(type: "toast", payload: ["message": err.localizedDescription, "kind": "error"])
+                }
+                self?.refreshStatus(installDir: dir)
+            }
+
+        case "toggleDeployButton":
+            let enabled = (body["enabled"] as? Bool) ?? true
+            let dir = body["installDir"] as? String
+            SelfHostManager.shared.setDeployButtonEnabled(enabled, installDir: dir) { [weak self] result in
+                switch result {
+                case .success(let msg):
+                    self?.sendToUI(type: "toast", payload: ["message": msg, "kind": "ok"])
+                case .failure(let err):
+                    self?.sendToUI(type: "toast", payload: ["message": err.localizedDescription, "kind": "error"])
+                }
+                self?.refreshStatus(installDir: dir)
+            }
+
         case "openFolder":
             let dir = body["installDir"] as? String
             SelfHostManager.shared.openInstallFolderInFinder(installDir: dir)
@@ -636,11 +662,18 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             btns.appendChild(b1); btns.appendChild(b2);
           }
 
+          const installed = !!(s.composeInstalled && s.envInstalled);
           if (!optionalChecksHydrated) {
             optionalChecksHydrated = true;
             if (s.sttEnabled) $('chkSTT').checked = true;
             if (s.browserEnabled) $('chkBrowser').checked = true;
           }
+          if (installed && !s.isBusy) {
+            $('chkDeployBtn').checked = !!s.deployButtonEnabled;
+            $('chkAutoUpdate').checked = !!s.autoUpdateEnabled;
+          }
+          $('chkDeployBtn').disabled = !!s.isBusy;
+          $('chkAutoUpdate').disabled = !!s.isBusy;
           if (s.dockerMemoryGB > 0 && s.dockerMemoryGB < 4) {
             $('chkSTT').checked = false;
             $('chkSTT').disabled = true;
@@ -649,7 +682,6 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             $('chkSTT').disabled = false;
           }
 
-          const installed = !!(s.composeInstalled && s.envInstalled);
           const needsAdminRecovery = !!(s.stackHealthy && s.adminKnown && !s.hasAdmin);
           $('adminRecoveryCard').classList.toggle('hidden', !needsAdminRecovery);
           if (needsAdminRecovery) {
@@ -729,6 +761,20 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
 
         $('chooseFolderBtn').onclick = () => post({ action: 'chooseFolder' });
         $('openFolderBtn').onclick = () => post({ action: 'openFolder', installDir: $('installDir').value });
+        $('chkAutoUpdate').onchange = () => {
+          const installed = !!(latestStatus && latestStatus.composeInstalled && latestStatus.envInstalled);
+          if (!installed) return;
+          clearToast();
+          $('chkAutoUpdate').disabled = true;
+          post({ action: 'toggleAutoUpdate', enabled: $('chkAutoUpdate').checked, installDir: $('installDir').value });
+        };
+        $('chkDeployBtn').onchange = () => {
+          const installed = !!(latestStatus && latestStatus.composeInstalled && latestStatus.envInstalled);
+          if (!installed) return;
+          clearToast();
+          $('chkDeployBtn').disabled = true;
+          post({ action: 'toggleDeployButton', enabled: $('chkDeployBtn').checked, installDir: $('installDir').value });
+        };
         $('primaryBtn').onclick = () => {
           clearToast();
           const installed = !!(latestStatus && latestStatus.composeInstalled && latestStatus.envInstalled);
