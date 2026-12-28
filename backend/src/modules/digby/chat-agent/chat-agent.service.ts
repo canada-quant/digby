@@ -2086,12 +2086,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   let crossCheckers = [seatDoubleChecker];
   const councilModels: Record<CouncilSeat, string> = { double_checker: seatDoubleChecker, triple_checker: seatTripleChecker };
   const councilFallbacks: Record<CouncilSeat, string> = { double_checker: doubleCheckerFallback, triple_checker: tripleCheckerFallback };
-  // Non-image document/PDF text rides as a text block on the agent's user
-  // message (mirrors the legacy synthesizeNode doc injection); images go
-  // separately as userImages on the orchestrator.
-  let queryMessage = args.documentText
-    ? `${ctx.queryMessage}\n\n${args.documentText}`
-    : ctx.queryMessage;
+
 
   // Durability: persist the user's message BEFORE any long-running agent work —
   // a crashed/killed run must never swallow what the user typed.
@@ -2333,7 +2328,6 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       } else {
         ctx.queryMessage = rebuiltPartialMessage;
       }
-      queryMessage = args.documentText ? `${ctx.queryMessage}\n\n${args.documentText}` : ctx.queryMessage;
     }
     userRowPersisted = !!userRow;
     if (userRowPersisted && claimedUploadIdsToConsume?.length) {
@@ -2360,6 +2354,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // user-turn anchor (the human's message triggered this run directly).
     userTurnAt = args.userTurnAt;
   }
+  // Non-image document/PDF text rides as a text block on the agent's user
+  // message (mirrors the legacy synthesizeNode doc injection); images go
+  // separately as userImages on the orchestrator.
+  const queryMessage = args.documentText
+    ? `${ctx.queryMessage}\n\n${args.documentText}`
+    : ctx.queryMessage;
   // CHAT-14: a PARTICIPANT's message is never a confirmation anchor. The run
   // executes as the owner, so an anchored turn would let the participant's
   // "yes, do it" consume a confirmation staged for the OWNER. Unanchored, every
