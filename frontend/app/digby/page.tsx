@@ -16,6 +16,7 @@ import {
   type TaskBoardConfirmationItem,
   type TaskBoardData,
   type TaskBoardFindingActionName,
+  type TaskBoardFindingItem,
 } from '@/lib/api/task-board';
 import {
   homePanelsApi,
@@ -478,6 +479,31 @@ export default function DigbyPage() {
     (signal) => refreshTaskBoard(signal),
     { intervalMs: 30_000, enabled: !!user && !isKid },
   );
+
+  // Sync Home's Waiting-on-You feed & Task Board badge immediately when a finding
+  // is resolved/snoozed/dismissed from inside a focused finding chat's sticky bar.
+  useEffect(() => {
+    if (!user || isKid) return;
+    const onTaskBoardChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ findingId?: string; status?: string }>).detail;
+      if (detail?.findingId && (!detail.status || detail.status !== 'open')) {
+        setTaskBoardData((prev) => {
+          if (!prev) return prev;
+          const waitingOnYou = prev.waitingOnYou.filter(
+            (w) => !(w.itemType === 'finding' && w.id === detail.findingId),
+          );
+          return {
+            ...prev,
+            waitingOnYou,
+            counts: { ...prev.counts, waitingOnYou: waitingOnYou.length },
+          };
+        });
+      }
+      void refreshTaskBoard();
+    };
+    window.addEventListener('digby:task-board-changed', onTaskBoardChanged);
+    return () => window.removeEventListener('digby:task-board-changed', onTaskBoardChanged);
+  }, [user, isKid, refreshTaskBoard]);
 
   const handleTaskBoardConfirm = useCallback(async (item: TaskBoardConfirmationItem) => {
     setTaskBoardBusyId(item.id);
@@ -2462,6 +2488,31 @@ export default function DigbyPage() {
   const openChatById = useCallback((id: string) => {
     handleOpenPendingConfirmation({ chatId: id } as PendingConfirmation);
   }, [handleOpenPendingConfirmation]);
+
+  // Card-to-Chat: open or reuse a dedicated focused chat pre-loaded with this finding's full context.
+  const handleOpenFindingChat = useCallback(async (item: TaskBoardFindingItem) => {
+    setTaskBoardBusyId(item.id);
+    try {
+      const res = await taskBoardApi.openFindingChat(item.id);
+      if (res?.chatId) {
+        setTaskBoardData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            waitingOnYou: prev.waitingOnYou.map((w) =>
+              w.itemType === 'finding' && w.id === item.id ? { ...w, threadChatId: res.chatId } : w,
+            ),
+          };
+        });
+        openChatById(res.chatId);
+        void refreshTaskBoard();
+      }
+    } catch {
+      toast.error(tHome('taskBoardToastActionFailed'));
+    } finally {
+      setTaskBoardBusyId(null);
+    }
+  }, [openChatById, refreshTaskBoard, tHome]);
   // CHAT-14: the viewer left — or lost — a shared chat: close it if it is open.
   const handleSharedChatLeft = useCallback((chatId: string) => {
     dropDeletedChatFromView(chatId);
@@ -5378,6 +5429,7 @@ export default function DigbyPage() {
                   );
                 }}
                 onOpenChat={openChatById}
+                onOpenFindingChat={handleOpenFindingChat}
               />
             )}
 
@@ -6001,6 +6053,7 @@ export default function DigbyPage() {
           busyId={taskBoardBusyId}
           onRefresh={() => { void refreshTaskBoard(); }}
           onOpenChat={openChatById}
+          onOpenFindingChat={handleOpenFindingChat}
           onConfirm={handleTaskBoardConfirm}
           onReject={handleTaskBoardReject}
           onFindingAction={handleTaskBoardFindingAction}

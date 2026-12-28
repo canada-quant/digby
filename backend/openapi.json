@@ -128,6 +128,9 @@
       "name": "plugins"
     },
     {
+      "name": "proactive"
+    },
+    {
       "name": "prompts"
     },
     {
@@ -18604,6 +18607,151 @@
             }
           }
         ]
+      }
+    },
+    "/api/digby/task-board/findings/{id}/open-chat": {
+      "post": {
+        "summary": "Open or reuse a dedicated focused chat pre-loaded with this finding's context",
+        "tags": [
+          "task-board"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/task-board/findings/{id}": {
+      "get": {
+        "summary": "Lightweight status read for the sticky bar inside a focused finding chat",
+        "tags": [
+          "task-board"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/ambient-watch/status": {
+      "get": {
+        "summary": "Account-level ambient mail/calendar/docs watch status",
+        "tags": [
+          "proactive"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/ambient-watch/settings": {
+      "put": {
+        "summary": "Update account-level ambient watch & personal context preferences",
+        "tags": [
+          "proactive"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/ambient-watch/run": {
+      "post": {
+        "summary": "Run an immediate bounded ambient watch pass now",
+        "tags": [
+          "proactive"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/digby/home-panels": {

@@ -12,7 +12,18 @@ import { rejectChild } from '../../../middleware/auth';
 import { validate } from '../../../middleware/validate';
 import { uuidString } from '../../../utils/zod-uuid';
 import { PROACTIVE_LIMITS } from '../named-agents/proactive/proactive-limits';
-import { getTaskBoardHandler, postFindingActionHandler } from './task-board.controller';
+import {
+  getFindingStatusHandler,
+  getTaskBoardHandler,
+  postFindingActionHandler,
+  postOpenFindingChatHandler,
+} from './task-board.controller';
+
+export const taskBoardFindingIdSchema = z.object({
+  params: z.object({
+    id: uuidString('Invalid finding ID'),
+  }),
+});
 
 export const taskBoardFindingActionSchema = z.object({
   params: z.object({
@@ -38,5 +49,11 @@ router.get('/task-board', rejectChild, getTaskBoardHandler);
 
 // POST /task-board/findings/:id/action — One-tap mark done, dismiss, or snooze an open finding
 router.post('/task-board/findings/:id/action', rejectChild, validate(taskBoardFindingActionSchema), postFindingActionHandler);
+
+// POST /task-board/findings/:id/open-chat — Open or reuse a dedicated focused chat pre-loaded with this finding's context
+router.post('/task-board/findings/:id/open-chat', rejectChild, validate(taskBoardFindingIdSchema), postOpenFindingChatHandler);
+
+// GET /task-board/findings/:id — Lightweight status read for the sticky bar inside a focused finding chat
+router.get('/task-board/findings/:id', rejectChild, validate(taskBoardFindingIdSchema), getFindingStatusHandler);
 
 export default router;

@@ -1119,6 +1119,12 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const attachedNotesPromise = (chatId && userId && !ownerMemoryRestricted)
     ? Promise.resolve().then(() => attachedNotesBlockFor(chatId, userId)).then((v) => v || '').catch(() => '')
     : Promise.resolve('');
+  const findingCtxPromise = (chatId && userId && !ownerMemoryRestricted)
+    ? import('../task-board/finding-chat.service')
+        .then((m) => (typeof m?.loadFindingChatContextBlock === 'function' ? m.loadFindingChatContextBlock(userId, chatId) : ''))
+        .then((v) => v || '')
+        .catch(() => '')
+    : Promise.resolve('');
 
   // 1a. Determine project context early (needed for RAG)
   let projectId: string | null = null;
@@ -1256,6 +1262,12 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       ? true
       : (resolvedCardScope ? resolvedCardScope.crossProjectMemory : false);
   const skipEpisodicRecall = (!!projectScopePromise && !crossProjectMemory) || trivialAck;
+  if (crossProjectMemory && userId && chatId) {
+    const cardTerms = await import('../task-board/finding-chat.service')
+      .then((m) => (typeof m?.loadFindingChatRetrievalTerms === 'function' ? m.loadFindingChatRetrievalTerms(userId, chatId) : ''))
+      .catch(() => '');
+    if (cardTerms) retrievalQuery = `${retrievalMessage}\n${cardTerms}`.trim();
+  }
 
   // Kick off ALL remaining independent metadata reads & semantic recall legs IN PARALLEL.
   const fleetNoticePromise = (userId && !personalMemoryIsolated)
@@ -1582,6 +1594,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     ragOutcome,
     staticUnifiedBridgeBlock,
     staticMemoryTocBlock,
+    staticFindingContextBlock,
     volatileGraphBlock,
     supervisorJournalBlock,
     supervisorStateRecall,
@@ -1596,6 +1609,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     ragLearningsLegPromise,
     unifiedBridgePromise,
     memoryTocPromise,
+    findingCtxPromise,
     graphRecallPromise,
     supervisorJournalPromise,
     supervisorRecallPromise,
@@ -1763,6 +1777,10 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     }
   }
 
+  if (staticFindingContextBlock) {
+    systemContext = systemContext ? `${systemContext}\n\n${staticFindingContextBlock}` : staticFindingContextBlock;
+  }
+
   if (notesBlockResolved) {
     staticNotesBlock = notesBlockResolved;
     systemContext = `${systemContext}\n\n${notesBlockResolved}`;
@@ -1836,6 +1854,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       staticProjectStandingBlock || standingBlock,
       staticUnifiedBridgeBlock,
       staticMemoryTocBlock,
+      staticFindingContextBlock,
       staticUploadsBlock,
       staticNotesBlock,
       staticSharedBlock,
