@@ -10,6 +10,7 @@
  * anything, it just talks HTTP. No Playwright import on the backend side.
  */
 
+import { reduceErrorText, reduceObsUrls, withLinkRefs } from './report-guard';
 import axios, { AxiosInstance } from 'axios';
 import logger from '../../../utils/logger';
 
@@ -54,6 +55,8 @@ function client(sessionKey: string, timeoutMs = 60_000): { http: AxiosInstance; 
 }
 
 export interface SessionBrowserTab {
+  /** Stable tab id (service ≥ ticket c8c54edb). Absent from an older service. */
+  id?: string;
   index: number;
   url: string;
   title: string;
@@ -65,8 +68,17 @@ export interface SessionBrowserAction {
   url?: string;
   format?: 'text' | 'html' | 'snapshot';
   selector?: string;
+  ref?: string;
+  element?: string;
   text?: string;
+  clear?: boolean;
   submit?: boolean;
+  value?: string;
+  label?: string;
+  index?: number;
+  key?: string;
+  modifiers?: string[];
+  seconds?: number;
   direction?: string;
   amount?: number;
   reasoning?: string;
@@ -76,15 +88,27 @@ export interface SessionBrowserAction {
   /** Fast live-view JPEG encoding for screenshot action. */
   imageFormat?: 'png' | 'jpeg';
   quality?: number;
-  /** Tab index for switch_tab / close_tab. */
+  /** Tab index for switch_tab / close_tab / per-tab targeting. */
   tabIndex?: number;
+  /** Ticket c8c54edb — stable tab id for per-tab targeting (wins over tabIndex;
+   * the action never moves the context's active tab). */
+  tabId?: string;
+  activate?: boolean;
+  newTab?: boolean;
   /** Serialized Playwright storageState JSON for import_state. */
   stateJson?: string;
+  /** Apply the state only while no tab is open in the context (ticket c8c54edb). */
+  onlyWhenEmpty?: boolean;
   /** Optional explicit BrightData proxy override on navigate. */
   useProxy?: boolean;
   /** Ticket 9a4ee7d5 — action 'pdf': raw HTML document to render instead of
    * navigating a url (an email's HTML body). Exactly one of url | html. */
   html?: string;
+  /** Action 'viewport': resize hosted browser viewport (e.g. mobile 390×780). */
+  width?: number;
+  height?: number;
+  /** Ticket b887f84b — action 'upload': the file to set on the page's file input. */
+  file?: { name: string; mimeType: string; dataBase64: string };
 }
 
 export interface SessionBrowserActionResponse {
@@ -98,8 +122,16 @@ export interface SessionBrowserActionResponse {
   pdfBase64?: string;
   /** Raw PDF byte count for the pdf action (pre-base64). */
   pdfBytes?: number;
+  /** Ticket 3676aa63 — action 'download': the fetched file's bytes (base64),
+   *  its byte count, the server-suggested file name and its MIME type (mime). */
+  downloadBase64?: string;
+  downloadBytes?: number;
+  filename?: string;
   mime?: string;
   tabs?: SessionBrowserTab[];
+  /** Ticket c8c54edb — stable id of the tab the action was applied to (when
+   *  the service reports one: navigate / new_tab / switch_tab / close_tab). */
+  tabId?: string;
   links?: Array<{ text: string; href: string }>;
   error?: string;
   truncated?: boolean;
@@ -121,32 +153,42 @@ export interface SessionBrowserActionResponse {
   proxyZone?: string;
 }
 
-/** Authenticated SSE stream endpoint for a session's real-time CDP screencast. */
+/** Authenticated SSE stream endpoint for a session's real-time CDP screencast.
+ *  `tabId` (ticket c8c54edb) pins the stream to one run's tab in the shared context. */
 export function sessionBrowserStreamConfig(
   sessionKey: string,
   quality = 72,
+  tabId?: string | null,
 ): { url: string; token: string } | null {
   const token = sessionBrowserToken(sessionKey);
   if (!token) return null;
   const q = Math.max(30, Math.min(95, Math.round(quality) || 72));
   const base = BROWSER_SERVICE_URL().replace(/\/+$/, '');
+  const tab = tabId ? `&tabId=${encodeURIComponent(tabId)}` : '';
   return {
-    url: `${base}/v1/stream?sessionId=${encodeURIComponent(sessionKey)}&quality=${q}`,
+    url: `${base}/v1/stream?sessionId=${encodeURIComponent(sessionKey)}&quality=${q}${tab}`,
     token,
   };
 }
 
-/** Execute one browser action in the session's own persistent context. */
+/** Execute one browser action in the session's own persistent context.
+ * @param refScope Review round 11 (main product line): the run scope link references are made under;
+ *  none: no reference is made (fail closed). */
 export async function sessionBrowserAction(
   sessionKey: string,
   action: SessionBrowserAction,
   timeoutMs = 60_000,
+  refScope?: string | null,
 ): Promise<SessionBrowserActionResponse> {
   const c = client(sessionKey, timeoutMs);
   if (!c) return { ok: false, action: action.name, error: 'hosted browser service not configured (BROWSER_SERVICE_SECRET unset)' };
   try {
     const res = await c.http.post('/v1/action', { sessionId: sessionKey, action });
-    return { ...(res.data as SessionBrowserActionResponse), status: res.status };
+    const data = res.data as SessionBrowserActionResponse;
+    // an executor may answer 200 with ok:false — the same error text, reduced alike (ticket eebeef31)
+    // ticket eebeef31: the service's page URL and its tabs' are reduced here, where the
+    // hosted service's answer enters the agent — every hosted reader gets the reduced form
+    return { ...reduceObsUrls(withLinkRefs(data, refScope)), ...(data?.error ? { error: reduceErrorText(data.error).slice(0, 500) } : {}), status: res.status };
   } catch (e: unknown) {
     // Ticket 169d5080: the service answers a NON-2xx status for a real failure
     // (invalid/incomplete URL, missing selector, element action failed, page
@@ -159,12 +201,13 @@ export async function sessionBrowserAction(
     };
     const data = err.response?.data;
     if (data && typeof data === 'object') {
+      // a non-2xx answer carries the page URL and the tabs' too: reduced alike (ticket eebeef31)
       return {
-        ...(data as SessionBrowserActionResponse),
+        ...reduceObsUrls(withLinkRefs(data as SessionBrowserActionResponse, refScope)),
         ok: false,
         action: data.action || action.name,
         status: err.response?.status,
-        error: (data.error || `hosted browser service error (HTTP ${err.response?.status ?? '?'})`).slice(0, 500),
+        error: reduceErrorText(data.error || `hosted browser service error (HTTP ${err.response?.status ?? '?'})`).slice(0, 500),
       };
     }
     const detail = err.message || String(e);
@@ -172,7 +215,7 @@ export async function sessionBrowserAction(
       ok: false,
       action: action.name,
       status: err.response?.status,
-      error: `hosted browser service error: ${detail}`.slice(0, 500),
+      error: reduceErrorText(`hosted browser service error: ${detail}`).slice(0, 500),
     };
   }
 }
