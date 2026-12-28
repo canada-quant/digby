@@ -7,7 +7,7 @@
 
 import type { MessagePart } from './agent';
 import { isLocalReceiptTool, RUN_COMMAND_OK_BANNER_RE, receiptInputHash, type ToolReceipt } from './run-receipts';
-import { NON_EVIDENCE_TOOLS, PLATFORM_OBSERVE_TOOLS, INFRA_PROBE_SUBJECT_RE, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, DEPLOY_HEALTH_SURFACE_RE, deployObservationTierDisabled } from './evidence-tools';
+import { NON_EVIDENCE_TOOLS, PLATFORM_OBSERVE_TOOLS, INFRA_PROBE_SUBJECT_RE, fleetTelemetryEvidencesInfraProbe, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, DEPLOY_HEALTH_SURFACE_RE, deployObservationTierDisabled } from './evidence-tools';
 
 // ── Layer 1: claim extraction ───────────────────────────────────────────────
 
@@ -806,7 +806,8 @@ export function claimHasEvidence(claim: CompletionClaim, parts: MessagePart[]): 
       // the owner's own Mac, where a box's terminal/dashboard may be on
       // screen (ticket 2ab33824).
       return names.some((n) => EXTERNAL_ACTION_TOOL_RE.test(n) || LOCAL_READ_TOOLS.has(n) || WEB_READ_TOOLS.has(n) || COMPUTER_USE_TOOLS.has(n)
-        || (!(claim.text && INFRA_PROBE_SUBJECT_RE.test(claim.text)) && PLATFORM_OBSERVE_TOOLS.has(n)));
+        || (!(claim.text && INFRA_PROBE_SUBJECT_RE.test(claim.text)) && PLATFORM_OBSERVE_TOOLS.has(n))
+        || fleetTelemetryEvidencesInfraProbe(n, claim.text));
   }
 }
 
