@@ -146,3 +146,59 @@ describe('W2-8 helpers', () => {
     expect(verdict(undefined as any)).toEqual({ refused: false, refs: [] });
   });
 });
+
+describe('search-pattern relative-import false positives (grep/rg/git-grep)', () => {
+  it.each([
+    [
+      'git -C /tmp/... grep -e with relative import patterns',
+      `git -C /tmp/oss-review/repo grep -l -e "digby/page.tsx" -e "'../page.tsx'" -e "\"../page.tsx\"" pr-head -- frontend apps`,
+    ],
+    [
+      'grep positional relative import pattern from worktree root',
+      `grep -rn "../utils/logger" src/`,
+    ],
+    [
+      'rg --regexp= relative import pattern',
+      `rg --regexp="'../../config/env'" backend/`,
+    ],
+    [
+      'egrep -e multi-level relative pattern',
+      `egrep -n -e "../../shared/types" frontend/app`,
+    ],
+  ])('allows benign search pattern: %s', (_label, cmd) => {
+    expect(verdict(cmd).refused).toBe(false);
+  });
+
+  it.each([
+    [
+      'path operand after -e pattern still refused',
+      `git grep -e "'../page.tsx'" -- ../other-session`,
+    ],
+    [
+      'path operand after multi-word quoted -e pattern still refused (placeholder guard)',
+      `grep -e "import from '../page.tsx'" ../other-session`,
+    ],
+    [
+      'git -C climbing to sibling worktree still refused',
+      `git -C ../other-session grep "page.tsx"`,
+    ],
+    [
+      'grep -f pattern-file climbing to sibling worktree still refused',
+      `grep -f ../other-session/pats.txt src/`,
+    ],
+    [
+      'literal foreign workspace absolute path inside -e pattern still refused',
+      `grep -e /app/coding-workspaces/worktrees/other-session src/a.ts`,
+    ],
+    [
+      'attached -ePAT does not exempt following sibling-worktree path operand',
+      `grep -e../page.tsx ../other-session`,
+    ],
+    [
+      'recursive grep over /app still refused',
+      `grep -rn "../page.tsx" /app`,
+    ],
+  ])('still refuses true escape: %s', (_label, cmd) => {
+    expect(verdict(cmd).refused).toBe(true);
+  });
+});
