@@ -40,6 +40,7 @@ import {
 } from './memory/doc-outline.service';
 import { filterCrossProjectEnabledIds } from './memory/memory-access';
 import { assertSovereignUrlAllowed, sovereignStrictMode, sovereignStrictRefusalMessage } from './platform/sovereign-strict';
+import { providerAuthHeaders } from './coding/provider-key-pool';
 import {
   clearEmbedCacheL1,
   embedWithSharedCache,
@@ -726,7 +727,7 @@ async function embedTextsCustom(
   attemptTimeoutMs: number = EMBED_ATTEMPT_TIMEOUT_MS,
 ): Promise<number[][]> {
   const BATCH_SIZE = EMBED_BATCH_SIZE;
-  const headers = { ...(target.apiKey ? { Authorization: `Bearer ${target.apiKey}` } : {}), 'Content-Type': 'application/json' };
+  const headers = providerAuthHeaders(target.apiKey, target.url, { 'Content-Type': 'application/json' });
   // Some servers reject the OpenAI `dimensions` param — retry once without it
   // and latch off for the remaining batches of this call. Remember that it
   // happened: the mismatch error below says REJECTED vs IGNORED, which point
@@ -906,11 +907,10 @@ async function embedTextsDashscope(
             dimensions: 1536,
           },
           {
-            headers: {
-              'Authorization': `Bearer ${dsKey}`,
+            headers: providerAuthHeaders(dsKey, DASHSCOPE_EMBEDDING_URL, {
               'Content-Type': 'application/json',
               [LITELLM_CALL_ID_HEADER]: callId,
-            },
+            }),
             timeout: Math.max(1, Math.min(attemptTimeoutMs, left)),
           }
         );
@@ -2406,7 +2406,7 @@ async function postRerankTo(target: RagTarget, query: string, documents: string[
   const response = await axios.post(
     target.url,
     { model: target.model, query, documents, top_n: topN, return_documents: false },
-    { headers: { ...(target.apiKey ? { Authorization: `Bearer ${target.apiKey}` } : {}), 'Content-Type': 'application/json', [LITELLM_CALL_ID_HEADER]: callId }, timeout: timeoutMs }
+    { headers: providerAuthHeaders(target.apiKey, target.url, { 'Content-Type': 'application/json', [LITELLM_CALL_ID_HEADER]: callId }), timeout: timeoutMs }
   );
   // Flat (Cohere/OpenAI-style) shape: { results: [{ index, relevance_score }] }
   const results = response.data?.results ?? [];
