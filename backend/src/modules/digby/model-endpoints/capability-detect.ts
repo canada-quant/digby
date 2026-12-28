@@ -59,6 +59,7 @@ import { decryptValue } from '../coding/credentials.service';
 import { parseToolCapFromError, providerClassForModelId } from '../coding/provider-limits';
 import { TOOLS_TOO_LONG_RE, classifyInvalidRequest } from '../coding/seat-invalid-request';
 import { litellmModelInfoUrls, litellmMaxInputTokens } from '../coding/gateway-model-info';
+import { providerAuthHeaders } from '../coding/provider-key-pool';
 import {
   DETECT_CAPABILITIES,
   applyModelDetection,
@@ -663,7 +664,7 @@ async function probeLitellmModelInfo(ctx: ProbeContext): Promise<{ tokens: numbe
   for (const url of litellmModelInfoUrls(ctx.baseUrl)) {
     const path = url.slice(url.indexOf('/', url.indexOf('//') + 2)) || url;
     try {
-      const resp = await axios.get(url, { headers: ctx.apiKey ? { Authorization: `Bearer ${ctx.apiKey}` } : {}, timeout: MODELS_LIST_TIMEOUT_MS });
+      const resp = await axios.get(url, { headers: providerAuthHeaders(ctx.apiKey, ctx.baseUrl), timeout: MODELS_LIST_TIMEOUT_MS });
       if (!Array.isArray(resp.data?.data)) { tried.push(`${path} → no data[] list`); continue; }
       const hit = litellmMaxInputTokens(resp.data, ctx.model);
       if (hit) return { tokens: hit.tokens, evidence: `GET ${path} → model_info.max_input_tokens=${hit.tokens} tokens for "${ctx.model}" (min across ${hit.deployments} deployment${hit.deployments === 1 ? '' : 's'})` };
@@ -686,7 +687,7 @@ async function probeContextWindow(ctx: ProbeContext): Promise<DetectedCapability
     return row('context_window', t0, { ok: okOnMiss, value: null, evidence: `${blankEvidence}${mi.evidence ? ` (LiteLLM /model/info: ${mi.evidence})` : ''}` });
   };
   try {
-    const resp = await axios.get(`${ctx.baseUrl}/models`, { headers: ctx.apiKey ? { Authorization: `Bearer ${ctx.apiKey}` } : {}, timeout: MODELS_LIST_TIMEOUT_MS });
+    const resp = await axios.get(`${ctx.baseUrl}/models`, { headers: providerAuthHeaders(ctx.apiKey, ctx.baseUrl), timeout: MODELS_LIST_TIMEOUT_MS });
     const list: any[] = Array.isArray(resp.data?.data) ? resp.data.data : [];
     const meta = list.find((m) => String(m?.id ?? '') === ctx.model);
     if (!meta) {

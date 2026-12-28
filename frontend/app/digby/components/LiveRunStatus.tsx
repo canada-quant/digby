@@ -13,6 +13,13 @@ import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import { DigbyLoader } from '@/components/ui/custom/DigbyLoader';
 import { useBranding } from '@/app/branding/BrandingProvider';
 import { fmtElapsed } from './code-transcript';
+import { isReconnectStatus } from '../stream-reconnect-status';
+
+/** The reconnect diagnosis line: rendered ONLY under a reconnect status, never under a normal working status. */
+export function ReconnectHint({ status, hint }: { status?: string; hint?: string }) {
+  if (!hint || !isReconnectStatus(status)) return null;
+  return <div className="mt-1 max-w-[60ch] text-[12px] leading-snug text-ink-3" data-reconnect-hint>{hint}</div>;
+}
 
 /** Isolated 1s clock — ticking the elapsed label must not re-render the whole
  *  session view (transcript + panel) every second (flicker review 2026-07-18). */

@@ -52,10 +52,15 @@ export { parseSelfImprovementReviews, rollbackSkillRevision } from './account';
 export * from './types';
 export {
   SseParser,
+  DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS,
+  DEFAULT_STREAM_POST_TIMEOUT_MS,
+  DEFAULT_UPLOAD_TIMEOUT_MS,
   openStream,
+  openStreamWithToken,
   sendMessageStream,
   queueMessageBehindLive,
   attachChatStream,
+  uploadAttachment,
   uploadImage,
 } from './streaming';
 export type {
@@ -80,5 +85,7 @@ export type {
   SendMessageParams,
   SendMessageResult,
   QueueMessageResult,
+  AttachChatStreamOptions,
+  UploadAttachmentOptions,
   StreamReader,
 } from './streaming';

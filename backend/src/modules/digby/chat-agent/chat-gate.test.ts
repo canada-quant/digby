@@ -131,11 +131,13 @@ describe('mapAttachmentForAgent', () => {
     expect(out.documentText).toContain('fake.png');
   });
 
-  it('caps images at MAX_IMAGES and notes the overflow', () => {
-    const extras = Array.from({ length: MAX_IMAGES }, (_, i) => ({ type: 'image', base64: PNG_B64, mimeType: 'image/png', filename: `x${i}.png` }));
+  it('caps images at MAX_IMAGES and notes EVERY overflow image beyond MAX_IMAGES (including past MAX_IMAGES * 2 — Wave 9A P1 #7)', () => {
+    const totalOverflow = MAX_IMAGES * 2 + 2; // e.g. 10 extra = 11 total -> 7 dropped (no silent slice at 8)
+    const extras = Array.from({ length: totalOverflow }, (_, i) => ({ type: 'image', base64: PNG_B64, mimeType: 'image/png', filename: `x${i}.png` }));
     const out = mapAttachmentForAgent({ type: 'image', base64: PNG_B64, mimeType: 'image/png', filename: 'main.png', additionalFiles: extras } as any);
     expect(out.userImages).toHaveLength(MAX_IMAGES);
-    expect(out.documentText).toContain('could not be analyzed');
+    expect(out.documentText).toContain(`${totalOverflow + 1 - MAX_IMAGES} attached image(s) could not be analyzed`);
+    expect(out.documentText).toContain(`x${totalOverflow - 1}.png`);
   });
 
   it('maps extracted document text (>50 chars) into a bounded block', () => {

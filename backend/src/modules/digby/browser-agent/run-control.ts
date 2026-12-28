@@ -97,7 +97,7 @@ export function __setControlStoreForTests(s: ControlStore | null): void {
   storeOverride = s;
 }
 
-async function store(): Promise<ControlStore> {
+export async function getControlStore(): Promise<ControlStore> {
   if (storeOverride) return storeOverride;
   try {
     const redis = (await import('../../../config/redis')).default as any;
@@ -106,12 +106,22 @@ async function store(): Promise<ControlStore> {
   return processStore;
 }
 
+const store = getControlStore;
+
 // ── Keys, timings ────────────────────────────────────────────────────────────
 
 const RUN_KEY = (id: string) => `bagent:run:${id}`;
 const CRED_KEY = (id: string) => `bagent:cred:${id}`;
 const INBOX_KEY = (id: string) => `bagent:inbox:${id}`;
 const TAKEOVER_KEY = (id: string) => `bagent:takeover:${id}`;
+const TAKEOVER_CMD_KEY = (id: string) => `bagent:takeover:cmd:${id}`;
+const TAKEOVER_RES_KEY = (id: string, cmdId: string) => `bagent:takeover:res:${id}:${cmdId}`;
+const TAKEOVER_FRAME_KEY = (id: string) => `bagent:takeover:frame:${id}`;
+
+/** Stable identity of this backend/worker process — lets takeover routes detect
+ *  when an active browser run lives on a DIFFERENT box (e.g. Box C worker vs
+ *  Box A/B web tier behind ALB) and relay input/frames through Redis. */
+export const PROCESS_INSTANCE_ID = `proc_${randomUUID()}`;
 
 /** A run record outlives a quiet step by a wide margin; it is deleted at run end. */
 export const RUN_TTL_SEC = 30 * 60;
@@ -128,7 +138,7 @@ export const TAKEOVER_REQUEST_TTL_MS = 3 * 60_000;
 
 // ── Run records ──────────────────────────────────────────────────────────────
 
-export type BrowserDriverKind = 'cloud' | 'local' | 'hosted';
+export type BrowserDriverKind = 'cloud' | 'local' | 'hosted' | 'desktop';
 
 export interface BrowserRunRecord {
   runId: string;
@@ -137,10 +147,17 @@ export interface BrowserRunRecord {
   chatId: string | null;
   /** The hosted browser's context key, when the driver is hosted. */
   sessionKey: string | null;
+  /** Ticket c8c54edb — the stable id of the run's OWN tab in that (shared)
+   *  context, once claimed: takeover input, frames and the live stream target
+   *  it instead of whichever page is active. Null/absent before the claim or
+   *  on a service without stable tab ids. */
+  tabId?: string | null;
   driver: BrowserDriverKind;
   /** True when the live view can be taken over (a browser Digby controls). */
   takeoverCapable: boolean;
   startedAt: number;
+  /** Process/box identity owning the live browser run (cross-box takeover relay). */
+  ownerInstanceId?: string;
 }
 
 export function newRunId(): string {
@@ -164,10 +181,16 @@ export async function getBrowserRun(runId: string): Promise<BrowserRunRecord | n
   try { return JSON.parse(raw) as BrowserRunRecord; } catch { return null; }
 }
 
-/** Run end: the record, any takeover and any unread inbox go with it. */
+/** Run end: the record, any takeover, relay state and any unread inbox go with it. */
 export async function endBrowserRun(runId: string): Promise<void> {
   const s = await store();
-  await Promise.all([s.del(RUN_KEY(runId)), s.del(TAKEOVER_KEY(runId)), s.del(INBOX_KEY(runId))]);
+  await Promise.all([
+    s.del(RUN_KEY(runId)),
+    s.del(TAKEOVER_KEY(runId)),
+    s.del(TAKEOVER_CMD_KEY(runId)),
+    s.del(TAKEOVER_FRAME_KEY(runId)),
+    s.del(INBOX_KEY(runId)),
+  ]);
 }
 
 // ── One-time credential requests ─────────────────────────────────────────────
@@ -310,7 +333,73 @@ export async function putTakeover(rec: TakeoverRecord): Promise<void> {
 }
 
 export async function clearTakeover(runId: string): Promise<void> {
-  await (await store()).del(TAKEOVER_KEY(runId));
+  const s = await store();
+  await Promise.all([
+    s.del(TAKEOVER_KEY(runId)),
+    s.del(TAKEOVER_CMD_KEY(runId)),
+    s.del(TAKEOVER_FRAME_KEY(runId)),
+  ]);
+}
+
+// ── Cross-box takeover relay (Box A/B web ↔ Box A/B/C run owner) ─────────────
+
+export type TakeoverRelayCommand =
+  | { id: string; kind: 'input'; input: Record<string, unknown> }
+  | {
+    id: string;
+    kind: 'navigate';
+    action: 'goto' | 'back' | 'forward' | 'reload' | 'switch_tab' | 'close_tab' | 'viewport';
+    url?: string;
+    tabIndex?: number;
+    width?: number;
+    height?: number;
+  };
+
+export interface TakeoverRelayResult {
+  ok: boolean;
+  error?: string;
+  url?: string;
+  tabs?: Array<{ index: number; url: string; title: string; active: boolean }>;
+  frame?: { screenshotBase64: string; mime: string; url?: string; tabs?: Array<{ index: number; url: string; title: string; active: boolean }> } | null;
+}
+
+export async function postTakeoverCommand(runId: string, cmd: TakeoverRelayCommand): Promise<void> {
+  await (await store()).rPush(TAKEOVER_CMD_KEY(runId), JSON.stringify(cmd), 60);
+}
+
+export async function takeTakeoverCommand(runId: string): Promise<TakeoverRelayCommand | null> {
+  const raw = await (await store()).lPop(TAKEOVER_CMD_KEY(runId));
+  if (!raw) return null;
+  try { return JSON.parse(raw) as TakeoverRelayCommand; } catch { return null; }
+}
+
+export async function putTakeoverResult(runId: string, cmdId: string, res: TakeoverRelayResult): Promise<void> {
+  await (await store()).set(TAKEOVER_RES_KEY(runId, cmdId), JSON.stringify(res), 30);
+}
+
+export async function getTakeoverResult(runId: string, cmdId: string): Promise<TakeoverRelayResult | null> {
+  const raw = await (await store()).getDel(TAKEOVER_RES_KEY(runId, cmdId));
+  if (!raw) return null;
+  try { return JSON.parse(raw) as TakeoverRelayResult; } catch { return null; }
+}
+
+export interface RelayedFrame {
+  screenshotBase64: string;
+  mime: string;
+  url?: string;
+  tabs?: Array<{ index: number; url: string; title: string; active: boolean }>;
+  proxyUsed?: boolean;
+  ts: number;
+}
+
+export async function putTakeoverFrame(runId: string, frame: RelayedFrame): Promise<void> {
+  await (await store()).set(TAKEOVER_FRAME_KEY(runId), JSON.stringify(frame), 60);
+}
+
+export async function getTakeoverFrame(runId: string): Promise<RelayedFrame | null> {
+  const raw = await (await store()).get(TAKEOVER_FRAME_KEY(runId));
+  if (!raw) return null;
+  try { return JSON.parse(raw) as RelayedFrame; } catch { return null; }
 }
 
 /** Test hook: a hashed token, for assertions that the store never holds the raw one. */

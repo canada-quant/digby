@@ -70,6 +70,7 @@ import {
   type CredentialRunContext,
   type InPageControlDescriptor,
 } from './credential-flow';
+import { DesktopSidebarDriver } from './desktop-sidebar-driver';
 import { LocalBrowserDriver } from './local-driver';
 import { HostedBrowserDriver } from './hosted-driver';
 
@@ -83,6 +84,7 @@ describe('credentialFillCapable — hosted, desktop (WKWebView sidebar), and loc
     expect(credentialFillCapable('desktop')).toBe(true);
     expect(credentialFillCapable('local')).toBe(true);
     expect(credentialFillCapable('cloud')).toBe(false);
+    expect(credentialFillCapable(new DesktopSidebarDriver('u1'))).toBe(true);
     expect(credentialFillCapable(new LocalBrowserDriver('agent-1'))).toBe(true);
     expect(credentialFillCapable(new HostedBrowserDriver('session-1'))).toBe(true);
     expect(credentialFillCapable({ kind: 'cloud', credentialFillCapable: () => false })).toBe(false);

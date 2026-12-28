@@ -104,6 +104,9 @@
       "name": "microsoft"
     },
     {
+      "name": "migration"
+    },
+    {
       "name": "model-endpoints"
     },
     {
@@ -5307,6 +5310,146 @@
         "parameters": [
           {
             "name": "questionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/platform/chats/{id}/capabilities": {
+      "get": {
+        "summary": "What this chat can do (template, let others reach it, watch the inbox & calendar, share with the team, background work) and what this Digby offers (owner-only)",
+        "tags": [
+          "platform"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `chats:read`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "Change one setting of this chat ({ kind, … }); external kinds return 403 owner_session_required for agent tokens (owner JWT only)",
+        "tags": [
+          "platform"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `chats:write`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/platform/templates": {
+      "get": {
+        "summary": "Templates to start a new chat from: mine, shared with me, the workspace gallery, and chats teammates shared with my team",
+        "tags": [
+          "platform"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `chats:read`."
+      }
+    },
+    "/api/digby/platform/chats/from-template/{templateId}": {
+      "post": {
+        "summary": "Start a new chat from a template (or open my own conversation with a chat shared with my team)",
+        "tags": [
+          "platform"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `chats:write`.",
+        "parameters": [
+          {
+            "name": "templateId",
             "in": "path",
             "required": true,
             "schema": {
@@ -13165,6 +13308,56 @@
         "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/digby/skills/blueprint/preview": {
+      "post": {
+        "summary": "Parse and validate a shareable SKILL.md blueprint (schedule, inputs, tags) without saving",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/skills/hygiene": {
+      "get": {
+        "summary": "Deterministic duplicate, trigger-overlap, oversized, and stale skill library hygiene report",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/digby/skills/roi": {
       "get": {
         "summary": "Per-skill ROI metrics and non-destructive 90-day curator report (keep, proposeEdit, proposeRetire)",
@@ -13388,6 +13581,41 @@
     "/api/digby/skills/{id}/references": {
       "get": {
         "summary": "List attached multi-file references for one owned skill",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/skills/{id}/blueprint": {
+      "get": {
+        "summary": "Export one owned skill as a portable SKILL.md blueprint",
         "tags": [
           "skills"
         ],
@@ -15857,6 +16085,101 @@
         "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
       }
     },
+    "/api/digby/meetings/local/start": {
+      "post": {
+        "summary": "Start a bot-free local audio meeting capture session (returns session + active Commitment Whispers).",
+        "tags": [
+          "meetings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Returns 201 Created; errors: 400 validation, 403 child/agents disabled, 404 agent/chat not found, 409 concurrency cap or ghost chat, 503 meetings disabled.\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/meetings/local/{id}/lines": {
+      "post": {
+        "summary": "Ingest a bounded batch of locally transcribed lines into an active local meeting.",
+        "tags": [
+          "meetings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Returns 200 OK; errors: 400 validation, 403 child, 404 not found, 409 non-local/ended/max lines.\nChild sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/meetings/local/{id}/finish": {
+      "post": {
+        "summary": "Finish a local audio meeting session and trigger summary + follow-through finalization.",
+        "tags": [
+          "meetings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Returns 200 OK; errors: 403 child, 404 not found, 409 non-local.\nChild sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/digby/named-agents/{id}/meetings": {
       "get": {
         "summary": "The meetings one of my agents was sent to (newest first; cursor ?before=)",
@@ -17693,9 +18016,79 @@
         ]
       }
     },
+    "/api/digby/browser-agent/runs/{runId}/takeover/navigate": {
+      "post": {
+        "summary": "Navigate (goto / back / forward / reload / switch_tab / close_tab) during active takeover",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/digby/browser-agent/runs/{runId}/takeover/frame": {
       "get": {
         "summary": "A fresh frame of the taken-over page (active takeover only)",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/browser-agent/runs/{runId}/takeover/stream": {
+      "get": {
+        "summary": "Real-time SSE JPEG screencast during active takeover",
         "tags": [
           "browser-agent"
         ],
@@ -17761,6 +18154,316 @@
             }
           }
         ]
+      }
+    },
+    "/api/digby/browser-agent/runs/{runId}/live-activity": {
+      "post": {
+        "summary": "Register an iOS ActivityKit push token for Dynamic Island updates",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/browser-agent/session/status": {
+      "get": {
+        "summary": "Is the hosted cloud browser enabled & available (+ open tabs)?",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/session/open": {
+      "post": {
+        "summary": "Launch or resume the user's persistent cloud browser",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/session/navigate": {
+      "post": {
+        "summary": "Navigate / back / forward / reload / switch_tab / close_tab",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/session/input": {
+      "post": {
+        "summary": "Forward one mouse, keyboard or scroll event (never logged)",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/session/frame": {
+      "get": {
+        "summary": "Capture a fresh JPEG frame + tabs",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/session/stream": {
+      "get": {
+        "summary": "Real-time SSE CDP screencast stream",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/session/reset": {
+      "post": {
+        "summary": "Wipe cookies & storageState for the user's cloud browser",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/routing-preference": {
+      "put": {
+        "summary": "Set preferred browser surface (auto / cloud / specific connected device)",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/desktop-sidebar/status": {
+      "get": {
+        "summary": "Is a live Digby.app native sidebar connected for this user?",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/desktop-sidebar/stream": {
+      "get": {
+        "summary": "Authenticated SSE stream delivering agent commands to Digby.app",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/browser-agent/desktop-sidebar/result": {
+      "post": {
+        "summary": "Return one command result from Digby.app (never logged)",
+        "tags": [
+          "browser-agent"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/digby/computer-agent/local-folders": {
@@ -18795,6 +19498,56 @@
             }
           }
         ]
+      }
+    },
+    "/api/digby/migration/backup": {
+      "get": {
+        "summary": "Export the signed-in user's portable Digby workspace snapshot (no secrets, no ghost chats)",
+        "tags": [
+          "migration"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/migration/restore": {
+      "post": {
+        "summary": "Validate checksum & restore a portable Digby workspace snapshot (supports dryRun)",
+        "tags": [
+          "migration"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/digby/home-panels": {

@@ -50,6 +50,37 @@ import { durableEventData } from '../coding/durable-event-payload';
 import { isChatBusy } from './chat-busy';
 
 const EVENTS_KEY = (chatId: string) => `cm:runevents:${chatId}`;
+const GEN_KEY = (chatId: string) => `cm:runevents:gen:${chatId}`;
+
+/**
+ * Atomic cross-box generation guard: only append to `cm:runevents:<chatId>` if
+ * the current active generation (`cm:runevents:gen:<chatId>`) either matches
+ * this writer's `runMarker` or is unset. Prevents a late Turn-1 `rPush` from
+ * landing inside Turn-2's freshly-cleared mirror and tripping a false hand-off.
+ */
+export const MIRROR_PUSH_IF_GEN_LUA =
+  "local cur = redis.call('get', KEYS[2]); if cur and cur ~= ARGV[1] then return 0 end; if not cur then redis.call('set', KEYS[2], ARGV[1], 'EX', tonumber(ARGV[4])) end; redis.call('rpush', KEYS[1], ARGV[2]); redis.call('ltrim', KEYS[1], -tonumber(ARGV[3]), -1); redis.call('expire', KEYS[1], tonumber(ARGV[4])); return 1";
+
+const MIRROR_STATE_MAX = 4096;
+/** Per-chat in-process epoch bumped by clearRunEventMirror so stale taps never write after a clear. */
+const mirrorEpoch = new Map<string, number>();
+/** Active generation marker registered via clearRunEventMirror(chatId, nextRunMarker) in this process. */
+const activeMirrorMarker = new Map<string, string>();
+
+function setBoundedMap<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > MIRROR_STATE_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+/** Mint a fresh 8-char generation marker for a run mirror. */
+export function newRunMirrorMarker(): string {
+  return randomUUID().slice(0, 8);
+}
 
 /** The mirror id of a GUEST (anonymous session) run — `cm:runevents:session:<sid>`.
  *  Never collides with a chat's (a chat id is a bare uuid). */
@@ -105,28 +136,65 @@ export interface MirroredRunEvent {
 }
 
 /** Drop the previous run's mirror (called by startDetachedChatRun BEFORE the
- *  new run's tap is wired, so a fresh run never replays stale events). */
-export async function clearRunEventMirror(chatId: string): Promise<void> {
+ *  new run's tap is wired, so a fresh run never replays stale events). When
+ *  `nextRunMarker` is supplied, atomically advances the active generation fence
+ *  so any late Turn-1 rPush or coalescer flush is dropped before reaching Redis. */
+export async function clearRunEventMirror(chatId: string, nextRunMarker?: string): Promise<void> {
   // Fully guarded (2026-10-20): guest runs now clear a mirror too, and a run
   // start must never fail on the mirror — not even on a synchronous throw.
-  try { await redisClient.del(EVENTS_KEY(chatId)); } catch { /* best-effort */ }
+  setBoundedMap(mirrorEpoch, chatId, (mirrorEpoch.get(chatId) ?? 0) + 1);
+  if (typeof nextRunMarker === 'string' && nextRunMarker.length > 0) {
+    setBoundedMap(activeMirrorMarker, chatId, nextRunMarker);
+  } else {
+    activeMirrorMarker.delete(chatId);
+  }
+  try {
+    await redisClient.del(EVENTS_KEY(chatId));
+    if (typeof nextRunMarker === 'string' && nextRunMarker.length > 0) {
+      if (typeof (redisClient as any).set === 'function') {
+        await redisClient.set(GEN_KEY(chatId), nextRunMarker, { EX: MIRROR_TTL_SEC });
+      }
+    } else if (typeof (redisClient as any).eval === 'function') {
+      await redisClient.del(GEN_KEY(chatId));
+    }
+  } catch { /* best-effort */ }
 }
 
 /**
  * Mirror one run event (wired as the live-run tap — called synchronously in
  * the run's event path, so this is strictly fire-and-forget). Commands are
  * issued in event order on the shared client, so the list stays ordered.
+ * Guarded against late writes after a newer generation starts (in-process
+ * marker check + atomic Redis Lua generation fence when `eval` is available).
  */
 export function mirrorChatRunEvent(chatId: string, runMarker: string, e: RunEvent): void {
   try {
+    const active = activeMirrorMarker.get(chatId);
+    if (active && active !== runMarker) return;
     const key = EVENTS_KEY(chatId);
+    const payload = JSON.stringify({
+      type: e.type,
+      data: durableEventData(e.type, e.data),
+      seq: e.seq ?? 0,
+      run: runMarker,
+      ...(e.ts ? { ts: e.ts } : {}),
+      ...(typeof (e as MirroredRunEvent).seqFrom === 'number' ? { seqFrom: (e as MirroredRunEvent).seqFrom } : {}),
+    });
+    const evalFn = (redisClient as any).eval;
+    if (typeof evalFn === 'function') {
+      void evalFn.call(redisClient, MIRROR_PUSH_IF_GEN_LUA, {
+        keys: [key, GEN_KEY(chatId)],
+        arguments: [runMarker, payload, String(mirrorMaxEvents()), String(MIRROR_TTL_SEC)],
+      }).catch(() => { /* best-effort — a mirror miss must never break the run */ });
+      return;
+    }
     void redisClient
       // ts (2026-09-08): the event's server wall-clock rides the mirror so a
       // cross-instance attach/replay stamps parts with when they happened —
       // post-deploy verification found this the one frame path still without it.
       // Generated images (2026-09-24 review): url + fileId only — never the
       // base64 the live frame carries (the bytes live in generated_files).
-      .rPush(key, JSON.stringify({ type: e.type, data: durableEventData(e.type, e.data), seq: e.seq ?? 0, run: runMarker, ...(e.ts ? { ts: e.ts } : {}), ...(typeof (e as MirroredRunEvent).seqFrom === 'number' ? { seqFrom: (e as MirroredRunEvent).seqFrom } : {}) }))
+      .rPush(key, payload)
       .then(() => Promise.all([
         redisClient.lTrim(key, -mirrorMaxEvents(), -1),
         redisClient.expire(key, MIRROR_TTL_SEC),
@@ -135,13 +203,31 @@ export function mirrorChatRunEvent(chatId: string, runMarker: string, e: RunEven
   } catch { /* same: the tap must never throw into pushRunEvent */ }
 }
 
+/** A chunk-coalescing event tap with explicit timer cancellation on run exit. */
+export type CoalescedEventTap = ((e: RunEvent) => void) & {
+  /** Stop the coalescer and cancel any pending flush timer (pass `{ flush: true }` to emit buffered text first). */
+  cancel: (opts?: { flush?: boolean }) => void;
+  /** Synchronously flush any buffered chunk if the tap is still active. */
+  flush: () => void;
+};
+
 /** The tap startDetachedChatRun wires for a chat run — one fresh generation
  *  marker per run, so cross-instance viewers can tell a drain-started
  *  follow-up run apart from the one they were tailing. */
-export function chatRunMirrorTap(chatId: string): (e: RunEvent) => void {
-  const runMarker = randomUUID().slice(0, 8);
-  const write = (e: RunEvent) => mirrorChatRunEvent(chatId, runMarker, e);
-  if (mirrorCoalesceDisabled()) return write;
+export function chatRunMirrorTap(chatId: string, runMarker: string = newRunMirrorMarker()): CoalescedEventTap {
+  const myEpoch = mirrorEpoch.get(chatId) ?? 0;
+  let cancelled = false;
+  const write = (e: RunEvent) => {
+    if (cancelled) return;
+    if ((mirrorEpoch.get(chatId) ?? 0) !== myEpoch) return;
+    mirrorChatRunEvent(chatId, runMarker, e);
+  };
+  if (mirrorCoalesceDisabled()) {
+    const rawTap = ((e: RunEvent) => write(e)) as CoalescedEventTap;
+    rawTap.flush = () => {};
+    rawTap.cancel = () => { cancelled = true; };
+    return rawTap;
+  }
   return createChunkCoalescer(write);
 }
 
@@ -166,20 +252,22 @@ function isCoalescableChunk(e: RunEvent): boolean {
 export function createChunkCoalescer(
   write: (e: RunEvent) => void,
   opts: { maxMs?: number; maxChars?: number } = {},
-): (e: RunEvent) => void {
+): CoalescedEventTap {
   const maxMs = opts.maxMs ?? MIRROR_COALESCE_MAX_MS;
   const maxChars = opts.maxChars ?? MIRROR_COALESCE_MAX_CHARS;
   let pending: (RunEvent & { seqFrom?: number }) | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let cancelled = false;
   const flushPending = () => {
     if (timer) { clearTimeout(timer); timer = null; }
-    if (!pending) return;
+    if (cancelled || !pending) return;
     const e = pending;
     pending = null;
     try { write(e); } catch { /* the mirror is best-effort */ }
   };
-  return (e: RunEvent) => {
+  const tap = ((e: RunEvent) => {
     try {
+      if (cancelled) return;
       if (!isCoalescableChunk(e)) {
         flushPending();
         write(e);
@@ -196,7 +284,15 @@ export function createChunkCoalescer(
         (timer as any).unref?.();
       }
     } catch { /* the tap must never throw into pushRunEvent */ }
+  }) as CoalescedEventTap;
+  tap.flush = () => { flushPending(); };
+  tap.cancel = (cancelOpts?: { flush?: boolean }) => {
+    if (cancelOpts?.flush) flushPending();
+    cancelled = true;
+    if (timer) { clearTimeout(timer); timer = null; }
+    pending = null;
   };
+  return tap;
 }
 
 /** The whole mirrored window, oldest first (malformed entries skipped). */

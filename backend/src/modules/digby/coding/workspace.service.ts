@@ -272,6 +272,21 @@ const noteEnvPersistFailure = (sessionId: string, code: string | undefined, emit
   emit();
 };
 
+/** Validate a git ref name before passing it as a positional arg to git. */
+export function isSafeGitRefArg(ref: string): boolean {
+  if (typeof ref !== 'string') return false;
+  if (!ref || ref.length > 256) return false;
+  if (ref.startsWith('-') || ref.startsWith('/') || ref.endsWith('/') || ref.endsWith('.') || ref.endsWith('.lock')) return false;
+  if (ref.includes('..') || ref.includes('@{') || ref.includes('//')) return false;
+  if (/[\u0000-\u0020\u007f~^:?*[\]\\]/.test(ref)) return false;
+  return true;
+}
+
+/** Validate a hex commit/stash SHA before passing it to git commands. */
+export function isSafeGitSha(sha: string): boolean {
+  return typeof sha === 'string' && /^[0-9a-f]{7,64}$/i.test(sha);
+}
+
 /**
  * Snapshot the session's env seed to the sidecar (atomic tmp+rename, mode 600).
  * Best-effort: returns false when there is nothing to persist.
@@ -518,6 +533,10 @@ export async function ensureRepoMirror(
 async function demoteMirrorRefspec(mirror: string): Promise<void> {
   await git(['config', 'remote.origin.mirror', 'false'], mirror).catch(() => {});
   await git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], mirror).catch(() => {});
+  // Scoped session containers mount only their own worktree alongside the shared
+  // bare mirror, making sibling worktrees look missing to git gc --auto. Never
+  // let background gc auto-prune linked worktree admin dirs out of the mirror.
+  await git(['config', 'gc.worktreePruneExpire', 'never'], mirror).catch(() => {});
 }
 
 /**
@@ -833,6 +852,7 @@ async function addWorktreeSerialized(
           logger.warn(
             `coding workspace: repaired a broken refs/heads layout in the mirror for ${projectId} (${healed.join('; ')}) — retrying the worktree add for ${freshBranch} (ticket 42d94f76)`,
           );
+          await unlockWorktreeInMirror(mirror, wt);
           await fs.rm(wt, { recursive: true, force: true }).catch(() => {});
           await git(['worktree', 'prune'], mirror).catch(() => {});
           continue;
@@ -843,6 +863,7 @@ async function addWorktreeSerialized(
       logger.warn(
         `coding workspace: worktree add hit a git config lock on ${projectId} (attempt ${attempt}/${WORKTREE_ADD_LOCK_ATTEMPTS}) — clearing this attempt's partial state, retrying in ${WORKTREE_ADD_LOCK_RETRY_MS}ms`,
       );
+      await unlockWorktreeInMirror(mirror, wt);
       await fs.rm(wt, { recursive: true, force: true }).catch(() => {});
       await git(['worktree', 'prune'], mirror).catch(() => {}); // drop the half-registered admin dir
       if (freshBranch) await git(['branch', '-D', freshBranch], mirror).catch(() => {});
@@ -867,6 +888,8 @@ export async function ensureWorktree(
   // Ticket 43ef7d53: a session row can still carry the creation-time
   // placeholder branch 'pending' (or an empty value) — never hand it to git.
   branch = resolveSessionBranch(sessionId, branch);
+  if (!isSafeGitRefArg(baseBranch)) throw new Error(`Invalid base branch ref: ${baseBranch}`);
+  if (!isSafeGitRefArg(branch)) throw new Error(`Invalid session branch ref: ${branch}`);
   const mirror = await ensureRepoMirror(projectId, repoUrl, token);
   await fs.mkdir(WORKTREES_DIR, { recursive: true });
   let wt = worktreePath(sessionId);
@@ -879,6 +902,7 @@ export async function ensureWorktree(
     // index-writing paths that bypass gitEnv (worktreeDiffHash's
     // `git add -A -N`) — the reviewer's M3/M6 reproduced gap.
     await installWorktreeExcludes(wt);
+    await ensureWorktreeLocked(wt);
     return wt; // already provisioned
   }
   // build 2026-10-08 ISO: a NEW worktree goes where placement says (legacy
@@ -890,7 +914,7 @@ export async function ensureWorktree(
   // branch, else HEAD. All sessions share the mirror, so a prior session branch
   // (e.g. digby/session-abc123) is a local ref here.
   let baseRef = '';
-  if (startRef) {
+  if (startRef && isSafeGitRefArg(startRef)) {
     try { await git(['rev-parse', '--verify', startRef], mirror); baseRef = startRef; } catch { baseRef = ''; }
   }
   if (!baseRef) {
@@ -919,6 +943,7 @@ export async function ensureWorktree(
   // Create the worktree with a new branch. Add to the mirror's worktree list.
   // Serialized + retried (2026-10-20 race): see addWorktreeSerialized.
   await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', '-b', branch, wt, baseRef], branch);
+  await ensureWorktreeLocked(wt);
   noteWorktreePlacement(sessionId, wt);
   await setWorktreeIdentity(wt);
   await restoreSessionEnv(wt, sessionId); // re-seed env after a reap/wipe
@@ -1014,7 +1039,7 @@ const repoNoticeCache = new Map<string, { at: number; notice: string }>();
 export function resetRepoNoticeCache(): void { repoNoticeCache.clear(); }
 
 export async function buildRepoDivergenceNotice(wt: string, baseBranch?: string | null): Promise<string> {
-  if (!baseBranch) return '';
+  if (!baseBranch || !isSafeGitRefArg(baseBranch)) return '';
   const cached = repoNoticeCache.get(wt);
   if (cached && Date.now() - cached.at < REPO_NOTICE_TTL_MS) return cached.notice;
   let notice = '';
@@ -1052,6 +1077,8 @@ export async function ensureBlankWorktree(
 ): Promise<string> {
   // Ticket 43ef7d53: never hand the creation-time placeholder to git.
   branch = resolveSessionBranch(sessionId, branch);
+  if (!isSafeGitRefArg(baseBranch)) throw new Error(`Invalid base branch ref: ${baseBranch}`);
+  if (!isSafeGitRefArg(branch)) throw new Error(`Invalid session branch ref: ${branch}`);
   await fs.mkdir(WORKTREES_DIR, { recursive: true });
   let wt = worktreePath(sessionId);
   if (await pathExists(wt)) {
@@ -1423,11 +1450,13 @@ export async function reattachWorktree(
       // paths like worktreeDiffHash's `git add -A -N` bypass gitEnv's
       // core.excludesFile).
       await installWorktreeExcludes(wt);
+      await ensureWorktreeLocked(wt);
       return wt;
     }
     logger.warn(`coding workspace: existing worktree for session ${sessionId} is not a usable git repo — rebuilding from mirror (#142)`);
     try {
       await persistSessionEnv(wt, sessionId); // rescue the env seed BEFORE the rm
+      await unlockWorktreeInMirror(mirror, wt);
       await fs.rm(wt, { recursive: true, force: true });
     } catch (err: any) {
       logger.warn(`coding workspace: stale worktree removal failed for ${sessionId} (${err.message}); reusing as-is`);
@@ -1445,10 +1474,11 @@ export async function reattachWorktree(
     // branch) when it still exists in the mirror; the session branch is the
     // fallback.
     let target = branch;
-    if (restore?.branch && restore.branch !== branch && !isPlaceholderSessionBranch(restore.branch)) {
+    if (restore?.branch && restore.branch !== branch && !isPlaceholderSessionBranch(restore.branch) && isSafeGitRefArg(restore.branch)) {
       const hasRestore = await git(['rev-parse', '--verify', restore.branch], mirror).then(() => true).catch(() => false);
       if (hasRestore) target = restore.branch;
     }
+    await unlockWorktreeInMirror(mirror, wt);
     await git(['worktree', 'prune'], mirror).catch(() => {}); // clear stale registration
     try {
       // Serialized + retried (2026-10-20 race): see addWorktreeSerialized.
@@ -1458,17 +1488,19 @@ export async function reattachWorktree(
       // to the session branch rather than failing the resume.
       if (target === branch) throw err;
       logger.warn(`coding workspace: re-attach on ${target} failed (${err.message}); falling back to ${branch}`);
+      await unlockWorktreeInMirror(mirror, wt);
       await git(['worktree', 'prune'], mirror).catch(() => {});
       await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', wt, branch]);
       target = branch;
     }
+    await ensureWorktreeLocked(wt);
     noteWorktreePlacement(sessionId, wt);
     await setWorktreeIdentity(wt);
     // Re-apply the uncommitted work snapshotted at the last checkpoint. The wip
     // ref lives in the mirror's shared refs, so it survived the wipe. On a
     // conflicting apply, reset the JUST-CREATED worktree (nothing else to lose)
     // and keep the ref for manual recovery.
-    if (restore?.wip) {
+    if (restore?.wip && isSafeGitSha(restore.wip)) {
       const applied = await git(['stash', 'apply', restore.wip], wt, 180_000).then(() => true).catch(() => false);
       if (applied) {
         // Index hygiene (ticket 58cb5dfc): `git stash apply` lands the restored
@@ -1494,12 +1526,93 @@ export async function reattachWorktree(
   return ensureWorktree(projectId, sessionId, repoUrl, baseBranch, branch, token);
 }
 
+export const WORKTREE_LOCK_REASON =
+  'digby-session-worktree (protected from cross-container git worktree prune)';
+
+const LINKED_WORKTREE_GITDIR_RE = /[\\/]worktrees[\\/][^\\/]+$/;
+
+/**
+ * Read the bare-mirror admin directory referenced by a linked worktree's
+ * `.git` gitfile (`gitdir: <mirror>/worktrees/<name>`). Returns null for
+ * standalone/blank repos (where `.git` is a directory) or unreadable paths.
+ */
+export async function readLinkedWorktreeGitDir(wt: string): Promise<string | null> {
+  if (typeof fs.readFile !== 'function') return null;
+  const raw = await fs.readFile(path.join(wt, '.git'), 'utf8').catch(() => '');
+  const match = raw.match(/^gitdir:\s*(.+)$/m);
+  if (!match) return null;
+  const ref = match[1].trim();
+  if (!ref) return null;
+  const resolved = path.isAbsolute(ref) ? path.normalize(ref) : path.resolve(wt, ref);
+  return LINKED_WORKTREE_GITDIR_RE.test(resolved) ? resolved : null;
+}
+
+/**
+ * Lock a linked session worktree's admin dir in the shared bare mirror
+ * (`<mirror>/worktrees/<name>/locked`). Inside scoped session containers,
+ * sibling sessions' worktree paths are intentionally unmounted and appear
+ * `prunable` to git; Git's native `locked` file prevents both explicit
+ * `git worktree prune` and implicit `git gc --auto` from deleting live
+ * sibling admin dirs out from under concurrent runs. Idempotent, pure-fs,
+ * best-effort (never throws).
+ */
+export async function ensureWorktreeLocked(wt: string): Promise<boolean> {
+  if (typeof fs.stat !== 'function' || typeof fs.writeFile !== 'function') return false;
+  const gitdir = await readLinkedWorktreeGitDir(wt);
+  if (!gitdir) return false;
+  try {
+    const st = await fs.stat(gitdir);
+    if (!st.isDirectory()) return false;
+    await fs.writeFile(path.join(gitdir, 'locked'), `${WORKTREE_LOCK_REASON}\n`, { flag: 'wx' });
+    return true;
+  } catch (err: any) {
+    if (err?.code === 'EEXIST') return true;
+    return false;
+  }
+}
+
+/**
+ * Remove the `locked` marker for a single worktree inside `mirror` before
+ * host-side harness teardown (`removeWorktree`, broken-worktree rebuild,
+ * lock-retry cleanup) runs `git worktree remove --force` / `prune`. Handles
+ * both intact `.git` gitfiles and already-deleted worktree directories by
+ * matching `<mirror>/worktrees/<entry>/gitdir` against `wt`. Never unlocks
+ * sibling sessions' worktrees.
+ */
+export async function unlockWorktreeInMirror(mirror: string, wt: string): Promise<void> {
+  if (typeof fs.unlink !== 'function') return;
+  const unlocked = new Set<string>();
+  const tryUnlink = async (adminDir: string) => {
+    const normalized = path.normalize(adminDir);
+    if (unlocked.has(normalized) || !LINKED_WORKTREE_GITDIR_RE.test(normalized)) return;
+    unlocked.add(normalized);
+    await fs.unlink(path.join(normalized, 'locked')).catch(() => {});
+  };
+  const fromFile = await readLinkedWorktreeGitDir(wt);
+  if (fromFile) await tryUnlink(fromFile);
+  if (typeof fs.readdir !== 'function' || typeof fs.readFile !== 'function') return;
+  const wtAdminRoot = path.join(mirror, 'worktrees');
+  const entries = await fs.readdir(wtAdminRoot, { withFileTypes: true }).catch(() => []);
+  const targetNorm = path.normalize(path.resolve(wt));
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const adminDir = path.join(wtAdminRoot, entry.name);
+    const gitdirFile = await fs.readFile(path.join(adminDir, 'gitdir'), 'utf8').catch(() => '');
+    const trimmed = gitdirFile.trim();
+    if (!trimmed) continue;
+    const linkedDotGit = path.isAbsolute(trimmed) ? path.normalize(trimmed) : path.resolve(adminDir, trimmed);
+    const linkedWt = path.normalize(path.dirname(linkedDotGit));
+    if (linkedWt === targetNorm) await tryUnlink(adminDir);
+  }
+}
+
 /** Remove a session's worktree (best-effort; used on session archive/delete). */
 export async function removeWorktree(projectId: string, sessionId: string): Promise<void> {
   const mirror = repoMirrorPath(projectId);
   const wt = worktreePath(sessionId);
   try {
     if (await pathExists(mirror)) {
+      await unlockWorktreeInMirror(mirror, wt);
       await git(['worktree', 'remove', '--force', wt], mirror).catch(() => {});
       await git(['worktree', 'prune'], mirror).catch(() => {});
     }
@@ -1533,7 +1646,7 @@ export async function renamePlaceholderWorktreeBranch(sessionId: string, wt: str
     const cur = (await git(['symbolic-ref', '--short', 'HEAD'], wt)).stdout.trim();
     if (!isPlaceholderSessionBranch(cur)) return false;
     const target = sessionBranchName(sessionId);
-    if (!/^[A-Za-z0-9._/-]+$/.test(target) || target.includes('..') || target.startsWith('-') || target.endsWith('/')) return false;
+    if (!isSafeGitRefArg(target)) return false;
     await git(['branch', '-m', target], wt);
     logger.info(`coding workspace: renamed placeholder branch '${cur}' → ${target} for session ${sessionId}`);
     return true;
