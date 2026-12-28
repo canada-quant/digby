@@ -65,6 +65,8 @@ export const TELEMETRY_MAX_LIMIT = 50;
 /** Per-bucket series are capped from the END (the freshest buckets win). */
 export const TELEMETRY_MAX_BUCKETS = 48;
 export const TELEMETRY_META_CHARS = 240;
+/** view 'metrics' metaChars ceiling (ticket 86e91b5e): the longest `latest[].meta` cut a caller may ask for. */
+export const TELEMETRY_MAX_META_CHARS = 2000;
 export const DEPLOY_RUNS_PER_PAGE = 6;
 /** A not-yet-concluded Actions run older than this is a zombie/orphan, never a
  *  live wave: deploy waves conclude in minutes (even a chained queue drains
@@ -111,6 +113,15 @@ export interface TelemetryArgs {
   repo?: string;
   /** view 'deploy' only: which branch head to read for a repo-scoped read (default 'main'). */
   ref?: string;
+  /**
+   * view 'metrics' only (ticket 86e91b5e): how many characters of each `latest[].meta`
+   * to return, clamped to [TELEMETRY_META_CHARS, TELEMETRY_MAX_META_CHARS]. Default
+   * TELEMETRY_META_CHARS (240). The 240 cut + jsonb's length-then-name key order puts
+   * the ce42d501 pre-token split (leadRequestAtMs / requestToBeatMs — 15-char keys)
+   * past the cut, so the harness-vs-provider TTFT split was unreadable; ask for more
+   * (e.g. 1200) on a chat_foreground_budget / ux_ttft read to see it.
+   */
+  metaChars?: number;
 }
 
 /** Pure arg validation — a string error for the model, never a throw. */
@@ -160,7 +171,23 @@ export function clampTelemetryArgs(raw: any): TelemetryArgs | { error: string } 
   if (repo && view !== 'deploy') {
     return { error: "get_fleet_telemetry repo/ref scoping is supported on view 'deploy' only — the other views read platform-wide facts, not one repo." };
   }
-  return { view, kind, hours, bucket, limit, limitRequested, chatId, repo, ref , level, search };
+  // Ticket 86e91b5e (Quick-lane TTFT breakdown): the metrics view's `latest[].meta` is cut at
+  // TELEMETRY_META_CHARS (240) — and jsonb sorts keys by (length, name), so the ce42d501
+  // pre-token split (leadRequestAtMs / requestToBeatMs, 15-char keys) always sits past the cut.
+  // `metaChars` asks for a longer cut on the metrics view only, bounded to
+  // [TELEMETRY_META_CHARS, TELEMETRY_MAX_META_CHARS]; the default stays 240.
+  let metaChars: number | undefined;
+  if (raw?.metaChars !== undefined && raw?.metaChars !== null && String(raw.metaChars).trim() !== '') {
+    if (view !== 'metrics') {
+      return { error: "get_fleet_telemetry metaChars is supported on view 'metrics' only — the other views do not return a per-row meta sample." };
+    }
+    const metaN = Math.floor(Number(raw.metaChars));
+    if (!Number.isFinite(metaN)) {
+      return { error: `get_fleet_telemetry metaChars must be a number between ${TELEMETRY_META_CHARS} and ${TELEMETRY_MAX_META_CHARS}.` };
+    }
+    metaChars = Math.max(TELEMETRY_META_CHARS, Math.min(TELEMETRY_MAX_META_CHARS, metaN));
+  }
+  return { view, kind, hours, bucket, limit, limitRequested, chatId, repo, ref , level, search, ...(metaChars !== undefined ? { metaChars } : {}) };
 }
 
 export interface TelemetryDeps {
@@ -229,10 +256,10 @@ async function readDeployWaveStamp(deps: TelemetryDeps, now: Date): Promise<Depl
 const KNOWN_KINDS: ReadonlySet<string> = new Set(Object.values(LOOP_METRIC_KINDS));
 const short = (sha: string | undefined | null) => (sha ? String(sha).slice(0, 8) : undefined);
 const ageMin = (at: Date, now: Date) => Math.max(0, Math.round((now.getTime() - at.getTime()) / 60000));
-const truncMeta = (meta: unknown): string => {
+const truncMeta = (meta: unknown, maxChars: number = TELEMETRY_META_CHARS): string => {
   try {
     const s = JSON.stringify(meta ?? null);
-    return s.length > TELEMETRY_META_CHARS ? `${s.slice(0, TELEMETRY_META_CHARS)}…` : s;
+    return s.length > maxChars ? `${s.slice(0, maxChars)}…` : s;
   } catch { return '"[unserializable]"'; }
 };
 
@@ -997,7 +1024,7 @@ export async function deployInterruptsLast24h(now: Date): Promise<DeployInterrup
 
 // ── metrics ───────────────────────────────────────────────────────────────────
 
-async function latestMetricRows(kind: string, since: Date, limit: number, chatId?: string) {
+async function latestMetricRows(kind: string, since: Date, limit: number, chatId?: string, metaChars: number = TELEMETRY_META_CHARS) {
   const rows = (await prisma.loopMetric.findMany({
     where: { kind, createdAt: { gte: since }, ...(chatId ? { sessionId: chatId } : {}) },
     orderBy: { createdAt: 'desc' },
@@ -1010,7 +1037,7 @@ async function latestMetricRows(kind: string, since: Date, limit: number, chatId
     run: r.runId ? r.runId.slice(0, 8) : null,
     value: r.value,
     unit: r.unit,
-    meta: truncMeta(r.meta),
+    meta: truncMeta(r.meta, metaChars),
   }));
 }
 
@@ -1235,7 +1262,7 @@ export async function fleetTelemetry(rawArgs: any, deps: TelemetryDeps): Promise
     // into the rows (tickets 63ab9dc7 / d59499f4).
     const [buckets, latest, outcomesRaw, payloadSizes, legs] = await Promise.all([
       queryLoopMetrics(kind, { hours: args.hours, bucket: args.bucket }),
-      latestMetricRows(kind, since, args.limit, args.chatId),
+      latestMetricRows(kind, since, args.limit, args.chatId, args.metaChars),
       args.chatId
         ? Promise.resolve(null) // an aggregate is window-wide; never silently mix it with a chat-scoped sample
         : queryLoopMetricOutcomes(kind, { hours: args.hours, bucket: args.bucket }).catch(() => null),
@@ -1266,6 +1293,8 @@ export async function fleetTelemetry(rawArgs: any, deps: TelemetryDeps): Promise
     const latestSample = {
       /** rows actually returned */
       returned: latest.length,
+      /** characters of each row's meta returned (default 240 — pass metaChars for a longer cut) */
+      metaChars: args.metaChars ?? TELEMETRY_META_CHARS,
       /** the limit the caller asked for, before the TELEMETRY_MAX_LIMIT clamp */
       requested: args.limitRequested ?? args.limit,
       /** the ceiling actually applied */
