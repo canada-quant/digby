@@ -160,12 +160,15 @@ export function reconcileQueuedEchoes<T extends EchoRow>(
     // page) — keeping it would render a duplicate beside that real row.
     if (opts.dropPrevAbsent?.(m.id) && !byId.has(m.id)) continue;
     if (!opts.isLocalEcho(m.id)) {
-      const existing = byId.get(m.id);
-      if (!existing) {
+      // `byId` was seeded from `page` above, so `freshPageRow` is the fresh
+      // server row while `m` is the prior `prev` row that may still hold a
+      // client-only `localPreview` blob URL.
+      const freshPageRow = byId.get(m.id);
+      if (!freshPageRow) {
         byId.set(m.id, m);
       } else {
-        const enriched = carryLocalPreviews(m, existing);
-        if (enriched !== existing) byId.set(m.id, enriched);
+        const enriched = carryLocalPreviews(m, freshPageRow);
+        if (enriched !== freshPageRow) byId.set(m.id, enriched);
       }
       continue;
     }
