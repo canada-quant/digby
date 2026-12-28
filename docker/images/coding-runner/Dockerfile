@@ -18,13 +18,10 @@
 #     node:20 has none, and on it the lsp_* tools are not offered at all
 #     (backend/src/modules/digby/coding/lsp/availability.ts);
 #   - a data-analysis set for the chat code interpreter (run_python —
-#     backend/src/modules/digby/code-interpreter.ts, whose sandbox runs THIS
-#     image with no network: coding/chat-python-sandbox.ts): numpy, pandas,
-#     matplotlib, openpyxl and pyarrow, every wheel sha256-pinned in
-#     data-requirements.txt and installed with `pip --require-hashes` in a
-#     build stage (pip never reaches this image). Ported from public
-#     canada-quant/digby b0e2d93 / #106 — so publishing this one image turns on
-#     both the lsp_* tools and run_python;
+#     backend/src/modules/digby/code-interpreter.ts, which runs this image
+#     with no network): numpy, pandas, matplotlib, openpyxl and pyarrow, every
+#     wheel sha256-pinned in data-requirements.txt and installed with
+#     `pip --require-hashes` in a build stage (pip never reaches this image);
 #   - the LOCAL video-generation model SEAT (docs/CODING_RUNNER_IMAGE.md §
 #     "The video-generation model seat"): digby-video-serve, an
 #     OpenAI-Videos-API server (stdlib-only) the Video generator seat's LOCAL
@@ -178,7 +175,7 @@ RUN set -eux; \
     site="$(python3 -c 'import site; print(site.getsitepackages()[0])')"; \
     mkdir -p "$site"; \
     echo /opt/digby-pydata > "$site/digby-pydata.pth"; \
-    python3 -c 'import numpy, pandas, matplotlib, openpyxl, pyarrow, scipy, seaborn, statsmodels, pypdf, docx, xlrd, bs4, tabulate, PIL; print("pydata", numpy.__version__, pandas.__version__, scipy.__version__, matplotlib.__version__, seaborn.__version__, statsmodels.__version__, openpyxl.__version__, pyarrow.__version__, pypdf.__version__)'
+    python3 -c 'import numpy, pandas, matplotlib, openpyxl, pyarrow; print("pydata", numpy.__version__, pandas.__version__, matplotlib.__version__, openpyxl.__version__, pyarrow.__version__)'
 
 # The LOCAL video-generation model seat (the runner image's free/local video
 # path): the stdlib-only server + the opt-in installer on PATH, the render
