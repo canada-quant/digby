@@ -193,7 +193,7 @@ const account = {
 
   // Home screen panel visibility (Account → Appearance)
   homePanelsSectionTitle: 'Home screen',
-  homePanelsSectionHint: 'Choose which sections appear under the composer on your Home page. Your Task board is always available from Tasks in the sidebar.',
+  homePanelsSectionHint: 'Choose which sections appear under the composer on your Home page. Your Task board is always available from Tasks in the account menu.',
   homeTaskBoardToggleTitle: 'Waiting on you (Task board)',
   homeTaskBoardToggleDesc: 'Show pending approvals and open commitments on Home',
   homeLivePanelsToggleTitle: 'Live panels',
