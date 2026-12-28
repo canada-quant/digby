@@ -87,7 +87,12 @@ describe('localBrowserStatus (feedback 2027d98d)', () => {
   it('no paired agent → not connected, with pairing guidance', () => {
     const s = localBrowserStatus(null);
     expect(s).toContain('not connected');
-    expect(s).toContain('pair the Mac app');
+    // Ticket c416dbb5: an unknown platform gets the neutral copy naming BOTH
+    // desktop apps; a known platform gets its own next step.
+    expect(s).toContain('open the Digby app on your Mac or Windows PC');
+    expect(localBrowserStatus(null, 'macos')).toContain('pair the Mac app');
+    expect(localBrowserStatus(null, 'windows')).toContain('no Digby Windows agent is paired');
+    expect(localBrowserStatus(null, 'windows')).toContain('Set up the Digby agent on this PC');
   });
 
   it('paired but offline → offline + last-seen guidance', () => {

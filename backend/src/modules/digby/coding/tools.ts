@@ -222,6 +222,8 @@ export interface ToolContext {
   getGithubToken?: () => Promise<string | null>;
   /** Emit a structured event to the SSE stream. */
   emit: (event: string, data: any) => void;
+  /** Per-call abort signal for parallel read segments & bounded batch reads (Wave 9B). */
+  signal?: AbortSignal;
   /** Interactive plain-chat deadline cutoff (epoch ms) for web_pipe. */
   webPipeDeadlineMs?: number;
   /** Interactive plain-chat per-call source cap for web_pipe (undefined ⇒ full default). */

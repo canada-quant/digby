@@ -104,7 +104,12 @@ echo "  Security afterwards and re-add the binary it names if needed, then"
 echo "  quit and relaunch Digby."
 mkdir -p "$DEST"
 cd "$DEST"
-curl -fsSL "$TARBALL_URL" -o digby-imessage-agent.tar.gz
+echo "  Downloading agent: $TARBALL_URL"
+if ! curl -fsSL "$TARBALL_URL" -o digby-imessage-agent.tar.gz; then
+  echo "✗ Failed to download the Digby agent tarball from $TARBALL_URL" >&2
+  echo "  Make sure your Digby frontend is up to date and reachable at that URL." >&2
+  exit 1
+fi
 tar -xzf digby-imessage-agent.tar.gz
 rm -f digby-imessage-agent.tar.gz
 cd imessage-agent

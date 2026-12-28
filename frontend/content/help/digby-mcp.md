@@ -6,7 +6,7 @@
 > specific user** — list and manage chats, folders, and schedules, send
 > messages, start coding sessions — with that user's permissions.
 
-The server is a **dumb pipe**: 17 tools, each mapping 1:1 to a platform REST
+The server is a **dumb pipe**: 21 tools, each mapping 1:1 to a platform REST
 endpoint (the same endpoints the in-loop agent tools and the web UI use). All
 authorization — agent-token scopes, owner/member scoping, audit — stays in the
 backend (`middleware/agent-auth.ts`, `platform.service.ts`).
@@ -95,6 +95,10 @@ REST JSON.
 | `create_schedule` | `POST /schedules` | `schedules:write` |
 | `list_schedules` | `GET /schedules` | `schedules:write` (list is privileged — a schedule fires with the owner's identity) |
 | `cancel_schedule` | `DELETE /schedules/:id` | `schedules:write` |
+| `get_chat_capabilities` | `GET /chats/:id/capabilities` | `chats:read` |
+| `set_chat_capability` | `POST /chats/:id/capabilities` | `chats:write` (external kinds require owner JWT) |
+| `list_templates` | `GET /templates` | `chats:read` |
+| `start_chat_from_template` | `POST /chats/from-template/:templateId` | `chats:write` |
 
 A user JWT passes every scope check (full access to own resources) — which is
 exactly why the guidance above is to prefer a scoped `dgt_…` token. Agent

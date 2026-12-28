@@ -71,7 +71,7 @@ jest.mock('./platform/hooks.service', () => ({
   enqueueDirectWake: jest.fn(async () => ({ ok: true, hookEventId: 'he-1' })),
 }));
 
-import { publishConfirmPending } from './confirm-pending';
+import { publishConfirmPending, readConfirmPendingForChats, claimQuestionResolution, resetLocalQuestionClaimsForTests } from './confirm-pending';
 import { awaitAnswer, resolvePendingForSession } from './coding/question-registry';
 import { loadDurablePending, markDurableResolved, saveDurablePending } from './coding/pending-durable';
 import { drainResolutions } from './coding/session-run-lock';
@@ -82,6 +82,7 @@ const flush = async () => { await new Promise((r) => setTimeout(r, 5)); };
 
 beforeEach(() => {
   store.clear();
+  resetLocalQuestionClaimsForTests();
   mockRedis.set.mockClear();
   mockResolveOwnerQuestions.mockReset().mockResolvedValue({ resolved: 1, ids: ['oq_1'] });
 });
@@ -184,5 +185,58 @@ describe('356d21bb — guards', () => {
     expect(await resolveParkedQuestionWithOwnerText({ chatId: 'chat-4', userId: 'u1', text: '   ' })).toEqual({ resolved: false });
     expect(await resolveParkedQuestionWithOwnerText({ chatId: 'chat-4', userId: '', text: 'yes' })).toEqual({ resolved: false });
     expect(mockResolveOwnerQuestions).not.toHaveBeenCalled();
+  });
+
+  it('Wave 9A P0 #3: when the UI card already claimed the question, follow-up M2 returns { resolved: false } (queues cleanly) and confirm:pending is cleared immediately on win', async () => {
+    await publishConfirmPending('chat-race', {
+      kind: 'question', id: 'q-card-won', question: 'Deploy?', options: ['Yes', 'No'], ts: Date.now(),
+    });
+    // UI card POST wins the atomic claim first (even before confirm:pending clears)
+    expect(await claimQuestionResolution('q-card-won')).toBe(true);
+    // Follow-up M2 typed 1ms later MUST NOT overwrite or vanish into the already-claimed question
+    const m2 = await resolveParkedQuestionWithOwnerText({ chatId: 'chat-race', userId: 'u1', text: 'also check metrics' });
+    expect(m2).toEqual({ resolved: false });
+    expect(await drainResolutions('chat-race')).toEqual([]);
+
+    // Conversely, when message-as-answer wins, it IMMEDIATELY clears confirm:pending so subsequent M3 queues cleanly
+    await publishConfirmPending('chat-race-2', {
+      kind: 'question', id: 'q-msg-won', question: 'Pick?', options: ['A', 'B'], ts: Date.now(),
+    });
+    const m1 = await resolveParkedQuestionWithOwnerText({ chatId: 'chat-race-2', userId: 'u1', text: 'Option A' });
+    expect(m1.resolved).toBe(true);
+    expect((await readConfirmPendingForChats(['chat-race-2'])).size).toBe(0);
+    const m3 = await resolveParkedQuestionWithOwnerText({ chatId: 'chat-race-2', userId: 'u1', text: 'follow up M3' });
+    expect(m3).toEqual({ resolved: false });
+  });
+
+  it('failure-safe resolution: if mailbox delivery fails after claiming, confirm:pending stays intact, claim is released, and retry succeeds', async () => {
+    await publishConfirmPending('chat-retry-fail', {
+      kind: 'question', id: 'q-fail-then-retry', question: 'Confirm rollout?', options: ['Go', 'Wait'], ts: Date.now(),
+    });
+    // Attempt 1: Redis rPush fails during cross-process mailbox publish -> resolution fails
+    mockRedis.rPush.mockRejectedValueOnce(new Error('redis write failed'));
+    const attempt1 = await resolveParkedQuestionWithOwnerText({
+      chatId: 'chat-retry-fail', userId: 'u1', text: 'Go ahead',
+    });
+    expect(attempt1).toEqual({ resolved: false });
+    // Pending card MUST still exist (not prematurely cleared!)
+    expect((await readConfirmPendingForChats(['chat-retry-fail'])).get('chat-retry-fail')?.id).toBe('q-fail-then-retry');
+    expect(await drainResolutions('chat-retry-fail')).toEqual([]);
+
+    // Attempt 2: Redis recovers -> claim was released on failure so retry wins, delivers, and THEN clears confirm:pending
+    const attempt2 = await resolveParkedQuestionWithOwnerText({
+      chatId: 'chat-retry-fail', userId: 'u1', text: 'Go ahead',
+    });
+    expect(attempt2).toMatchObject({ resolved: true, questionId: 'q-fail-then-retry', via: 'mailbox' });
+    expect(await drainResolutions('chat-retry-fail')).toEqual([
+      { kind: 'question', id: 'q-fail-then-retry', answer: 'Go ahead' },
+    ]);
+    expect((await readConfirmPendingForChats(['chat-retry-fail'])).size).toBe(0);
+
+    // Attempt 3: permanent claim holds once delivery succeeded -> follow-up returns { resolved: false }
+    const attempt3 = await resolveParkedQuestionWithOwnerText({
+      chatId: 'chat-retry-fail', userId: 'u1', text: 'next message',
+    });
+    expect(attempt3).toEqual({ resolved: false });
   });
 });
