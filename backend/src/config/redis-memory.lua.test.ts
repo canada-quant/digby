@@ -228,3 +228,44 @@ describe('verify-slot scripts', () => {
     }
   });
 });
+
+describe('chat-busy:refresh-if-owner and session-run-lock:take-cancel scripts', () => {
+  it('chat-busy:refresh-if-owner refreshes owner TTL (1), NX re-acquires absent key when ARGV[2]=="1" (2), refuses foreign owner or ARGV[2]=="0" (0)', async () => {
+    await c.set('cm:liverun:c1', 'tok-A', { EX: 10 });
+    expect(await run('chat-busy:refresh-if-owner', ['cm:liverun:c1'], ['tok-A', '1', '60'])).toBe(1);
+    expect(await c.ttl('cm:liverun:c1')).toBe(60);
+
+    // Foreign owner is never overwritten
+    expect(await run('chat-busy:refresh-if-owner', ['cm:liverun:c1'], ['tok-B', '1', '60'])).toBe(0);
+    expect(await c.get('cm:liverun:c1')).toBe('tok-A');
+
+    // Absent key: ARGV[2]=='0' refuses, ARGV[2]=='1' re-acquires via NX (return 2)
+    await c.del('cm:liverun:c1');
+    expect(await run('chat-busy:refresh-if-owner', ['cm:liverun:c1'], ['tok-A', '0', '60'])).toBe(0);
+    expect(await c.get('cm:liverun:c1')).toBeNull();
+    expect(await run('chat-busy:refresh-if-owner', ['cm:liverun:c1'], ['tok-A', '1', '60'])).toBe(2);
+    expect(await c.get('cm:liverun:c1')).toBe('tok-A');
+    expect(await c.ttl('cm:liverun:c1')).toBe(60);
+  });
+
+  it('session-run-lock:take-cancel matches empty expected (any), matching runId, or legacy "1"/"*" while refusing mismatched runId', async () => {
+    // Mismatched runId must NOT consume or delete
+    await c.set('coding:session:cancel:s1', 'run-A', { EX: 600 });
+    expect(await run('session-run-lock:take-cancel', ['coding:session:cancel:s1'], ['run-B'])).toBeNull();
+    expect(await c.get('coding:session:cancel:s1')).toBe('run-A');
+
+    // Matching runId consumes and deletes
+    expect(await run('session-run-lock:take-cancel', ['coding:session:cancel:s1'], ['run-A'])).toBe('run-A');
+    expect(await c.get('coding:session:cancel:s1')).toBeNull();
+
+    // Legacy '1' matches any expected runId
+    await c.set('coding:session:cancel:s1', '1', { EX: 600 });
+    expect(await run('session-run-lock:take-cancel', ['coding:session:cancel:s1'], ['run-Z'])).toBe('1');
+    expect(await c.get('coding:session:cancel:s1')).toBeNull();
+
+    // Empty expected consumes any value (old-worker / bare run-cancel key)
+    await c.set('coding:run:cancel:run-X', '1', { EX: 600 });
+    expect(await run('session-run-lock:take-cancel', ['coding:run:cancel:run-X'], [''])).toBe('1');
+    expect(await c.get('coding:run:cancel:run-X')).toBeNull();
+  });
+});

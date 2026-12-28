@@ -28,6 +28,7 @@ import {
   isBlobPlayableAudio,
   isBlobRenderableImage,
   isInlineImageUrl,
+  isSafeLocalPreviewSrc,
   parseFileLinkHref,
   rewriteFileSchemeLinks,
 } from './file-link-card';
@@ -387,6 +388,36 @@ describe('AuthedFileImage / FileLinkCard — direct SSR states', () => {
     );
     expect(html).toContain('data-authed-file-image="loading"');
     expect(html).toContain('aria-label="diagram"');
+  });
+
+  it('AuthedFileImage renders safe localPreview fallbackSrc while loading and rejects unsafe schemes (Wave 9C Bug 5.3)', () => {
+    expect(isSafeLocalPreviewSrc('blob:https://digby.ai/123')).toBe(true);
+    expect(isSafeLocalPreviewSrc('data:image/png;base64,AAAA')).toBe(true);
+    expect(isSafeLocalPreviewSrc('data:image/svg+xml;base64,AAAA')).toBe(false);
+    expect(isSafeLocalPreviewSrc('https://evil.example/x.png')).toBe(false);
+    expect(isSafeLocalPreviewSrc('javascript:alert(1)')).toBe(false);
+
+    const html = renderToStaticMarkup(
+      createElement(AuthedFileImage, {
+        target: { kind: 'chat-file', id: FILE_ID, route: 'inline' },
+        alt: 'photo',
+        fallbackSrc: 'blob:http://localhost/preview-1',
+      }),
+    );
+    expect(html).toContain('data-authed-file-image="fallback"');
+    expect(html).toContain('src="blob:http://localhost/preview-1"');
+    expect(html).not.toContain('data-authed-file-image="loading"');
+
+    // Unsafe fallbackSrc falls back to the normal loading placeholder.
+    const unsafeHtml = renderToStaticMarkup(
+      createElement(AuthedFileImage, {
+        target: { kind: 'chat-file', id: FILE_ID, route: 'inline' },
+        alt: 'photo',
+        fallbackSrc: 'data:image/svg+xml;base64,PHN2Zy8+',
+      }),
+    );
+    expect(unsafeHtml).toContain('data-authed-file-image="loading"');
+    expect(unsafeHtml).not.toContain('data-authed-file-image="fallback"');
   });
 
   it('FileLinkCard carries the filename in text + tooltip and a focusable download button', () => {

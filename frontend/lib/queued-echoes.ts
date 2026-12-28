@@ -103,8 +103,9 @@ function shareUploadId(a: EchoRow, b: EchoRow): boolean {
 
 /**
  * Carry client-only `localPreview` blob URLs from a superseded optimistic echo
- * onto its matched server row whenever the server row's durable `fileId` has
- * not arrived yet (prevents image thumbnails from flashing blank mid-persist).
+ * (or prior same-id row) onto its matched server row so `AuthedFileImage` can
+ * keep painting the blob thumbnail continuously while the durable `fileId`
+ * fetches (zero loading-box flash on persist / reload — Wave 9C Bug 5.3).
  * Pure: returns `serverRow` by reference when nothing needs to be carried.
  */
 function carryLocalPreviews<T extends EchoRow>(echo: T, serverRow: T): T {
@@ -121,7 +122,7 @@ function carryLocalPreviews<T extends EchoRow>(echo: T, serverRow: T): T {
   }
   let changed = false;
   const merged = srvAtts.map((sa, idx) => {
-    if (sa.fileId || sa.localPreview) return sa;
+    if (sa.localPreview) return sa;
     const match = (sa.uploadId ? echoWithPreview.find((ea) => ea.uploadId === sa.uploadId) : undefined)
       ?? echoWithPreview.find((ea) => ea.filename && ea.filename === sa.filename)
       ?? (echoAtts[idx]?.localPreview ? echoAtts[idx] : undefined);
@@ -158,7 +159,19 @@ export function reconcileQueuedEchoes<T extends EchoRow>(
     // from the fresh page has been drained (persisted as a real row in the
     // page) — keeping it would render a duplicate beside that real row.
     if (opts.dropPrevAbsent?.(m.id) && !byId.has(m.id)) continue;
-    if (!opts.isLocalEcho(m.id)) { if (!byId.has(m.id)) byId.set(m.id, m); continue; }
+    if (!opts.isLocalEcho(m.id)) {
+      // `byId` was seeded from `page` above, so `freshPageRow` is the fresh
+      // server row while `m` is the prior `prev` row that may still hold a
+      // client-only `localPreview` blob URL.
+      const freshPageRow = byId.get(m.id);
+      if (!freshPageRow) {
+        byId.set(m.id, m);
+      } else {
+        const enriched = carryLocalPreviews(m, freshPageRow);
+        if (enriched !== freshPageRow) byId.set(m.id, enriched);
+      }
+      continue;
+    }
     if (!pendingIds.has(m.id)) continue; // stale local echo — the server copy is the record
     const t0 = ms(m.createdAt);
     const twin = page.find((p) => !claimed.has(p.id) && !opts.isLocalEcho(p.id) && (p.role ?? 'user') === 'user'
@@ -193,6 +206,28 @@ export function reconcileQueuedEchoes<T extends EchoRow>(
  */
 export function isPlainQueueEchoId(id: string | null | undefined): boolean {
   return typeof id === 'string' && /^tmp-\d+$/.test(id);
+}
+
+/**
+ * Identify acked plain queue echoes (`tmp-*` ids whose server pending row id
+ * was recorded in `echoToPending`) that became orphans after the chat went
+ * idle with an empty server queue (`!running && pendingCount === 0`) — e.g.
+ * the user cancelled the queued item from another tab or device (Wave 9C Bug 3.3).
+ * Pure: inputs are never mutated.
+ */
+export function findOrphanedAckedEchoIds<T extends { id: string }>(
+  messages: readonly T[],
+  echoToPending: ReadonlyMap<string, string>,
+  opts: { running: boolean; pendingCount: number },
+): Set<string> {
+  const orphans = new Set<string>();
+  if (opts.running || opts.pendingCount > 0 || echoToPending.size === 0) return orphans;
+  for (const m of messages) {
+    if (isPlainQueueEchoId(m.id) && echoToPending.has(m.id)) {
+      orphans.add(m.id);
+    }
+  }
+  return orphans;
 }
 
 /**

@@ -189,7 +189,7 @@ const account: NamespaceTranslation<typeof en> = {
 
   // Visibilité de l’écran d’accueil (Compte → Apparence)
   homePanelsSectionTitle: 'Écran d’accueil',
-  homePanelsSectionHint: 'Choisissez les sections affichées sous la zone de saisie sur votre page d’accueil. Votre tableau des tâches reste toujours accessible depuis Tâches dans le menu latéral.',
+  homePanelsSectionHint: 'Choisissez les sections affichées sous la zone de saisie sur votre page d’accueil. Votre tableau des tâches reste toujours accessible depuis Tâches dans le menu du compte.',
   homeTaskBoardToggleTitle: 'En attente (Tableau des tâches)',
   homeTaskBoardToggleDesc: 'Afficher les approbations en attente et les engagements ouverts sur l’accueil',
   homeLivePanelsToggleTitle: 'Panneaux en direct',

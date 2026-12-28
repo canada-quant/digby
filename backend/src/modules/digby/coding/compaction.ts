@@ -182,6 +182,80 @@ export function messagesChars(messages: LoopMessage[]): number {
   return n;
 }
 
+/** Default cumulative wire-size ceiling (base64 data-URL chars) for image_url parts in one request. */
+export const DEFAULT_MAX_IMAGE_WIRE_BYTES = 12 * 1024 * 1024;
+
+/** Compact placeholder replacing omitted older image_url parts to stay under wire size limits. */
+export const OMITTED_IMAGE_PLACEHOLDER =
+  '[earlier image omitted to fit request size limit; re-inspect via fetch_image if needed]';
+
+/**
+ * Sum actual wire bytes (base64 data-URL lengths) across all `image_url` parts
+ * in `messages`. Unlike `messagesChars` (which uses a fixed token weight so
+ * vision turns don't trigger spurious text compactions), this measures real
+ * HTTP body pressure to prevent HTTP 413 payload rejections (Wave 9B Class 3.1).
+ */
+export function estimateImageWireBytes(messages: ReadonlyArray<LoopMessage>): number {
+  let bytes = 0;
+  for (const m of messages) {
+    if (!Array.isArray(m?.content)) continue;
+    for (const p of m.content) {
+      if (p?.type === 'image_url' && typeof p?.image_url?.url === 'string') {
+        bytes += p.image_url.url.length;
+      }
+    }
+  }
+  return bytes;
+}
+
+/**
+ * Replace oldest-turn `image_url` parts with compact text placeholders until
+ * cumulative image wire bytes fit within `maxWireBytes`, keeping the latest
+ * image-bearing user turn's images intact by default (`preserveLatestUserTurn: true`).
+ * Pure; never mutates the input array or its messages.
+ */
+export function downgradeOldestImages(
+  messages: ReadonlyArray<LoopMessage>,
+  maxWireBytes: number,
+  opts: { preserveLatestUserTurn?: boolean } = {},
+): { messages: LoopMessage[]; downgraded: number; beforeBytes: number; afterBytes: number } {
+  const cap = Number.isFinite(maxWireBytes) ? Math.max(0, Math.floor(maxWireBytes)) : DEFAULT_MAX_IMAGE_WIRE_BYTES;
+  const preserveLatest = opts.preserveLatestUserTurn !== false;
+  const beforeBytes = estimateImageWireBytes(messages);
+  if (beforeBytes <= cap) {
+    return { messages: messages.slice(), downgraded: 0, beforeBytes, afterBytes: beforeBytes };
+  }
+  let latestImageUserIdx = -1;
+  if (preserveLatest) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m?.role === 'user' && Array.isArray(m.content) && m.content.some((p: any) => p?.type === 'image_url')) {
+        latestImageUserIdx = i;
+        break;
+      }
+    }
+  }
+  let runningBytes = beforeBytes;
+  let downgraded = 0;
+  const out: LoopMessage[] = messages.map((m, idx) => {
+    if (runningBytes <= cap || idx === latestImageUserIdx || !Array.isArray(m?.content)) return m;
+    if (!m.content.some((p: any) => p?.type === 'image_url')) return m;
+    let msgChanged = false;
+    const nextParts = m.content.map((p: any) => {
+      if (runningBytes > cap && p?.type === 'image_url' && typeof p?.image_url?.url === 'string') {
+        runningBytes -= p.image_url.url.length;
+        downgraded += 1;
+        msgChanged = true;
+        return { type: 'text', text: OMITTED_IMAGE_PLACEHOLDER };
+      }
+      return p;
+    });
+    if (!msgChanged) return m;
+    return { ...m, content: nextParts };
+  });
+  return { messages: downgraded ? out : messages.slice(), downgraded, beforeBytes, afterBytes: runningBytes };
+}
+
 /**
  * Effective transcript size in chars, floored at `lastRealPromptTokens * 4` so
  * CJK / dense code token-estimation drift never under-triggers compaction. Pure.
