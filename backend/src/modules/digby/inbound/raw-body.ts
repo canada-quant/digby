@@ -32,6 +32,8 @@ export function rawBodyParserFor(method: string, path: string): keyof typeof par
   if (p === '/slack/events' || p === '/discord/interactions') return 'small';
   // SUP-3: Slack offer buttons (signed like events) and Teams activities (JWT; the bounded raw body is parsed by the handler).
   if (p === '/slack/interactivity' || p === '/teams/messages') return 'small';
+  // Self-host messaging gateways (Signal, Matrix Appservice/bridge, Home Assistant Assist/automation).
+  if (p === '/signal/webhook' || p === '/matrix/events' || p === '/homeassistant/webhook') return 'small';
   if (p === '/whatsapp/webhook') return 'whatsapp';
   if (p === '/email') return 'email';
   return null;

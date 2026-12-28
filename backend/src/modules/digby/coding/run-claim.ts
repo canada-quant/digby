@@ -177,7 +177,10 @@ export function sessionMutexSql(): Prisma.Sql {
          AND r2."leaseExpiresAt" > now())`;
 }
 
-export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: boolean }): Promise<ClaimedRun | null> {
+export async function claimNextRun(
+  workerId: string,
+  opts?: { interactiveOnly?: boolean; clientWorkspaceOnly?: boolean },
+): Promise<ClaimedRun | null> {
   // Run queue wait (todo 89df978b, observe-only): captured by the transaction
   // below into this holder — the metric fires AFTER the transaction commits
   // (never inside it: a telemetry write must not ride the claim's FOR UPDATE
@@ -202,6 +205,10 @@ export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: 
     const interactiveFilter = opts?.interactiveOnly
       ? Prisma.sql`AND (input->>'origin' = 'user' OR input->>'origin' IS NULL OR input IS NULL OR ${ownerDispatchRow})`
       : Prisma.empty;
+    // Digby Lite local-coding mode: claim ONLY client-workspace (`digby code --local` / `digby acp`) runs.
+    const clientWorkspaceFilter = opts?.clientWorkspaceOnly
+      ? Prisma.sql`AND input->'clientWorkspace' IS NOT NULL AND input->>'clientWorkspace' <> 'null' AND input->>'clientWorkspace' <> ''`
+      : Prisma.empty;
     const ownerDispatchRank = Prisma.sql`WHEN ${ownerDispatchRow} THEN 0 `;
     // Claimable predicate + durable session mutex: shared fragments (see
     // claimableRowsSql / sessionMutexSql above) so the claim-stall guard reads
@@ -210,6 +217,7 @@ export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: 
       SELECT * FROM "agent_runs"
       WHERE ${claimableRowsSql()}
       ${interactiveFilter}
+      ${clientWorkspaceFilter}
       ${sessionMutexSql()}
       ORDER BY (CASE ${ownerDispatchRank}WHEN input->>'origin' IN ('schedule','hook','agent','webhook') THEN 1 ELSE 0 END), "createdAt"
       LIMIT 1

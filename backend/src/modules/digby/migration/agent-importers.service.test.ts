@@ -128,6 +128,62 @@ describe('parseAgentImportBundle — all 4 agent ecosystems with mandatory secre
     expect(preview.detectedSecrets.length).toBeGreaterThanOrEqual(1);
     expect(JSON.stringify(preview)).not.toContain(FAKE_GH_TOKEN);
   });
+
+  it('imports Hermes Agent (~/.hermes MEMORY.md, USER.md, flat+nested skills, config.yaml MCP & cron/jobs.json) with secret scrubbing', () => {
+    const preview = parseAgentImportBundle('hermes', {
+      'MEMORY.md': `Homelab host: 10.0.0.5. Leaked key: ${FAKE_OPENAI_KEY}`,
+      'USER.md': 'Prefers terse terminal summaries.',
+      'skills/quick-audit/SKILL.md': '---\nname: quick-audit\ndescription: Fast audit\n---\nCheck logs first.\n',
+      'skills/devops/docker-prune/SKILL.md': '---\nname: docker-prune\ndescription: Clean images\n---\nRun docker system prune.\n',
+      'config.yaml': [
+        'custom_instructions: |',
+        '  Always verify backups before cleanup.',
+        `  Never leak ${FAKE_ANTHROPIC_KEY}`,
+        'mcp_servers:',
+        '  github:',
+        '    command: npx',
+        '    args:',
+        '      - -y',
+        '      - "@modelcontextprotocol/server-github"',
+        '    env:',
+        `      GITHUB_TOKEN: "${FAKE_GH_TOKEN}"`,
+        '      LOG_LEVEL: info',
+        '  docs:',
+        '    url: https://docs.example.test/mcp',
+        '    headers:',
+        `      Authorization: "Bearer ${FAKE_ANTHROPIC_KEY}"`,
+      ].join('\n'),
+      'cron/jobs.json': JSON.stringify({
+        jobs: [
+          { name: 'nightly-digest', schedule: '0 7 * * *', prompt: 'Summarize unread tickets' },
+        ],
+      }),
+    });
+
+    expect(preview.detected).toBe(true);
+    expect(preview.memories.map((m) => m.kind)).toEqual(['memory', 'user']);
+    expect(preview.skills.map((s) => s.name).sort()).toEqual(['docker-prune', 'quick-audit']);
+    expect(preview.mcpServers).toHaveLength(2);
+    const gh = preview.mcpServers.find((s) => s.name === 'github')!;
+    expect(gh).toMatchObject({
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-github'],
+      env: { GITHUB_TOKEN: '${GITHUB_TOKEN}', LOG_LEVEL: 'info' },
+    });
+    const docs = preview.mcpServers.find((s) => s.name === 'docs')!;
+    expect(docs).toMatchObject({
+      transport: 'http',
+      url: 'https://docs.example.test/mcp',
+      headers: { Authorization: '[REDACTED]' },
+    });
+    expect(preview.instructions.some((i) => i.title.includes('custom_instructions'))).toBe(true);
+    expect(preview.instructions.some((i) => i.title.includes('Hermes Cron Jobs'))).toBe(true);
+    expect(preview.detectedSecrets.length).toBeGreaterThanOrEqual(4);
+    const serialized = JSON.stringify(preview);
+    expect(serialized).not.toContain(FAKE_OPENAI_KEY);
+    expect(serialized).not.toContain(FAKE_GH_TOKEN);
+    expect(serialized).not.toContain(FAKE_ANTHROPIC_KEY);
+  });
 });
 
 describe('previewAgentImport & detectAgentConfigs on disk (dry-run)', () => {
@@ -150,5 +206,16 @@ describe('previewAgentImport & detectAgentConfigs on disk (dry-run)', () => {
     const claudePreview = await previewAgentImport('claude-code', dir);
     expect(claudePreview.dryRun).toBe(true);
     expect(claudePreview.skills[0].name).toBe('lint');
+  });
+
+  it('discovers nested Hermes category skills and config.yaml on disk', async () => {
+    await fs.mkdir(path.join(dir, '.hermes', 'skills', 'ops', 'backup'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.hermes', 'MEMORY.md'), 'Server runs Ubuntu 24.04.');
+    await fs.writeFile(path.join(dir, '.hermes', 'skills', 'ops', 'backup', 'SKILL.md'), '---\nname: backup\ndescription: Snapshot db\n---\nRun pg_dump.');
+
+    const preview = await previewAgentImport('hermes', dir);
+    expect(preview.detected).toBe(true);
+    expect(preview.memories).toHaveLength(1);
+    expect(preview.skills.map((s) => s.name)).toEqual(['backup']);
   });
 });

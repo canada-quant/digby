@@ -202,6 +202,7 @@ import {
 import { PLATFORM_TOOL_NAMES } from '../platform/platform-tool-names';
 import { getValidToken } from '../github/token-manager';
 import { isContainerMode, noteSessionContainerIdentity } from './container.service';
+import { resolveRemoteExecutionBackend, type RemoteExecutionBackend } from './execution-backend';
 // ENG-11: every workspace operation (exec, interactive processes, the isolated
 // target's lifecycle) goes through the run's Workspace — the built-in docker
 // target by default (byte-compatible with the container.service calls this
@@ -1472,6 +1473,72 @@ export async function buildAgentGuide(worktree: string, opts: { nudge?: boolean 
   return blocks.join('\n\n');
 }
 
+/**
+ * Local-checkout equivalent of `buildAgentGuide` for `digby code --local` & `digby acp`.
+ * Reads `AGENTS.override.md` / `AGENTS.md` (falling back to `CLAUDE.md`),
+ * `.digby/notes/learnings.md`, and `.digby/rules/*.md` over `clientWorkspace` ops
+ * with identical bounded truncation honesty. Never throws.
+ */
+export async function buildClientAgentGuide(
+  reader: {
+    listDir(p: string): Promise<Array<{ name: string; type: string }>>;
+    readFile(p: string): Promise<{ content: string; bytes: number }>;
+  },
+  guideFiles?: readonly string[],
+): Promise<string> {
+  const allowed = guideFiles ? new Set(guideFiles) : null;
+  const blocks: string[] = [];
+  for (const candidate of ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md']) {
+    if (allowed && !allowed.has(candidate)) continue;
+    try {
+      const read = await reader.readFile(candidate);
+      const agents = read.content;
+      if (agents && agents.trim()) {
+        const truncMarker = agents.length > AGENTS_MD_INJECT_CHARS
+          ? `\n[GUIDE TRUNCATED: showing ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} of ${agents.length.toLocaleString('en-US')} chars — put must-see doctrine in .digby/rules/]`
+          : '';
+        blocks.push(`=== ${candidate} (project agent guide — follow it) ===\n${agents.slice(0, AGENTS_MD_INJECT_CHARS)}${truncMarker}`);
+        if (agents.length > AGENTS_MD_NOTICE_CHARS) {
+          blocks.push(`[GUIDE NOTICE] ${candidate} is ${agents.length.toLocaleString('en-US')} chars but only its first ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} are injected — files in .digby/rules/*.md are the reliable always-injected channel for doctrine every run must see.`);
+        }
+        break;
+      }
+    } catch { /* absent */ }
+  }
+  if (!allowed || allowed.has('.digby/notes/learnings.md')) {
+    try {
+      const learnings = (await reader.readFile('.digby/notes/learnings.md')).content;
+      if (learnings.replace(/<!--[\s\S]*?-->/g, '').split('\n').some(l => l.trim().startsWith('- '))) {
+        blocks.push(`=== .digby/notes/learnings.md (durable learned conventions) ===\n${sliceLearningsForInjection(learnings, 4000)}`);
+      }
+    } catch { /* none */ }
+  }
+  if (!allowed || allowed.has('.digby/rules')) {
+    try {
+      const entries = await reader.listDir('.digby/rules');
+      const files = entries
+        .filter(e => e.type === 'file' && e.name.endsWith('.md') && !e.name.startsWith('.'))
+        .map(e => e.name)
+        .sort();
+      const loaded: Array<{ file: string; body: string }> = [];
+      const omitted: string[] = [];
+      let unreadable: string | null = null;
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (unreadable !== null || i >= RULES_FILES_MAX) { omitted.push(f); continue; }
+        try {
+          loaded.push({ file: f, body: (await reader.readFile(`.digby/rules/${f}`)).content });
+        } catch {
+          unreadable = f;
+          omitted.push(f);
+        }
+      }
+      blocks.push(...sliceRulesFilesForInjection(loaded, { omitted: { files: omitted, totalFiles: files.length, unreadable } }));
+    } catch { /* none */ }
+  }
+  return blocks.join('\n\n');
+}
+
 /** Exported for tests/benches (the system-prompt clip bench composes the REAL prompt). */
 export function systemPrompt(input: AgentRunInput, repoContext: string, memoryBlock: string, agentGuide: string, dateTimeBlock: string): string {
   const modeNote = input.permissionMode === 'plan'
@@ -2402,7 +2469,11 @@ async function agentLoopBody(
   const [repoContextBase, agentGuide, [userMem, projectMem, sessionMem], journalEntries, learningsBlock, codeMatchesBlock, memoryInventory, divergenceNotice] = profile.workspaceTools
     ? await Promise.all([
         buildRepoContext(input.worktree),
-        buildAgentGuide(input.worktree, { nudge: !!opts.allowSubagents }),
+        input.clientWorkspace
+          ? (input.clientWorkspace.binding.localHints?.guideFiles?.length
+            ? buildClientAgentGuide(input.clientWorkspace, input.clientWorkspace.binding.localHints.guideFiles)
+            : Promise.resolve(''))
+          : buildAgentGuide(input.worktree, { nudge: !!opts.allowSubagents }),
         Promise.all([getUserCodingMemory(input.userId), getProjectMemory(input.projectId), getSessionMemory(input.sessionId)]),
         // Cross-run memory (run journal): what earlier runs in THIS chat did,
         // decided, and learned. Workers inherit it — they re-run THIS assembly
@@ -2663,7 +2734,11 @@ async function agentLoopBody(
       ? import('../skills/run-skills')
         .then(({ loadRunSkills }) => loadRunSkills({
           userId: input.userId,
-          worktree: profile.workspaceTools ? input.worktree : null,
+          worktree: profile.workspaceTools && !input.clientWorkspace ? input.worktree : null,
+          clientWorkspace: profile.workspaceTools && input.clientWorkspace?.binding.localHints?.skillRoots?.length
+            ? input.clientWorkspace
+            : null,
+          clientSkillRoots: input.clientWorkspace?.binding.localHints?.skillRoots ?? null,
           proposal: !opts.peerResearch && input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
             ? {
               sessionId: input.sessionId,
@@ -2927,10 +3002,23 @@ async function agentLoopBody(
   // `let`, not `const`: the shell executor re-resolves this once mid-run when it
   // is false (ticket 093e9a61) so a single miss at run start cannot disable
   // every shell tool for the whole firing. See execShell below.
+  // Pluggable remote execution backend (SSH / Daytona / Modal) — inert when CODING_EXECUTION_BACKEND is unset or 'docker'.
+  const remoteBackend: RemoteExecutionBackend | null = profile.workspaceTools && !input.clientWorkspace && !input.workspace
+    ? resolveRemoteExecutionBackend()
+    : null;
+  let remoteBackendReady = false;
+  let remoteBackendError: string | null = null;
+  if (remoteBackend) {
+    const ensured = await remoteBackend.ensureSession(input.sessionId, { worktree: input.worktree });
+    remoteBackendReady = ensured.ok;
+    remoteBackendError = ensured.ok ? null : (ensured.error || `Remote ${remoteBackend.kind} backend unavailable`);
+    if (ensured.ok && ensured.note) emit('progress', { message: ensured.note, stage: 'container' });
+  }
+
   // ENG-11: the run's Workspace. No spec = the built-in docker target, built
   // synchronously (ensure() is exactly ensureSessionContainer(sessionId)).
   // ENG-12: a local checkout never gets a server workspace or container.
-  const workspace: Workspace | null = !profile.workspaceTools || input.clientWorkspace
+  const workspace: Workspace | null = !profile.workspaceTools || input.clientWorkspace || remoteBackend
     ? null
     : input.workspace
       ? await openRunWorkspace({ sessionId: input.sessionId, worktree: input.worktree, spec: input.workspace })
@@ -2991,6 +3079,7 @@ async function agentLoopBody(
     if (note) messages[0].content += note;
     // Fresh-shell discipline (applies to every coding mode).
     messages[0].content += `\n\n[SHELL STATE]\nEach run_command runs in a FRESH shell — cd, export, and PATH changes do NOT persist to the next command. So:\n- Reference tools/files by ABSOLUTE path, or cd inside the SAME command (\`cd sub && npm test\`).\n- To install a CLI, use its standard installer/prefix; $HOME/.local/bin, $HOME/bin and /usr/local/bin are ALWAYS on PATH, so a normally-installed tool is found next command. Check with \`command -v <tool>\` before assuming it's missing. $HOME IS /tmp: under disk pressure a pre-exec guard wipes /tmp between commands (preserving ONLY $HOME/.local, $HOME/bin and /tmp/digby-proc), so installs elsewhere in /tmp (pip --target /tmp/…, scratch tool dirs) can vanish before the next command — put tool payloads in $HOME/.local (pip install --user) or in the worktree. That keep-list survives the WIPE, not a CONTAINER REPLACEMENT (ticket 9a391db3): the whole writable layer — including $HOME/.local and $HOME/bin when HOME=/tmp — goes with a swapped container, so a tool that answered fine earlier and now exits 127 is that, not a broken PATH: re-check with \`command -v <tool>\` and reinstall it (image-shipped bins in /usr/local/bin and anything vendored in the worktree survive).\n- To make an env var or PATH addition PERSIST across commands, append it to $DIGBY_ENV (already exported; sourced before every command): \`echo 'export FOO=bar' >> "$DIGBY_ENV"\`. Do NOT re-run installs or re-symlink each turn — persist once via $DIGBY_ENV.\n- FILE TOOLS ARE WORKTREE-SCOPED: read_file/write_file/edit_file/list_dir reject absolute paths outside the worktree, and the shell's real /tmp is a DIFFERENT filesystem than a worktree "tmp/" dir — a write_file to "/tmp/x" would never reach run_command's /tmp (this split-brain ran a stale script in prod once). Keep scratch files shared with the shell INSIDE the worktree and reference them relative to the worktree (the shell's cwd), or write them inside run_command itself.`;
+    if (remoteBackend && remoteBackendReady) messages[0].content += remoteBackend.systemNote();
   }
   // ENG-11 / SEC-9: where commands run and the network / runtime posture.
   // '' for the default docker target with network on (prompt unchanged).
@@ -3055,6 +3144,16 @@ async function agentLoopBody(
     // Schooltime lanes). One bounded re-resolve per run recovers the firing.
     // Only the transition false->true is attempted, so the added cost to a lane
     // with no container at all is ONE provisioning attempt per run, not per call.
+    if (remoteBackend) {
+      if (!remoteBackendReady) {
+        return {
+          stdout: '',
+          stderr: `[${remoteBackend.kind} backend] ${remoteBackendError || 'remote execution backend is unavailable'}\n[exit: 126]`,
+        };
+      }
+      const r = await remoteBackend.exec(input.sessionId, shellPrefix + command, cwd || input.worktree, timeoutMs, credEnv);
+      return { stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
+    }
     const ws = workspace!;
     if (ws.failClosed && !useContainer && !shellRecoveryTried) {
       shellRecoveryTried = true;
