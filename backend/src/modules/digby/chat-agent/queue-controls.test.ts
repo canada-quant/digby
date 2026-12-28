@@ -124,9 +124,23 @@ jest.mock('../../../config/database', () => ({
         if (i < 0) throw new Error('record not found');
         return rows.splice(i, 1)[0];
       }),
+      deleteMany: jest.fn(async ({ where }: any) => {
+        let count = 0;
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+          if (matchWhere(rows[i], where)) {
+            rows.splice(i, 1);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
       update: jest.fn(async ({ where, data }: any) => {
         const r = rows.find(x => x.id === where.id);
-        if (!r) throw new Error('record not found');
+        if (!r) {
+          const err: any = new Error('Record to update not found');
+          err.code = 'P2025';
+          throw err;
+        }
         Object.assign(r, data);
         return r;
       }),
@@ -380,5 +394,95 @@ describe('moveQueuedUserMessage (ea04454c)', () => {
     const res = await moveQueuedUserMessage(CHAT, USER, 'theirs', 'up');
     expect(res.ok).toBe(false);
     expect(res.refusal).toBe('not_owned');
+  });
+});
+
+describe('Wave 9A P0 #2 & P2 #12 — cancel/update races, shared-chat bounds & near-now move(down)', () => {
+  const prismaMod = require('../../../config/database').default;
+  const mockRefund = jest.fn(async () => {});
+  beforeEach(() => {
+    jest.resetModules();
+    mockRefund.mockClear();
+  });
+
+  it('P0 #2: cancelQueuedUserMessage returns not_found (no HTTP 500, no refund) when row was concurrently consumed before deleteMany', async () => {
+    rows.push({
+      id: 'dr-1',
+      chatId: CHAT,
+      userId: USER,
+      content: 'deep q',
+      mode: 'deep_research',
+      source: 'user',
+      createdAt: new Date(1_700_000_001_000),
+      uploadIds: null,
+    });
+    // Simulate drainChatQueue deleting the row between loadControllable and deleteMany
+    prismaMod.pendingChatMessage.deleteMany.mockResolvedValueOnce({ count: 0 });
+    const res = await cancelQueuedUserMessage(CHAT, USER, 'dr-1');
+    expect(res.ok).toBe(false);
+    expect(res.refusal).toBe('not_found');
+  });
+
+  it('P0 #2: promote & move catch Prisma P2025 on update and return not_found cleanly instead of throwing HTTP 500', async () => {
+    seed({ id: 'a', at: 1000 });
+    seed({ id: 'b', at: 2000 });
+    const p2025: any = new Error('Record not found');
+    p2025.code = 'P2025';
+    prismaMod.pendingChatMessage.update.mockRejectedValueOnce(p2025);
+    const pRes = await promoteQueuedUserMessage(CHAT, USER, 'b');
+    expect(pRes.ok).toBe(false);
+    expect(pRes.refusal).toBe('not_found');
+
+    prismaMod.pendingChatMessage.update.mockRejectedValueOnce(p2025);
+    const mRes = await moveQueuedUserMessage(CHAT, USER, 'b', 'up');
+    expect(mRes.ok).toBe(false);
+    expect(mRes.refusal).toBe('not_found');
+  });
+
+  it('P2 #12: shared chat — promote & move(up) NEVER jump ahead of another user\'s earlier queued row (tight gap & zero gap)', async () => {
+    // Tight 5ms gap: User B at 1000, User A at 1005 and 2000 (old -10ms stamped 995 < 1000!)
+    seed({ id: 'b1', userId: 'user-2', at: 1000 });
+    seed({ id: 'a1', userId: USER, at: 1005 });
+    seed({ id: 'a2', userId: USER, at: 2000 });
+
+    const r1 = await promoteQueuedUserMessage(CHAT, USER, 'a2');
+    expect(r1.ok).toBe(true);
+    const ord1 = sortRows(rows, [{ createdAt: 'asc' }, { id: 'asc' }]).map((r) => r.id);
+    expect(ord1).toEqual(['b1', 'a2', 'a1']); // b1 stayed strictly first!
+    expect((await peekOldest(CHAT))?.id).toBe('b1');
+
+    // Now test move('up') on a1 with 1ms gap after b1
+    rows.length = 0;
+    seed({ id: 'b1', userId: 'user-2', at: 1000 });
+    seed({ id: 'a1', userId: USER, at: 1001 });
+    seed({ id: 'a2', userId: USER, at: 2000 });
+    const r2 = await moveQueuedUserMessage(CHAT, USER, 'a2', 'up');
+    expect(r2.ok).toBe(true);
+    const ord2 = sortRows(rows, [{ createdAt: 'asc' }, { id: 'asc' }]).map((r) => r.id);
+    expect(ord2).toEqual(['b1', 'a2', 'a1']); // b1 STILL strictly first!
+    expect((await peekOldest(CHAT))?.id).toBe('b1');
+
+    // Interleaved [A1, B1, A2]: promoting A2 is blocked by B1 in front of it
+    rows.length = 0;
+    seed({ id: 'a1', userId: USER, at: 1000 });
+    seed({ id: 'b1', userId: 'user-2', at: 2000 });
+    seed({ id: 'a2', userId: USER, at: 3000 });
+    const r3 = await promoteQueuedUserMessage(CHAT, USER, 'a2');
+    expect(r3.ok).toBe(false);
+    expect(r3.refusal).toBe('blocked');
+  });
+
+  it('P2 #12: move(down) near Date.now() re-spaces cleanly forward instead of jumping backward', async () => {
+    const now = Date.now();
+    rows.push(
+      { id: 'q0', chatId: CHAT, userId: USER, content: 'q0', mode: null, source: 'user', createdAt: new Date(now - 50), uploadIds: null },
+      { id: 'q1', chatId: CHAT, userId: USER, content: 'q1', mode: null, source: 'user', createdAt: new Date(now - 2), uploadIds: null },
+      { id: 'q2', chatId: CHAT, userId: USER, content: 'q2', mode: null, source: 'user', createdAt: new Date(now), uploadIds: null },
+    );
+    const res = await moveQueuedUserMessage(CHAT, USER, 'q1', 'down');
+    expect(res.ok).toBe(true);
+    const ord = sortRows(rows, [{ createdAt: 'asc' }, { id: 'asc' }]).map((r) => r.id);
+    expect(ord).toEqual(['q0', 'q2', 'q1']); // q1 moved AFTER q2, did NOT stay ahead or jump past q0!
+    expect(rows.find((r) => r.id === 'q1')!.createdAt.getTime()).toBeLessThanOrEqual(Date.now());
   });
 });

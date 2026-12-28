@@ -1,7 +1,7 @@
 import {
   classifyInvalidRequest, latchSeatInvalidRequest, seatInvalidRequestLatch, listSeatInvalidRequestLatches,
   clearSeatInvalidRequestLatch, __resetSeatInvalidRequestLatchesForTests, seatInvalidRequestLatchMs,
-  seatLatchLine, SEAT_INVALID_REQUEST_LATCH_MIN_DEFAULT,
+  seatLatchLine, SEAT_INVALID_REQUEST_LATCH_MIN_DEFAULT, shouldSkipSeatLatchForImagePayload,
 } from './seat-invalid-request';
 
 const T0 = 1_790_000_000_000;
@@ -105,5 +105,21 @@ describe('seatLatchLine — the owner-facing sentence', () => {
     expect(line).toContain('(retried after ');
     const noFb = seatLatchLine([{ from: 's:m', reason: 'x', since: T0 }])!;
     expect(noFb).toContain('(no fallback available)');
+  });
+});
+
+describe('Wave 9B Class 3.1 — shouldSkipSeatLatchForImagePayload', () => {
+  it('skips latching healthy vision seats on image-bearing HTTP 413 / context_too_long, never on non-size or text-only rejections', () => {
+    const c413 = classifyInvalidRequest({ errorStatus: 413, providerError: 'Payload Too Large' })!;
+    const cCtx = classifyInvalidRequest({ errorStatus: 400, providerError: 'maximum context length exceeded' })!;
+    const cTools = classifyInvalidRequest({ errorStatus: 400, providerError: 'tools are not supported' })!;
+    const c404 = classifyInvalidRequest({ errorStatus: 404, providerError: 'model not found' })!;
+
+    expect(shouldSkipSeatLatchForImagePayload(c413, true)).toBe(true);
+    expect(shouldSkipSeatLatchForImagePayload(cCtx, true)).toBe(true);
+    expect(shouldSkipSeatLatchForImagePayload(c413, false)).toBe(false);
+    expect(shouldSkipSeatLatchForImagePayload(cTools, true)).toBe(false);
+    expect(shouldSkipSeatLatchForImagePayload(c404, true)).toBe(false);
+    expect(shouldSkipSeatLatchForImagePayload(null, true)).toBe(false);
   });
 });

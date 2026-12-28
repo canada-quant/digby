@@ -357,45 +357,71 @@ export class CrossModelChatRunHandlers {
       return res.status(400).json({ error: 'This endpoint attaches to runs — send chat messages via POST /api/digby/stream (or the platform messages endpoint).' });
     }
 
-    // ── ATTACH precedence (durable-runs tier, #74/#75): ──
-    //  1. an in-process CHAT-AGENT run (live-runs registry, chat:${id}) — replay+tail;
+    // ── ATTACH precedence (durable-runs tier + Wave 9A P0 #1 / P1 #8): ──
+    //  1. an ACTIVE in-process run (live-runs registry, chat:${id} or ${id}) — replay+tail;
     //  2. a workspace-state chat → the coding DURABLE event log via the coding
     //     stream controller (tails queued/running rows, replays the latest
-    //     finished run, and owns the orphaned-'running' reset — never
-    //     duplicate that logic here);
-    //  3. a BUSY plain chat with no local run → the run is live on the OTHER
-    //     blue/green instance (chat runs are in-process; the ALB has no
-    //     stickiness) — tail its Redis event mirror instead of lying
-    //     "interrupted" while the chat list simultaneously reports running;
-    //  4. an idle plain chat → a single interrupted complete (client reloads).
-    const runKey = liveRuns.findLiveRunKey(chatId);
-    if (runKey) {
-      // Stream drops (2026-10-20, chat-agent/stream-drops.ts): the reattach and
-      // a viewer that leaves mid-run become throttled loop_metrics rows.
+    //     finished run, and owns the orphaned-'running' reset);
+    //  3. a BUSY plain chat with no active local run → the run is live on the
+    //     OTHER blue/green instance — tail its Redis event mirror (checked
+    //     BEFORE any retained finished local run so retained Turn 1 on Box A
+    //     never shadows live Turn 2 on Box B);
+    //  4. a retained FINISHED local run (only once nothing is live anywhere);
+    //  5. a just-finished peer-instance run via replayFinishedRemoteRun;
+    //  6. Turn-1→Turn-2 drain-gap guard: if pending messages exist, briefly
+    //     poll (up to ~2.5s every 150ms) so Turn 2 attaches directly;
+    //  7. an idle plain chat → a single interrupted complete (client reloads).
+    const attachLocalRun = (runKey: string) => {
       recordSseReattach({ surface: 'attach', source: liveRuns.isRunTruncated(runKey) ? 'truncated' : 'local', sessionKey: chatId, guest: false });
       return liveRuns.attachRunToResponse({
         req, res, runKey,
         onDrop: (d) => { recordSseViewerDrop({ surface: 'attach', path: 'local', sessionKey: chatId, elapsedMs: d.elapsedMs, eventsWritten: d.eventsWritten, runElapsedMs: elapsedSince(liveRuns.runStartedAt(runKey)), guest: false }); },
       });
-    }
+    };
+    const attachRemoteRun = (attachRemote: typeof import('./chat-agent/run-event-mirror').attachRemoteChatRun) =>
+      attachRemote({
+        req, res, chatId,
+        onReplay: (r) => { recordSseReattach({ surface: 'attach', source: r.truncated ? 'truncated' : 'remote', sessionKey: chatId, events: r.events, guest: false }); },
+        onDrop: (d) => { recordSseViewerDrop({ surface: 'attach', path: 'remote', sessionKey: chatId, elapsedMs: d.elapsedMs, eventsWritten: d.eventsWritten, guest: false }); },
+      });
+
+    const activeLocalKey = liveRuns.chatRunKeys(chatId).find((k) => liveRuns.isRunActive(k)) ?? null;
+    if (activeLocalKey) return attachLocalRun(activeLocalKey);
     if ((await getCap()).hasWorkspaceState) {
       const { default: codingStreamController } = await import('./coding/coding-stream.controller');
       return codingStreamController.streamRun(req, res);
     }
     const { isChatBusy } = await import('./chat-agent/chat-busy');
     const { attachRemoteChatRun, replayFinishedRemoteRun } = await import('./chat-agent/run-event-mirror');
-    if (await isChatBusy(chatId)) {
-      return attachRemoteChatRun({
-        req, res, chatId,
-        onReplay: (r) => { recordSseReattach({ surface: 'attach', source: r.truncated ? 'truncated' : 'remote', sessionKey: chatId, events: r.events, guest: false }); },
-        onDrop: (d) => { recordSseViewerDrop({ surface: 'attach', path: 'remote', sessionKey: chatId, elapsedMs: d.elapsedMs, eventsWritten: d.eventsWritten, guest: false }); },
-      });
-    }
+    if (await isChatBusy(chatId)) return attachRemoteRun(attachRemoteChatRun);
+    // Only once nothing is live anywhere: this process's retained finished run.
+    const retainedLocalKey = liveRuns.findLiveRunKey(chatId);
+    if (retainedLocalKey) return attachLocalRun(retainedLocalKey);
     // The run may have JUST finished on the peer instance (local
     // FINISHED_RETENTION_MS replay only exists where the run executed) — the
     // mirror still holds the full window incl. the terminal; replay it rather
     // than reporting an interruption that never happened.
     if (await replayFinishedRemoteRun(res, chatId)) return;
+    // Wave 9A P1 #8: Turn-1→Turn-2 drain-gap guard. If queued messages exist
+    // while Turn 1 just released its lease and Turn 2 is starting up, briefly
+    // poll (up to 2.5s at 150ms) to attach directly into Turn 2 instead of
+    // emitting a premature idle/interrupted close.
+    const pendingBeforeIdle = typeof (prisma as any)?.pendingChatMessage?.count === 'function'
+      ? await prisma.pendingChatMessage.count({ where: { chatId } }).catch(() => 0)
+      : 0;
+    if (pendingBeforeIdle > 0) {
+      let viewerClosed = false;
+      req.on('close', () => { viewerClosed = true; });
+      const drainGapDeadline = Date.now() + 2_500;
+      while (!viewerClosed && !res.writableEnded && Date.now() < drainGapDeadline) {
+        await new Promise((r) => setTimeout(r, 150));
+        if (viewerClosed || res.writableEnded) return;
+        const nextLocal = liveRuns.chatRunKeys(chatId).find((k) => liveRuns.isRunActive(k)) ?? null;
+        if (nextLocal) return attachLocalRun(nextLocal);
+        if (await isChatBusy(chatId)) return attachRemoteRun(attachRemoteChatRun);
+      }
+      if (viewerClosed || res.writableEnded) return;
+    }
     const hb = liveRuns.openSSEStream(res);
     return liveRuns.endSSEWithEvent(res, hb, 'complete', { interrupted: true });
   }
@@ -471,13 +497,87 @@ export class CrossModelChatRunHandlers {
 
   /**
    * POST /api/digby/chats/:id/queue/:pendingId/promote — make it the NEXT
-   * turn. Deliberately does NOT stop the live run: the UI pairs it with the
-   * existing Stop control so the person chooses whether to interrupt, instead
-   * of the server deciding for them.
+   * turn. When `{ interrupt: true }` is passed in the body (Wave 9A P1 #5
+   * atomic "Send now"), also requests a token-fenced stop of the active run
+   * ONLY if `pendingId` is still pending after promotion (never kills Turn 2).
+   * When `interrupt` is omitted/false, keeps the exact `{ queue }` response.
    */
   async promoteChatQueueItem(req: Request, res: Response) {
-    return applyQueueControl(req, res, (chatId, userId, pendingId) =>
-      import('./chat-agent/queue-controls').then((m) => m.promoteQueuedUserMessage(chatId, userId, pendingId)));
+    if (req.body?.interrupt !== true) {
+      return applyQueueControl(req, res, (chatId, userId, pendingId) =>
+        import('./chat-agent/queue-controls').then((m) => m.promoteQueuedUserMessage(chatId, userId, pendingId)));
+    }
+    try {
+      const userId = req.user!.id;
+      const chatId = String(req.params.id || '');
+      const pendingId = String(req.params.pendingId || '');
+      if (!chatId || !pendingId) return res.status(400).json({ error: 'chatId and pendingId are required' });
+      const { access, exists } = await digbyService.getChatAccess(chatId, userId);
+      if (!chatReadAccessGranted({ userId, access, exists })) {
+        return res.status(404).json({ error: 'Chat not found' }); // no existence leak
+      }
+      // Snapshot the currently executing run's identity BEFORE promoting so an
+      // interrupt request is strictly fenced to THAT run (never a Turn 2 that
+      // drained `pendingId` while we ran).
+      const { chatRunKey } = await import('./chat-agent/chat-agent.service');
+      const liveRuns = await import('./coding/live-runs');
+      const chatBusy = await import('./chat-agent/chat-busy');
+      const key = chatRunKey(chatId);
+      const preLocalActive = liveRuns.isRunActive(key);
+      const preLocalStartedAt = preLocalActive ? liveRuns.runStartedAt(key) : null;
+      const preRemoteToken = typeof chatBusy.getChatLiveRunToken === 'function'
+        ? await chatBusy.getChatLiveRunToken(chatId)
+        : null;
+
+      const { promoteQueuedUserMessage } = await import('./chat-agent/queue-controls');
+      const result = await promoteQueuedUserMessage(chatId, userId, pendingId);
+      if (!result.ok) {
+        if (result.refusal === 'not_owned' || result.refusal === 'not_a_user_row') {
+          return res.status(403).json({
+            error: result.refusal === 'not_owned'
+              ? 'Only the sender can change that queued message.'
+              : 'That queued message came from a machine sender — it cannot be edited from here.',
+            code: result.refusal === 'not_owned' ? 'QUEUE_NOT_OWNER' : 'QUEUE_NOT_USER_ROW',
+            data: { queue: result.queue },
+          });
+        }
+        if (result.refusal === 'blocked') {
+          return res.status(409).json({
+            error: 'Someone else is waiting on the message next to that one — its position is theirs to keep.',
+            code: 'QUEUE_BLOCKED_BY_OTHER',
+            data: { queue: result.queue },
+          });
+        }
+        return res.status(404).json({
+          error: 'That message is no longer queued (it may have already started).',
+          code: 'QUEUE_ITEM_GONE',
+          data: { queue: result.queue },
+        });
+      }
+
+      // Only stop the active run if `pendingId` is STILL pending in the fresh
+      // queue (if it already drained during promote, stopping now would kill it).
+      let stopping = false;
+      const stillPending = result.queue.some((item) => item.id === pendingId);
+      if (stillPending) {
+        if (preLocalActive && liveRuns.isRunActive(key) && liveRuns.runStartedAt(key) === preLocalStartedAt) {
+          liveRuns.cancelRun(key);
+          const { resolvePendingForSession } = await import('./coding/question-registry');
+          resolvePendingForSession(chatId);
+          stopping = true;
+        } else if (preRemoteToken && typeof chatBusy.requestChatRunStop === 'function') {
+          stopping = await chatBusy.requestChatRunStop(chatId, preRemoteToken);
+        } else if (typeof chatBusy.getChatLiveRunToken === 'function' && typeof chatBusy.requestChatRunStop === 'function') {
+          const curToken = await chatBusy.getChatLiveRunToken(chatId);
+          if (curToken) stopping = await chatBusy.requestChatRunStop(chatId, curToken);
+        } else if (typeof chatBusy.hasRemoteChatRun === 'function' && typeof chatBusy.requestChatRunStop === 'function' && await chatBusy.hasRemoteChatRun(chatId)) {
+          stopping = await chatBusy.requestChatRunStop(chatId);
+        }
+      }
+      return res.json({ success: true, data: { queue: result.queue, stopping } });
+    } catch (err: any) {
+      return res.status(500).json({ error: err.message });
+    }
   }
 
   /** POST /api/digby/chats/:id/queue/:pendingId/move { direction } — one slot up/down (reorder). */
