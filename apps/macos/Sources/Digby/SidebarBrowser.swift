@@ -2505,7 +2505,7 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
         mountTabWebView(tab)
         observeTab(tab)
         updateTabVisibility()
-        pendingDownloadDest = nil
+        pendingDownloadDests.removeAll()
         if let url = previousURL, url.absoluteString != "about:blank" {
             load(url: url, in: tab)
         }
