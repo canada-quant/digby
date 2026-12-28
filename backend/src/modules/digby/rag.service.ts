@@ -1979,7 +1979,7 @@ export interface RagAttempt extends RagAttemptLeg {
   spec: string;
   ok: boolean;
   ms: number;
-  errorKind?: 'timeout' | 'auth' | 'http_4xx' | 'http_5xx' | 'network' | 'empty' | 'dims';
+  errorKind?: 'timeout' | 'auth' | 'http_4xx' | 'http_5xx' | 'network' | 'empty' | 'dims' | 'latched';
   status?: number;
   /** Typed end reason (ticket b5f4d5e2). Present on failures; success leaves it out. */
   abort?: RagAbortReason;
@@ -2317,7 +2317,7 @@ export function rungLatched(spec: string, now: number = Date.now()): boolean {
 }
 
 /** Record how a rung performed; consecutive failures latch it out. */
-function noteRungOutcome(spec: string, ok: boolean): void {
+function noteRungOutcome(spec: string, ok: boolean, soleRung = false): void {
   if (ok) {
     rungHealth.delete(spec);
     return;
@@ -2333,7 +2333,10 @@ function noteRungOutcome(spec: string, ok: boolean): void {
     // per degraded call). A second warn here would double-count the same fault
     // in the log-signal sweep, and a latch is a cost guard — an expected,
     // self-healing action — not a new degradation to file.
-    logger.info(`rag: rerank rung "${spec}" latched out for ${Math.round(RERANK_RUNG_COOLDOWN_MS / 1000)}s after ${RERANK_RUNG_FAIL_THRESHOLD} consecutive failures — rung 1 serves until then`);
+    const tail = soleRung
+      ? 'caller keeps its own order until cooldown expires'
+      : 'rung 1 serves until then';
+    logger.info(`rag: rerank rung "${spec}" latched out for ${Math.round(RERANK_RUNG_COOLDOWN_MS / 1000)}s after ${RERANK_RUNG_FAIL_THRESHOLD} consecutive failures — ${tail}`);
   }
   rungHealth.set(spec, h);
 }
@@ -2368,7 +2371,7 @@ export function __resetRungHealthForTests(): void {
  * Rerank is ORDER-ONLY — a different reranker changes ranking, never stored
  * data — so rotating it is always safe (unlike embeddings, see embedTexts).
  */
-async function rerankLadder(): Promise<RagTarget[]> {
+async function rerankLadderWithState(): Promise<{ targets: RagTarget[]; soleLatchedSpec?: string; totalConfigured: number }> {
   const ladder: RagTarget[] = [];
   const ds = dashscopeRerankTarget();
   if (ds) ladder.push(ds);
@@ -2384,15 +2387,16 @@ async function rerankLadder(): Promise<RagTarget[]> {
     // role whose config cannot be read.
     logger.warn(`rag: rerank role unusable (${err?.message ?? err}) — using the remaining rung(s)`);
   }
-  // Skip latched rungs — but NEVER return an empty ladder: a latch is a cost
-  // guard, and it must not be able to turn "degraded" into "rerank disabled".
-  // When EVERY rung is latched we have no healthy choice, so we probe RUNG 1
-  // ONLY rather than replaying the whole dead ladder: the caller keeps its own
-  // order either way, and one bounded timeout instead of one-per-rung is the
-  // difference between a degraded rerank costing 9 s and costing 15 s.
   const live = ladder.filter(t => !rungLatched(t.spec));
-  if (live.length) return live;
-  return ladder.slice(0, 1);
+  if (live.length) return { targets: live, totalConfigured: ladder.length };
+  // Single-rung cooldown (self-hosted / single-provider instances): when the
+  // SOLE configured reranker is actively latched inside its cooldown window
+  // after consecutive failures, short-circuit immediately (0ms) so every
+  // memory search does not stall for the full 15s timeout. Once cooldownUntil
+  // expires, rungLatched() flips back to false and automatically half-open
+  // re-probes the rung. Multi-rung ladders keep probing rung 1.
+  if (ladder.length === 1) return { targets: [], soleLatchedSpec: ladder[0].spec, totalConfigured: 1 };
+  return { targets: ladder.slice(0, 1), totalConfigured: ladder.length };
 }
 
 /**
@@ -2426,8 +2430,12 @@ async function postRerankTo(target: RagTarget, query: string, documents: string[
 async function postRerank(
   query: string, documents: string[], topN: number, budgetMs: number = RERANK_HTTP_TIMEOUT_MS,
   attempts?: RagAttempt[],
-): Promise<any[]> {
-  const ladder = await rerankLadder();
+): Promise<any[] | null> {
+  const { targets: ladder, soleLatchedSpec, totalConfigured } = await rerankLadderWithState();
+  if (soleLatchedSpec) {
+    attempts?.push({ spec: soleLatchedSpec, ok: false, ms: 0, errorKind: 'latched' });
+    return null;
+  }
   if (!ladder.length) throw new Error('no reranker configured (DASHSCOPE_API_KEY unset, no rerank role override)');
   const budgets = ladderRungBudgets(budgetMs, ladder.length);
   let lastErr: any;
@@ -2439,12 +2447,12 @@ async function postRerank(
     const t0 = Date.now();
     try {
       const { results, headers } = await postRerankTo(target, query, documents, topN, budgets[i], callId);
-      noteRungOutcome(target.spec, true);
+      noteRungOutcome(target.spec, true, totalConfigured === 1);
       attempts?.push({ spec: target.spec, ok: true, ms: Date.now() - t0, ...attemptLeg(headers, callId) });
       return results;
     } catch (err: any) {
       lastErr = err;
-      noteRungOutcome(target.spec, false);
+      noteRungOutcome(target.spec, false, totalConfigured === 1);
       const kind = classifyRagError(err);
       // `leg` comes from the error's OWN response headers when the rung answered
       // (a 5xx/empty body still names its deployment); absent on a caller abort.
@@ -2479,6 +2487,7 @@ export async function rerankTexts(
       attempts,
     );
     for (const a of attempts) recordRagTransport('rag_rerank_call', a, { op: 'rerankTexts' });
+    if (results === null) return null;
     const seenIdx = new Set<number>();
     const cleaned = results
       .filter((r: any) => {
@@ -2527,6 +2536,12 @@ async function dashscopeRerankWithStatus(
   try {
     const results = await postRerank(query, candidates.map(c => c.content), topN, RERANK_HTTP_TIMEOUT_MS, attempts);
     for (const a of attempts) recordRagTransport('rag_rerank_call', a, { op: 'dashscopeRerankWithStatus' });
+    if (results === null) {
+      return {
+        chunks: candidates.slice(0, topN).map(toFallbackRetrievedChunk),
+        reranked: false,
+      };
+    }
     const chunks: RetrievedChunk[] = [];
     const seenIdx = new Set<number>();
     if (Array.isArray(results)) {
