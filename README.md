@@ -461,3 +461,4 @@ Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md), [`docs/A
 ---
 
 **Built by Digby AI — Open, sovereign, model-agnostic agentic harness.**
+
