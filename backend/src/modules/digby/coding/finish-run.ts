@@ -591,9 +591,11 @@ const TYPE_RECEIPT_TOOLS: Record<FinishClaimType, ReadonlySet<string>> = {
   push: new Set(['git_push']),
   // a pushed commit was committed: a push receipt's HEAD sha proves the commit too
   commit: new Set(['git_commit', 'git_push']),
-  // a PR this run MERGED was opened (the 9/9 hand-checked fence misses)
-  pr_opened: new Set(['open_pull_request', 'merge_pull_request']),
-  pr_merged: new Set(['merge_pull_request']),
+  // a PR this run MERGED was opened (the 9/9 hand-checked fence misses);
+  // shell-initiated gh pr create/merge run_command receipts with explicit
+  // ids.prAction ('open' | 'merge') join via receiptMatchesToolClass (never plain run_command)
+  pr_opened: new Set(['open_pull_request', 'merge_pull_request', 'run_command']),
+  pr_merged: new Set(['merge_pull_request', 'run_command']),
   deploy: new Set(['git_push', 'run_command']),
   // the PR gate and the self-merge gate both run the verify chain green first; FR-5: an observation read
   // (get_chat_status / goal_get / list_* …) proves a verify of the id it was called with
@@ -848,11 +850,12 @@ function proveOne(type: FinishClaimType, refT: string, r: ReceiptLike, descripti
     case 'pr_opened': {
       const n = num(ids.prNumber);
       if (n !== null && refNamesPrNumber(refT, n)) return true;
-      return r.tool === 'open_pull_request' && str(ids.url) === refT;
+      return (r.tool === 'open_pull_request' || (r.tool === 'run_command' && ids.prAction === 'open')) && str(ids.url) === refT;
     }
     case 'pr_merged': {
       const n = num(ids.prNumber);
       if (n !== null && refNamesPrNumber(refT, n)) return true;
+      if (r.tool === 'run_command' && ids.prAction === 'merge' && str(ids.url) === refT) return true;
       const sha = str(ids.mergeSha);
       return !!sha && refNamesSha(refT, sha);
     }
@@ -884,13 +887,23 @@ function proveOne(type: FinishClaimType, refT: string, r: ReceiptLike, descripti
   }
 }
 
+function receiptMatchesToolClass(type: FinishClaimType, r: ReceiptLike): boolean {
+  if (!r || !r.ok || !TYPE_RECEIPT_TOOLS[type].has(r.tool)) return false;
+  if (r.tool === 'run_command') {
+    const ids = (r.ids && typeof r.ids === 'object' ? r.ids : {}) as Record<string, unknown>;
+    if (type === 'pr_opened') return ids.prAction === 'open' || ids.prAction === 'merge';
+    if (type === 'pr_merged') return ids.prAction === 'merge';
+  }
+  return true;
+}
+
 /**
  * Does this ONE ok receipt prove `ref` as `type`? The whole ref first, then the id tokens a decorated ref
  * carries (FR-2). `refBound` (the wrong_type suggestion search) never uses the loose descriptive-verify rule:
  * "message_sent @handle" must not be suggested as a verify because SOME verify passed.
  */
 export function receiptProves(type: FinishClaimType, ref: string, r: ReceiptLike, opts: { refBound?: boolean } = {}): boolean {
-  if (!r || !r.ok || !TYPE_RECEIPT_TOOLS[type].has(r.tool)) return false;
+  if (!receiptMatchesToolClass(type, r)) return false;
   const refT = String(ref ?? '').trim();
   if (!refT) return false;
   if (proveOne(type, refT, r, !opts.refBound)) return true;
@@ -1045,7 +1058,7 @@ export async function verifyFinishClaims(claims: FinishClaim[], ev: FinishEviden
     }
     // Not found anywhere. Unverifiable (the receipt channel cannot adjudicate it) or unverified.
     const ref = claim.ref.trim();
-    const nearest = ev.thisRun.filter((r) => r.ok && TYPE_RECEIPT_TOOLS[claim.type].has(r.tool)).slice(-3).map(receiptLabel);
+    const nearest = ev.thisRun.filter((r) => receiptMatchesToolClass(claim.type, r)).slice(-3).map(receiptLabel);
     const base = { claim, ...(nearest.length ? { nearest } : {}) };
     if (claim.type === 'deploy' && !UUID_RE.test(ref)) { verdicts.push({ ...base, outcome: 'unverifiable', reason: 'deploy_not_receipted' }); continue; }
     if (claim.type === 'verify' && !UUID_RE.test(ref) && ev.thisRun.some((r) => r.ok && r.tool === 'run_command')) {
@@ -1186,6 +1199,10 @@ export function autoFinishClaims(receipts: ReceiptLike[]): FinishClaim[] {
       case 'git_commit': { const sha = str(ids.sha); if (!sha || !pushedShas.has(sha)) add('commit', sha ?? id8); break; }
       case 'open_pull_request': add('pr_opened', num(ids.prNumber) !== null ? String(num(ids.prNumber)) : id8); break;
       case 'merge_pull_request': add('pr_merged', num(ids.prNumber) !== null ? String(num(ids.prNumber)) : str(ids.mergeSha) ?? id8); break;
+      case 'run_command':
+        if (ids.prAction === 'open') add('pr_opened', num(ids.prNumber) !== null ? String(num(ids.prNumber)) : id8);
+        else if (ids.prAction === 'merge') add('pr_merged', num(ids.prNumber) !== null ? String(num(ids.prNumber)) : id8);
+        break;
       case 'verify': if (ids.passed === true) add('verify', id8); break;
       default:
         for (const t of ['ticket_update', 'message_sent', 'dispatch', 'schedule_armed', 'state_update'] as const) {
