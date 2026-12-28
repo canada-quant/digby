@@ -272,6 +272,21 @@ const noteEnvPersistFailure = (sessionId: string, code: string | undefined, emit
   emit();
 };
 
+/** Validate a git ref name before passing it as a positional arg to git. */
+export function isSafeGitRefArg(ref: string): boolean {
+  if (typeof ref !== 'string') return false;
+  if (!ref || ref.length > 256) return false;
+  if (ref.startsWith('-') || ref.startsWith('/') || ref.endsWith('/') || ref.endsWith('.') || ref.endsWith('.lock')) return false;
+  if (ref.includes('..') || ref.includes('@{') || ref.includes('//')) return false;
+  if (/[\u0000-\u0020\u007f~^:?*[\]\\]/.test(ref)) return false;
+  return true;
+}
+
+/** Validate a hex commit/stash SHA before passing it to git commands. */
+export function isSafeGitSha(sha: string): boolean {
+  return typeof sha === 'string' && /^[0-9a-f]{7,64}$/i.test(sha);
+}
+
 /**
  * Snapshot the session's env seed to the sidecar (atomic tmp+rename, mode 600).
  * Best-effort: returns false when there is nothing to persist.
@@ -873,6 +888,8 @@ export async function ensureWorktree(
   // Ticket 43ef7d53: a session row can still carry the creation-time
   // placeholder branch 'pending' (or an empty value) — never hand it to git.
   branch = resolveSessionBranch(sessionId, branch);
+  if (!isSafeGitRefArg(baseBranch)) throw new Error(`Invalid base branch ref: ${baseBranch}`);
+  if (!isSafeGitRefArg(branch)) throw new Error(`Invalid session branch ref: ${branch}`);
   const mirror = await ensureRepoMirror(projectId, repoUrl, token);
   await fs.mkdir(WORKTREES_DIR, { recursive: true });
   let wt = worktreePath(sessionId);
@@ -897,7 +914,7 @@ export async function ensureWorktree(
   // branch, else HEAD. All sessions share the mirror, so a prior session branch
   // (e.g. digby/session-abc123) is a local ref here.
   let baseRef = '';
-  if (startRef) {
+  if (startRef && isSafeGitRefArg(startRef)) {
     try { await git(['rev-parse', '--verify', startRef], mirror); baseRef = startRef; } catch { baseRef = ''; }
   }
   if (!baseRef) {
@@ -1022,7 +1039,7 @@ const repoNoticeCache = new Map<string, { at: number; notice: string }>();
 export function resetRepoNoticeCache(): void { repoNoticeCache.clear(); }
 
 export async function buildRepoDivergenceNotice(wt: string, baseBranch?: string | null): Promise<string> {
-  if (!baseBranch) return '';
+  if (!baseBranch || !isSafeGitRefArg(baseBranch)) return '';
   const cached = repoNoticeCache.get(wt);
   if (cached && Date.now() - cached.at < REPO_NOTICE_TTL_MS) return cached.notice;
   let notice = '';
@@ -1060,6 +1077,8 @@ export async function ensureBlankWorktree(
 ): Promise<string> {
   // Ticket 43ef7d53: never hand the creation-time placeholder to git.
   branch = resolveSessionBranch(sessionId, branch);
+  if (!isSafeGitRefArg(baseBranch)) throw new Error(`Invalid base branch ref: ${baseBranch}`);
+  if (!isSafeGitRefArg(branch)) throw new Error(`Invalid session branch ref: ${branch}`);
   await fs.mkdir(WORKTREES_DIR, { recursive: true });
   let wt = worktreePath(sessionId);
   if (await pathExists(wt)) {
@@ -1455,7 +1474,7 @@ export async function reattachWorktree(
     // branch) when it still exists in the mirror; the session branch is the
     // fallback.
     let target = branch;
-    if (restore?.branch && restore.branch !== branch && !isPlaceholderSessionBranch(restore.branch)) {
+    if (restore?.branch && restore.branch !== branch && !isPlaceholderSessionBranch(restore.branch) && isSafeGitRefArg(restore.branch)) {
       const hasRestore = await git(['rev-parse', '--verify', restore.branch], mirror).then(() => true).catch(() => false);
       if (hasRestore) target = restore.branch;
     }
@@ -1481,7 +1500,7 @@ export async function reattachWorktree(
     // ref lives in the mirror's shared refs, so it survived the wipe. On a
     // conflicting apply, reset the JUST-CREATED worktree (nothing else to lose)
     // and keep the ref for manual recovery.
-    if (restore?.wip) {
+    if (restore?.wip && isSafeGitSha(restore.wip)) {
       const applied = await git(['stash', 'apply', restore.wip], wt, 180_000).then(() => true).catch(() => false);
       if (applied) {
         // Index hygiene (ticket 58cb5dfc): `git stash apply` lands the restored
@@ -1627,7 +1646,7 @@ export async function renamePlaceholderWorktreeBranch(sessionId: string, wt: str
     const cur = (await git(['symbolic-ref', '--short', 'HEAD'], wt)).stdout.trim();
     if (!isPlaceholderSessionBranch(cur)) return false;
     const target = sessionBranchName(sessionId);
-    if (!/^[A-Za-z0-9._/-]+$/.test(target) || target.includes('..') || target.startsWith('-') || target.endsWith('/')) return false;
+    if (!isSafeGitRefArg(target)) return false;
     await git(['branch', '-m', target], wt);
     logger.info(`coding workspace: renamed placeholder branch '${cur}' → ${target} for session ${sessionId}`);
     return true;

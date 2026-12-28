@@ -490,7 +490,10 @@ const MERGE_PR_QUEUED_REF_RE = /\bfor ([\w.-]+\/[\w.-]+)#(\d+)\b/;
 // number, repo slug and URL from the successful command output so the wake
 // ledger, material gate and evidence verifier see shell-created PRs just like
 // open_pull_request / merge_pull_request receipts.
-const SHELL_PR_CREATE_CMD_RE = /(?:^|[;&|(\n])\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:gh\s+pr\s+create\b|\S+\s+submit\b)/m;
+// Match `gh pr create` or a path/script submission wrapper (`tools/oma.sh submit`,
+// `./scripts/submit submit`, `bash tools/cli.sh submit`), NOT bare shell utilities
+// like `echo submit` or `printf submit`.
+const SHELL_PR_CREATE_CMD_RE = /(?:^|[;&|(\n])\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:gh\s+pr\s+create\b|(?:(?:bash|sh|node|tsx|python3?)\s+)?(?:[^\s;|&()]*\/[^\s;|&()]+|[^\s;|&()]+\.(?:sh|bash|zsh|mjs|cjs|js|ts|py|rb))\s+submit\b)/m;
 const SHELL_PR_MERGE_CMD_RE = /(?:^|[;&|(\n])\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*gh\s+pr\s+merge\b/m;
 const SHELL_PR_URL_RE = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,10})\b/;
 const SHELL_PR_MERGED_RE = /(?:✓\s*)?(?:Squashed and merged|Rebased and merged|Merged)\s+pull request\s+(?:([\w.-]+\/[\w.-]+))?#(\d{1,10})\b/i;
