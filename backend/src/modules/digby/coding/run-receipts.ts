@@ -23,7 +23,7 @@
 
 import { createHash } from 'crypto';
 import { parseResult, parseRecordWriteResult } from '../platform/executed-actions';
-import { INFRA_PROBE_SUBJECT_RE, PLATFORM_OBSERVE_TOOLS, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, deployObservationTierDisabled } from './evidence-tools';
+import { INFRA_PROBE_SUBJECT_RE, fleetTelemetryEvidencesInfraProbe, PLATFORM_OBSERVE_TOOLS, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, deployObservationTierDisabled } from './evidence-tools';
 import { parsePrDiffLine } from './pr-diff-shape';
 import { attributionOfStampText, artifactAttributionDisabled } from './artifact-attribution';
 
@@ -1141,7 +1141,9 @@ export function receiptMatchesClaim(claim: ReceiptClaimLike, receipts: ToolRecei
   // conviction).
   if (claim.kind === 'probe' || claim.kind === 'benchmark') {
     const infraSubject = !!claim.text && INFRA_PROBE_SUBJECT_RE.test(claim.text);
-    return ok.some((r) => EXTERNAL_ACTION_TOOL_RE.test(r.tool) || (!infraSubject && PLATFORM_OBSERVE_TOOLS.has(r.tool)));
+    return ok.some((r) => EXTERNAL_ACTION_TOOL_RE.test(r.tool)
+      || (!infraSubject && PLATFORM_OBSERVE_TOOLS.has(r.tool))
+      || fleetTelemetryEvidencesInfraProbe(r.tool, claim.text));
   }
   // F32 (2026-10-22): the deploy-OBSERVATION shape (DEPLOY_ALT: "health
   // check 200", "prod green", "digby.ai healthy" — no deploy verb) is also
