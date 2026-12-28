@@ -52,6 +52,26 @@ const optionalCountArg = (v: any): number | undefined => {
   const n = Number(v);
   return Number.isFinite(n) ? n : undefined;
 };
+const GITHUB_SLUG_RE = /^[A-Za-z0-9._-]{1,100}$/;
+
+function parseGitHubOwnerRepo(
+  args: Record<string, any>,
+  tool: string,
+): { ok: true; owner: string; repo: string } | { ok: false; error: string } {
+  const owner = typeof args.owner === 'string' ? args.owner.trim() : '';
+  const repo = typeof args.repo === 'string' ? args.repo.trim().replace(/\.git$/, '') : '';
+  const slugOk = (s: string) => GITHUB_SLUG_RE.test(s) && s !== '.' && s !== '..';
+  const problems: string[] = [];
+  if (!owner) problems.push('owner is required — the GitHub owner/org name (e.g. "acme")');
+  else if (!slugOk(owner)) problems.push('owner must be a valid GitHub owner name (letters, digits, ".", "_", "-"; e.g. "acme")');
+  if (!repo) problems.push('repo is required — the repository name WITHOUT the owner prefix (e.g. "app", not "acme/app")');
+  else if (!slugOk(repo)) problems.push('repo must be a valid GitHub repository name (letters, digits, ".", "_", "-"; e.g. "app")');
+  if (problems.length > 0) {
+    return { ok: false, error: `Tool ${tool} failed: ${problems.join('; ')}.` };
+  }
+  return { ok: true, owner, repo };
+}
+
 /** github_get_file_contents answer ceiling — GitHub's contents API serves files up to 1 MB. */
 const GITHUB_FILE_READ_MAX_CHARS = 120_000;
 
@@ -421,11 +441,10 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         // Read-only file / directory read (fs-code-knowledge 2026-10-22) — the
         // existence check github_search_code's description always pointed at.
         if (githubFileReadToolDisabled()) return 'github_get_file_contents is switched off on this instance.';
-        const owner = S(args.owner).trim();
-        const repo = S(args.repo).trim().replace(/\.git$/, '');
+        const target = parseGitHubOwnerRepo(args, name);
+        if (!target.ok) return target.error;
         const filePath = S(args.path).trim().replace(/^\/+/, '');
-        if (!owner || !repo) return 'github_get_file_contents needs owner and repo (e.g. owner "acme", repo "app").';
-        const out = await github.getFileContents(userId, owner, repo, filePath, args.ref ? S(args.ref).trim() : undefined);
+        const out = await github.getFileContents(userId, target.owner, target.repo, filePath, args.ref ? S(args.ref).trim() : undefined);
         if (!out) return notFound('GitHub');
         // A 404 is the answer the incident class turns into "it does not exist" —
         // say it is not proof of absence (review 2026-10-22).
@@ -435,9 +454,25 @@ export async function executeIntegrationTool(userId: string, name: string, args:
           ? `${out.slice(0, GITHUB_FILE_READ_MAX_CHARS)}\n…[truncated ${out.length - GITHUB_FILE_READ_MAX_CHARS} chars — read a narrower path]`
           : out;
       }
-      case 'github_list_issues': return (await github.listIssues(userId, S(args.owner), S(args.repo), args.state ? S(args.state) : undefined, optionalCountArg(args.perPage))) || notFound('GitHub');
-      case 'github_get_issue':   return (await github.getIssue(userId, S(args.owner), S(args.repo), Number(args.number))) || notFound('GitHub');
-      case 'github_list_prs':    return (await github.listPullRequests(userId, S(args.owner), S(args.repo), args.state ? S(args.state) : undefined, optionalCountArg(args.perPage))) || notFound('GitHub');
+      case 'github_list_issues': {
+        const target = parseGitHubOwnerRepo(args, name);
+        if (!target.ok) return target.error;
+        return (await github.listIssues(userId, target.owner, target.repo, args.state ? S(args.state) : undefined, optionalCountArg(args.perPage))) || notFound('GitHub');
+      }
+      case 'github_get_issue': {
+        const target = parseGitHubOwnerRepo(args, name);
+        if (!target.ok) return target.error;
+        const num = Number(args.number);
+        if (!Number.isInteger(num) || num <= 0) {
+          return `Tool ${name} failed: number must be a positive integer issue or PR number.`;
+        }
+        return (await github.getIssue(userId, target.owner, target.repo, num)) || notFound('GitHub');
+      }
+      case 'github_list_prs': {
+        const target = parseGitHubOwnerRepo(args, name);
+        if (!target.ok) return target.error;
+        return (await github.listPullRequests(userId, target.owner, target.repo, args.state ? S(args.state) : undefined, optionalCountArg(args.perPage))) || notFound('GitHub');
+      }
       case 'gmail_search': {
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;

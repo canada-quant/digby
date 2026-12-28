@@ -48,7 +48,7 @@ const GITHUB_FILE_READ_TOOL_SCHEMA = {
   type: 'function' as const,
   function: {
     name: 'github_get_file_contents', description: 'Read ONE file (or list a directory) from a GitHub repo the user\'s connected accounts can see — read-only. owner + repo + path; ref = branch / tag / sha (omit for the repo\'s default branch). The direct existence check: read the file on main before saying any code or feature does not exist — a code-search miss is never proof of absence, and neither is a 404 alone (GitHub answers 404 for a repo the account cannot see too; list the parent directory to tell them apart).',
-    parameters: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' }, path: { type: 'string', description: 'Repo-relative path ("" or "/" lists the root).' }, ref: { type: 'string', description: 'Branch, tag or commit sha. Omit for the default branch.' } }, required: ['owner', 'repo', 'path'] },
+    parameters: { type: 'object', properties: { owner: { type: 'string', description: 'GitHub owner or organization (user/org login, e.g. "acme").' }, repo: { type: 'string', description: 'Repository name WITHOUT the owner prefix (e.g. "app", not "acme/app").' }, path: { type: 'string', description: 'Repo-relative path ("" or "/" lists the root).' }, ref: { type: 'string', description: 'Branch, tag or commit sha. Omit for the default branch.' } }, required: ['owner', 'repo', 'path'] },
   },
 };
 
@@ -65,21 +65,21 @@ export const INTEGRATION_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'github_list_issues', description: 'List issues in a GitHub repo (owner/repo). Total is the TRUE match count; when more entries match than shown, the output marks "(showing first N of M — TRUNCATED)" — GitHub\'s issue list interleaves pull-request entries (skipped from the rows), so an issue absent from a truncated listing is NOT evidence it closed or vanished (check github_get_issue). perPage widens the window (default 10, max 30).',
-      parameters: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' }, state: { type: 'string', enum: ['open', 'closed', 'all'] }, perPage: { type: 'number', description: 'Rows to show (window size; default 10, max 30 — Total always reports the true match count)' } }, required: ['owner', 'repo'] },
+      parameters: { type: 'object', properties: { owner: { type: 'string', description: 'GitHub owner or organization (user/org login, e.g. "acme").' }, repo: { type: 'string', description: 'Repository name WITHOUT the owner prefix (e.g. "app", not "acme/app").' }, state: { type: 'string', enum: ['open', 'closed', 'all'] }, perPage: { type: 'number', description: 'Rows to show (window size; default 10, max 30 — Total always reports the true match count)' } }, required: ['owner', 'repo'] },
     },
   },
   {
     type: 'function' as const,
     function: {
       name: 'github_get_issue', description: 'Read one GitHub issue (owner/repo + number).',
-      parameters: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' }, number: { type: 'number' } }, required: ['owner', 'repo', 'number'] },
+      parameters: { type: 'object', properties: { owner: { type: 'string', description: 'GitHub owner or organization (user/org login, e.g. "acme").' }, repo: { type: 'string', description: 'Repository name WITHOUT the owner prefix (e.g. "app", not "acme/app").' }, number: { type: 'number' } }, required: ['owner', 'repo', 'number'] },
     },
   },
   {
     type: 'function' as const,
     function: {
       name: 'github_list_prs', description: 'List pull requests in a GitHub repo (owner/repo). Total is the TRUE match count; when more PRs match than shown, the output marks "(showing first N of M — TRUNCATED)" — a PR absent from a truncated listing is NOT evidence it closed, merged or vanished (check github_get_pull_request / github_get_issue). perPage widens the window (default 10, max 30).',
-      parameters: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' }, state: { type: 'string', enum: ['open', 'closed', 'all'] }, perPage: { type: 'number', description: 'Rows to show (window size; default 10, max 30 — Total always reports the true match count)' } }, required: ['owner', 'repo'] },
+      parameters: { type: 'object', properties: { owner: { type: 'string', description: 'GitHub owner or organization (user/org login, e.g. "acme").' }, repo: { type: 'string', description: 'Repository name WITHOUT the owner prefix (e.g. "app", not "acme/app").' }, state: { type: 'string', enum: ['open', 'closed', 'all'] }, perPage: { type: 'number', description: 'Rows to show (window size; default 10, max 30 — Total always reports the true match count)' } }, required: ['owner', 'repo'] },
     },
   },
   {
