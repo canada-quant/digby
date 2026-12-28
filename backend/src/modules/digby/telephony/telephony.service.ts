@@ -19,7 +19,14 @@ import prisma from '../../../config/database';
 import { AppError } from '../../../middleware/app-error';
 import { isAdminViewer } from '../view/view-mode';
 import { DEFAULT_CAPS, DEFAULT_PRICES, TELEPHONY_LIMITS } from './telephony-limits';
-import { PROVIDER_LABEL, telephonyConfig, type TelephonyProviderId } from './telephony-config';
+import {
+  PROVIDER_LABEL,
+  TELEPHONY_OWNER_VOICE_TOOLS_SETTING,
+  parseOwnerVoiceToolsMode,
+  telephonyConfig,
+  type OwnerVoiceToolsMode,
+  type TelephonyProviderId,
+} from './telephony-config';
 import { formatPhone, maskPhoneForDisplay, normalizeCountryAllowlist, normalizeE164, normalizeNumberList } from './phone-numbers';
 
 const db = prisma as any;
@@ -61,10 +68,24 @@ export interface TelephonySettingsView {
   pricePerMinuteMicros: number;
   pricePerSmsMicros: number;
   pricesOverridden: boolean;
+  ownerVoiceTools: OwnerVoiceToolsMode;
+}
+
+/** Instance-level admin opt-in for owner phone calendar/notes lookups (default 'off'). Never throws. */
+export async function loadOwnerVoiceToolsSetting(): Promise<OwnerVoiceToolsMode> {
+  try {
+    const row = await db.systemSetting.findUnique({ where: { key: TELEPHONY_OWNER_VOICE_TOOLS_SETTING } });
+    return parseOwnerVoiceToolsMode(row?.value);
+  } catch {
+    return 'off';
+  }
 }
 
 export async function loadSettings(): Promise<TelephonySettingsView> {
-  const row = await db.telephonySettings.findUnique({ where: { id: 'instance' } }).catch(() => null);
+  const [row, ownerVoiceTools] = await Promise.all([
+    db.telephonySettings.findUnique({ where: { id: 'instance' } }).catch(() => null),
+    loadOwnerVoiceToolsSetting(),
+  ]);
   const provider = (telephonyConfig().provider ?? 'twilio') as TelephonyProviderId;
   const prices = DEFAULT_PRICES[provider];
   return {
@@ -76,6 +97,7 @@ export async function loadSettings(): Promise<TelephonySettingsView> {
     pricePerMinuteMicros: row?.pricePerMinuteMicros ?? prices.perMinuteMicros,
     pricePerSmsMicros: row?.pricePerSmsMicros ?? prices.perSmsMicros,
     pricesOverridden: row?.pricePerMinuteMicros != null || row?.pricePerSmsMicros != null,
+    ownerVoiceTools,
   };
 }
 
@@ -87,6 +109,7 @@ export interface SettingsUpdate {
   countryAllowlist?: string[];
   pricePerMinuteMicros?: number | null;
   pricePerSmsMicros?: number | null;
+  ownerVoiceTools?: OwnerVoiceToolsMode;
 }
 
 export async function updateSettings(viewer: Viewer, body: SettingsUpdate): Promise<TelephonySettingsView> {
@@ -98,6 +121,14 @@ export async function updateSettings(viewer: Viewer, body: SettingsUpdate): Prom
   }
   if (body.countryAllowlist !== undefined) data.countryAllowlist = normalizeCountryAllowlist(body.countryAllowlist);
   await db.telephonySettings.upsert({ where: { id: 'instance' }, create: { id: 'instance', ...data }, update: data });
+  if (body.ownerVoiceTools !== undefined) {
+    const mode = parseOwnerVoiceToolsMode(body.ownerVoiceTools);
+    await db.systemSetting.upsert({
+      where: { key: TELEPHONY_OWNER_VOICE_TOOLS_SETTING },
+      create: { key: TELEPHONY_OWNER_VOICE_TOOLS_SETTING, value: mode },
+      update: { value: mode },
+    });
+  }
   return loadSettings();
 }
 

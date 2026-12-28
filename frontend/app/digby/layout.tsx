@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import InAppBrowser from './components/InAppBrowser';
+import DesktopSidebarAgentBridge from './components/DesktopSidebarAgentBridge';
 import AppViewportVars from './AppViewportVars';
 import UtcClockLocalizer from './UtcClockLocalizer';
 import A11yTargetsBoot from './components/A11yTargetsBoot';
@@ -46,6 +47,7 @@ export default async function DigbyLayout({ children }: { children: React.ReactN
       {/* In the installed app (standalone), external links open in this in-app
           browser overlay instead of hijacking the window. */}
       <InAppBrowser />
+      <DesktopSidebarAgentBridge />
     </LocaleProvider>
   );
 }
