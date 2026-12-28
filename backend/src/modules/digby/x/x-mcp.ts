@@ -9,8 +9,15 @@
 
 import axios from 'axios';
 import logger from '../../../utils/logger';
+import { stripPgUnsafe } from '../memory/text-utils';
+const sanitizeExtractedDocumentText = (s: string) => stripPgUnsafe(String(s ?? '')).replace(/[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/gu, '');
+const sanitizeSingleLineLabel = (s: string) => sanitizeExtractedDocumentText(s).replace(/[\r\n]+/g, ' ').trim();
 import { resolveXToken, getValidToken } from './token-manager';
 import { recordReadOutcome } from '../integration-health';
+import {
+  parseXHandle, parseXTweetId, parseXUserTarget,
+  parseXWoeid, parseXText, parseXTweetTarget,
+} from './x-validation';
 
 const X_MCP_URL = process.env.X_MCP_URL || 'http://x-mcp-prod:8000/mcp';
 const X_MCP_API_KEY = process.env.X_MCP_API_KEY || '';
@@ -150,6 +157,10 @@ async function callMcp(
   }
 }
 
+function sanitizeXRead(raw: string | null): string | null {
+  return raw === null ? null : sanitizeExtractedDocumentText(raw);
+}
+
 // ── Read tool wrappers ───────────────────────────────────────────────────────
 // Reads attach the user's OAuth token when a userId is given AND an account is
 // connected — x-mcp then prefers the authenticated X API v2 read path and only
@@ -159,28 +170,91 @@ async function callMcp(
 // row (ticket fa956f09) so a failing read path surfaces in the status API and
 // the integrations UI instead of silently serving empty results.
 
-export const getUserProfile  = (username: string, userId?: string | null) => callMcp(userId ?? null, 'x_get_user_profile', { username }, { readHealth: true });
-export const getTweet        = (tweet: string, userId?: string | null)    => callMcp(userId ?? null, 'x_get_tweet', { tweet }, { readHealth: true });
-export const search          = (query: string, userId?: string | null)    => callMcp(userId ?? null, 'x_search', { query }, { readHealth: true });
-export const getTrends       = (woeid?: string, userId?: string | null)   => callMcp(userId ?? null, 'x_get_trends', woeid ? { woeid } : {}, { readHealth: true });
+export async function getUserProfile(username: string, userId?: string | null): Promise<string | null> {
+  const handle = parseXHandle(username, 'username', 'x_get_user_profile');
+  if (!handle.ok) return handle.error;
+  return sanitizeXRead(await callMcp(userId ?? null, 'x_get_user_profile', { username: handle.value }, { readHealth: true }));
+}
+
+export async function getTweet(tweet: string, userId?: string | null): Promise<string | null> {
+  const target = parseXTweetTarget(tweet, 'x_get_tweet');
+  if (!target.ok) return target.error;
+  return sanitizeXRead(await callMcp(userId ?? null, 'x_get_tweet', { tweet: target.canonicalUrl }, { readHealth: true }));
+}
+
+export async function search(query: string, userId?: string | null): Promise<string | null> {
+  const q = parseXText(query, 'query', 'x_search');
+  if (!q.ok) return q.error;
+  return sanitizeXRead(await callMcp(userId ?? null, 'x_search', { query: q.value }, { readHealth: true }));
+}
+
+export async function getTrends(woeid?: string, userId?: string | null): Promise<string | null> {
+  const parsed = parseXWoeid(woeid, 'x_get_trends');
+  if (!parsed.ok) return parsed.error;
+  return sanitizeXRead(await callMcp(userId ?? null, 'x_get_trends', parsed.value ? { woeid: parsed.value } : {}, { readHealth: true }));
+}
 
 // ── Write tool wrappers ──────────────────────────────────────────────────────
 
-export const postTweet = (
+export async function postTweet(
   userId: string,
   text: string,
   opts: { label?: string; replyToTweetId?: string; quoteTweetId?: string } = {},
-) => callMcp(userId, 'x_post_tweet', {
-  text,
-  ...(opts.replyToTweetId ? { reply_to_tweet_id: opts.replyToTweetId } : {}),
-  ...(opts.quoteTweetId   ? { quote_tweet_id: opts.quoteTweetId } : {}),
-}, { requireUserToken: true, label: opts.label });
+): Promise<string | null> {
+  const msg = parseXText(text, 'text', 'x_post');
+  if (!msg.ok) return msg.error;
+  const reply = parseXTweetId(opts.replyToTweetId, 'replyToTweetId', 'x_post', false);
+  if (!reply.ok) return reply.error;
+  const quote = parseXTweetId(opts.quoteTweetId, 'quoteTweetId', 'x_post', false);
+  if (!quote.ok) return quote.error;
+  return callMcp(userId, 'x_post_tweet', {
+    text: msg.value,
+    ...(reply.value ? { reply_to_tweet_id: reply.value } : {}),
+    ...(quote.value ? { quote_tweet_id: quote.value } : {}),
+  }, { requireUserToken: true, label: opts.label });
+}
 
-export const deleteTweet  = (userId: string, tweetId: string, label?: string) => callMcp(userId, 'x_delete_tweet',  { tweet_id: tweetId }, { requireUserToken: true, label });
-export const likeTweet    = (userId: string, tweetId: string, label?: string) => callMcp(userId, 'x_like',          { tweet_id: tweetId }, { requireUserToken: true, label });
-export const unlikeTweet  = (userId: string, tweetId: string, label?: string) => callMcp(userId, 'x_unlike',        { tweet_id: tweetId }, { requireUserToken: true, label });
-export const retweet      = (userId: string, tweetId: string, label?: string) => callMcp(userId, 'x_retweet',       { tweet_id: tweetId }, { requireUserToken: true, label });
-export const unretweet    = (userId: string, tweetId: string, label?: string) => callMcp(userId, 'x_unretweet',     { tweet_id: tweetId }, { requireUserToken: true, label });
-export const follow       = (userId: string, target: string, label?: string)  => callMcp(userId, 'x_follow',        { username_or_id: target }, { requireUserToken: true, label });
-export const unfollow     = (userId: string, target: string, label?: string)  => callMcp(userId, 'x_unfollow',      { username_or_id: target }, { requireUserToken: true, label });
-export const getMe        = (userId: string, label?: string)                  => callMcp(userId, 'x_get_me',        {}, { requireUserToken: true, label });
+export async function deleteTweet(userId: string, tweetId: string, label?: string): Promise<string | null> {
+  const id = parseXTweetId(tweetId, 'tweetId', 'x_delete_tweet', true);
+  if (!id.ok) return id.error;
+  return callMcp(userId, 'x_delete_tweet', { tweet_id: id.value }, { requireUserToken: true, label });
+}
+
+export async function likeTweet(userId: string, tweetId: string, label?: string): Promise<string | null> {
+  const id = parseXTweetId(tweetId, 'tweetId', 'x_like', true);
+  if (!id.ok) return id.error;
+  return callMcp(userId, 'x_like', { tweet_id: id.value }, { requireUserToken: true, label });
+}
+
+export async function unlikeTweet(userId: string, tweetId: string, label?: string): Promise<string | null> {
+  const id = parseXTweetId(tweetId, 'tweetId', 'x_unlike', true);
+  if (!id.ok) return id.error;
+  return callMcp(userId, 'x_unlike', { tweet_id: id.value }, { requireUserToken: true, label });
+}
+
+export async function retweet(userId: string, tweetId: string, label?: string): Promise<string | null> {
+  const id = parseXTweetId(tweetId, 'tweetId', 'x_retweet', true);
+  if (!id.ok) return id.error;
+  return callMcp(userId, 'x_retweet', { tweet_id: id.value }, { requireUserToken: true, label });
+}
+
+export async function unretweet(userId: string, tweetId: string, label?: string): Promise<string | null> {
+  const id = parseXTweetId(tweetId, 'tweetId', 'x_unretweet', true);
+  if (!id.ok) return id.error;
+  return callMcp(userId, 'x_unretweet', { tweet_id: id.value }, { requireUserToken: true, label });
+}
+
+export async function follow(userId: string, target: string, label?: string): Promise<string | null> {
+  const parsed = parseXUserTarget(target, 'target', 'x_follow');
+  if (!parsed.ok) return parsed.error;
+  return callMcp(userId, 'x_follow', { username_or_id: parsed.value }, { requireUserToken: true, label });
+}
+
+export async function unfollow(userId: string, target: string, label?: string): Promise<string | null> {
+  const parsed = parseXUserTarget(target, 'target', 'x_unfollow');
+  if (!parsed.ok) return parsed.error;
+  return callMcp(userId, 'x_unfollow', { username_or_id: parsed.value }, { requireUserToken: true, label });
+}
+
+export const getMe = async (userId: string, label?: string): Promise<string | null> =>
+  sanitizeXRead(await callMcp(userId, 'x_get_me', {}, { requireUserToken: true, label }));

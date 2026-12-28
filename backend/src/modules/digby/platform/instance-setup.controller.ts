@@ -91,14 +91,35 @@ export async function getInstanceSetup(req: Request, res: Response, next: NextFu
     // The seat / Docker / registry probes are ADMIN-grade (the viewer projection
     // only ever shows the env-derived booleans): a plain user's chat-page mount
     // must not spawn `docker info` or a registry read on production.
-    const [seats, dockerAvailable, registeredEndpoints, telegramWebhook, bootstrap] = await Promise.all([
+    // Voice (ticket d6660cd9): EVERY viewer gets the instance-side TTS posture
+    // (bounded probe; a failed/timed-out read degrades to the env-only fallback
+    // inside computeInstanceSetup) plus their own browser's last capability
+    // report. A plain user's chat-page mount therefore pays one cached seat
+    // read + one Redis GET — never docker info or a registry read.
+    const voiceProbe: Promise<{ ttsAvailable: boolean | null; ttsSelfHosted: boolean | null }> = withTimeout(
+      import('../speech').then((m) => m.ttsAvailability()),
+      PROBE_TIMEOUT_MS,
+      'tts',
+    ).then((v) => ({ ttsAvailable: v?.available ?? null, ttsSelfHosted: v?.selfHosted ?? null })).catch(() => ({ ttsAvailable: null, ttsSelfHosted: null }));
+    const voiceClient = user?.id
+      ? import('../speech-client-status').then((m) => m.readVoiceClientCapability(user.id)).catch(() => null)
+      : Promise.resolve(null);
+    const [seats, dockerAvailable, registeredEndpoints, telegramWebhook, bootstrap, voiceTts, voiceClientReport] = await Promise.all([
       admin ? withTimeout(loadSeats(user?.id), PROBE_TIMEOUT_MS, 'seats') : Promise.resolve(null),
       admin ? withTimeout(probeDocker(), PROBE_TIMEOUT_MS, 'docker') : Promise.resolve(null),
       admin ? withTimeout(countEnabledEndpoints(), PROBE_TIMEOUT_MS, 'endpoints') : Promise.resolve(null),
       probeTelegramWebhook(), // cached, non-prod only
       !isProdInstance() ? withTimeout(loadSelfhostBootstrapStatus(), PROBE_TIMEOUT_MS, 'bootstrap') : Promise.resolve(null),
+      voiceProbe, voiceClient,
     ]);
-    const setup = computeInstanceSetup(process.env, { seats, dockerAvailable, registeredEndpoints, telegramWebhook });
+    const setup = computeInstanceSetup(process.env, {
+      seats, dockerAvailable, registeredEndpoints, telegramWebhook,
+      voice: {
+        ttsAvailable: voiceTts.ttsAvailable,
+        ttsSelfHosted: voiceTts.ttsSelfHosted,
+        client: voiceClientReport ?? null,
+      },
+    });
     const payload = admin ? setup : redactSetupForViewer(setup);
     res.json({
       success: true,

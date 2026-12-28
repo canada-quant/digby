@@ -7,7 +7,7 @@
  * contexts per run and count raw URL OCCURRENCES for the "Found N sources"
  * progress line (users saw "Found 216 sources" for ~10 real results). The
  * adult chat lane's forced SERP died on 2026-09-03 (search-force removal) —
- * today's consumer is the Digby Kids path (digby.controller.ts), which
+ * today's consumer is the Digby Kids path (digby-controller.stream-query.ts), which
  * still injects a deterministic SERP into the child-facing prompt. This module
  * remains the single choke point that bounds a SERP before it reaches any
  * model context:
@@ -140,42 +140,127 @@ function renderResultLine(r: SerpResult, idx: number): string {
   return `${idx + 1}. ${link}${r.snippet ? ` — ${r.snippet}` : ''}`;
 }
 
+export interface BoundSerpOptions {
+  /** Optional extra host filter (e.g. Digby Kids SafeSearch defense-in-depth). */
+  excludeHost?: (url: string) => boolean;
+  /**
+   * Fail-closed mode (used by Digby Kids): when structured results were parsed
+   * (or URLs were found) and every candidate was excluded by host filters,
+   * return empty grounding instead of falling back to the raw blob head.
+   */
+  strictFilter?: boolean;
+}
+
 /**
- * Bound a raw SERP blob for injection into a model context.
- * Returns the bounded block and the number of KEPT results (0 when no
- * citation URL parsed — then text is the raw head, capped).
+ * Parse BrightData `brd_json=1` SERP JSON payloads cleanly (`{"organic":[...]}`),
+ * whether raw JSON or prefixed by `[Web Search Results]\nQuery: ...\n\n`.
+ *
+ * Returns `null` when `raw` does not contain a parseable BrightData organic
+ * JSON payload (caller falls through to Markdown/prose URL extraction).
  */
-export function boundSerpForContext(raw: string): { text: string; resultCount: number } {
-  if (!raw || !raw.trim()) return { text: '', resultCount: 0 };
+function extractBrightDataOrganicResults(
+  raw: string,
+  excludeHost?: (url: string) => boolean,
+): SerpResult[] | null {
+  if (!/"organic"\s*:\s*\[/.test(raw)) return null;
+  const trimmed = raw.trim();
+  let jsonStart = -1;
+  if (trimmed.startsWith('{')) {
+    jsonStart = raw.indexOf('{');
+  } else {
+    const afterBlank = raw.indexOf('\n\n{');
+    if (afterBlank !== -1) jsonStart = afterBlank + 2;
+    else {
+      const afterNl = raw.indexOf('\n{');
+      if (afterNl !== -1) jsonStart = afterNl + 1;
+    }
+  }
+  if (jsonStart === -1) return null;
+  const jsonEnd = raw.lastIndexOf('}');
+  if (jsonEnd <= jsonStart) return null;
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1));
+  } catch {
+    return null;
+  }
+  if (!parsed || !Array.isArray(parsed.organic)) return null;
 
   const results: SerpResult[] = [];
   const seen = new Set<string>();
+  for (const item of parsed.organic) {
+    if (!item || typeof item !== 'object') continue;
+    const rawUrl = typeof item.link === 'string'
+      ? item.link
+      : (typeof item.url === 'string' ? item.url : '');
+    if (!rawUrl) continue;
+    const url = unwrapRedirectUrl(rawUrl.trim().replace(TRAILING_PUNCT_RE, ''));
+    if (!url || !/^https?:\/\//i.test(url) || seen.has(url) || isNonCitationHost(url)) continue;
+    if (excludeHost && excludeHost(url)) continue;
+    seen.add(url);
+    const label = cleanLabel(typeof item.title === 'string' ? item.title : '');
+    const rawDesc = typeof item.description === 'string'
+      ? item.description
+      : (typeof item.snippet === 'string' ? item.snippet : '');
+    const snippet = collapseSnippet(rawDesc);
+    results.push({ url, label, snippet });
+  }
+  return results;
+}
+
+/**
+ * Bound a raw SERP blob for injection into a model context.
+ * Returns the bounded block and the number of KEPT results (0 when no
+ * citation URL parsed — then text is the raw head, capped, unless
+ * `opts.strictFilter` is set).
+ */
+export function boundSerpForContext(raw: string, opts?: BoundSerpOptions): { text: string; resultCount: number } {
+  if (!raw || !raw.trim()) return { text: '', resultCount: 0 };
+
+  const excludeHost = opts?.excludeHost;
+  const strictFilter = opts?.strictFilter === true;
+
   // A re-bounded block ends with our own truncation note — preserve it (the
   // dropped results it stands for are unrecoverable by design, but the note
   // must survive a double-bound or idempotence breaks for truncated blocks).
   const hadTruncationNote = raw.trimEnd().endsWith(TRUNCATION_NOTE.trimStart());
-  let prevUrlEnd = -1;
-  let prevUrlLineStart = -1;
-  for (const m of raw.matchAll(URL_RE)) {
-    const urlStart = m.index!;
-    const urlEnd = urlStart + m[0].length;
-    const url = unwrapRedirectUrl(m[0].replace(TRAILING_PUNCT_RE, ''));
-    const lineStart = raw.lastIndexOf('\n', urlStart - 1) + 1;
-    // The label never swallows an EARLIER url on the same line — a dropped
-    // junk host must not ride a kept result's label back into the context.
-    const labelStart = lineStart === prevUrlLineStart ? Math.max(lineStart, prevUrlEnd) : lineStart;
-    prevUrlLineStart = lineStart;
-    prevUrlEnd = urlEnd;
-    if (!url || seen.has(url) || isNonCitationHost(url)) continue;
-    seen.add(url);
-    const anchor = anchorLabelBefore(raw, urlStart);
-    const label = anchor !== null
-      ? cleanLabel(anchor)
-      : cleanLabel(raw.slice(labelStart, urlStart).replace(LIST_MARKER_RE, ''));
-    results.push({ url, label, snippet: extractSnippet(raw, urlEnd) });
+
+  // 1. Prefer structured BrightData `brd_json=1` `{ organic: [...] }` parsing
+  //    so JSON punctuation and `navigation` links (Maps/Finance/Shopping) never
+  //    leak into model context as garbled titles or broken URLs.
+  const organic = extractBrightDataOrganicResults(raw, excludeHost);
+  let results: SerpResult[];
+  if (organic !== null) {
+    results = organic;
+  } else {
+    results = [];
+    const seen = new Set<string>();
+    let prevUrlEnd = -1;
+    let prevUrlLineStart = -1;
+    for (const m of raw.matchAll(URL_RE)) {
+      const urlStart = m.index!;
+      const urlEnd = urlStart + m[0].length;
+      const url = unwrapRedirectUrl(m[0].replace(TRAILING_PUNCT_RE, ''));
+      const lineStart = raw.lastIndexOf('\n', urlStart - 1) + 1;
+      // The label never swallows an EARLIER url on the same line — a dropped
+      // junk host must not ride a kept result's label back into the context.
+      const labelStart = lineStart === prevUrlLineStart ? Math.max(lineStart, prevUrlEnd) : lineStart;
+      prevUrlLineStart = lineStart;
+      prevUrlEnd = urlEnd;
+      if (!url || seen.has(url) || isNonCitationHost(url)) continue;
+      if (excludeHost && excludeHost(url)) continue;
+      seen.add(url);
+      const anchor = anchorLabelBefore(raw, urlStart);
+      const label = anchor !== null
+        ? cleanLabel(anchor)
+        : cleanLabel(raw.slice(labelStart, urlStart).replace(LIST_MARKER_RE, ''));
+      results.push({ url, label, snippet: extractSnippet(raw, urlEnd) });
+    }
   }
 
   if (results.length === 0) {
+    if (strictFilter) return { text: '', resultCount: 0 };
     // No parseable citation — ground on the raw blob's head, never vanish.
     if (raw.length <= SERP_BOUND_MAX_CHARS) return { text: raw, resultCount: 0 };
     return { text: headCapWithNote(raw, SERP_BOUND_MAX_CHARS - TRUNCATION_NOTE.length), resultCount: 0 };

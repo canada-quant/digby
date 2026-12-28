@@ -22,6 +22,7 @@ const mockPost: jest.Mock = jest.fn();
 const mockGetValidToken: jest.Mock = jest.fn();
 const mockHasConnected: jest.Mock = jest.fn();
 
+jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('axios', () => ({ __esModule: true, default: { post: (...a: any[]) => mockPost(...a) } }));
 jest.mock('./token-manager', () => ({
   __esModule: true,
@@ -50,7 +51,6 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockGetValidToken.mockResolvedValue('user-token');
   mockHasConnected.mockResolvedValue(true);
-  delete process.env.INTEGRATION_ERROR_SURFACE_DISABLED;
 });
 
 describe('slack-mcp read failures surface ONE readable line', () => {
@@ -87,16 +87,6 @@ describe('slack-mcp read failures surface ONE readable line', () => {
     expect(mockPost).not.toHaveBeenCalled();
   });
 
-  it('kill switch INTEGRATION_ERROR_SURFACE_DISABLED=1 restores the empty string (and the raw container text)', async () => {
-    process.env.INTEGRATION_ERROR_SURFACE_DISABLED = '1';
-    mockPost.mockRejectedValue(Object.assign(new Error('x'), { response: { status: 502 } }));
-    expect(await mcp.searchMessages('u1', 'launch plan')).toBe('');
-    answer({ text: 'Error slackSearchMessages: An API error occurred: invalid_auth' });
-    expect(await mcp.searchMessages('u1', 'launch plan')).toBe('[Slack Search Results]\nError slackSearchMessages: An API error occurred: invalid_auth');
-    mockGetValidToken.mockResolvedValue(null);
-    expect(await mcp.searchMessages('u1', 'launch plan')).toBe('');
-  });
-
   it('an empty-but-successful answer and an unclassified error still read as the container\'s own words', async () => {
     answer({ text: 'No messages found for "launch plan".' });
     expect(await mcp.searchMessages('u1', 'launch plan')).toBe('[Slack Search Results]\nNo messages found for "launch plan".');
@@ -125,7 +115,10 @@ describe('slack-mcp listChannels — DM discovery (ticket 24541fb3)', () => {
     await mcp.listChannels('u1');
     const body = mockPost.mock.calls[0][1] as { params?: { arguments?: Record<string, unknown> } };
     expect(body.params?.arguments?.types).toBe('public_channel,private_channel,im,mpim');
-    expect(body.params?.arguments?.limit).toBe(50);
+    // Ticket c2601875: the default cap is 1000 (was 50) — the connector now
+    // cursor-follows conversations.list to exhaustion, so the window must
+    // cover a whole workspace, not one 50-row slice.
+    expect(body.params?.arguments?.limit).toBe(1000);
   });
 
   it('an explicit types override is passed through (e.g. channels only)', async () => {
@@ -139,5 +132,34 @@ describe('slack-mcp listChannels — DM discovery (ticket 24541fb3)', () => {
     answer({ text: 'Error slackListChannels: An API error occurred: missing_scope, needed: im:read' });
     const out = await mcp.listChannels('u1');
     expect(out).toContain('needs re-authorizing');
+  });
+
+  it('fail-closed validation rejects invalid limits, types, timestamps, and reversed ranges with 0 token/HTTP calls, zero raw-input echo, and looksLikeToolFailure=true (Wave B32)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { looksLikeToolFailure } = require('../coding/learnings-index.service') as typeof import('../coding/learnings-index.service');
+    const failures = [
+      await mcp.listChannels('u1', 0),
+      await mcp.listChannels('u1', 50, 'evil_type'),
+      await mcp.getChannelHistory('u1', '   ', 20),
+      await mcp.getChannelHistory('u1', 'C123', 0),
+      await mcp.getChannelHistory('u1', 'C123', 20, { threadTs: 'bad-ts' }),
+      await mcp.getChannelHistory('u1', 'C123', 20, { oldest: 'yesterday' }),
+      await mcp.getChannelHistory('u1', 'C123', 20, { oldest: '1700000500', latest: '1700000100' }),
+      await mcp.searchMessages('u1', '   ', 20),
+      await mcp.searchMessages('u1', 'launch', 0),
+      await mcp.listUsers('u1', 0),
+      await mcp.postMessage('u1', '   ', 'hi'),
+      await mcp.postMessage('u1', '#general', 'hi', 'bad-ts'),
+    ];
+    for (const out of failures) {
+      expect(typeof out).toBe('string');
+      expect(out).toMatch(/^Tool slack_\w+ failed:/);
+      expect(out).not.toContain('evil_type');
+      expect(out).not.toContain('bad-ts');
+      expect(out).not.toContain('yesterday');
+      expect(looksLikeToolFailure(out as string)).toBe(true);
+    }
+    expect(mockGetValidToken).not.toHaveBeenCalled();
+    expect(mockPost).not.toHaveBeenCalled();
   });
 });

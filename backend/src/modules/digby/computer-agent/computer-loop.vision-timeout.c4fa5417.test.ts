@@ -3,7 +3,7 @@
  * provider chain and NO per-attempt bound, so ONE hung seat ended the session.
  *
  * THE INCIDENT. Camera-only, read-only probes on a HEALTHY paired Mac
- * (examplelabtenant-mbp1) died at step 1 with
+ * (example-lab-node-mbp1) died at step 1 with
  *
  *   "the vision model call failed (timeout of 90000ms exceeded)"
  *
@@ -12,8 +12,8 @@
  * v0.9.11, frame 1568×882, displays=1, refusedRepeats=0, noChangeStrikes=0,
  * degenerateFrames=0). Every screen observation on every device was blocked.
  *
- * THE CAUSE, measured live at 04:1xZ on the production seat:
- *   - the `computer_vision` seat served `llm-exampleorg:tt-qwen3.8-flash-next`, which
+ * THE CAUSE, measured live on a deployed seat:
+ *   - the `computer_vision` seat served `gw-vision:example-vision-model`, which
  *     produced NO first token in 55 s (test_model_role computer_vision);
  *   - the seat's own built-in default `deepseek-flash` answered the identical
  *     call shape in 683 ms, and `glm-5.3-flash` in 2.6 s.
@@ -52,18 +52,18 @@ jest.mock('../model-endpoints/model-roles.service', () => ({
   resolveRoleFallback: (...a: any[]) => mockResolveRoleFallback(...(a as [string])),
 }));
 
-/** The hung seat model exactly as production carried it (llm-exampleorg gateway). */
-const HUNG_SPEC = 'llm-exampleorg:tt-qwen3.8-flash-next';
-const HUNG_URL = 'http://llm.example.test/v1/chat/completions';
+/** The hung seat model exactly as the deployed gateway carried it. */
+const HUNG_SPEC = 'gw-vision:example-vision-model';
+const HUNG_URL = 'http://llm.example.com/v1/chat/completions';
 
 jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
-  resolveRegistryModel: async (spec: string) => (spec === 'llm-exampleorg:tt-qwen3.8-flash-next' ? {
-    url: 'http://llm.example.test/v1/chat/completions',
-    baseUrl: 'http://llm.example.test/v1',
-    apiKey: 'sk-exampleorg',
-    model: 'tt-qwen3.8-flash-next',
-    label: 'llm-exampleorg',
+  resolveRegistryModel: async (spec: string) => (spec === 'gw-vision:example-vision-model' ? {
+    url: 'http://llm.example.com/v1/chat/completions',
+    baseUrl: 'http://llm.example.com/v1',
+    apiKey: 'sk-test',
+    model: 'example-vision-model',
+    label: 'gw-vision',
     supportsVision: true,
     chatCapable: true,
     coding: true,
@@ -126,7 +126,7 @@ describe('ticket c4fa5417 — the prior true positive', () => {
     expect(isVisionTimeout({ code: 'ETIMEDOUT' })).toBe(true);
     // A provider that REJECTED the request is a different failure — never latched off.
     expect(isVisionTimeout({ response: { status: 400 }, message: 'Request failed with status code 400' })).toBe(false);
-    expect(isVisionTimeout(new Error('getaddrinfo ENOTFOUND llm.example.test'))).toBe(false);
+    expect(isVisionTimeout(new Error('getaddrinfo ENOTFOUND llm.example.com'))).toBe(false);
   });
 
   it('REPLAY: before the fix this hop had a 90s envelope — pinned so the total budget can never silently grow', () => {
@@ -197,7 +197,7 @@ describe('ticket c4fa5417 — a hung seat model no longer stops the step', () =>
     // The latched provider is moved LAST, never DROPPED: the chain still tries
     // it, it answers, and the latch is cleared.
     const third = await visionChat(screenshotStep());
-    expect(third.model).toBe('tt-qwen3.8-flash-next');
+    expect(third.model).toBe('example-vision-model');
     expect(third.text).toBe('The Mac is on the desktop.');
 
     mockedPost.mockClear();

@@ -23,6 +23,8 @@
 import { instanceKind, isProdInstance } from './instance-targets';
 import { modelProfile } from '../../../config/model-profile';
 import { isDigbyLite, LITE_HELP } from '../../../lite/edition';
+import { voiceClientProblem, voiceClientSentence, type VoiceClientCapability } from '../voice-client-capability';
+import { externalProviderEnvKey } from './sovereign-strict';
 
 export type SetupState = 'ready' | 'partial' | 'missing' | 'off';
 export type SetupGroup = 'instance' | 'models' | 'web' | 'integrations' | 'messaging' | 'media' | 'coding';
@@ -82,6 +84,16 @@ export interface SetupEnrichment {
    * its row is byte-identical).
    */
   telegramWebhook?: TelegramWebhookProbe | null;
+  /** Voice (ticket d6660cd9): instance-side TTS readiness + the browser's last capability report. */
+  voice?: VoiceSetupEnrichment | null;
+}
+
+export interface VoiceSetupEnrichment {
+  /** speech.ttsAvailability() — true = the Text-to-speech seat can synthesize now; null = not probed. */
+  ttsAvailable?: boolean | null;
+  ttsSelfHosted?: boolean | null;
+  /** The browser's last reported speech capability for this user (voice-client-capability.ts). */
+  client?: VoiceClientCapability | null;
 }
 
 export interface TelegramWebhookProbe {
@@ -121,6 +133,16 @@ export interface InstanceSetup {
     missingRequired: string[];
   };
   features: SetupFeature[];
+  /** Read-aloud state (ticket d6660cd9): what the instance can do + what the user's browser last reported. */
+  voice: {
+    serverTtsAvailable: boolean;
+    serverTtsSelfHosted: boolean;
+    /** True when the browser has reported speech capability for this account (client is non-null). */
+    clientReported: boolean;
+    client: VoiceClientCapability | null;
+    /** The most likely reason read-aloud stays silent right now, in user words (null = nothing known). */
+    likelyProblem: string | null;
+  };
   /** Non-sensitive self-host first-admin state (non-prod only; strictly booleans & mode). */
   bootstrap?: InstanceBootstrapStatus;
 }
@@ -710,6 +732,41 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
     }
   }
 
+  // ── Voice / read-aloud (ticket d6660cd9) ────────────────────────────────
+  // A row for EVERY viewer, not just an admin: the `tts` seat row above only
+  // exists when the admin seat probe ran, which is exactly why "why can't you
+  // read out loud" had no answer from platform state. Instance availability
+  // comes from speech.ttsAvailability() when the controller probed it, with a
+  // plain env fallback so the pure function stays honest on its own.
+  const voiceEnrichment = enrichment.voice ?? null;
+  const voiceAvailable = typeof voiceEnrichment?.ttsAvailable === 'boolean'
+    ? voiceEnrichment.ttsAvailable
+    : Boolean(externalProviderEnvKey('DASHSCOPE_API_KEY', env));
+  const voiceSelfHosted = voiceEnrichment?.ttsSelfHosted === true;
+  const voiceClient = voiceEnrichment?.client ?? null;
+  const voiceClientNote = voiceClientSentence(voiceClient);
+  const voiceProblem = voiceAvailable
+    ? voiceClientProblem(voiceClient)
+    : 'Read-aloud is unavailable on this instance: no text-to-speech model is configured.';
+  features.push({
+    key: 'read_aloud',
+    label: 'Read-aloud (text-to-speech)',
+    group: 'media',
+    state: voiceAvailable ? 'ready' : 'partial',
+    configured: voiceAvailable,
+    required: false,
+    summary: voiceAvailable
+      ? `Read-aloud is ready on this instance${voiceSelfHosted ? ' (self-hosted speech)' : ''}. ${voiceClientNote}`
+      : `Read-aloud is unavailable: no text-to-speech model is configured on this instance. ${voiceClientNote}`,
+    help: HELP_ANCHORS.models,
+    missing: voiceAvailable ? [] : ['DASHSCOPE_API_KEY'],
+    present: [],
+    hint: voiceAvailable
+      ? undefined
+      : 'Assign a servable model to the "Text-to-speech" seat (Account → Admin → Endpoints → Model roles), or set DASHSCOPE_API_KEY in .env and restart.',
+    note: voiceProblem ? `Likely cause: ${voiceProblem}` : undefined,
+  });
+
   // ── Web ─────────────────────────────────────────────────────────────────
   const ws = webSearchStatus(env);
   const wsPresent = split(env, ['BRIGHTDATA_API_TOKEN', 'MCP_DIGBY_TOKEN', 'MCP_DIGBY_URL']).present;
@@ -887,6 +944,13 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
     instance: { kind, selfHosted, publicUrl, cookieSecure, nodeEnv },
     summary: { ready, total: features.length, missingRequired },
     features,
+    voice: {
+      serverTtsAvailable: voiceAvailable,
+      serverTtsSelfHosted: voiceSelfHosted,
+      clientReported: voiceClient !== null,
+      client: voiceClient,
+      likelyProblem: voiceProblem,
+    },
   };
 }
 

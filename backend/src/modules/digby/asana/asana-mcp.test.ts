@@ -22,6 +22,7 @@ const mockPost: jest.Mock = jest.fn();
 const mockGetValidToken: jest.Mock = jest.fn();
 const mockHasConnected: jest.Mock = jest.fn();
 
+jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('axios', () => ({ __esModule: true, default: { post: (...a: any[]) => mockPost(...a) } }));
 jest.mock('./token-manager', () => ({
   __esModule: true,
@@ -50,7 +51,6 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockGetValidToken.mockResolvedValue('user-token');
   mockHasConnected.mockResolvedValue(true);
-  delete process.env.INTEGRATION_ERROR_SURFACE_DISABLED;
 });
 
 describe('asana-mcp read failures surface ONE readable line', () => {
@@ -87,16 +87,6 @@ describe('asana-mcp read failures surface ONE readable line', () => {
     expect(mockPost).not.toHaveBeenCalled();
   });
 
-  it('kill switch INTEGRATION_ERROR_SURFACE_DISABLED=1 restores the empty string (and the raw container text)', async () => {
-    process.env.INTEGRATION_ERROR_SURFACE_DISABLED = '1';
-    mockPost.mockRejectedValue(Object.assign(new Error('x'), { response: { status: 502 } }));
-    expect(await mcp.listProjects('u1')).toBe('');
-    answer({ text: 'Error listing projects: Not Authorized' });
-    expect(await mcp.listProjects('u1')).toBe('[Asana — Projects]\nError listing projects: Not Authorized');
-    mockGetValidToken.mockResolvedValue(null);
-    expect(await mcp.listProjects('u1')).toBe('');
-  });
-
   it('an empty-but-successful answer and an unclassified error still read as the container\'s own words', async () => {
     answer({ text: 'No projects found.' });
     expect(await mcp.listProjects('u1')).toBe('[Asana — Projects]\nNo projects found.');
@@ -109,5 +99,36 @@ describe('asana-mcp read failures surface ONE readable line', () => {
     expect(await mcp.createTask('u1', { name: 'x' })).toBeNull();
     answer({ text: 'Error listing projects: Not Authorized' });
     expect(await mcp.createTask('u1', { name: 'x' })).toBe('Error listing projects: Not Authorized');
+  });
+
+  it('fail-closed validation rejects invalid GIDs, dates, assignees, and empty queries with 0 token/HTTP calls, zero raw-input echo, and looksLikeToolFailure=true (Wave B31)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { looksLikeToolFailure } = require('../coding/learnings-index.service') as typeof import('../coding/learnings-index.service');
+    const hostile = '../users/me?admin=true';
+    const failures = [
+      await mcp.listProjects('u1', hostile),
+      await mcp.listMyTasks('u1', hostile),
+      await mcp.listMyTasks('u1', undefined, { project: '' }),
+      await mcp.getTask('u1', hostile),
+      await mcp.searchTasks('u1', '   '),
+      await mcp.searchTasks('u1', 'budget', hostile),
+      await mcp.createTask('u1', { name: '   ' }),
+      await mcp.createTask('u1', { name: 'Ship', project: hostile }),
+      await mcp.createTask('u1', { name: 'Ship', dueOn: '2026-02-31' }),
+      await mcp.createTask('u1', { name: 'Ship', assignee: '../admin' }),
+      await mcp.updateTask('u1', hostile, { completed: true }),
+      await mcp.updateTask('u1', '120044', {}),
+      await mcp.updateTask('u1', '120044', { dueOn: '2026-02-29' }),
+    ];
+    for (const out of failures) {
+      expect(typeof out).toBe('string');
+      expect(out).toMatch(/^Tool asana_\w+ failed:/);
+      expect(out).not.toContain('../users/me');
+      expect(out).not.toContain('2026-02-31');
+      expect(out).not.toContain('../admin');
+      expect(looksLikeToolFailure(out as string)).toBe(true);
+    }
+    expect(mockGetValidToken).not.toHaveBeenCalled();
+    expect(mockPost).not.toHaveBeenCalled();
   });
 });

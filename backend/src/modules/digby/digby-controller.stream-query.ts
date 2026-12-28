@@ -32,6 +32,7 @@ import { resolveStagedUploads, attachmentDropAnnotation } from './attachment-res
 import { persistChatUploads } from './chat-files.service';
 import prisma from '../../config/database';
 import { streamKidResponse, generateKidStatus } from './integrations/qwen-kid.integration';
+import { isKidUnsafeSerpHost } from './integrations/kid-safety';
 import { searchWithBrightData } from './mcp-search';
 import { boundSerpForContext } from './chat-agent/serp-bound';
 import { runBrowserAgentSession } from './browser-agent';
@@ -891,7 +892,10 @@ export class CrossModelStreamQueryHandlers {
             let webContext = '';
             if (kidWebConfigured) {
               try {
-                webContext = boundSerpForContext(await searchWithBrightData(message)).text;
+                webContext = boundSerpForContext(await searchWithBrightData(message), {
+                  excludeHost: isKidUnsafeSerpHost,
+                  strictFilter: true,
+                }).text;
               } catch (e: any) {
                 logger.warn(`kid web search failed (non-fatal): ${e?.message}`);
               }

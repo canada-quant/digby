@@ -587,6 +587,10 @@ export function formatComputerTaskToolResult(result: ComputerAgentResult): strin
   const harnessLine = h
     ? ` · harness: refusedRepeats=${h.refusedRepeats} noChangeStrikes=${h.noChangeStrikes} degenerateFrames=${h.degenerateFrames}` +
       ` frame=${h.frameGeometry || 'none'} displays=${h.displayCount === null || h.displayCount === undefined ? 'unknown' : h.displayCount}` +
+      // 6e72d4f4: full display enumeration rides the header so callers can see
+      // every display (index, name, size, position) and pick a capture target.
+      (h.displayList ? ` displayList: ${h.displayList}` : '') +
+      (h.captureWarning ? ` · CAPTURE WARNING: ${clean(h.captureWarning)}` : '') +
       (h.probesRun ? ` probe=${h.probesPassed}/${h.probesRun}${h.inputProven ? ' input-proven' : ' FAILED'}` : '') +
       (h.frontmostChanges ? ` frontmostChanges=${h.frontmostChanges}` : '') +
       // Ticket a7f604ab: a probe that had to RE-SERVE an older frame instead of
