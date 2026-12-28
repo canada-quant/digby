@@ -178,7 +178,7 @@ export async function listUserQueue(chatId: string, userId: string): Promise<Que
 async function loadControllable(chatId: string, userId: string, id: string) {
   const row = await prisma.pendingChatMessage.findFirst({
     where: { id, chatId },
-    select: { id: true, chatId: true, userId: true, source: true, createdAt: true, mode: true },
+    select: { id: true, chatId: true, userId: true, source: true, createdAt: true, mode: true, uploadIds: true },
   });
   if (!row) return { row: null, refusal: 'not_found' as QueueControlRefusal };
   // A machine row is not the human's to move — report it distinctly so the UI
@@ -271,9 +271,70 @@ export async function cancelQueuedUserMessage(chatId: string, userId: string, id
     const { refundDeepResearchQuota } = await import('../rate-limit.service');
     await refundDeepResearchQuota(userId).catch(() => {});
   }
-  // The staged uploads keep their (extended) TTL and lapse on their own — the
-  // cancel path deliberately does NOT delete blobs, so a mis-click never
-  // destroys an attachment the sender can still re-send from the composer.
+  // Purge orphaned durable ChatFile rows belonging exclusively to this cancelled
+  // queued message so cancelled photos/files never leak into [THIS CHAT'S UPLOADS]
+  // on subsequent turns. Redis staging blobs keep their TTL so the sender can
+  // still re-send from the composer (which cleanly re-persists ChatFile on send).
+  const cancelledUploadIds = Array.isArray((row as { uploadIds?: unknown }).uploadIds)
+    ? ((row as { uploadIds?: unknown }).uploadIds as unknown[]).filter(
+        (x): x is string => typeof x === 'string' && x.length > 0,
+      )
+    : [];
+  if (del.count === 1 && cancelledUploadIds.length > 0 && typeof prisma.chatFile?.deleteMany === 'function') {
+    try {
+      const referenced = new Set<string>();
+      const remainingPending = (await prisma.pendingChatMessage.findMany({
+        where: { chatId },
+        select: { uploadIds: true },
+      })) ?? [];
+      for (const p of remainingPending) {
+        if (Array.isArray(p.uploadIds)) {
+          for (const uid of p.uploadIds) {
+            if (typeof uid === 'string' && uid.length > 0) referenced.add(uid);
+          }
+        }
+      }
+      const unqueuedCandidates = cancelledUploadIds.filter((uid) => !referenced.has(uid));
+      // Fail-closed: only purge durable ChatFile bytes when we can run an exact,
+      // unwindowed, role-agnostic reference check across the full chat transcript.
+      if (unqueuedCandidates.length > 0 && typeof prisma.crossModelMessage?.count === 'function') {
+        const candidateFiles = typeof prisma.chatFile?.findMany === 'function'
+          ? ((await prisma.chatFile.findMany({
+              where: { chatId, uploadId: { in: unqueuedCandidates } },
+              select: { id: true, uploadId: true },
+            })) ?? [])
+          : [];
+        const fileIdsByUpload = new Map<string, string[]>();
+        for (const f of candidateFiles) {
+          if (typeof f.uploadId === 'string' && typeof f.id === 'string' && f.id.length > 0) {
+            const list = fileIdsByUpload.get(f.uploadId) ?? [];
+            list.push(f.id);
+            fileIdsByUpload.set(f.uploadId, list);
+          }
+        }
+        const orphanUploadIds: string[] = [];
+        for (const uid of unqueuedCandidates) {
+          const fileIds = fileIdsByUpload.get(uid) ?? [];
+          const orClauses = [
+            { metadata: { path: ['attachments'], array_contains: [{ uploadId: uid }] } },
+            ...fileIds.map((fid) => ({ metadata: { path: ['attachments'], array_contains: [{ fileId: fid }] } })),
+          ];
+          const refCount = await prisma.crossModelMessage.count({
+            where: {
+              chatId,
+              OR: orClauses,
+            },
+          });
+          if (refCount === 0) orphanUploadIds.push(uid);
+        }
+        if (orphanUploadIds.length > 0) {
+          await prisma.chatFile.deleteMany({
+            where: { chatId, uploadId: { in: orphanUploadIds } },
+          });
+        }
+      }
+    } catch { /* best-effort — never fail a cancel on ChatFile cleanup */ }
+  }
   return { ok: true, queue: await listUserQueue(chatId, userId) };
 }
 
