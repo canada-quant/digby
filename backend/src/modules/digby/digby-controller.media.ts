@@ -179,6 +179,62 @@ export class CrossModelMediaHandlers {
   }
 
   /**
+   * GET /api/digby/speech/status (ticket d6660cd9)
+   * Read-aloud state for THIS user's browser: { ttsAvailable, ttsSelfHosted,
+   * client, likelyProblem }. ttsAvailable = the instance's Text-to-speech seat
+   * has a leg right now; client = the browser's last capability report (null
+   * until one was sent); likelyProblem names the most probable silent cause.
+   * Booleans + the user's own browser facts only — never a seat, model or key.
+   */
+  async voiceStatus(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { ttsAvailability } = await import('./speech');
+      const { readVoiceClientCapability } = await import('./speech-client-status');
+      const { voiceClientProblem } = await import('./voice-client-capability');
+      const userId = req.user?.id;
+      const [tts, client] = await Promise.all([
+        ttsAvailability(),
+        userId ? readVoiceClientCapability(userId) : Promise.resolve(null),
+      ]);
+      res.json({
+        success: true,
+        data: {
+          ttsAvailable: tts.available,
+          ttsSelfHosted: tts.selfHosted,
+          client: client ?? null,
+          likelyProblem: tts.available
+            ? voiceClientProblem(client)
+            : 'Read-aloud is unavailable on this instance: no text-to-speech model is configured.',
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/digby/speech/client-status (ticket d6660cd9)
+   * The chat UI reports what THIS browser can do for speech (speechSynthesis,
+   * voice counts, whether a user gesture has happened, the AudioContext
+   * state). Stored per user (speech-client-status.ts, Redis, 30-day TTL) so
+   * get_instance_setup / get_account_overview can answer "why can't you read
+   * out loud" factually. Body: { speechSynthesis, voiceCount, localVoiceCount,
+   * englishVoiceCount, userActivation, audioContextState } — all optional,
+   * bounded server-side.
+   */
+  async reportVoiceClientStatus(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user?.id;
+      if (!userId) return res.status(401).json({ error: 'Authentication required' });
+      const { reportVoiceClientCapability } = await import('./speech-client-status');
+      const record = await reportVoiceClientCapability(userId, req.body);
+      res.json({ success: true, data: { report: record } });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * GET /api/digby/speech/capabilities  (CHAT-13)
    * What the Speech-to-text seat can do beyond plain text right now:
    * { diarization, reason, maxSpeakers } — diarization is true when the seat's
