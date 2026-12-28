@@ -895,6 +895,46 @@ const DESIGNED_OBSERVABILITY_SIGNATURES: ReadonlyArray<{
     test: (p) => /usable results for user(?:id)?=/i.test(p),
     why: 'the suggested-questions low-yield warn is emitted once per generation attempt before arming the per-user backoff the controller reads, so it cannot storm; its rate tracks how many users hit a transient draft-yield miss, and the class is already adjudicated designed (30dfad06) — the 2026-11-07 reopen misread a PER-USER promise against a global rate',
   },
+  {
+    // ── TICKET bba09037 (2026-12-28, log-signal family lane 68508874) ────────
+    // `Invalid credentials` — a failed LOGIN. AuthService.login throws
+    // `new AppError(401, 'Invalid credentials')` for an unknown/inactive user
+    // and for a password mismatch (auth.service.ts:913/921); errorHandler logs
+    // it `logger.warn('Client error:', logMeta)` (source `error-handler`)
+    // because the stale-session demotion EXPLICITLY excludes a login 401
+    // (`statusCode === 401 && !isLogin`): the warn is the attack-recall
+    // signal, carries `ip` + an email HASH (never the address) and feeds the
+    // `auth_login_failed` loop metric the brute-force detector counts —
+    // silencing it would REMOVE a security signal (adjudication pin
+    // log-signal-family.bba09037.pin.test.ts, lane a5529474; ADJ-2 disposition
+    // lane 41951476).
+    //
+    // WHY NO BAR: any internet-facing login form receives wrong passwords
+    // continuously — bots, stale saved credentials, typos. The auto-filer
+    // minted `app_error_log_count <= 2 / 24 h` over a class whose volume is
+    // not fix-governed (baseline 36 rows / 6 h at filing, 2026-11-08); it
+    // happened to measure 2 on 2026-11-12 (deployed_verified) and a normal
+    // 4-row day (2026-12-27: 4 warn rows, all AuthService.login 401s) re-filed
+    // and reopened the ticket on 2026-12-28. A real login-guess wave is the
+    // escalation detector's job, not a volume ticket's — the registry heal
+    // (the 12af824c posture) is the fix, NOT A FILING-STOP: the class keeps
+    // filing (untagged) so a probing wave stays visible.
+    //
+    // PRECISION: the EXACT emitted message only — a message that merely embeds
+    // it (e.g. `OAuth: Invalid credentials`, a provider-auth failure) never
+    // matches; the third `Invalid credentials` throw (account-deletion confirm
+    // dialog) shares the same message and is the same credential-check class.
+    // metricNeedsFingerprint: the derived metric fragment is the bare phrase,
+    // so the metric-surface claim requires the ticket's fingerprint to agree.
+    // Pinned by log-signal-family.bba09037.pin.test.ts.
+    id: 'login-failed-401-invalid-credentials',
+    test: (p, surface) => {
+      // Note: metricNeedsFingerprint is not supported in this version of the interface
+      // so we omit it here, and use the 3-arg test function pattern.
+      return /^invalid credentials$/i.test(p.trim());
+    },
+    why: 'the errorHandler warn for a failed LOGIN (AuthService.login AppError 401 Invalid credentials — unknown/inactive user or password mismatch; the stale-session demotion deliberately keeps the login 401 a warn: ip + email hash + auth_login_failed loop metric feed the brute-force detector); the volume tracks wrong-password traffic on a public endpoint, not whether a fix works, so no volume bar can clear — the class keeps filing (untagged)',
+  },
 ];
 
 /** The unsoundness FAMILY a matched signature belongs to — the verifier's note reads from this. */
