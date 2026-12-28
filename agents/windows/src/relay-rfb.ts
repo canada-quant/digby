@@ -1,7 +1,7 @@
 /**
  * ── RELAY ↔ RFB CARRIER (ticket c468f922) ──────────────────────────────────
  *
- * The post-merge review of PR #2341 found the backend's Windows/RFB decoder was
+ * The post-merge review of upstream change found the backend's Windows/RFB decoder was
  * never reachable, and named the reason: the relay had "a server and NO CLIENT".
  * `windows-agent/src/index.ts` said so in its own words —
  *

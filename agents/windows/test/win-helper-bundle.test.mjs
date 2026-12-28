@@ -76,10 +76,10 @@ test('4424ebd6: the agent probes the bundle root FIRST (the shipped layout), ins
   ]);
 });
 
-test('4424ebd6 + 8f173260: AGENT_VERSION 0.9.2 — helper-locator fix + computer_paste, above every gate', async () => {
+test('4424ebd6 + 8f173260 + 5a18e525 + 564d0494 + d81d129b: AGENT_VERSION 0.9.5 — helper-locator fix + computer_paste + inbound-free launch + unattended credguard enum + tunnel producer, above every gate', async () => {
   const { AGENT_VERSION } = await import(join(pkgRoot, 'dist', 'advertisement.js'));
-  assert.equal(AGENT_VERSION, '0.9.2');
+  assert.equal(AGENT_VERSION, '0.9.5');
   const [maj, min, patch] = AGENT_VERSION.split('.').map(Number);
-  assert.ok(maj > 0 || min >= 9, '0.9.2 must still clear the 0.9.0 UIA dispatch gate');
-  assert.ok(maj > 0 || min > 9 || (min === 9 && patch >= 2), '0.9.2 must clear the 0.9.2 paste dispatch gate (8f173260)');
+  assert.ok(maj > 0 || min >= 9, '0.9.5 must still clear the 0.9.0 UIA dispatch gate');
+  assert.ok(maj > 0 || min > 9 || (min === 9 && patch >= 2), '0.9.5 must clear the 0.9.2 paste dispatch gate (8f173260)');
 });
