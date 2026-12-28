@@ -219,8 +219,10 @@ function byteFallback(v: Uint8Array): string {
 
 /** Default read-idle watchdog timeout for SSE connections (server sends `: hb` every 20s). */
 export const DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS = 45_000;
-/** Default bounded timeout for register / upload JSON POSTs. */
+/** Default bounded timeout for register JSON POSTs. */
 export const DEFAULT_STREAM_POST_TIMEOUT_MS = 30_000;
+/** Default generous timeout for file/image base64 uploads on slow cellular links. */
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
 
 interface TimerGlobals {
   AbortController?: new () => { signal: unknown; abort(): void };
@@ -740,7 +742,7 @@ export interface AttachChatStreamOptions {
 }
 
 export interface UploadAttachmentOptions {
-  /** Bounded upload timeout in ms (defaults to 30_000). */
+  /** Bounded upload timeout in ms (defaults to DEFAULT_UPLOAD_TIMEOUT_MS = 120_000). */
   timeoutMs?: number;
 }
 
@@ -789,8 +791,8 @@ export function openStreamWithToken(
  * Upload a file attachment (image, PDF, or supported document as base64 JSON —
  * the browser path's exact body shape) through the /upload endpoint. Returns
  * the uploadId the stream registration accepts as `uploadId: [ … ]`.
- * Bounded by `timeoutMs` (default 30_000 ms) and retries once on HTTP 401 via
- * single-flight token refresh.
+ * Bounded by `timeoutMs` (default 120_000 ms for multi-MB cellular uploads)
+ * and retries once on HTTP 401 via single-flight token refresh.
  */
 export async function uploadAttachment(
   client: DigbyApiClient,
@@ -801,7 +803,7 @@ export async function uploadAttachment(
     client,
     '/api/digby/upload',
     JSON.stringify(file),
-    opts?.timeoutMs ?? DEFAULT_STREAM_POST_TIMEOUT_MS
+    opts?.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS
   );
   if (!res.ok) {
     const text = await res.text().catch(() => '');

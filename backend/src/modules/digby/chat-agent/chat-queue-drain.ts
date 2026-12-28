@@ -16,7 +16,7 @@ import { storedModeToPreset } from '../types';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { isRunActive, cancelRun } from '../coding/live-runs';
 import { isChatBusy, isChatRunMachineTriggered, requestChatRunStop, clearChatRunStopRequest } from './chat-busy';
-import { peekOldest, deletePending, readPendingOrigin, latestOwnerRowsAfter, buildSupersededSteerNote, noteDrainAttempt, tripDrainCooldown, isDrainCoolingDown, MAX_DRAIN_ATTEMPTS } from './message-queue.service';
+import { peekOldest, deletePending, readPendingOrigin, latestOwnerRowsAfter, buildSupersededSteerNote, noteDrainAttempt, tripDrainCooldown, isDrainCoolingDown, MAX_DRAIN_ATTEMPTS, formatCoalescedAgentBatch, type CoalescedBatchItem } from './message-queue.service';
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import {
   isContinuationPrompt, recoverContinuationFromPrompt, parseContinuationRound,
@@ -402,43 +402,30 @@ export async function drainChatQueue(chatId: string, userId: string, _repeekDept
     // documentText, filename+type → attachmentMeta on the user row. An expired
     // blob annotates the message honestly — never a silent drop.
     let message = pending.content;
-    if (batchRows.length > 1) {
-      const AGENT_HDR = '[AGENT-SENT MESSAGE';
-      // audit 2026-10-16 item 3 fix C (todo 21c11618): two IDENTICAL bodies
-      // inside one coalesced envelope (Schooltime's 02:13Z report-up arrived
-      // twice in ONE "[N agent messages arrived…]" batch; a busy-batch showed
-      // the same message twice) — collapse byte-identical bodies into ONE with
-      // an ×N marker so the woken supervisor reads one ask, not N copies of it.
-      // Window = the batch itself (bounded by coalescing); kill switch
-      // CHAT_AGENT_BATCH_DEDUPE_DISABLED=1. Fail-open: any error keeps every body.
-      const dedupeOn = process.env.CHAT_AGENT_BATCH_DEDUPE_DISABLED !== '1';
-      const bodyList: Array<{ body: string; note: string; src?: string; count: number }> = [];
-      for (let i = 0; i < batchRows.length; i++) {
-        const body = String(batchRows[i].content ?? '').trim();
-        const note = supersededNotes[i] ? `${supersededNotes[i]}\n` : '';
-        const src = batchOrigins[i]?.sourceChatId;
-        const prev = dedupeOn ? bodyList.find((b) => b.body === body && b.src === src) : undefined;
-        if (prev) {
-          prev.count += 1;
-          continue;
-        }
-        bodyList.push({ body, note, src, count: 1 });
-      }
-      const dedupedRows = bodyList.reduce((a, b) => a + b.count, 0) - bodyList.length;
-      if (dedupedRows > 0) {
-        logger.info(`chat-agent: coalesced batch for ${chatId.slice(0, 8)} collapsed ${dedupedRows} identical body(ies) (audit 2026-10-16 21c11618 fix C)`, { source: 'chat-agent' });
+    const drainedBatchItems: CoalescedBatchItem[] | undefined = batchRows.length > 1
+      ? batchRows.map((row, i) => ({
+          id: row.id,
+          content: String(row.content ?? ''),
+          ...(batchOrigins[i]?.sourceChatId ? { sourceChatId: batchOrigins[i]!.sourceChatId } : {}),
+          ...(supersededNotes[i] ? { supersededNote: supersededNotes[i] } : {}),
+          ...(Array.isArray(row.uploadIds)
+            ? { uploadIds: (row.uploadIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0) }
+            : {}),
+        }))
+      : undefined;
+    if (drainedBatchItems) {
+      // audit 2026-10-16 item 3 fix C (todo 21c11618): collapse byte-identical
+      // bodies inside one coalesced envelope via the shared formatter so
+      // partial-cancellation rebuilds produce identical formatting.
+      const formatted = formatCoalescedAgentBatch(drainedBatchItems);
+      if (formatted.dedupedRows > 0) {
+        logger.info(`chat-agent: coalesced batch for ${chatId.slice(0, 8)} collapsed ${formatted.dedupedRows} identical body(ies) (audit 2026-10-16 21c11618 fix C)`, { source: 'chat-agent' });
         try {
           const { recordLoopMetric } = await import('../platform/loop-metrics.service');
-          recordLoopMetric({ kind: 'chat_agent_batch_dedupe', sessionId: chatId, value: dedupedRows, meta: { batchRows: batchRows.length, kept: bodyList.length } });
+          recordLoopMetric({ kind: 'chat_agent_batch_dedupe', sessionId: chatId, value: formatted.dedupedRows, meta: { batchRows: batchRows.length, kept: formatted.keptCount } });
         } catch { /* telemetry never blocks the batch */ }
       }
-      const bodies = bodyList.map((b) => {
-        const dupTag = b.count > 1 ? `[same message delivered ${b.count}× — one copy shown]\n` : '';
-        const body = b.body;
-        if (body.startsWith(AGENT_HDR)) return `${b.note}${dupTag}${body}`;
-        return `${b.note}${dupTag}${b.src ? `[queued agent message from chat ${String(b.src).slice(0, 8)} — another Digby agent, NOT the owner]\n` : ''}${body}`;
-      });
-      message = `[${batchRows.length} agent messages arrived while this chat was busy — coalesced into ONE turn. Act on asks and state changes; a status-only report from a project supervisor needs no answer — do not narrate it. Owner directives in this transcript govern over all of them.]\n\n${bodies.join('\n\n— — —\n\n')}`;
+      message = formatted.message;
     } else if (supersededNotes[0]) {
       // A single queued agent row carries the same staleness risk (it waited
       // in the queue too) — annotate it identically, without the digest wrapper.
@@ -665,6 +652,7 @@ export async function drainChatQueue(chatId: string, userId: string, _repeekDept
       // CARRIES ride to the run, which consumes them in the same transaction as
       // its transcript row. Never deleted here — see the block below.
       drainedPendingIds: batchRows.map((r) => r.id),
+      ...(drainedBatchItems ? { drainedBatchItems } : {}),
       // Safe upload cleanup: Redis blobs are only cleared AFTER the drained
       // user row has durably committed in startDetachedChatRun / runChatAgentTurn.
       ...(queuedUploadIds.length ? { queuedUploadIdsToConsume: queuedUploadIds } : {}),

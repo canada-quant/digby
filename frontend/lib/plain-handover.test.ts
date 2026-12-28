@@ -11,6 +11,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import {
+  ACTIVE_STREAM_GRACE_MS,
   HANDOVER_POLL_DELAYS_MS,
   ZOMBIE_EVENT_SOURCE_STALE_MS,
   countPersistedUserMessages,
@@ -18,6 +19,7 @@ import {
   createMonotonicEchoIdGenerator,
   decideHandoverPollStep,
   isZombieEventSource,
+  shouldTeardownEventSourceOnIdle,
 } from './plain-handover';
 import { findOrphanedAckedEchoIds, isPlainQueueEchoId } from './queued-echoes';
 
@@ -172,8 +174,33 @@ describe('isZombieEventSource (Wave 9C Bug 2.3)', () => {
     expect(isZombieEventSource({ hasEs: true, readyState: 2, lastEventAtMs: 1000, nowMs: 1500, cameOnline: false })).toBe(true);
   });
 
-  it('treats OPEN EventSource as zombie immediately on online event or after >35s silence', () => {
+  it('treats OPEN or CONNECTING EventSource as zombie immediately on online event', () => {
     expect(isZombieEventSource({ hasEs: true, readyState: 1, lastEventAtMs: 1000, nowMs: 2000, cameOnline: true })).toBe(true);
+    expect(isZombieEventSource({ hasEs: true, readyState: 0, lastEventAtMs: 1000, nowMs: 2000, cameOnline: true })).toBe(true);
+  });
+
+  it('treats stuck CONNECTING (readyState 0) EventSource as zombie past >35s, but leaves fresh CONNECTING undisturbed', () => {
+    expect(
+      isZombieEventSource({
+        hasEs: true,
+        readyState: 0,
+        lastEventAtMs: 1000,
+        nowMs: 1000 + ZOMBIE_EVENT_SOURCE_STALE_MS,
+        cameOnline: false,
+      }),
+    ).toBe(false);
+    expect(
+      isZombieEventSource({
+        hasEs: true,
+        readyState: 0,
+        lastEventAtMs: 1000,
+        nowMs: 1000 + ZOMBIE_EVENT_SOURCE_STALE_MS + 1,
+        cameOnline: false,
+      }),
+    ).toBe(true);
+  });
+
+  it('NEVER tears down a healthy quiet OPEN EventSource on >35s or multi-minute silence (comment : hb frames do not fire onmessage)', () => {
     expect(
       isZombieEventSource({
         hasEs: true,
@@ -182,19 +209,70 @@ describe('isZombieEventSource (Wave 9C Bug 2.3)', () => {
         nowMs: 1000 + ZOMBIE_EVENT_SOURCE_STALE_MS + 1,
         cameOnline: false,
       }),
-    ).toBe(true);
-  });
-
-  it('leaves healthy recently-active OPEN EventSource undisturbed', () => {
+    ).toBe(false);
+    // Parked ask_user or long tool call quiet for 10 minutes
     expect(
       isZombieEventSource({
         hasEs: true,
         readyState: 1,
         lastEventAtMs: 1000,
-        nowMs: 1000 + ZOMBIE_EVENT_SOURCE_STALE_MS,
+        nowMs: 1000 + 10 * 60_000,
         cameOnline: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe('shouldTeardownEventSourceOnIdle (protects actively streaming OPEN socket from transient running===false)', () => {
+  it('protects an OPEN EventSource that received an SSE message within ACTIVE_STREAM_GRACE_MS', () => {
+    expect(
+      shouldTeardownEventSourceOnIdle({
+        hasEs: true,
+        readyState: 1,
+        lastMessageAtMs: 10_000,
+        nowMs: 10_000 + ACTIVE_STREAM_GRACE_MS - 1,
+        cameOnline: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('tears down when socket is quiet past grace, never received a message, cameOnline, or not OPEN', () => {
+    expect(
+      shouldTeardownEventSourceOnIdle({
+        hasEs: true,
+        readyState: 1,
+        lastMessageAtMs: 10_000,
+        nowMs: 10_000 + ACTIVE_STREAM_GRACE_MS,
+        cameOnline: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldTeardownEventSourceOnIdle({
+        hasEs: true,
+        readyState: 1,
+        lastMessageAtMs: 0,
+        nowMs: 10_000,
+        cameOnline: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldTeardownEventSourceOnIdle({
+        hasEs: true,
+        readyState: 1,
+        lastMessageAtMs: 10_000,
+        nowMs: 10_500,
+        cameOnline: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldTeardownEventSourceOnIdle({
+        hasEs: true,
+        readyState: 0,
+        lastMessageAtMs: 10_000,
+        nowMs: 10_500,
+        cameOnline: false,
+      }),
+    ).toBe(true);
   });
 });
 
@@ -288,11 +366,13 @@ describe('Wave 9C source-wiring pins (CodeSessionView + page.tsx)', () => {
     expect(VIEW).toContain('await codingApi.steerRun(sid, message, images, uploadIds);');
   });
 
-  it('Bug 2.3 & 2.5: resyncActive tears down zombie EventSource and reconciles pendingQuestion', () => {
+  it('Bug 2.3 & 2.5: resyncActive protects active OPEN streams, tears down zombie EventSource, and reconciles pendingQuestion', () => {
     expect(VIEW).toContain('if (reloaded && reloaded.running === false) {');
+    expect(VIEW).toContain('if (!shouldTeardownEventSourceOnIdle({');
     expect(VIEW).toContain('const staleEs = isZombieEventSource({');
     expect(VIEW).toContain('void reconcilePendingQuestion(sid);');
     expect(VIEW).toContain('lastEventAtRef.current = Date.now();');
+    expect(VIEW).toContain('lastMessageAtRef.current = now;');
   });
 
   it('Bug 3.2 & 3.3: page.tsx dispatches chat.message resync, CodeSessionView listens + polls queue every 4s + calls reloadPlain on primary queued + cleans orphans', () => {

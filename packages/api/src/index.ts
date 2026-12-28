@@ -54,6 +54,7 @@ export {
   SseParser,
   DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS,
   DEFAULT_STREAM_POST_TIMEOUT_MS,
+  DEFAULT_UPLOAD_TIMEOUT_MS,
   openStream,
   openStreamWithToken,
   sendMessageStream,

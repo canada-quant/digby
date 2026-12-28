@@ -160,7 +160,7 @@ import {
   claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun, consumeChatClaimRefusal,
   takeChatRunStopRequest, LIVE_RUN_HEARTBEAT_MS, getOwnedChatLiveRunToken,
 } from './chat-busy';
-import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows, consumePendingUploads, countPending, peekOldest, isDrainCoolingDown } from './message-queue.service';
+import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows, consumePendingUploads, countPending, peekOldest, isDrainCoolingDown, formatCoalescedAgentBatch } from './message-queue.service';
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import {
   classifyRunEnd, rewriteClosingText, armTurnContinuation, nextContinuationRound, planStepCounts,
@@ -947,6 +947,9 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       ...(authorId ? { authorId } : {}),
     };
     let prePersistCancelledOrConsumed = false;
+    let prePersistedMessageText = args.message;
+    let prePersistedMetadata: Record<string, unknown> = userMetadata;
+    let preClaimedUploadIds: string[] | undefined = args.queuedUploadIdsToConsume;
     const preUserRow = await (preDrainedPendingIds.length > 0
       ? createMessagesConsumingPending({
           messages: [{
@@ -956,6 +959,32 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
             ...(Object.keys(userMetadata).length ? { metadata: userMetadata } : {}),
           }],
           pendingIds: preDrainedPendingIds,
+          ...(args.drainedBatchItems?.length ? {
+            buildMessagesForClaimedIds: (claimedIds) => {
+              const claimedSet = new Set(claimedIds);
+              const surviving = args.drainedBatchItems!.filter((item) => claimedSet.has(item.id));
+              if (!surviving.length) return [];
+              const rebuilt = formatCoalescedAgentBatch(surviving).message;
+              const survivingUploadSet = new Set(surviving.flatMap((s) => s.uploadIds ?? []));
+              const nextMeta: Record<string, unknown> = { ...userMetadata };
+              if (Array.isArray(args.attachmentMeta)) {
+                const keptAtts = args.attachmentMeta.filter((a) => !a.uploadId || survivingUploadSet.has(a.uploadId));
+                if (keptAtts.length) nextMeta.attachments = keptAtts;
+                else delete nextMeta.attachments;
+              }
+              prePersistedMessageText = rebuilt;
+              prePersistedMetadata = nextMeta;
+              if (args.queuedUploadIdsToConsume?.length) {
+                preClaimedUploadIds = args.queuedUploadIdsToConsume.filter((id) => survivingUploadSet.has(id));
+              }
+              return [{
+                chatId,
+                role: 'user',
+                content: rebuilt,
+                ...(Object.keys(nextMeta).length ? { metadata: nextMeta } : {}),
+              }];
+            },
+          } : {}),
         }).then((rows) => {
           if (rows.length === 0) prePersistCancelledOrConsumed = true;
           return rows[0] ?? null;
@@ -986,6 +1015,9 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       return null;
     }
     if (preUserRow !== null) {
+      if (prePersistedMessageText !== args.message) {
+        args = { ...args, message: prePersistedMessageText };
+      }
       prePersistedUserMessage = {
         id: typeof (preUserRow as any)?.id === 'string' ? String((preUserRow as any).id) : null,
         createdAt: (preUserRow as any)?.createdAt instanceof Date ? (preUserRow as any).createdAt : null,
@@ -993,13 +1025,13 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       };
       // Safe upload cleanup: Redis staging blobs are released ONLY once the
       // drained user row has durably committed to Postgres.
-      if (args.queuedUploadIdsToConsume?.length) {
-        await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
+      if (preClaimedUploadIds?.length) {
+        await consumePendingUploads(preClaimedUploadIds).catch(() => {});
       }
       // Buffered Turn-2 handover frame: attaching clients immediately
       // reconcile (pendingId → messageId) at t=0ms without waiting for a GET.
       if (preDrainedPendingIds.length > 0 && prePersistedUserMessage.id) {
-        let emittedMeta: Record<string, unknown> | undefined = Object.keys(userMetadata).length ? userMetadata : undefined;
+        let emittedMeta: Record<string, unknown> | undefined = Object.keys(prePersistedMetadata).length ? prePersistedMetadata : undefined;
         if (emittedMeta && Array.isArray((emittedMeta as { attachments?: unknown }).attachments) && (emittedMeta as { attachments: unknown[] }).attachments.length > 0) {
           try {
             const { injectChatFileIds } = await import('../chat-files.service');
@@ -1013,7 +1045,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
           id: prePersistedUserMessage.id,
           pendingId: preDrainedPendingIds[0] ?? null,
           role: 'user',
-          content: sanitizePgText(args.message),
+          content: sanitizePgText(prePersistedMessageText),
           createdAt: (prePersistedUserMessage.createdAt ?? prePersistSentAt).toISOString(),
           ...(emittedMeta ? { metadata: emittedMeta } : {}),
         });
@@ -1336,7 +1368,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       return;
     }
   }
-  const { userId, chatId, message, send: rawSend } = args;
+  const { userId, chatId, send: rawSend } = args;
+  let message = args.message;
   // Foreground priority: immediately preempt any in-flight post-turn self-improvement
   // review for this chat when a new human turn arrives.
   if (chatId && !args.machineWake) {
@@ -2056,7 +2089,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // Non-image document/PDF text rides as a text block on the agent's user
   // message (mirrors the legacy synthesizeNode doc injection); images go
   // separately as userImages on the orchestrator.
-  const queryMessage = args.documentText
+  let queryMessage = args.documentText
     ? `${ctx.queryMessage}\n\n${args.documentText}`
     : ctx.queryMessage;
 
@@ -2242,18 +2275,69 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // write. A kill before the commit leaves them queued (no loss); a kill
     // after leaves both effects exactly once (no duplication).
     const drainedPendingIds = Array.isArray(args.drainedPendingIds) ? args.drainedPendingIds.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+    let drainedBatchCancelled = false;
+    let rebuiltPartialMessage: string | null = null;
+    let claimedUploadIdsToConsume: string[] | undefined = args.queuedUploadIdsToConsume;
     const userRow = await (drainedPendingIds.length
       ? createMessagesConsumingPending({
           messages: [{ chatId, role: 'user', content: message, ...(Object.keys(userMetadata).length ? { metadata: userMetadata } : {}) }],
           pendingIds: drainedPendingIds,
-        }).then((rows) => rows[0] ?? null)
+          ...(args.drainedBatchItems?.length ? {
+            buildMessagesForClaimedIds: (claimedIds) => {
+              const claimedSet = new Set(claimedIds);
+              const surviving = args.drainedBatchItems!.filter((item) => claimedSet.has(item.id));
+              if (!surviving.length) return [];
+              const rebuilt = formatCoalescedAgentBatch(surviving).message;
+              const survivingSrc = surviving.find((s) => s.sourceChatId)?.sourceChatId;
+              const survivingUploadSet = new Set(surviving.flatMap((s) => s.uploadIds ?? []));
+              const rebuiltMeta: Record<string, unknown> = { ...userMetadata };
+              if (survivingSrc) rebuiltMeta.sourceChatId = survivingSrc;
+              else delete rebuiltMeta.sourceChatId;
+              if (Array.isArray(args.attachmentMeta)) {
+                const keptAtts = args.attachmentMeta.filter((a) => !a.uploadId || survivingUploadSet.has(a.uploadId));
+                if (keptAtts.length) rebuiltMeta.attachments = keptAtts;
+                else delete rebuiltMeta.attachments;
+              }
+              if (args.queuedUploadIdsToConsume?.length) {
+                claimedUploadIdsToConsume = args.queuedUploadIdsToConsume.filter((id) => survivingUploadSet.has(id));
+              }
+              rebuiltPartialMessage = rebuilt;
+              return [{
+                chatId,
+                role: 'user',
+                content: rebuilt,
+                ...(Object.keys(rebuiltMeta).length ? { metadata: rebuiltMeta } : {}),
+              }];
+            },
+          } : {}),
+        }).then((rows) => {
+          if (rows.length === 0) drainedBatchCancelled = true;
+          return rows[0] ?? null;
+        })
       : prisma.crossModelMessage.create({
           data: { chatId, role: 'user', content: sanitizePgText(message), metadata: Object.keys(userMetadata).length ? sanitizePgJson(userMetadata) as any : undefined },
         })
     ).catch((err: any) => { logger.warn(`chat-agent: user-message persist failed: ${err.message}`, { source: 'chat-agent' }); return null; });
+    if (drainedBatchCancelled) {
+      logger.info(`chat-agent: drained pending row(s) for ${chatId.slice(0, 8)} were cancelled before persist — aborting turn cleanly`, { source: 'chat-agent' });
+      send('complete', { finalText: '', interrupted: true });
+      return;
+    }
+    if (userRow && rebuiltPartialMessage !== null) {
+      const prevMessage = message;
+      message = rebuiltPartialMessage;
+      if (ctx.queryMessage === prevMessage) {
+        ctx.queryMessage = rebuiltPartialMessage;
+      } else if (prevMessage && ctx.queryMessage.includes(prevMessage)) {
+        ctx.queryMessage = ctx.queryMessage.replace(prevMessage, rebuiltPartialMessage);
+      } else {
+        ctx.queryMessage = rebuiltPartialMessage;
+      }
+      queryMessage = args.documentText ? `${ctx.queryMessage}\n\n${args.documentText}` : ctx.queryMessage;
+    }
     userRowPersisted = !!userRow;
-    if (userRowPersisted && args.queuedUploadIdsToConsume?.length) {
-      await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
+    if (userRowPersisted && claimedUploadIdsToConsume?.length) {
+      await consumePendingUploads(claimedUploadIdsToConsume).catch(() => {});
     }
     if (typeof (userRow as any)?.id === 'string') intentAnchorRowId = String((userRow as any).id);
     if (args.userTurnAt) userTurnAt = userRow?.createdAt ?? args.userTurnAt;

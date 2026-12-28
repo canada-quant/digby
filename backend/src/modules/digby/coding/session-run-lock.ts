@@ -66,7 +66,7 @@ const RELEASE_LOCK_LUA =
   "local cur = redis.call('GET', KEYS[1]); if not cur then return {'missing'} end; if cur == ARGV[1] then redis.call('DEL', KEYS[1]); return {'released'} end; return {'mismatch', cur}";
 
 const TAKE_CANCEL_LUA =
-  "local v = redis.call('GET', KEYS[1]); if not v then return nil end; redis.call('DEL', KEYS[1]); return v";
+  "local v = redis.call('GET', KEYS[1]); if not v then return nil end; if (not ARGV[1]) or ARGV[1] == '' or v == ARGV[1] or v == '1' or v == '*' then redis.call('DEL', KEYS[1]); return v end; return nil";
 
 /**
  * Extend the lock — HOLDER-ONLY (audit #8 + Wave 9B atomic Lua):
@@ -189,10 +189,13 @@ const STEER_CAP = 20;
 /**
  * Ask the worker to cancel this session's active run (worker polls the key).
  *
- * Wave 9B Class 2.2: when `runId` is known, scope the cancel key to
- * `coding:run:cancel:<runId>` so a stale Stop against an already-finishing run
- * can NEVER poison and self-kill the next run on the same session. Callers
- * without a runId keep the legacy session-scoped key as fallback.
+ * Wave 9B Class 2.2 + rolling-deploy cross-version compatibility:
+ * when `runId` is known, write BOTH:
+ *   - `coding:run:cancel:<runId>` = `'1'` (new workers consume run-scoped directly), AND
+ *   - `coding:session:cancel:<sessionId>` = `runId` (old pre-PR workers poll only
+ *     the session key and cancel on any non-null value, while new workers compare
+ *     the stored runId so a stale Stop for Run 1 can NEVER kill Run 2).
+ * Callers without a runId write legacy `'1'` to the session key.
  */
 export async function requestRunCancel(
   sessionId: string,
@@ -201,8 +204,14 @@ export async function requestRunCancel(
   const opts = typeof optsOrRunId === 'string' ? { runId: optsOrRunId } : optsOrRunId;
   const runId = typeof opts?.runId === 'string' ? opts.runId.trim() : '';
   const actor = typeof opts?.actorChatId === 'string' ? opts.actorChatId.trim() : '';
-  const cancelKey = runId ? RUN_CANCEL_KEY(runId) : CANCEL_KEY(sessionId);
-  await redisClient.set(cancelKey, '1', { EX: 600 }).catch(() => {});
+  if (runId) {
+    await Promise.all([
+      redisClient.set(RUN_CANCEL_KEY(runId), '1', { EX: 600 }).catch(() => {}),
+      redisClient.set(CANCEL_KEY(sessionId), runId, { EX: 600 }).catch(() => {}),
+    ]);
+  } else {
+    await redisClient.set(CANCEL_KEY(sessionId), '1', { EX: 600 }).catch(() => {});
+  }
   if (runId && actor && !hookAlarmCauseAwareDisabled()) {
     await redisClient.set(CANCEL_ACTOR_KEY(runId), actor, { EX: CANCEL_ACTOR_TTL_SEC }).catch(() => {});
   }
@@ -215,38 +224,56 @@ export async function readRunCancelActor(runId: string): Promise<string | null> 
   return typeof v === 'string' && v.trim() ? v.trim() : null;
 }
 
-async function takeCancelKey(key: string): Promise<boolean> {
+async function takeCancelKey(key: string, expectedRunId?: string): Promise<boolean> {
+  const expected = expectedRunId ?? '';
   const evalFn = (redisClient as any).eval;
   if (typeof evalFn === 'function') {
-    const v = await evalFn.call(redisClient, TAKE_CANCEL_LUA, { keys: [key], arguments: [] }).catch(() => null);
+    const v = await evalFn.call(redisClient, TAKE_CANCEL_LUA, { keys: [key], arguments: [expected] }).catch(() => null);
     return v != null;
   }
   const v = await redisClient.get(key).catch(() => null);
   if (v == null) return false;
+  if (expected && v !== expected && v !== '1' && v !== '*') return false;
   await redisClient.del(key).catch(() => {});
   return true;
 }
 
 /**
  * Worker-side cancel poll: true if a cancel was requested since the last poll.
- * Checks run-scoped `coding:run:cancel:<runId>` first when `runId` is given,
- * then falls back to legacy session-scoped `coding:session:cancel:<sessionId>`.
+ * Checks run-scoped `coding:run:cancel:<runId>` first when `runId` is given
+ * (and clears any matching session-scoped shadow key so it cannot linger),
+ * then falls back to `coding:session:cancel:<sessionId>` matching `runId` or
+ * legacy `'1'`/`'*'` markers (so a stale Run 1 cancel never aborts Run 2).
  */
 export async function takeRunCancelRequest(sessionId: string, runId?: string | null): Promise<boolean> {
   const rid = typeof runId === 'string' ? runId.trim() : '';
-  if (rid && await takeCancelKey(RUN_CANCEL_KEY(rid))) return true;
+  if (rid) {
+    if (await takeCancelKey(RUN_CANCEL_KEY(rid))) {
+      await takeCancelKey(CANCEL_KEY(sessionId), rid).catch(() => {});
+      return true;
+    }
+    return takeCancelKey(CANCEL_KEY(sessionId), rid);
+  }
   return takeCancelKey(CANCEL_KEY(sessionId));
 }
 
 /**
- * Clear any unconsumed cancel key once a run finalizes so stale stop requests
- * cannot linger in Redis. Clears `coding:run:cancel:<runId>` when `runId` is
- * given, or the legacy session key when omitted.
+ * Clear any unconsumed cancel keys once a run finalizes so stale stop requests
+ * cannot linger in Redis and abort a subsequent run (including on older workers).
+ * When `runId` is given, deletes `coding:run:cancel:<runId>` AND atomically
+ * clears `coding:session:cancel:<sessionId>` if it holds `runId` or legacy `'1'`/`'*'`
+ * (never clobbering a newer run's cancel key).
  */
 export async function clearRunCancel(sessionId: string, runId?: string | null): Promise<void> {
   const rid = typeof runId === 'string' ? runId.trim() : '';
-  const key = rid ? RUN_CANCEL_KEY(rid) : CANCEL_KEY(sessionId);
-  await redisClient.del(key).catch(() => {});
+  if (rid) {
+    await Promise.all([
+      redisClient.del(RUN_CANCEL_KEY(rid)).catch(() => {}),
+      takeCancelKey(CANCEL_KEY(sessionId), rid).catch(() => {}),
+    ]);
+    return;
+  }
+  await redisClient.del(CANCEL_KEY(sessionId)).catch(() => {});
 }
 
 export type SteerOrigin = 'user' | 'schedule' | 'hook' | 'agent' | 'webhook';
@@ -567,13 +594,18 @@ export async function publishApprovalResolution(
   await redisClient.expire(key, RESOLVE_TTL_SEC).catch(() => {});
 }
 
-/** Queue an ask_user answer for the session's worker (web-side). */
+/** Queue an ask_user answer for the session's worker (web-side). Returns true if enqueued. */
 export async function publishQuestionResolution(
   sessionId: string, questionId: string, answer: string,
-): Promise<void> {
+): Promise<boolean> {
   const key = RESOLVE_KEY(sessionId);
-  await redisClient.rPush(key, JSON.stringify({ kind: 'question', id: questionId, answer })).catch(() => {});
-  await redisClient.expire(key, RESOLVE_TTL_SEC).catch(() => {});
+  try {
+    await redisClient.rPush(key, JSON.stringify({ kind: 'question', id: questionId, answer }));
+    await redisClient.expire(key, RESOLVE_TTL_SEC).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

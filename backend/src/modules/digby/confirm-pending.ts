@@ -65,6 +65,24 @@ export async function claimQuestionResolution(questionId: string): Promise<boole
   return claimQuestionLocally(id);
 }
 
+/**
+ * Release a question resolution claim if the winner's durable/live resolution
+ * failed before delivering the answer, so a retry or UI card click can succeed
+ * instead of getting stuck returning `{ resolved: false }` for an hour.
+ */
+export async function releaseQuestionResolutionClaim(questionId: string): Promise<void> {
+  const id = String(questionId ?? '').trim();
+  if (!id) return;
+  localClaimedQuestions.delete(id);
+  if (!isRedisUnavailable() && typeof (redisClient as any)?.del === 'function') {
+    try {
+      await redisClient.del(CLAIM_KEY(id));
+    } catch {
+      /* best-effort */
+    }
+  }
+}
+
 const isRedisUnavailable = (): boolean => {
   const c = redisClient as unknown as { isReady?: boolean; isOpen?: boolean };
   return c.isReady === false || c.isOpen === false;

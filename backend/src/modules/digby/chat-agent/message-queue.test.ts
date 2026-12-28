@@ -271,6 +271,7 @@ jest.mock('./chat-gate', () => ({ mapAttachmentForAgent: (a: any) => mockMapAtta
 import {
   enqueueChatMessage, peekOldest, deletePending, countPending, countPendingUser, readPendingOrigin, MAX_QUEUE_DEPTH,
   SUPERSEDED_STEER_NOTE_PREFIX, oldestPendingHead, COALESCED_FOLLOW_UP_PREFIX, QUEUE_COALESCE_MAX_CHARS,
+  createMessagesConsumingPending, formatCoalescedAgentBatch,
   __resetDrainAttemptLedgerForTests,
 } from './message-queue.service';
 import { drainChatQueue, nudgeQueueDrainSoon, startDetachedChatRun } from './chat-agent.service';
@@ -1076,6 +1077,157 @@ describe('Unified queue handover, user-source position, ChatFile fallback & SSE 
       expect(mockRunCodingAgent.mock.calls.some((c) => String(c[0]?.userMessage).includes('cancelled Q1'))).toBe(false);
       expect(transcriptRows.some((r) => r.chatId === CID && r.content.includes('cancelled Q1'))).toBe(false);
       expect(transcriptRows.some((r) => r.chatId === CID && r.content.includes('live Q2'))).toBe(true);
+      expect(await countPending(CID)).toBe(0);
+    } finally {
+      mockPrisma.$transaction.mockImplementation(origTxImpl);
+    }
+  });
+
+  it('partial cancellation of a 3-row coalesced batch atomically claims only surviving rows (DELETE RETURNING id) and NEVER persists or executes cancelled text', async () => {
+    const CID = 'chat-partial-cancel-3';
+    const r1 = await enqueueChatMessage({
+      chatId: CID, userId: 'u1', content: 'agent update ONE', mode: 'single_thinking', source: 'agent',
+      origin: { kind: 'agent', sourceChatId: '11111111-0000-0000-0000-000000000000', depth: 1 },
+    });
+    const r2 = await enqueueChatMessage({
+      chatId: CID, userId: 'u1', content: 'CANCELLED SECRET TWO', mode: 'single_thinking', source: 'agent',
+      origin: { kind: 'agent', sourceChatId: '22222222-0000-0000-0000-000000000000', depth: 1 },
+    });
+    const r3 = await enqueueChatMessage({
+      chatId: CID, userId: 'u1', content: 'agent update THREE', mode: 'single_thinking', source: 'agent',
+      origin: { kind: 'agent', sourceChatId: '33333333-0000-0000-0000-000000000000', depth: 1 },
+    });
+
+    // Simulate real Postgres DELETE ... RETURNING "id" inside $transaction where r2 was cancelled concurrently after peek
+    const origTxImpl = mockPrisma.$transaction.getMockImplementation();
+    let cancelledMidTurn = false;
+    const claimedFromRaw: string[][] = [];
+    mockPrisma.$transaction.mockImplementation(async (fn: any) => {
+      if (!cancelledMidTurn) {
+        cancelledMidTurn = true;
+        const idx = pendingRows.findIndex((r) => r.id === r2.id);
+        if (idx >= 0) pendingRows.splice(idx, 1);
+      }
+      const created: any[] = [];
+      let deletedIds: string[] = [];
+      const tx = {
+        $queryRaw: jest.fn(async (_strings: TemplateStringsArray, ids: string[]) => {
+          const existing = ids.filter((id) => pendingRows.some((r) => r.id === id));
+          deletedIds = existing;
+          claimedFromRaw.push(existing);
+          return existing.map((id) => ({ id }));
+        }),
+        crossModelMessage: {
+          create: jest.fn(async (args: any) => {
+            const row = { id: `m${++msgSeq}`, createdAt: new Date(Date.now() + msgSeq), ...args.data };
+            created.push(row);
+            void mockPrisma.crossModelMessage.create(args);
+            return row;
+          }),
+        },
+        pendingChatMessage: {
+          deleteMany: jest.fn(async () => ({ count: 0 })),
+        },
+      };
+      const out = await fn(tx);
+      for (const r of created) transcriptRows.push(r);
+      for (const id of deletedIds) {
+        const i = pendingRows.findIndex((r) => r.id === id);
+        if (i >= 0) pendingRows.splice(i, 1);
+      }
+      return out;
+    });
+    mockRunCodingAgent.mockClear();
+    try {
+      await expect(drainChatQueue(CID, 'u1')).resolves.toBe(true);
+      await waitFor(() => mockRunCodingAgent.mock.calls.some((c) => String(c[0]?.userMessage).includes('agent update THREE')));
+      await waitFor(() => !isRunActive(`chat:${CID}`));
+
+      expect(claimedFromRaw).toEqual([[r1.id, r3.id]]);
+      const persistedUser = transcriptRows.find((r) => r.chatId === CID && r.role === 'user');
+      expect(persistedUser).toBeDefined();
+      expect(persistedUser!.content).toContain('2 agent messages arrived');
+      expect(persistedUser!.content).toContain('agent update ONE');
+      expect(persistedUser!.content).toContain('agent update THREE');
+      expect(persistedUser!.content).not.toContain('CANCELLED SECRET TWO');
+
+      const executedPrompt = String(mockRunCodingAgent.mock.calls[0][0].userMessage);
+      expect(executedPrompt).toContain('agent update ONE');
+      expect(executedPrompt).toContain('agent update THREE');
+      expect(executedPrompt).not.toContain('CANCELLED SECRET TWO');
+      expect(await countPending(CID)).toBe(0);
+    } finally {
+      mockPrisma.$transaction.mockImplementation(origTxImpl);
+    }
+  });
+
+  it('partial cancellation leaving 1 surviving row out of 2 drops the multi-row wrapper and omits the cancelled row via transactional findMany+deleteMany fallback', async () => {
+    const CID = 'chat-partial-cancel-2';
+    const r1 = await enqueueChatMessage({
+      chatId: CID, userId: 'u1', content: 'CANCELLED FIRST', mode: 'single_thinking', source: 'agent',
+      origin: { kind: 'agent', sourceChatId: 'aaaaaaaa-0000-0000-0000-000000000000', depth: 1 },
+    });
+    const r2 = await enqueueChatMessage({
+      chatId: CID, userId: 'u1', content: 'SURVIVING SECOND', mode: 'single_thinking', source: 'agent',
+      origin: { kind: 'agent', sourceChatId: 'bbbbbbbb-0000-0000-0000-000000000000', depth: 1 },
+    });
+    // Cancel r1 before createMessagesConsumingPending runs
+    await deletePending(r1.id);
+
+    const origTxImpl = mockPrisma.$transaction.getMockImplementation();
+    const claimedSeen: string[][] = [];
+    mockPrisma.$transaction.mockImplementation(async (fn: any) => {
+      const created: any[] = [];
+      let deletedIds: string[] = [];
+      const tx = {
+        crossModelMessage: {
+          create: jest.fn(async (args: any) => {
+            const row = { id: `m${++msgSeq}`, createdAt: new Date(Date.now() + msgSeq), ...args.data };
+            created.push(row);
+            return row;
+          }),
+        },
+        pendingChatMessage: {
+          findMany: jest.fn(async ({ where }: any) => {
+            const ids: string[] = where?.id?.in ?? [];
+            return pendingRows.filter((r) => ids.includes(r.id)).map((r) => ({ id: r.id }));
+          }),
+          deleteMany: jest.fn(async ({ where }: any) => {
+            const ids: string[] = where?.id?.in ?? [];
+            const existing = ids.filter((id) => pendingRows.some((r) => r.id === id));
+            deletedIds = existing;
+            return { count: existing.length };
+          }),
+        },
+      };
+      const out = await fn(tx);
+      for (const r of created) transcriptRows.push(r);
+      for (const id of deletedIds) {
+        const i = pendingRows.findIndex((r) => r.id === id);
+        if (i >= 0) pendingRows.splice(i, 1);
+      }
+      return out;
+    });
+    try {
+      const items = [
+        { id: r1.id, content: 'CANCELLED FIRST', sourceChatId: 'aaaaaaaa-0000-0000-0000-000000000000' },
+        { id: r2.id, content: 'SURVIVING SECOND', sourceChatId: 'bbbbbbbb-0000-0000-0000-000000000000' },
+      ];
+      const rows = await createMessagesConsumingPending({
+        messages: [{ chatId: CID, role: 'user', content: formatCoalescedAgentBatch(items).message }],
+        pendingIds: [r1.id, r2.id],
+        buildMessagesForClaimedIds: (claimedIds) => {
+          const surviving = items.filter((it) => claimedIds.includes(it.id));
+          return [{ chatId: CID, role: 'user', content: formatCoalescedAgentBatch(surviving).message }];
+        },
+        onClaimedIds: (ids) => claimedSeen.push(ids),
+      });
+      expect(rows).toHaveLength(1);
+      expect(claimedSeen).toEqual([[r2.id]]);
+      const persisted = transcriptRows.find((r) => r.chatId === CID && r.role === 'user')!;
+      expect(persisted.content).toBe('SURVIVING SECOND');
+      expect(persisted.content).not.toContain('CANCELLED FIRST');
+      expect(persisted.content).not.toContain('agent messages arrived');
       expect(await countPending(CID)).toBe(0);
     } finally {
       mockPrisma.$transaction.mockImplementation(origTxImpl);

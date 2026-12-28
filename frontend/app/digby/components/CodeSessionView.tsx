@@ -41,6 +41,7 @@ import {
   createMonotonicEchoIdGenerator,
   decideHandoverPollStep,
   isZombieEventSource,
+  shouldTeardownEventSourceOnIdle,
 } from '@/lib/plain-handover';
 import { GUEST_QUEUE_CAPTION, guestDrainAction, isGuestQueueId, makeGuestQueued, mergeGuestQueued, stageChatlessBehindLive, type GuestQueuedSend } from '@/lib/guest-send-queue';
 import { interleaveSteers } from '@/lib/steer-interleave';
@@ -317,6 +318,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   useEffect(() => { liveRunningRef.current = live.running; }, [live.running]);
   // Wave 9C (Bugs 1.2, 1.3, 2.3, 5.1, 5.2): per-mount concurrency & liveness refs.
   const lastEventAtRef = useRef(0);
+  const lastMessageAtRef = useRef(0);
   const lastOnlineAtRef = useRef(0);
   const nextTmpEchoIdRef = useRef<() => string>(createMonotonicEchoIdGenerator('tmp-'));
   const nextSteerEchoIdRef = useRef<() => string>(createMonotonicEchoIdGenerator('steer-'));
@@ -995,6 +997,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     interruptingRef.current = false;
     liveRunningRef.current = false;
     lastEventAtRef.current = 0;
+    lastMessageAtRef.current = 0;
     lastQueueSigRef.current = null;
     esRef.current?.close();
     for (const qes of plainQueueEsRef.current) qes.close();
@@ -1380,6 +1383,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     esRef.current?.close();
     firstPaintSentRef.current = false;
     lastEventAtRef.current = Date.now();
+    lastMessageAtRef.current = 0;
     liveRunningRef.current = true;
     if (drainProbeTimerRef.current) { clearTimeout(drainProbeTimerRef.current); drainProbeTimerRef.current = null; }
     if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
@@ -1501,7 +1505,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     };
     const pushPart = (p: MessagePart) => { const ts = frameTs; queueLive(l => ({ ...l, parts: cap([...l.parts, stamp(p, ts)]) })); };
     es.onmessage = (ev) => {
-      lastEventAtRef.current = Date.now();
+      const now = Date.now();
+      lastEventAtRef.current = now;
+      lastMessageAtRef.current = now;
       settleOpen();
       let msg: any; try { msg = JSON.parse(ev.data); } catch { return; }
       let { type, data } = msg;
@@ -2545,6 +2551,16 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       if (activeIdRef.current !== sid) return;
       if (!plainRef.current?.guest) void reconcilePendingQuestion(sid);
       if (reloaded && reloaded.running === false) {
+        const curEs = esRef.current;
+        if (!shouldTeardownEventSourceOnIdle({
+          hasEs: !!curEs,
+          readyState: curEs?.readyState,
+          lastMessageAtMs: lastMessageAtRef.current,
+          nowMs: Date.now(),
+          cameOnline,
+        })) {
+          return;
+        }
         const zombie = esRef.current; esRef.current = null; zombie?.close();
         if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
         liveRunningRef.current = false;

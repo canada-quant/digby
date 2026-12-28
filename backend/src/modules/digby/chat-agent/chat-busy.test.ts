@@ -435,27 +435,91 @@ describe('fail-closed claims, fenced refresh/release, and tokenized STOP_KEY (Wa
     expect(consumeChatClaimRefusal('c1')).toBe(false);
   });
 
-  it('REFRESH_IF_OWNER_LUA gates createIfAbsent strictly on ARGV[2] == "1"', () => {
-    expect(REFRESH_IF_OWNER_LUA).toContain("v == ARGV[1] or (not v and ARGV[2] == '1')");
-    expect(REFRESH_IF_OWNER_LUA).toContain("redis.call('set', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[3]))");
+  it('REFRESH_IF_OWNER_LUA refreshes owner TTL (1), NX re-acquires absent key when ARGV[2] == "1" (2), and refuses foreign owners (0)', () => {
+    expect(REFRESH_IF_OWNER_LUA).toContain("if v == ARGV[1] then");
+    expect(REFRESH_IF_OWNER_LUA).toContain("elseif not v and ARGV[2] == '1' then");
+    expect(REFRESH_IF_OWNER_LUA).toContain("redis.call('set', KEYS[1], ARGV[1], 'NX', 'EX', tonumber(ARGV[3]))");
   });
 
-  it('Wave 9A P0 #4: normal SET NX claim NEVER resurrects an absent/released key on refresh, while degraded claim heals once then becomes strict', async () => {
-    await claimChatLiveRun('c-strict');
-    redisStore.delete('cm:liverun:c-strict');
+  it('evicted/missing cm:liverun mid-run IS re-acquired via NX by an active unreleased owner heartbeat, NEVER overwrites a successor, and NEVER re-creates after release', async () => {
+    // (a) Normal SET NX claim loses its Redis key mid-run (eviction / Redis restart) -> heartbeat re-acquires via NX!
+    await expect(claimChatLiveRun('c-evict')).resolves.toBe(true);
+    const ownerTok = getOwnedChatLiveRunToken('c-evict')!;
+    expect(ownerTok).toBeTruthy();
+    redisStore.delete('cm:liverun:c-evict');
     mockRedis.set.mockClear();
-    await refreshChatLiveRun('c-strict');
-    expect(redisStore.has('cm:liverun:c-strict')).toBe(false);
+    await refreshChatLiveRun('c-evict');
+    expect(redisStore.get('cm:liverun:c-evict')).toBe(ownerTok);
+    expect(mockRedis.set).toHaveBeenCalledWith('cm:liverun:c-evict', ownerTok, { NX: true, EX: 60 });
+
+    // (b) TOCTOU race: GET returns null (evicted), peer claims before SET NX -> NX loses and successor's token survives untouched!
+    mockRedis.get.mockResolvedValueOnce(null);
+    redisStore.set('cm:liverun:c-evict', 'successor-peer-token');
+    await refreshChatLiveRun('c-evict');
+    expect(redisStore.get('cm:liverun:c-evict')).toBe('successor-peer-token');
+
+    // (c) Once released, a subsequent heartbeat NEVER re-creates the key!
+    redisStore.set('cm:liverun:c-evict', ownerTok);
+    await releaseChatLiveRun('c-evict');
+    expect(redisStore.has('cm:liverun:c-evict')).toBe(false);
+    mockRedis.set.mockClear();
+    await refreshChatLiveRun('c-evict');
+    expect(redisStore.has('cm:liverun:c-evict')).toBe(false);
     expect(mockRedis.set).not.toHaveBeenCalled();
 
+    // (d) Degraded local-only claim heals via NX when Redis returns AND keeps healing on subsequent evictions while unreleased.
     mockRedis.set.mockRejectedValueOnce(new Error('redis down'));
     await expect(claimChatLiveRun('c-heal')).resolves.toBe(true);
+    const healTok = getOwnedChatLiveRunToken('c-heal')!;
     expect(redisStore.has('cm:liverun:c-heal')).toBe(false);
     await refreshChatLiveRun('c-heal');
-    expect(redisStore.has('cm:liverun:c-heal')).toBe(true);
+    expect(redisStore.get('cm:liverun:c-heal')).toBe(healTok);
     redisStore.delete('cm:liverun:c-heal');
     await refreshChatLiveRun('c-heal');
+    expect(redisStore.get('cm:liverun:c-heal')).toBe(healTok);
+    await releaseChatLiveRun('c-heal');
     expect(redisStore.has('cm:liverun:c-heal')).toBe(false);
+    await refreshChatLiveRun('c-heal');
+    expect(redisStore.has('cm:liverun:c-heal')).toBe(false);
+  });
+
+  it('Lua eval path: evicted key mid-run re-acquires via NX (return 2), foreign token never overwritten (return 0), post-release heartbeat no-ops', async () => {
+    (mockRedis as any).eval = jest.fn(async (script: string, opts: { keys: string[]; arguments: string[] }) => {
+      const k = opts.keys[0];
+      if (script === REFRESH_IF_OWNER_LUA) {
+        const [tok, createIfAbsent] = opts.arguments;
+        const cur = redisStore.get(k);
+        if (cur === tok) { redisStore.set(k, tok); return 1; }
+        if (!cur && createIfAbsent === '1') {
+          if (!redisStore.has(k)) { redisStore.set(k, tok); return 2; }
+        }
+        return 0;
+      }
+      if (redisStore.get(k) === opts.arguments[0]) { redisStore.delete(k); return 1; }
+      return 0;
+    });
+    try {
+      await expect(claimChatLiveRun('c-lua-evict')).resolves.toBe(true);
+      const tok = getOwnedChatLiveRunToken('c-lua-evict')!;
+      // Key evicted mid-run -> active unreleased owner re-acquires!
+      redisStore.delete('cm:liverun:c-lua-evict');
+      await refreshChatLiveRun('c-lua-evict');
+      expect(redisStore.get('cm:liverun:c-lua-evict')).toBe(tok);
+
+      // Foreign successor holds key -> heartbeat returns 0 and never overwrites!
+      redisStore.set('cm:liverun:c-lua-evict', 'foreign-owner-token');
+      await refreshChatLiveRun('c-lua-evict');
+      expect(redisStore.get('cm:liverun:c-lua-evict')).toBe('foreign-owner-token');
+
+      // Restore owner, release -> heartbeat does not re-create!
+      redisStore.set('cm:liverun:c-lua-evict', tok);
+      await releaseChatLiveRun('c-lua-evict');
+      expect(redisStore.has('cm:liverun:c-lua-evict')).toBe(false);
+      await refreshChatLiveRun('c-lua-evict');
+      expect(redisStore.has('cm:liverun:c-lua-evict')).toBe(false);
+    } finally {
+      delete (mockRedis as any).eval;
+    }
   });
 
   it('Wave 9A P0 #4: releaseChatLiveRun awaits in-flight refresh BEFORE deleting so a racing heartbeat cannot resurrect the lock', async () => {

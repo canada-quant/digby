@@ -149,10 +149,11 @@ function rememberRefusedClaim(chatId: string): void {
   }
 }
 
-// ARGV[1] = token, ARGV[2] = '1' (createIfAbsent for degradedLocalOnly claims) | '0' (strict owner-only), ARGV[3] = ttlSec.
-// Normal SET NX claims MUST pass '0' so an in-flight heartbeat can NEVER resurrect a released or expired lock for 60s.
+// ARGV[1] = owner value, ARGV[2] = '1' (NX re-acquire when active unreleased owner finds key absent) | '0' (strict), ARGV[3] = ttlSec.
+// Returns 1 on owner TTL refresh, 2 on NX re-acquire after eviction/restart/degraded start, 0 on mismatch or denied create.
+// Never overwrites a different owner's value.
 export const REFRESH_IF_OWNER_LUA =
-  "local v = redis.call('get', KEYS[1]); if v == ARGV[1] or (not v and ARGV[2] == '1') then redis.call('set', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[3])); return 1 else return 0 end";
+  "local v = redis.call('get', KEYS[1]); if v == ARGV[1] then redis.call('set', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[3])); return 1 elseif not v and ARGV[2] == '1' then if redis.call('set', KEYS[1], ARGV[1], 'NX', 'EX', tonumber(ARGV[3])) then return 2 end end; return 0";
 const RELEASE_IF_OWNER_LUA =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
 const GET_DEL_LUA =
@@ -220,33 +221,49 @@ export async function claimChatLiveRun(chatId: string, opts?: { machineTriggered
 
 /** Extend the liveness key (owner-only; called on the run's heartbeat).
  *  Fenced by the per-claim state so a released claim never refreshes and an
- *  in-flight refresh is awaited before release deletes the key. Only a
- *  `degradedLocalOnly` claim (whose initial SET NX failed) is allowed to
- *  create an absent key (`ARGV[2] = '1'`); normal SET NX claims pass `'0'`
- *  so an expired/released key is NEVER resurrected for 60s. */
+ *  in-flight refresh is awaited before release deletes the key. While the
+ *  owner's claim is active and unreleased, an absent key (LRU eviction, Redis
+ *  restart/flush, or degraded local-only start) is atomically re-acquired with
+ *  NX (`ARGV[2] = '1'`) — NEVER overwriting a successor's claim. Once released,
+ *  heartbeats no-op immediately and never re-create the key. */
 export async function refreshChatLiveRun(chatId: string, _machineTriggered = false): Promise<void> {
   const state = ownedClaims.get(chatId);
   if (!state || state.released || isRedisUnavailable()) return;
+  if (state.inFlightRefresh) return state.inFlightRefresh;
   const run = (async () => {
     try {
       const key = LIVE_KEY(chatId);
-      const allowCreate = state.degradedLocalOnly;
+      const allowCreate = !state.released;
+      const wasDegraded = state.degradedLocalOnly;
       const evalFn = (redisClient as any).eval;
       if (typeof evalFn === 'function') {
-        const res = await evalFn.call(redisClient, REFRESH_IF_OWNER_LUA, {
+        const res = Number(await evalFn.call(redisClient, REFRESH_IF_OWNER_LUA, {
           keys: [key],
           arguments: [state.token, allowCreate ? '1' : '0', String(LIVE_RUN_TTL_SEC)],
-        });
-        if (Number(res) === 1 && allowCreate) state.degradedLocalOnly = false;
+        }));
+        if (res === 1 || res === 2) {
+          if (wasDegraded) state.degradedLocalOnly = false;
+          else if (res === 2) {
+            logger.warn(`chat-busy: liveness key for ${chatId} was missing (evicted or Redis restarted) — re-acquired via NX by active owner`);
+          }
+        }
         return;
       }
       if (typeof (redisClient as any).get === 'function') {
         const cur = await redisClient.get(key);
-        if (cur == null && !allowCreate) return;
-        if (cur != null && cur !== state.token) return;
+        if (cur == null) {
+          if (!allowCreate) return;
+          const reacquired = await redisClient.set(key, state.token, { NX: true, EX: LIVE_RUN_TTL_SEC });
+          if (reacquired === 'OK') {
+            if (wasDegraded) state.degradedLocalOnly = false;
+            else logger.warn(`chat-busy: liveness key for ${chatId} was missing (evicted or Redis restarted) — re-acquired via NX by active owner`);
+          }
+          return;
+        }
+        if (cur !== state.token) return;
       }
       await redisClient.set(key, state.token, { EX: LIVE_RUN_TTL_SEC });
-      if (allowCreate) state.degradedLocalOnly = false;
+      if (wasDegraded) state.degradedLocalOnly = false;
     } catch { /* best-effort — the TTL simply keeps its previous window */ }
   })();
   state.inFlightRefresh = run;

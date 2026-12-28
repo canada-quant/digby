@@ -208,4 +208,35 @@ describe('356d21bb — guards', () => {
     const m3 = await resolveParkedQuestionWithOwnerText({ chatId: 'chat-race-2', userId: 'u1', text: 'follow up M3' });
     expect(m3).toEqual({ resolved: false });
   });
+
+  it('failure-safe resolution: if mailbox delivery fails after claiming, confirm:pending stays intact, claim is released, and retry succeeds', async () => {
+    await publishConfirmPending('chat-retry-fail', {
+      kind: 'question', id: 'q-fail-then-retry', question: 'Confirm rollout?', options: ['Go', 'Wait'], ts: Date.now(),
+    });
+    // Attempt 1: Redis rPush fails during cross-process mailbox publish -> resolution fails
+    mockRedis.rPush.mockRejectedValueOnce(new Error('redis write failed'));
+    const attempt1 = await resolveParkedQuestionWithOwnerText({
+      chatId: 'chat-retry-fail', userId: 'u1', text: 'Go ahead',
+    });
+    expect(attempt1).toEqual({ resolved: false });
+    // Pending card MUST still exist (not prematurely cleared!)
+    expect((await readConfirmPendingForChats(['chat-retry-fail'])).get('chat-retry-fail')?.id).toBe('q-fail-then-retry');
+    expect(await drainResolutions('chat-retry-fail')).toEqual([]);
+
+    // Attempt 2: Redis recovers -> claim was released on failure so retry wins, delivers, and THEN clears confirm:pending
+    const attempt2 = await resolveParkedQuestionWithOwnerText({
+      chatId: 'chat-retry-fail', userId: 'u1', text: 'Go ahead',
+    });
+    expect(attempt2).toMatchObject({ resolved: true, questionId: 'q-fail-then-retry', via: 'mailbox' });
+    expect(await drainResolutions('chat-retry-fail')).toEqual([
+      { kind: 'question', id: 'q-fail-then-retry', answer: 'Go ahead' },
+    ]);
+    expect((await readConfirmPendingForChats(['chat-retry-fail'])).size).toBe(0);
+
+    // Attempt 3: permanent claim holds once delivery succeeded -> follow-up returns { resolved: false }
+    const attempt3 = await resolveParkedQuestionWithOwnerText({
+      chatId: 'chat-retry-fail', userId: 'u1', text: 'next message',
+    });
+    expect(attempt3).toEqual({ resolved: false });
+  });
 });

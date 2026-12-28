@@ -216,8 +216,8 @@ describe('cross-process cancel channel', () => {
   it('cancel-actor round trip: stop_run writes the requester (1 h TTL), the finalize reads it back; the owner Stop button writes none', async () => {
     const redis = (await import('../../../config/redis')).default;
     await requestRunCancel('s1', { runId: 'run-9', actorChatId: 'sup-1' });
-    expect(mockStore.get('coding:run:cancel:run-9')).toBe('1'); // Wave 9B: scoped to run-9, never pollutes session key
-    expect(mockStore.has('coding:session:cancel:s1')).toBe(false);
+    expect(mockStore.get('coding:run:cancel:run-9')).toBe('1');
+    expect(mockStore.get('coding:session:cancel:s1')).toBe('run-9'); // dual-written with runId for rolling-deploy compat with pre-PR workers
     expect(redis.set).toHaveBeenCalledWith('cancel-actor:run-9', 'sup-1', { EX: 3600 });
     expect(await readRunCancelActor('run-9')).toBe('sup-1');
     expect(await readRunCancelActor('run-other')).toBeNull();
@@ -504,26 +504,50 @@ describe('Wave 9B — atomic Lua lock, run-scoped CANCEL_KEY, steer MAX_TOTAL_BY
     }
   });
 
-  it('run-scoped CANCEL_KEY: stale Stop for run-A NEVER kills run-B, and clearRunCancel cleans up', async () => {
+  it('run-scoped CANCEL_KEY + rolling-deploy dual-write compat: old workers see session key, stale Stop for run-A NEVER kills run-B, and consume/clearRunCancel clean BOTH keys', async () => {
+    // (a) New web Stop writes BOTH run-scoped key AND session-scoped key carrying runId (same 600s TTL)
     await requestRunCancel('s1', { runId: 'run-A' });
     expect(mockStore.get('coding:run:cancel:run-A')).toBe('1');
-    expect(mockStore.has('coding:session:cancel:s1')).toBe(false);
+    expect(mockStore.get('coding:session:cancel:s1')).toBe('run-A');
 
-    // Next run on the same session must NOT consume run-A's cancel!
+    // (b) New worker running run-B MUST NOT be aborted by stale run-A cancel on either key!
     expect(await takeRunCancelRequest('s1', 'run-B')).toBe(false);
-    // Run-A itself still observes its cancel once
+    expect(mockStore.get('coding:run:cancel:run-A')).toBe('1');
+    expect(mockStore.get('coding:session:cancel:s1')).toBe('run-A');
+
+    // (c) New worker running run-A observes its cancel once AND clears BOTH keys
     expect(await takeRunCancelRequest('s1', 'run-A')).toBe(true);
+    expect(mockStore.has('coding:run:cancel:run-A')).toBe(false);
+    expect(mockStore.has('coding:session:cancel:s1')).toBe(false);
     expect(await takeRunCancelRequest('s1', 'run-A')).toBe(false);
 
-    // clearRunCancel removes unconsumed run-scoped key at finalize
-    await requestRunCancel('s1', 'run-C');
+    // (d) Rolling-deploy compat: new web Stop against a run executing on an OLD pre-PR worker
+    // (old worker only polls coding:session:cancel:<sessionId> without runId)
+    await requestRunCancel('s1', { runId: 'run-OLD' });
+    expect(mockStore.get('coding:session:cancel:s1')).toBe('run-OLD');
+    expect(await takeRunCancelRequest('s1')).toBe(true); // old worker sees non-null session key & stops!
+    expect(mockStore.has('coding:session:cancel:s1')).toBe(false);
+
+    // (e) clearRunCancel at finalize cleans BOTH run-scoped AND matching session key so next run isn't aborted
+    await requestRunCancel('s1', { runId: 'run-C' });
     expect(mockStore.has('coding:run:cancel:run-C')).toBe(true);
+    expect(mockStore.get('coding:session:cancel:s1')).toBe('run-C');
     await clearRunCancel('s1', 'run-C');
     expect(mockStore.has('coding:run:cancel:run-C')).toBe(false);
+    expect(mockStore.has('coding:session:cancel:s1')).toBe(false);
     expect(await takeRunCancelRequest('s1', 'run-C')).toBe(false);
+    expect(await takeRunCancelRequest('s1')).toBe(false); // even an old worker starting next sees clean session key
 
-    // Legacy no-runId request still cancels an active run via fallback
+    // (f) Late clearRunCancel for run-C NEVER wipes a newer run-E's active session cancel key
+    await requestRunCancel('s1', { runId: 'run-E' });
+    await clearRunCancel('s1', 'run-C');
+    expect(mockStore.get('coding:run:cancel:run-E')).toBe('1');
+    expect(mockStore.get('coding:session:cancel:s1')).toBe('run-E');
+    expect(await takeRunCancelRequest('s1', 'run-E')).toBe(true);
+
+    // (g) Legacy old-web no-runId request still cancels a new worker via fallback ('1')
     await requestRunCancel('s1');
+    expect(mockStore.get('coding:session:cancel:s1')).toBe('1');
     expect(await takeRunCancelRequest('s1', 'run-D')).toBe(true);
   });
 

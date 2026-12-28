@@ -28,6 +28,7 @@ import {
   clearConfirmPending,
   readConfirmPendingForChats,
   claimQuestionResolution,
+  releaseQuestionResolutionClaim,
   resetLocalQuestionClaimsForTests,
 } from './confirm-pending';
 
@@ -207,6 +208,28 @@ describe('Wave 9A P0 #3 — claimQuestionResolution atomic one-shot claim', () =
     try {
       await expect(claimQuestionResolution('q-fallback-1')).resolves.toBe(true);
       await expect(claimQuestionResolution('q-fallback-1')).resolves.toBe(false);
+    } finally {
+      (redisClient.set as jest.Mock).mockImplementation(async (k: string, v: string, opts?: { NX?: boolean }) => {
+        if (opts?.NX && mockStore.has(k)) return null;
+        mockStore.set(k, v);
+        return 'OK';
+      });
+    }
+  });
+
+  it('releaseQuestionResolutionClaim clears both Redis and in-memory claim locks so a retry after failure can win', async () => {
+    await expect(claimQuestionResolution('q-retry-1')).resolves.toBe(true);
+    await expect(claimQuestionResolution('q-retry-1')).resolves.toBe(false);
+    await releaseQuestionResolutionClaim('q-retry-1');
+    await expect(claimQuestionResolution('q-retry-1')).resolves.toBe(true);
+
+    // Also releases the in-memory fallback when Redis is unavailable
+    (redisClient.set as jest.Mock).mockRejectedValue(new Error('redis down'));
+    try {
+      await expect(claimQuestionResolution('q-retry-mem')).resolves.toBe(true);
+      await expect(claimQuestionResolution('q-retry-mem')).resolves.toBe(false);
+      await releaseQuestionResolutionClaim('q-retry-mem');
+      await expect(claimQuestionResolution('q-retry-mem')).resolves.toBe(true);
     } finally {
       (redisClient.set as jest.Mock).mockImplementation(async (k: string, v: string, opts?: { NX?: boolean }) => {
         if (opts?.NX && mockStore.has(k)) return null;

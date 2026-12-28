@@ -8,9 +8,14 @@
 
 export const HANDOVER_POLL_DELAYS_MS = [250, 500, 1000, 1500, 2500, 4000] as const;
 
-/** If an OPEN/CONNECTING EventSource has delivered zero frames for >35s
- *  (server heartbeats run every 20s), treat it as a half-open zombie socket. */
+/** If a CONNECTING EventSource (readyState === 0) has not opened or delivered
+ *  a frame for >35s, treat it as a stalled socket and force a fresh attach. */
 export const ZOMBIE_EVENT_SOURCE_STALE_MS = 35_000;
+
+/** Grace window protecting an OPEN EventSource that actively received an SSE
+ *  data message moments ago from a transient cross-box `running === false`
+ *  resync blip (e.g. brief Redis restart before heartbeat re-acquires lock). */
+export const ACTIVE_STREAM_GRACE_MS = 15_000;
 
 /** Count server-persisted user messages (excludes local `tmp-*`/`steer-*` echoes and `pending-*` queue rows). */
 export function countPersistedUserMessages(
@@ -97,14 +102,52 @@ export interface ZombieEventSourceInput {
 
 /**
  * True when the current EventSource is dead or likely a half-open zombie
- * (laptop sleep, Wi-Fi handoff, mobile tower switch) and must be torn down
- * and re-attached when the server reports the run is still active.
+ * (missing/CLOSED, network handoff via `online`, or stuck in `CONNECTING` past
+ * `staleThresholdMs`) and must be torn down and re-attached when the server
+ * reports the run is still active.
+ *
+ * NOTE: Server keepalives are `: hb` / `: heartbeat` SSE comment frames, which
+ * browser EventSource NEVER surfaces to `onmessage`. Therefore an `OPEN`
+ * (`readyState === 1`) socket MUST NOT be treated as zombie on a short silence
+ * alone — quiet healthy runs (parked `ask_user`, long tool calls) legitimately
+ * stay silent for minutes while remaining open and healthy.
  */
 export function isZombieEventSource(input: ZombieEventSourceInput): boolean {
   if (!input.hasEs || input.readyState === 2) return true;
   if (input.cameOnline) return true;
-  const threshold = input.staleThresholdMs ?? ZOMBIE_EVENT_SOURCE_STALE_MS;
-  return input.lastEventAtMs > 0 && input.nowMs - input.lastEventAtMs > threshold;
+  if (input.readyState === 0) {
+    const threshold = input.staleThresholdMs ?? ZOMBIE_EVENT_SOURCE_STALE_MS;
+    return input.lastEventAtMs > 0 && input.nowMs - input.lastEventAtMs > threshold;
+  }
+  return false;
+}
+
+export interface IdleTeardownInput {
+  hasEs: boolean;
+  readyState?: number;
+  /** Timestamp (ms) of the last actual `es.onmessage` data frame (0 if none received yet). */
+  lastMessageAtMs: number;
+  nowMs: number;
+  cameOnline: boolean;
+  graceMs?: number;
+}
+
+/**
+ * Decide whether `resyncActive` should close `esRef.current` when `reloadPlain`
+ * reports `running === false`.
+ *
+ * Protects a healthy `OPEN` stream that JUST received a real SSE data message
+ * (within `ACTIVE_STREAM_GRACE_MS`, no network handoff) from being severed by
+ * a transient peer-box `running === false` read, while still tearing down dead,
+ * post-online, or quiet zombie sockets when the run authoritatively ended.
+ */
+export function shouldTeardownEventSourceOnIdle(input: IdleTeardownInput): boolean {
+  if (!input.hasEs || input.readyState !== 1 || input.cameOnline) return true;
+  const grace = input.graceMs ?? ACTIVE_STREAM_GRACE_MS;
+  if (input.lastMessageAtMs > 0 && input.nowMs - input.lastMessageAtMs < grace) {
+    return false;
+  }
+  return true;
 }
 
 /**
