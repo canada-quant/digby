@@ -1,52 +1,32 @@
 # @digby/api
 
-Typed Digby API client — pure TypeScript, zero React, injectable `fetch`.
-
-Extracted from the web client (`frontend/lib/api-client.ts`, `frontend/lib/auth.ts`,
-`frontend/lib/api/ai-chat.ts`) per the client-platforms roadmap §3.2 item 5, so
-the mobile apps share one typed surface with the web app.
+Typed Digby API client — pure TypeScript, zero React, injectable `fetch`, shared by mobile (`apps/mobile`) and headless clients.
 
 ## Design
 
-- **Injectable transport** — the constructor takes a `fetch` (or defaults to the
-  global). Mobile injects `expo/fetch` in M1; tests inject a stub.
-- **Bearer auth, 15-min access token** — set at construction (`accessToken`) or
-  via `setAccessToken`; every call sends `Authorization: Bearer <token>`.
-- **401 → single-flight refresh → one retry** — concurrent 401s share a single
-  refresh round-trip (the promise itself is the guard). A 401 that survives the
-  retry fires `onSessionExpired` — that's the definitive-auth-failure signal the
-  web client exposes as `isDefinitiveAuthFailure`.
-- **Refresh token transport is host-owned**: the backend accepts
-  `req.cookies.refreshToken || req.body?.refreshToken` (auth.controller.ts), so
-  mobile (which cannot read the httpOnly cookie) persists the refresh token in
-  `expo-secure-store` and supplies `getRefreshToken` — the client then sends it
-  in the refresh body. Web hosts omit `getRefreshToken` and rely on the cookie
-  (`credentials: 'include'`).
-- **No SSE here.** Streaming is M1 (`expo/fetch` + the Bearer-on-SSE backend
-  change, roadmap §3.2 item 1) — deliberately out of scope.
+- **Injectable transport** — the constructor takes a `fetch` (or defaults to the global). Mobile injects `expo/fetch`; tests inject a stub.
+- **Bearer auth, 15-min access token** — set at construction (`accessToken`) or via `setAccessToken`; every call sends `Authorization: Bearer <token>`.
+- **401 → single-flight refresh → one retry** — concurrent 401s share a single refresh round-trip (the promise itself is the guard). A 401 that survives the retry fires `onSessionExpired`.
+- **Refresh token transport is host-owned** — the backend accepts `req.cookies.refreshToken || req.body?.refreshToken` (`auth.controller.ts`), so mobile persists the refresh token in `expo-secure-store` and supplies `getRefreshToken`; web hosts rely on `credentials: 'include'`.
+- **Full SSE streaming included (`streaming.ts`)** — supports Bearer-authenticated SSE streaming, reconnect/re-attach, stop, and escalation (`Dig deeper`).
 
-## Endpoints covered
+## Modules (`src/`)
 
-| Namespace | Endpoint | Notes |
-|---|---|---|
-| `auth.login` | `POST /api/auth/login` | → `{ user, accessToken }` |
-| `auth.refresh` | `refresh()` | single-flight; body `refreshToken` if host supplies it |
-| `auth.me` | `GET /api/auth/me` | |
-| `auth.logout` | `POST /api/auth/logout` | fire-and-forget |
-| `chats.list` | `GET /api/ai-chats` | paginated, newest first |
-| `chats.get` | `GET /api/ai-chats/:id` | full transcript |
-| `chats.create` | `POST /api/ai-chats` | |
-| `chats.send` | `POST /api/ai-chats/:id/messages` | no SSE (M1) |
-| `push.register` / `unregister` / `status` | `/api/digby/push/register`, `DELETE /push/:token`, `/push/status` | M1 device tokens |
-| `push.getMobilePrefs` / `saveMobilePrefs` | `GET/PUT /api/digby/push/mobile/prefs` | SUP-8: per-agent categories, quiet hours, previews (server-side filter) |
-| `agents.list` / `get` | `GET /api/digby/named-agents[/:id]` | SUP-2, owner-only |
-| `agents.activity` | `GET /api/digby/named-agents/activity?agentId&before&limit` | cursor-paginated feed |
-| `agents.findings` / `updateFinding` | `GET/PATCH /api/digby/named-agents/:id/findings[/:findingId]` | SUP-5 |
-| `agents.handoff` / `pause` / `resume` | `POST /api/digby/named-agents/:id/{handoff,pause,resume}` | |
-| `agents.widgetSummary` | `GET /api/digby/named-agents/widget-summary` | SUP-8: counts only, ETag-revalidated |
-| `inbox.pending` | `GET /api/digby/confirmations/pending` | approvals + "needs you" |
-| `inbox.confirm` / `cancel` | `POST /api/digby/confirmations/:id/{confirm,cancel}` | confirm runs the server's stored args; mobile calls it only after device auth |
-| `inbox.answerQuestion` / `dismissQuestion` | `POST /api/digby/owner-questions/:id/{answer,dismiss}` | |
+| Module | Coverage |
+|---|---|
+| `client.ts` · `types.ts` · `index.ts` | Core `DigbyApiClient` transport, single-flight token refresh, error classes, shared types, barrel exports |
+| `endpoints.ts` | Auth (`login`, `register`, `refresh`, `me`, `logout`), chat CRUD, messages, attachments, uploads |
+| `streaming.ts` | SSE stream parsing, live chat turn streaming, re-attach, stop, and Dig deeper escalation |
+| `chat-actions.ts` | Chat rename, archive, pin, share links, message actions, feedback |
+| `home.ts` · `home-panels.ts` | Personalized Home feed, starter prompts, daily briefing news, Today calendar card, weather |
+| `voice.ts` | Speech-to-text transcription, Read aloud TTS, hands-free voice session helpers |
+| `workspace.ts` | Workspace drawer data, files, canvas artifacts, fleet-hidden session filters (`getFleetHidden`) |
+| `projects.ts` | Project folders, instructions, knowledge-base documents, sharing |
+| `templates.ts` · `notes.ts` | Reusable chat templates / prompts and standalone Notes CRUD |
+| `agents.ts` | Named/background agents, activity feed, findings, handoff, pause/resume, widget summary |
+| `task-board.ts` · `inbox.ts` | Task board items, staged confirmation approvals (biometric-gated), owner questions |
+| `ambient-watch.ts` · `client-browser.ts` | Ambient inbox/calendar watch controls and client-side browser-action bridge |
+| `push.ts` · `account.ts` · `reports.ts` | Push device registration & per-agent notification prefs, account/preferences/deletion, content reports |
 
 ## Usage
 
@@ -65,6 +45,8 @@ await auth.login({ email, password });
 const list = await chats.list({ page: 1, limit: 20 });
 ```
 
-## License
+## Typecheck & tests
 
-MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../../LICENSE-COMMERCIAL.md).
+```bash
+cd packages/api && npx tsc --noEmit
+```

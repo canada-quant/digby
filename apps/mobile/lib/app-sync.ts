@@ -12,9 +12,34 @@ import { refreshWidgets } from './widget-sync';
 export const FOREGROUND_EVENT = 'digby.foreground';
 /** Emitted by the Inbox with its "needs you" count, so the tab badge follows an approve / deny at once. */
 export const INBOX_COUNT_EVENT = 'digby.inboxCount';
+/** Emitted when a finding is resolved/snoozed/dismissed outside Home (e.g., sticky bar in card chat). */
+export const TASK_BOARD_CHANGED_EVENT = 'digby.taskBoardChanged';
 
 export function emitInboxCount(count: number): void {
   DeviceEventEmitter.emit(INBOX_COUNT_EVENT, count);
+}
+
+export function emitTaskBoardChanged(findingId?: string, status?: string): void {
+  DeviceEventEmitter.emit(TASK_BOARD_CHANGED_EVENT, {
+    findingId: findingId ?? null,
+    status: status ?? null,
+  });
+}
+
+/** Run `onChange` whenever a finding is mutated from another view (e.g., FindingContextBar or a chat turn). */
+export function useOnTaskBoardChanged(
+  onChange: (findingId: string | null, status: string | null) => void
+): void {
+  const ref = useRef(onChange);
+  ref.current = onChange;
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener(
+      TASK_BOARD_CHANGED_EVENT,
+      (payload?: { findingId?: string | null; status?: string | null }) =>
+        ref.current(payload?.findingId ?? null, payload?.status ?? null)
+    );
+    return () => sub.remove();
+  }, []);
 }
 
 export function useForegroundSync(client: DigbyApiClient | undefined): void {

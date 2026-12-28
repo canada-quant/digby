@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_SERVER_URL, displayHost, isDefaultServer, normalizeServerUrl } from './server-url';
+import { DEFAULT_SERVER_URL, displayHost, isDefaultServer, isDigbyCloudServer, normalizeServerUrl } from './server-url';
 
 const prod = { dev: false };
 const dev = { dev: true };
@@ -46,4 +46,14 @@ test('display helpers', () => {
   assert.equal(isDefaultServer(DEFAULT_SERVER_URL), true);
   assert.equal(isDefaultServer('https://digby.ai/'), true);
   assert.equal(isDefaultServer('https://digby.example.com'), false);
+});
+
+test('isDigbyCloudServer identifies digby.ai and subdomains and fails closed on invalid input', () => {
+  assert.equal(isDigbyCloudServer('https://digby.ai'), true);
+  assert.equal(isDigbyCloudServer('https://DIGBY.AI/'), true);
+  assert.equal(isDigbyCloudServer('https://api.digby.ai'), true);
+  assert.equal(isDigbyCloudServer('https://digby.example.com'), false);
+  assert.equal(isDigbyCloudServer('https://notdigby.ai'), false);
+  assert.equal(isDigbyCloudServer('http://localhost:4000'), false);
+  assert.equal(isDigbyCloudServer('not-a-url'), true);
 });

@@ -519,8 +519,12 @@ describe('durable cron wiring (Phase 3)', () => {
     ['work-sync', 300],
     // Inbound IMAP email poller (no-op unless DIGBY_IMAP_* is configured).
     ['inbound-email-imap', 60],
+    // Zero-ingress Signal poller via signal-cli-rest-api (no-op unless configured without push webhook).
+    ['inbound-signal-poll', 30],
     // Real-time event watch auto-renewal (Gmail Pub/Sub + Google Calendar watches).
     ['event-watch-renew', 900],
+    // Account-level ambient mail, calendar & personal context watch.
+    ['ambient-watch', 600],
   ];
 
   it('registers all sixteen jobs at boot and starts the cron loop with their handlers', async () => {

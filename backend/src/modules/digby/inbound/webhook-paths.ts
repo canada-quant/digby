@@ -6,4 +6,4 @@
  * WEBHOOK_FIRE_PATH_RE lesson). Pure leaf: app.ts imports it for the limiter.
  * SUP-3 adds the Slack interactivity (offer buttons) and Teams activity paths.
  */
-export const INBOUND_WEBHOOK_PATH_RE = /^\/inbound\/(?:slack\/events|slack\/interactivity|discord\/interactions|whatsapp\/webhook|email|teams\/messages)\/?$/i;
+export const INBOUND_WEBHOOK_PATH_RE = /^\/inbound\/(?:slack\/events|slack\/interactivity|discord\/interactions|whatsapp\/webhook|email|teams\/messages|signal\/webhook|matrix\/events|homeassistant\/webhook)\/?$/i;

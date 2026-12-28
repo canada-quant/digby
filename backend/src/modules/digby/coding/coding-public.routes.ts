@@ -15,11 +15,21 @@
  */
 
 import { Router, type Request, type Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import { optionalAuthenticate } from '../../../middleware/auth';
 import previewController from './coding-preview.controller';
 import { handleCredentialProxy, credentialProxyHealth } from './credential-proxy';
+import { serveCliInstallScript } from './cli-installer';
 
 const router = Router();
+
+const cliInstallRateLimit = rateLimit({
+  windowMs: 60_000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: '# Too many requests — please retry in a minute.\n',
+});
 
 // P4: RETIRED in favor of the ONE chat run stream, GET /api/digby/chats/:id/stream
 // (digby.routes.ts — it resolves both live-run key forms, so a coding run
@@ -65,5 +75,8 @@ router.post('/coding/cred-proxy/api/:provider/*splat', apiProxy);
 router.put('/coding/cred-proxy/api/:provider/*splat', apiProxy);
 router.patch('/coding/cred-proxy/api/:provider/*splat', apiProxy);
 router.delete('/coding/cred-proxy/api/:provider/*splat', apiProxy);
+
+// Self-hosted CLI one-line installer script (open, read-only, rate-limited).
+router.get('/coding/cli/install.sh', cliInstallRateLimit, serveCliInstallScript);
 
 export default router;

@@ -2,7 +2,7 @@
  * TCC grant-loss self-heal replay (feedback ticket c44b19e9 — 2026-10-24,
  * agent 0.9.9).
  *
- * THE MISHAP (observed live on examplelabtenant-mbp1, 0.9.7, re-probed 19:26Z
+ * THE MISHAP (observed live on mac-host, 0.9.7, re-probed 19:26Z
  * 2026-10-24): a self-update swaps the node binary tree; macOS TCC keys the
  * Accessibility / Screen Recording / Full Disk Access / Calendars (EventKit)
  * grants to the binary's exact file identity, so they silently die. The
@@ -248,7 +248,7 @@ test('c44b19e9 pin: the preflight runs ONCE per process (never in a poll loop)',
   assert.match(indexSrc, /if \(!postUpdatePreflightDone\) \{\s*\n\s*postUpdatePreflightDone = true;/, 'the guard flips before the body runs');
 });
 
-test('c44b19e9 pin: the status poll NEVER invokes probeScreenRecording — tightened 30787bc4 rule (zero poll probes)', () => {
+test('c44b19e9 pin: the status poll NEVER invokes probeScreenRecording — v0.9.47 tightens the 30787bc4 rule to zero poll probes', () => {
   // The sibling rule: computePermissionStatus / preflightMacPermissions must be
   // strictly non-requesting and never call probeScreenRecording() on the poll path.
   const code = permissionsSrc.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' ');

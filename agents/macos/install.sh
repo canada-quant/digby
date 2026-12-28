@@ -466,10 +466,20 @@ echo ""
 # the pane + reveal DigbyAgent. The dialog names DigbyAgent — TCC lists the
 # executable's name, so the entry the user adds reads "DigbyAgent".
 FDA_OK=0
-"$DIGBY_AGENT_BIN" "$AGENT_DIR/dist/index.js" fda-check >/dev/null 2>&1 && FDA_OK=1
+FDA_RC=0
+FDA_UNVERIFIED=0
+"$DIGBY_AGENT_BIN" "$AGENT_DIR/dist/index.js" fda-check >/dev/null 2>&1 || FDA_RC=$?
+if [[ "$FDA_RC" = "0" ]]; then
+  FDA_OK=1
+elif [[ "$FDA_RC" = "4" ]]; then
+  FDA_UNVERIFIED=1
+  echo "⏳  Could not verify Full Disk Access (agent daemon not reachable yet) — the agent re-checks itself on every poll; re-run \`digby-agent doctor\` once it is running."
+fi
 
 if [[ "$FDA_OK" = "1" ]]; then
   echo "✓ Full Disk Access is already granted to DigbyAgent — iMessage reads are enabled."
+elif [[ "$FDA_UNVERIFIED" = "1" ]]; then
+  : # c3c85c5b: unverified ≠ missing — no add-the-file dance over a probe race.
 else
   echo "═══════════════════════════════════════════════════════════════════"
   echo "  ONE LAST STEP — allow Digby to read Messages (takes ~20 seconds)"

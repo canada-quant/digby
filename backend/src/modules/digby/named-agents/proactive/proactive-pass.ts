@@ -54,6 +54,7 @@ import { auditNamedAgent } from '../named-agent-ops';
 import { loadAgentMemoryForPrompt } from '../named-agent-memory';
 import { namedAgentsDisabled, normalizeNamedAgentStatus } from '../named-agent-limits';
 import {
+  ACCOUNT_WATCH_DESCRIPTION,
   PROACTIVE_LIMITS, PROACTIVE_SOURCES, findingKey, normalizeProactiveSettings,
   type FindingKind, type ProactiveSettings,
 } from './proactive-limits';
@@ -324,10 +325,11 @@ export async function runProactivePass(
   const agent = await prisma.namedAgent.findFirst({
     where: { id: agentId, ownerId, archivedAt: null },
     select: {
-      id: true, name: true, status: true, homeChatId: true, toolGroups: true, instructions: true, model: true, modelSetById: true,
+      id: true, name: true, description: true, status: true, homeChatId: true, toolGroups: true, instructions: true, model: true, modelSetById: true,
       owner: { select: { isChild: true, isActive: true, deletedAt: true, email: true, name: true } },
     },
   }) as any;
+  const isAccountWatch = agent?.description === ACCOUNT_WATCH_DESCRIPTION;
   const row = await prisma.namedAgentProactive.findFirst({ where: { agentId, ownerId } }) as any;
   let leaseHeld = opts.leased === true;
   const release = async (data: Record<string, unknown> = {}) => {
@@ -342,20 +344,22 @@ export async function runProactivePass(
     if (isPlatformSystemMailbox(agent.owner?.email)) return 'system_mailbox';
     if (normalizeNamedAgentStatus(agent.status) !== 'active' || namedAgentsDisabled()) return 'paused';
     if (!row?.enabled) return 'off';
-    if (!agent.homeChatId) return 'no_home';
+    if (!agent.homeChatId && !isAccountWatch) return 'no_home';
     return null;
   };
   const refused = gate();
   if (refused) { await release(); return skip(refused); }
-  const chat = await prisma.crossModelChat.findFirst({ where: { id: agent.homeChatId, userId: ownerId }, select: { ghostMode: true, archivedAt: true } }) as any;
-  if (!chat || chat.archivedAt) { await release(); return skip('no_home'); }
-  if (chat.ghostMode === true) { await release({ lastPassStatus: 'skipped:ghost' }); return skip('ghost'); }
+  if (agent.homeChatId) {
+    const chat = await prisma.crossModelChat.findFirst({ where: { id: agent.homeChatId, userId: ownerId }, select: { ghostMode: true, archivedAt: true } }) as any;
+    if (!chat || chat.archivedAt) { await release(); return skip('no_home'); }
+    if (chat.ghostMode === true) { await release({ lastPassStatus: 'skipped:ghost' }); return skip('ghost'); }
+  }
   if (!leaseHeld) {
     if (!(await takePassLease(agentId, ownerId, now))) return skip('running');
     leaseHeld = true;
   }
 
-  const chatId: string = agent.homeChatId;
+  const chatId: string = agent.homeChatId || `chatless-ambient-${agentId}`;
   try {
     const settings: ProactiveSettings = normalizeProactiveSettings(row.settings);
     const { tz } = await ownerTimeZone(ownerId);
@@ -367,6 +371,7 @@ export async function runProactivePass(
     const addresses = await ownerAddresses(ownerId, agent.owner?.email ?? null);
     const created: string[] = [];
     const createdKinds: FindingKind[] = [];
+    const createdCandidates: ScanCandidate[] = [];
     let firstTitle: string | null = null;
     let gatheredItems: ScanItem[] = [];
 
@@ -448,6 +453,7 @@ export async function runProactivePass(
           }
           created.push(rowId);
           createdKinds.push(c.kind);
+          createdCandidates.push(c);
           firstTitle ??= c.title;
           stats.new += 1;
           if (settings.autoDraftFollowUps === true && c.kind === 'open_loop' && c.item.type === 'mail' && c.draft && c.loop) {
@@ -487,17 +493,29 @@ export async function runProactivePass(
     stats.held += commitments.heldForQuiet + commitments.heldForCap;
 
     const available0 = PROACTIVE_SOURCES.some((s) => providers[s].length);
+    if (gatheredItems.length) {
+      await import('../../proactive/ambient-context-enricher')
+        .then((m) => m.enrichPersonalContextFromProactivePass({
+          ownerId,
+          items: gatheredItems,
+          candidates: createdCandidates,
+          ownerAddresses: addresses,
+        }))
+        .catch(() => undefined);
+    }
     await release({ lastPassAt: now, lastPassStatus: available0 ? 'ok' : 'skipped:no_sources', lastPassStats: stats as any });
     if (created.length || commitments.surfaced.length) {
-      await postPassNote(
-        chatId,
-        passNote(agent.name, createdKinds, stats, { surfaced: commitments.surfaced, fridayCheck: commitments.fridayCheck }),
-        now,
-      );
+      if (agent.homeChatId) {
+        await postPassNote(
+          agent.homeChatId,
+          passNote(agent.name, createdKinds, stats, { surfaced: commitments.surfaced, fridayCheck: commitments.fridayCheck }),
+          now,
+        );
+      }
       // SUP-8: wake the phone — a count (and, only with previews on, the first title); never in the agent's quiet hours.
       const notifyCount = created.length + commitments.surfaced.length;
       const notifyPreview = firstTitle ?? commitments.surfaced[0]?.title ?? null;
-      if (!stats.quiet) notifyMobilePushLazy(ownerId, { kind: 'finding', agentId, chatId, count: notifyCount, preview: notifyPreview });
+      if (!stats.quiet) notifyMobilePushLazy(ownerId, { kind: 'finding', agentId, chatId: agent.homeChatId ?? '', count: notifyCount, preview: notifyPreview });
       logger.info(
         `proactive: agent ${agentId} pass (${opts.trigger}) — ${stats.new} new, ${stats.seen} seen, ${stats.drafted} drafted, ${stats.escalated} escalated, ${commitments.closed.length} commitments closed, ${commitments.surfaced.length} surfaced`,
       );

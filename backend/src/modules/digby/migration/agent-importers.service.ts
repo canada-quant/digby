@@ -1,5 +1,5 @@
 /**
- * Agent Config Importers (`.claude` / `.cursor` / `.codex` / `.openclaw`) —
+ * Agent Config Importers (`.claude` / `.cursor` / `.codex` / `.openclaw` / `.hermes`) —
  * safe dry-run preview & parser with mandatory secret scrubbing and audit listing.
  *
  * Supported sources:
@@ -11,6 +11,10 @@
  *                   (`[mcp_servers.<name>]` + `[mcp_servers.<name>.env]`)
  *  - `openclaw`:    `SOUL.md`, `MEMORY.md`, `USER.md`, `skills/<name>/SKILL.md`
  *                   (under root or `.openclaw/`), optional `openclaw.json`
+ *  - `hermes`:      `MEMORY.md`, `USER.md`, `SOUL.md`, `skills/<name>/SKILL.md` &
+ *                   `skills/<category>/<name>/SKILL.md`, `config.yaml` / `config.yml`
+ *                   (`mcp_servers`, `custom_instructions`), and `cron/jobs.json`
+ *                   (under root or `.hermes/`)
  *
  * SECURITY INVARIANT: raw secrets / API keys are NEVER silently imported. Every
  * text surface and MCP env/header value passes through `secret-scan.ts` plus
@@ -23,13 +27,14 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { findSecretSpans, redactOutboundSecrets } from '../platform/secret-scan';
 
-export type AgentImportSource = 'claude-code' | 'cursor' | 'codex' | 'openclaw';
+export type AgentImportSource = 'claude-code' | 'cursor' | 'codex' | 'openclaw' | 'hermes';
 
 export const AGENT_IMPORT_SOURCES: readonly AgentImportSource[] = [
   'claude-code',
   'cursor',
   'codex',
   'openclaw',
+  'hermes',
 ];
 
 export interface ImportedInstruction {
@@ -349,6 +354,209 @@ export function parseCodexConfigToml(
 }
 
 /**
+ * Lightweight zero-dependency YAML extractor for Hermes Agent `~/.hermes/config.yaml`
+ * supporting `mcp_servers:` (stdio `command`/`args`/`env` and HTTP `url`/`headers`)
+ * and top-level `custom_instructions` / `system_prompt` scalars. Every secret or
+ * sensitive credential key is scrubbed and itemized in `detectedSecrets`.
+ */
+export function parseHermesConfigYaml(
+  yamlText: string,
+  sourcePath: string,
+  detectedSecrets: DetectedImportSecret[],
+): { mcpServers: ImportedMcpServer[]; instructions: ImportedInstruction[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const instructions: ImportedInstruction[] = [];
+  const servers: Record<string, { command?: string; args?: string[]; url?: string; env: Record<string, string>; headers: Record<string, string> }> = {};
+
+  const unquote = (s: string): string => {
+    const t = s.trim();
+    if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+      return t.slice(1, -1);
+    }
+    return t;
+  };
+
+  const parseFlowArray = (raw: string): string[] => {
+    const inner = raw.trim().replace(/^\[/, '').replace(/\]$/, '').trim();
+    if (!inner) return [];
+    const items: string[] = [];
+    let buf = '';
+    let quote: '"' | "'" | null = null;
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (quote) {
+        if (ch === '\\' && quote === '"' && i + 1 < inner.length) { buf += inner[++i]; continue; }
+        if (ch === quote) { quote = null; continue; }
+        buf += ch;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ',') {
+        if (buf.trim()) items.push(buf.trim());
+        buf = '';
+      } else {
+        buf += ch;
+      }
+    }
+    if (buf.trim()) items.push(buf.trim());
+    return items;
+  };
+
+  const lines = yamlText.split(/\r?\n/);
+  let section: 'root' | 'mcp_servers' | 'block_scalar' = 'root';
+  let mcpIndent = -1;
+  let serverIndent = -1;
+  let currentServer: string | null = null;
+  let serverSub: 'root' | 'args' | 'env' | 'headers' = 'root';
+  let subIndent = -1;
+  let blockKey = '';
+  let blockIndent = -1;
+  let blockLines: string[] = [];
+
+  const flushBlock = () => {
+    if (!blockKey) return;
+    const text = blockLines.join('\n').trim();
+    if (text) {
+      instructions.push({
+        sourcePath,
+        title: `Hermes ${blockKey}`,
+        content: scrubTextContent(text, sourcePath, blockKey, detectedSecrets),
+        alwaysApply: true,
+      });
+    }
+    blockKey = '';
+    blockIndent = -1;
+    blockLines = [];
+  };
+
+  const ensureServer = (name: string) => {
+    if (!servers[name]) servers[name] = { env: {}, headers: {} };
+    return servers[name];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    const indent = rawLine.length - rawLine.trimStart().length;
+
+    if (section === 'block_scalar') {
+      if (!trimmed) { blockLines.push(''); continue; }
+      if (indent > blockIndent) {
+        blockLines.push(rawLine.slice(Math.min(indent, blockIndent + 2)));
+        continue;
+      }
+      flushBlock();
+      section = 'root';
+    }
+
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    if (indent === 0) {
+      currentServer = null;
+      serverSub = 'root';
+      serverIndent = -1;
+      subIndent = -1;
+      const topKv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+      if (!topKv) { section = 'root'; continue; }
+      const key = topKv[1];
+      const val = topKv[2].replace(/\s+#.*$/, '').trim();
+      if (key === 'mcp_servers' || key === 'mcpServers') {
+        section = 'mcp_servers';
+        mcpIndent = 0;
+        continue;
+      }
+      if (key === 'custom_instructions' || key === 'system_prompt') {
+        if (val === '|' || val === '>' || val === '|-' || val === '>-') {
+          section = 'block_scalar';
+          blockKey = key;
+          blockIndent = 0;
+          blockLines = [];
+        } else if (val) {
+          instructions.push({
+            sourcePath,
+            title: `Hermes ${key}`,
+            content: scrubTextContent(unquote(val), sourcePath, key, detectedSecrets),
+            alwaysApply: true,
+          });
+        }
+        continue;
+      }
+      // Scrub top-level API keys / tokens if present so detectedSecrets audits them.
+      if (val && SENSITIVE_KEY_RE.test(key)) {
+        scrubKeyValueMap({ [key]: unquote(val) }, sourcePath, 'config', detectedSecrets, true);
+      }
+      section = 'root';
+      continue;
+    }
+
+    if (section !== 'mcp_servers') continue;
+
+    if (serverIndent === -1 || indent <= serverIndent) {
+      const srvMatch = /^([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*:\s*$/.exec(trimmed);
+      if (srvMatch && indent > mcpIndent) {
+        serverIndent = indent;
+        currentServer = unquote(srvMatch[1]);
+        serverSub = 'root';
+        subIndent = -1;
+        ensureServer(currentServer);
+        continue;
+      }
+    }
+
+    if (!currentServer) continue;
+    const srv = ensureServer(currentServer);
+
+    if (serverSub !== 'root' && subIndent >= 0 && indent <= subIndent) {
+      serverSub = 'root';
+      subIndent = -1;
+    }
+
+    if (serverSub === 'args' && trimmed.startsWith('- ')) {
+      srv.args = srv.args ?? [];
+      srv.args.push(unquote(trimmed.slice(2).replace(/\s+#.*$/, '').trim()));
+      continue;
+    }
+
+    if (serverSub === 'env' || serverSub === 'headers') {
+      const kv = /^([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*:\s*(.*)$/.exec(trimmed);
+      if (kv) {
+        const k = unquote(kv[1]);
+        const v = unquote(kv[2].replace(/\s+#.*$/, '').trim());
+        if (serverSub === 'env') srv.env[k] = v;
+        else srv.headers[k] = v;
+      }
+      continue;
+    }
+
+    const prop = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(trimmed);
+    if (!prop) continue;
+    const propKey = prop[1];
+    const propVal = prop[2].replace(/\s+#.*$/, '').trim();
+    if (propKey === 'command' && propVal) {
+      srv.command = unquote(propVal);
+    } else if ((propKey === 'url' || propKey === 'serverUrl') && propVal) {
+      srv.url = unquote(propVal);
+    } else if (propKey === 'args') {
+      if (propVal.startsWith('[')) {
+        srv.args = parseFlowArray(propVal);
+      } else {
+        serverSub = 'args';
+        subIndent = indent;
+        srv.args = srv.args ?? [];
+      }
+    } else if (propKey === 'env') {
+      serverSub = 'env';
+      subIndent = indent;
+    } else if (propKey === 'headers' || propKey === 'http_headers') {
+      serverSub = 'headers';
+      subIndent = indent;
+    }
+  }
+  flushBlock();
+
+  const mcpServers = parseMcpServersObject(servers, sourcePath, detectedSecrets);
+  return { mcpServers, instructions, warnings };
+}
+
+/**
  * Pure parser over an in-memory `{ [relativePath]: fileContent }` bundle.
  * Never touches the filesystem or database; automatically scrubs and reports
  * every detected secret or sensitive MCP credential.
@@ -494,6 +702,76 @@ export function parseAgentImportBundle(
         mcpServers.push(...parseMcpServersObject(parsed.mcpServers, candidate, detectedSecrets));
       }
     }
+  } else if (source === 'hermes') {
+    const hasHermesSpecific =
+      files.has('.hermes/SOUL.md') ||
+      files.has('.hermes/MEMORY.md') ||
+      files.has('.hermes/USER.md') ||
+      files.has('MEMORY.md') ||
+      files.has('USER.md') ||
+      files.has('.hermes/config.yaml') ||
+      files.has('.hermes/config.yml') ||
+      files.has('config.yaml') ||
+      files.has('config.yml') ||
+      files.has('.hermes/cron/jobs.json') ||
+      files.has('cron/jobs.json') ||
+      [...files.keys()].some((rel) => /^(?:\.hermes\/)?skills\/.+\/SKILL\.md$/i.test(rel));
+
+    const memoryFiles: Array<{ names: string[]; kind: ImportedMemory['kind'] }> = [
+      { names: hasHermesSpecific ? ['.hermes/SOUL.md', 'SOUL.md'] : ['.hermes/SOUL.md'], kind: 'soul' },
+      { names: ['.hermes/MEMORY.md', 'MEMORY.md'], kind: 'memory' },
+      { names: ['.hermes/USER.md', 'USER.md'], kind: 'user' },
+    ];
+    for (const spec of memoryFiles) {
+      for (const candidate of spec.names) {
+        const raw = files.get(candidate);
+        if (raw !== undefined) {
+          memories.push({
+            sourcePath: candidate,
+            kind: spec.kind,
+            content: scrubTextContent(raw.trim(), candidate, `hermes.${spec.kind}`, detectedSecrets),
+          });
+        }
+      }
+    }
+    for (const [rel, raw] of files.entries()) {
+      // Hermes supports flat `skills/<name>/SKILL.md` AND categorized `skills/<category>/<name>/SKILL.md`
+      const nested = /^(?:\.hermes\/)?skills\/([^/]+)\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (nested) {
+        addSkill(rel, nested[2], raw);
+        continue;
+      }
+      const flat = /^(?:\.hermes\/)?skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (flat) addSkill(rel, flat[1], raw);
+    }
+    for (const candidate of ['.hermes/config.yaml', '.hermes/config.yml', 'config.yaml', 'config.yml']) {
+      const raw = files.get(candidate);
+      if (raw === undefined) continue;
+      const parsed = parseHermesConfigYaml(raw, candidate, detectedSecrets);
+      mcpServers.push(...parsed.mcpServers);
+      instructions.push(...parsed.instructions);
+      warnings.push(...parsed.warnings);
+    }
+    for (const candidate of ['.hermes/cron/jobs.json', 'cron/jobs.json']) {
+      const raw = files.get(candidate);
+      if (raw === undefined) continue;
+      const parsed = tryParseJson(candidate, raw);
+      const jobs = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.jobs) ? parsed.jobs : null;
+      if (jobs && jobs.length > 0) {
+        const lines = jobs.slice(0, 50).map((j: any, idx: number) => {
+          const name = String(j?.name || j?.id || `job-${idx + 1}`).trim();
+          const sched = String(j?.schedule || j?.cron || j?.interval || 'unspecified').trim();
+          const prompt = String(j?.prompt || j?.message || '').trim().slice(0, 240);
+          return `- ${name} (${sched})${prompt ? `: ${prompt}` : ''}`;
+        });
+        instructions.push({
+          sourcePath: candidate,
+          title: `Hermes Cron Jobs (${jobs.length})`,
+          content: scrubTextContent(lines.join('\n'), candidate, 'hermes.cron', detectedSecrets),
+          alwaysApply: false,
+        });
+      }
+    }
   }
 
   const detected = instructions.length > 0 || memories.length > 0 || skills.length > 0 || mcpServers.length > 0;
@@ -527,13 +805,17 @@ async function readIfFile(rootDir: string, rel: string, out: Record<string, stri
   } catch { /* absent */ }
 }
 
-async function readSkillsDir(rootDir: string, relSkillsDir: string, out: Record<string, string>): Promise<void> {
+async function readSkillsDir(rootDir: string, relSkillsDir: string, out: Record<string, string>, maxDepth = 1): Promise<void> {
   const fullDir = path.join(rootDir, relSkillsDir);
   try {
     const entries = await fs.readdir(fullDir, { withFileTypes: true });
     for (const ent of entries) {
-      if (!ent.isDirectory()) continue;
-      await readIfFile(rootDir, path.posix.join(relSkillsDir, ent.name, 'SKILL.md'), out);
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+      const childRel = path.posix.join(relSkillsDir, ent.name);
+      await readIfFile(rootDir, path.posix.join(childRel, 'SKILL.md'), out);
+      if (maxDepth > 1) {
+        await readSkillsDir(rootDir, childRel, out, maxDepth - 1);
+      }
     }
   } catch { /* absent */ }
 }
@@ -590,6 +872,23 @@ export async function previewAgentImport(source: AgentImportSource, rootDir: str
       readIfFile(root, '.openclaw/openclaw.json', files),
       readSkillsDir(root, 'skills', files),
       readSkillsDir(root, '.openclaw/skills', files),
+    ]);
+  } else if (source === 'hermes') {
+    await Promise.all([
+      readIfFile(root, 'SOUL.md', files),
+      readIfFile(root, 'MEMORY.md', files),
+      readIfFile(root, 'USER.md', files),
+      readIfFile(root, '.hermes/SOUL.md', files),
+      readIfFile(root, '.hermes/MEMORY.md', files),
+      readIfFile(root, '.hermes/USER.md', files),
+      readIfFile(root, 'config.yaml', files),
+      readIfFile(root, 'config.yml', files),
+      readIfFile(root, '.hermes/config.yaml', files),
+      readIfFile(root, '.hermes/config.yml', files),
+      readIfFile(root, 'cron/jobs.json', files),
+      readIfFile(root, '.hermes/cron/jobs.json', files),
+      readSkillsDir(root, 'skills', files, 2),
+      readSkillsDir(root, '.hermes/skills', files, 2),
     ]);
   }
 

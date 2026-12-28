@@ -21,9 +21,39 @@ export const NEAR_BOTTOM_PX = 80;
 /** How long after the last upward user move a near-bottom landing may NOT re-pin. */
 export const UP_GESTURE_WINDOW_MS = 400;
 /** How long after a programmatic scroll trailing native scroll events must not unpin. */
-export const PROGRAMMATIC_SCROLL_WINDOW_MS = 220;
+export const PROGRAMMATIC_SCROLL_WINDOW_MS = 380;
 /** dist ≤ this counts as "at the bottom" (fractional-scroll noise). */
 const AT_BOTTOM_EPSILON_PX = 1;
+
+/**
+ * Guard against Fabric / VirtualizedList pre-layout frames that report `y === 0`
+ * for non-zero indices before siblings settle: storing `{ top: 0 }` for index > 0
+ * poisons `followTarget()` into capping the viewport at `y = 0`.
+ */
+export function isValidCellTop(index: number, y: number): boolean {
+  if (!Number.isFinite(y)) return false;
+  return index === 0 ? y >= 0 : y > 0;
+}
+
+/**
+ * Decide whether `scheduleFollowBottom()` should issue `scrollToOffset(targetTop)`.
+ * Compares against BOTH `actualScrollTop` (real native `onScroll` offset) and
+ * `trackedLastTop` so a dropped/clamped native scroll frame on iOS Fabric always
+ * self-heals instead of stalling at `y = 0`.
+ */
+export function shouldScrollToTarget(params: {
+  targetTop: number;
+  actualScrollTop: number;
+  trackedLastTop: number;
+  pendingSend: boolean;
+}): boolean {
+  const { targetTop, actualScrollTop, trackedLastTop, pendingSend } = params;
+  if (!Number.isFinite(targetTop) || targetTop < 0) return false;
+  if (pendingSend) {
+    return Math.abs(targetTop - actualScrollTop) > 2;
+  }
+  return targetTop > Math.min(actualScrollTop, trackedLastTop) + 1;
+}
 
 export interface TranscriptPinState {
   pinned: boolean;

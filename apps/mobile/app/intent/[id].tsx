@@ -82,7 +82,7 @@ export default function IntentHandoff() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
       {message ? (
-        <CenteredState body={message} actionLabel={tc('close')} onAction={() => router.replace(user ? '/agents' : '/sign-in')} />
+        <CenteredState body={message} actionLabel={tc('close')} onAction={() => router.replace(user ? '/' : '/sign-in')} />
       ) : (
         <CenteredState loading body={t('working')} />
       )}

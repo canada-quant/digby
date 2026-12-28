@@ -65,9 +65,13 @@ export interface AgentConfig {
     account?: string;
     /** The tunnel CIDR the firewall rule scopes 3389 to. */
     tunnelCidr?: string;
-    /** The operator path is the brokered OUTBOUND tunnel. A device that cannot
-     *  attest this advertises no `tunnel` mark and reads as not-ready. */
-    tunnelOnly?: boolean;
+    // d81d129b — `tunnelOnly` is GONE from the config on purpose: it was a
+    // saved flag the enable hard-coded to false and the poll copied into the
+    // advert, which is exactly why no agent could ever emit `tunnel` (the
+    // fleet's remote-ready was structurally unreachable). The binding is
+    // PROBED LIVE on every poll instead (remote-access.ts
+    // `tunnelAdvertProven`). Configs saved by older agents may still carry a
+    // stale `tunnelOnly` key — it is simply never read.
     enabledAt?: string;
   };
 }
