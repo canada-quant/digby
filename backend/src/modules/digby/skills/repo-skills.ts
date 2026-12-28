@@ -23,8 +23,22 @@ import { promises as fs, constants as fsConstants } from 'fs';
 import path from 'path';
 import { parseSkillMd, SKILL_LIMITS, SKILL_NAME_RE, type ParsedSkill } from './skill-md';
 
-/** The two repository folders skills are read from, in precedence order. */
-export const REPO_SKILL_ROOTS: readonly string[] = ['.digby/skills', '.claude/skills'];
+/**
+ * Repository folders skills are read from, in precedence order.
+ * `.digby/skills` always wins, followed by `.claude/skills`, the cross-harness
+ * open standard `.agents/skills`, and other major AI coding harness skill roots.
+ */
+export const REPO_SKILL_ROOTS: readonly string[] = [
+  '.digby/skills',
+  '.claude/skills',
+  '.agents/skills',
+  '.gemini/skills',
+  '.cursor/skills',
+  '.codex/skills',
+  '.opencode/skills',
+  '.windsurf/skills',
+  '.github/skills',
+];
 
 export const REPO_SKILL_LIMITS = Object.freeze({
   /** Folders looked at per root (alphabetical). */
@@ -45,7 +59,7 @@ export interface RepoSkill {
   name: string;
   description: string;
   whenToUse?: string;
-  /** The root it was found under ('.digby/skills' | '.claude/skills'). */
+  /** The root it was found under (e.g. '.digby/skills', '.claude/skills', '.agents/skills', '.gemini/skills'). */
   root: string;
   /** The skill's folder name under that root. */
   folder: string;

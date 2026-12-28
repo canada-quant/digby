@@ -65,6 +65,7 @@ router.post('/questions/:questionId', streamController.postQuestion.bind(streamC
 // Skills CLI surface (`digby import --apply` + `digby skills list|install|import|review`)
 router.get('/skills', controller.listSkills.bind(controller));
 router.post('/skills', controller.createSkill.bind(controller));
+router.patch('/skills/:id', controller.updateSkill.bind(controller));
 router.post('/skills/import', controller.importSkill.bind(controller));
 router.post('/skills/import-url', controller.importSkillFromUrl.bind(controller));
 router.get('/skills/suggestions', controller.listSkillSuggestions.bind(controller));

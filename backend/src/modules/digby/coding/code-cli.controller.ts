@@ -72,6 +72,12 @@ const createSkillSchema = z.object({
   body: z.string().trim().min(1).max(64 * 1024).refine((s) => !s.includes('\u0000'), 'invalid character'),
 }).strict();
 
+const patchSkillSchema = z.object({
+  name: z.string().trim().min(1).max(64).refine((s) => !s.includes('\u0000'), 'invalid character').optional(),
+  description: z.string().trim().min(1).max(1024).refine((s) => !s.includes('\u0000'), 'invalid character').optional(),
+  body: z.string().trim().min(1).max(64 * 1024).refine((s) => !s.includes('\u0000'), 'invalid character').optional(),
+}).strict().refine((b) => b.name !== undefined || b.description !== undefined || b.body !== undefined, 'Nothing to update');
+
 const cliImportSkillSchema = z.object({
   content: z.string().min(1).max(64 * 1024),
   name: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional(),
@@ -473,6 +479,27 @@ class CodeCliController {
       const created = await createUserSkill(userId, parsed.data);
       await audit(userId, 'skill.create', { skillId: created.id, name: created.name, via: 'cli' });
       return res.status(201).json(created);
+    } catch (err: any) {
+      if (typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) {
+        return res.status(err.statusCode).json({ error: err.message, ...(err?.scan ? { scan: err.scan } : {}) });
+      }
+      throw err;
+    }
+  }
+
+  /** PATCH /code/skills/:id — update an existing user skill (governed by updateUserSkill: scanSkill + ownership + revision ledger). */
+  async updateSkill(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const skillId = String(req.params.id || '').trim();
+    if (!skillId) return res.status(400).json({ error: 'Skill ID required' });
+    const parsed = patchSkillSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return bad(res, parsed.error);
+    try {
+      const { updateUserSkill } = await import('../skills/user-skills.service');
+      const updated = await updateUserSkill(userId, skillId, parsed.data);
+      await audit(userId, 'skill.update', { skillId: updated.id, name: updated.name, via: 'cli' });
+      return res.json(updated);
     } catch (err: any) {
       if (typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) {
         return res.status(err.statusCode).json({ error: err.message, ...(err?.scan ? { scan: err.scan } : {}) });
