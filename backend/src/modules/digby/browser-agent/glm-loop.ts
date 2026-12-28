@@ -1782,7 +1782,7 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
           continue;
         }
         const detectedConfirm = detectFinalConfirmAction(action);
-        const confirmBlock = detectedConfirm
+        const confirmBlock: { label: string; category: string } | null = detectedConfirm
           ?? (confirmStopHits >= 1 && STATE_CHANGING_ACTIONS.has(action.name)
             ? (lastConfirmBlock ?? { label: action.element || action.selector || action.name, category: 'final confirmation' })
             : null);

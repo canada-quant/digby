@@ -734,9 +734,20 @@ export async function click(selector: string, opts: { attach?: boolean; ref?: st
   // Attach-mode rail (W2): never submit forms in the owner's real browser.
   // Fail closed when the target element cannot be inspected in attached mode.
   if (sessionMode === 'attached') {
-    const attrs = resolved ? await inspectLocator(resolved.loc) : (selector ? await inspectElement(p, selector) : null);
-    if (!attrs || classifyElement(attrs) === 'submit') {
-      log(`attach rail: refusing click (${!attrs ? 'uninspectable target' : 'form-submit control'}) ("${(opts.ref || selector).slice(0, 60)}")`);
+    if (resolved) {
+      const attrs = await inspectLocator(resolved.loc);
+      if (!attrs || classifyElement(attrs) === 'submit') {
+        log(`attach rail: refusing click (${!attrs ? 'uninspectable target' : 'form-submit control'}) ("${(opts.ref || selector).slice(0, 60)}")`);
+        return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_SUBMIT });
+      }
+    } else if (selector) {
+      const attrs = await inspectElement(p, selector);
+      if (!attrs || classifyElement(attrs) === 'submit') {
+        log(`attach rail: refusing click (${!attrs ? 'uninspectable target' : 'form-submit control'}) ("${selector.slice(0, 60)}")`);
+        return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_SUBMIT });
+      }
+    } else {
+      log(`attach rail: refusing click (uninspectable target) ("${(opts.ref || opts.element || '').slice(0, 60)}")`);
       return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_SUBMIT });
     }
   }
