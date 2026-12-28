@@ -34,7 +34,7 @@ export function MeetingStatePill({ state }: { state: MeetingDetail['state'] }) {
   const t = useT('meetings');
   return (
     <span data-meeting-state={state} className={cn('inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium', MEETING_STATE_CLASS[state])}>
-      {state === 'joined' && <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden="true" />}
+      {(state === 'joined' || state === 'in_meeting') && <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden="true" />}
       {t(stateKey(state))}
     </span>
   );
@@ -158,10 +158,27 @@ export function MeetingView({ meetingId, onBack, onChanged, backLabel }: {
     if (!meeting) return;
     setLeaving(true);
     try {
-      const m = await meetingsApi.leave(meeting.id, { postSummary });
-      setMeeting((x) => (x ? { ...x, ...m, transcript: x.transcript } : x));
-      onChangedRef.current?.(m);
-      toast.message(postSummary ? t('leavingWithSummary') : t('leavingToast'));
+      if (meeting.platform === 'local') {
+        const ended = await meetingsApi.finishLocal(meeting.id);
+        const updated: MeetingDetail = {
+          ...meeting,
+          state: ended.state ?? 'ended',
+          live: false,
+          endReason: ended.endReason ?? 'owner_stopped',
+          endedAt: ended.endedAt ?? new Date().toISOString(),
+          summary: ended.summary ?? meeting.summary,
+          transcript: meeting.transcript,
+        };
+        setMeeting(updated);
+        onChangedRef.current?.(updated);
+        toast.message(t('localStoppedToast'));
+        void load(false);
+      } else {
+        const m = await meetingsApi.leave(meeting.id, { postSummary });
+        setMeeting((x) => (x ? { ...x, ...m, transcript: x.transcript } : x));
+        onChangedRef.current?.(m);
+        toast.message(postSummary ? t('leavingWithSummary') : t('leavingToast'));
+      }
     } catch (err) {
       toast.error(namedAgentErrorMessage(err, t('leaveFailed')));
     } finally {
@@ -278,7 +295,7 @@ export function MeetingView({ meetingId, onBack, onChanged, backLabel }: {
             <AlertDialogTitle>{t('leaveTitle')}</AlertDialogTitle>
             <AlertDialogDescription>{t('leaveBody')}</AlertDialogDescription>
           </AlertDialogHeader>
-          {meeting.state === 'joined' && (
+          {meeting.platform !== 'local' && meeting.state === 'joined' && (
             <label className="flex items-center justify-between gap-3 rounded-md border border-line px-3 py-2 text-[12.5px] text-ink">
               <span>{t('postSummaryFirst')} <span className="block text-[11px] text-ink-3">{t('postSummaryFirstHint')}</span></span>
               <Switch checked={postSummary} onCheckedChange={setPostSummary} aria-label={t('postSummaryFirst')} />
