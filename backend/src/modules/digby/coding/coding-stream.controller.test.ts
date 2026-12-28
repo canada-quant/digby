@@ -128,6 +128,11 @@ jest.mock('../platform/owner-questions', () => ({
 // uses consumeCapSkipNotice (run start) + restoreCapSkipNotice (busy/error
 // skip: the consumed count must survive until a run actually starts).
 const mockConsumeCapSkip: jest.Mock = jest.fn(async () => 0);
+const mockRecoverStrandedSteers: jest.Mock = jest.fn(async () => true);
+jest.mock('./steer-recovery', () => ({
+  __esModule: true,
+  recoverStrandedSteers: (...a: any[]) => mockRecoverStrandedSteers(...a),
+}));
 const mockRestoreCapSkip: jest.Mock = jest.fn(async () => {});
 jest.mock('./schedule.service', () => ({
   __esModule: true,
@@ -250,9 +255,14 @@ beforeEach(() => {
   mockPrisma.agentRun.findMany.mockResolvedValue([]);
   mockPrisma.agentRun.updateMany.mockResolvedValue({ count: 1 });
   mockQueueAgentRun.mockResolvedValue('run-new');
+  mockGetActiveRun.mockReset();
   mockGetActiveRun.mockResolvedValue(null);
+  mockGetLatestRun.mockReset();
   mockGetLatestRun.mockResolvedValue(null);
+  mockGetEventsAfter.mockReset();
   mockGetEventsAfter.mockResolvedValue([]);
+  mockReadConfirmPending.mockReset();
+  mockReadConfirmPending.mockResolvedValue(new Map());
   mockIsLocked.mockResolvedValue(false);
   mockConsumeCapSkip.mockResolvedValue(0);
   mockRestoreCapSkip.mockResolvedValue(undefined);
@@ -1100,7 +1110,7 @@ describe('stopRun', () => {
     const res = mkRes();
     await controller.stopRun(mkReq(), res);
     expect(mockPrisma.agentRun.updateMany).toHaveBeenCalledTimes(1);
-    expect(mockRequestCancel).toHaveBeenCalledWith('s1');
+    expect(mockRequestCancel).toHaveBeenCalledWith('s1', { runId: 'r1' });
     expect(res.body).toEqual({ success: true, data: { stopping: true, cancelledContinuations: 1 } });
   });
 
@@ -1108,7 +1118,7 @@ describe('stopRun', () => {
     mockGetActiveRun.mockResolvedValue({ id: 'r1', status: 'running' });
     const res = mkRes();
     await controller.stopRun(mkReq(), res);
-    expect(mockRequestCancel).toHaveBeenCalledWith('s1');
+    expect(mockRequestCancel).toHaveBeenCalledWith('s1', { runId: 'r1' });
     expect(res.body).toEqual({ success: true, data: { stopping: true } });
   });
 
@@ -1159,7 +1169,7 @@ describe('stopRun', () => {
     mockFinalizeUnclaimed.mockResolvedValueOnce({ finalized: false, cancelKeyNeeded: true });
     const res = mkRes();
     await controller.stopRun(mkReq(), res);
-    expect(mockRequestCancel).toHaveBeenCalledWith('s1');
+    expect(mockRequestCancel).toHaveBeenCalledWith('s1', { runId: 'r1' });
     expect(res.body).toEqual({ success: true, data: { stopping: true } });
   });
 
@@ -1180,7 +1190,7 @@ describe('stopRun', () => {
     mockFinalizeOrphan.mockResolvedValueOnce({ finalized: false });
     const res = mkRes();
     await controller.stopRun(mkReq(), res);
-    expect(mockRequestCancel).toHaveBeenCalledWith('s1');
+    expect(mockRequestCancel).toHaveBeenCalledWith('s1', { runId: 'r1' });
     expect(res.body).toEqual({ success: true, data: { stopping: true } });
   });
 
@@ -1624,5 +1634,47 @@ describe('createFrameWriter — replay/tail batch coalescing (2026-08-27)', () =
     ]);
     expect(out.join('')).not.toMatch(/chain of thought|worker thoughts|"reasoning"/);
     expect(out.join('')).toContain('"delta":"ab"');
+  });
+});
+
+describe('Wave 9B Class 2.3 & Server P1 #9 — steer finalize TOCTOU & tailActiveRun final sweep', () => {
+  it('steerActiveRun triggers recoverStrandedSteers("steer-race") when the active run finishes right after pushSteerMessage', async () => {
+    mockRecoverStrandedSteers.mockClear();
+    mockGetActiveRun
+      .mockResolvedValueOnce({ id: 'r-finishing', status: 'running' })
+      .mockResolvedValueOnce(null);
+    mockPrisma.agentRun.findFirst.mockResolvedValueOnce(null);
+
+    const out = await controller.steerActiveRun('s1', 'catch this before finalize');
+    expect(out).toEqual({ steered: true });
+    expect(mockPushSteer).toHaveBeenCalledTimes(1);
+    expect(mockRecoverStrandedSteers).toHaveBeenCalledWith('s1', 'steer-race');
+  });
+
+  it('tailActiveRun runs a final getAgentEventsAfter sweep before end() when the run flips terminal between polls', async () => {
+    jest.useFakeTimers();
+    try {
+      mockGetActiveRun.mockResolvedValue({ id: 'r1', status: 'running' });
+      // Poll 1: initial read returns [] (worker had not written final rows yet),
+      // status check sees 'completed', then final sweep reads the final text + complete rows!
+      mockGetEventsAfter
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { seq: 10, type: 'text', payload: { delta: 'final answer' } },
+          { seq: 11, type: 'complete', payload: { finalText: 'final answer', parts: [] } },
+        ]);
+      mockPrisma.agentRun.findUnique.mockResolvedValueOnce({ status: 'completed' });
+
+      const req = mkReq(), res = mkRes();
+      await controller.streamRun(req, res);
+      await runTail(1);
+
+      const f = frames(res);
+      expect(f.some((ev) => ev.type === 'text' && ev.data?.delta === 'final answer')).toBe(true);
+      expect(f.some((ev) => ev.type === 'complete' && ev.data?.finalText === 'final answer')).toBe(true);
+      expect(res.writableEnded).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

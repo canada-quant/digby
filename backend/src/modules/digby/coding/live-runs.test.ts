@@ -4,7 +4,7 @@
  */
 
 import {
-  isRunActive, runExists, startLiveRun, pushRunEvent, subscribeRun, endLiveRun, cancelRun, isRunCancelled, runStartedAt, RunEvent,
+  isRunActive, runExists, startLiveRun, pushRunEvent, subscribeRun, endLiveRun, abortLiveRun, cancelRun, isRunCancelled, runStartedAt, RunEvent,
   setRunEventTap, primeRunSeq, markRunShutdownInterrupted, isRunShutdownInterrupted,
   bindLiveRun, tryStartLiveRun, noteRunProgress, runLastProgressAt,
 } from './live-runs';
@@ -353,6 +353,37 @@ describe('attachRunToResponse — stream drops (2026-10-20)', () => {
       expect(none.isCurrent()).toBe(false);
       none.noteProgress();
       expect(runExists('chat:never-started')).toBe(false);
+    });
+  });
+
+  describe('Wave 9A P0 #1 — abortLiveRun zero-retention & non-terminal retained attach guard', () => {
+    it('abortLiveRun deletes the slot immediately with zero retention and cancels any attached tap', () => {
+      startLiveRun('abort-1');
+      const cancelTap = jest.fn();
+      const tap = Object.assign((_e: RunEvent) => {}, { cancel: cancelTap });
+      setRunEventTap('abort-1', tap);
+      const handle = bindLiveRun('abort-1');
+      expect(runExists('abort-1')).toBe(true);
+
+      abortLiveRun('abort-1');
+      expect(isRunActive('abort-1')).toBe(false);
+      expect(runExists('abort-1')).toBe(false);
+      expect(handle.isCurrent()).toBe(false);
+      expect(cancelTap).toHaveBeenCalledTimes(1);
+    });
+
+    it('attachRunToResponse immediately closes with complete{interrupted:true} on a retained done run lacking a terminal event', () => {
+      startLiveRun('empty-done-1');
+      endLiveRun('empty-done-1'); // retained { events: [], done: true }
+      expect(runExists('empty-done-1')).toBe(true);
+      expect(isRunActive('empty-done-1')).toBe(false);
+
+      const { req } = mkReq();
+      const res = mkRes();
+      attachRunToResponse({ req, res, runKey: 'empty-done-1' });
+      expect(res.writableEnded).toBe(true);
+      const events = res.frames.filter((f: string) => f.startsWith('data: ')).map((f: string) => JSON.parse(f.slice(6)));
+      expect(events).toEqual([{ type: 'complete', data: { interrupted: true } }]);
     });
   });
 });
