@@ -289,12 +289,18 @@ describe('the old Agents / Assistants URLs redirect', () => {
 
 describe('source pins', () => {
   const read = (rel: string) => readFileSync(path.join(__dirname, rel), 'utf8');
-  it('no Agents / Assistants rail entries; the rail and the home composer open the template picker', () => {
+  it('no Agents / Assistants / Notes / Tasks / Start-from-template rail rows; account menu holds Start from a template, Tasks, and Notes', () => {
     const page = read('../page.tsx');
     expect(page).not.toContain("router.push('/agents')");
     expect(page).not.toContain("router.push('/assistants')");
     expect(page).not.toMatch(/tNav\('(agents|assistants)/);
-    expect(page).toContain("label={tCap('startFromTemplate')}");
+    expect(page).not.toContain("label={tCap('startFromTemplate')}");
+    expect(page).not.toContain("label={tNav('notes')}");
+    expect(page).not.toContain("label={tNav('tasks')}");
+    expect(page).toContain('data-testid="account-menu-start-from-template"');
+    expect(page).toContain('data-testid="account-menu-tasks"');
+    expect(page).toContain('data-testid="account-menu-task-board-badge"');
+    expect(page).toContain('data-testid="account-menu-notes"');
     expect(page).toContain('data-testid="home-start-from-template"');
     expect(page).toContain("const urlTemplates = urlParams?.get('templates') === '1';");
     expect(page).toContain("const urlPanelSettings = urlParams?.get('panel') === 'settings';");
