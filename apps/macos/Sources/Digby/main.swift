@@ -7,21 +7,54 @@ private var homeURL: URL { DigbyServerConfig.shared.homeURL }
 private var updateFeedURL: URL { DigbyServerConfig.shared.originURL.appendingPathComponent("desktop-latest.json") }
 private let downloadExtensions: Set<String> = ["pkg", "dmg", "zip", "exe", "msi"]
 
+private func hostMatches(_ host: String, domain: String) -> Bool {
+    let h = host.lowercased()
+    return h == domain || h.hasSuffix("." + domain)
+}
+
 private func keepInApp(_ host: String) -> Bool {
     return DigbyServerConfig.shared.isAppHost(host)
-        || host.contains("google.com")            // sign-in / Workspace OAuth
-        || host.contains("github.com")             // sign-in OAuth
-        || host.contains("githubusercontent.com")
-        || host.contains("apple.com")
+        || hostMatches(host, domain: "google.com")            // sign-in / Workspace OAuth
+        || hostMatches(host, domain: "microsoftonline.com")   // Microsoft 365 OAuth
+        || hostMatches(host, domain: "login.live.com")        // Microsoft personal OAuth
+        || hostMatches(host, domain: "github.com")            // sign-in OAuth
+        || hostMatches(host, domain: "githubusercontent.com")
+        || hostMatches(host, domain: "apple.com")
+}
+
+/// True when a URL belongs to a known interactive OAuth sign-in provider flow
+/// that must stay in the main web view's popup session rather than opening as a
+/// readable page in the side-by-side native sidebar browser.
+private func isOAuthURL(_ url: URL) -> Bool {
+    guard let host = url.host?.lowercased() else { return false }
+    if DigbyServerConfig.shared.isAppHost(host) { return true }
+    let path = url.path.lowercased()
+    if host == "accounts.google.com" || host == "appleid.apple.com" || host == "login.microsoftonline.com" || host == "login.live.com" { return true }
+    if hostMatches(host, domain: "github.com") && (path.hasPrefix("/login") || path.hasPrefix("/sessions")) { return true }
+    return false
 }
 
 private func appVersion() -> String {
     return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, NSWindowDelegate, NSSplitViewDelegate, NSMenuDelegate {
     private var window: NSWindow!
+    private var splitView: NSSplitView!
     private var webView: WKWebView!
+    private var sidebarBrowser: SidebarBrowserController!
+    private var sidebarOpen = false
+    private let titlebarBrowserButton = NSButton()
+    private let titlebarNewTabButton = NSButton()
+    private let teachDemoMenuItem = NSMenuItem()
+    private var sidebarStateDispatchScheduled = false
+    private var savedSidebarWidth: CGFloat {
+        get {
+            let v = UserDefaults.standard.double(forKey: "sidebarBrowserWidth")
+            return v >= 340 ? CGFloat(v) : 520
+        }
+        set { UserDefaults.standard.set(Double(newValue), forKey: "sidebarBrowserWidth") }
+    }
     // Destination we picked for the in-flight download (one .pkg/.dmg at a time).
     private var pendingDownloadDest: URL?
     // Voice conversation mode (push-to-talk STT → web chat → spoken reply).
@@ -50,11 +83,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         // video still requires a gesture) rather than [] (review L4).
         config.mediaTypesRequiringUserActionForPlayback = .video
 
-        // Let the web app know it's running inside the desktop shell — so it can hide
-        // the "Download for Mac" button and offer one-click in-app iMessage setup
-        // (canSetupIMessage) instead of the separate .pkg download.
+        // Let the web app know it's running inside the desktop shell — including
+        // self-host management, one-click iMessage helper setup, native dictation,
+        // and the native multi-tab Safari/WebKit sidebar browser (replaces iframe).
+        let rawDeviceName = (Host.current().localizedName ?? ProcessInfo.processInfo.hostName)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let deviceNameJson: String = {
+            guard !rawDeviceName.isEmpty,
+                  let data = try? JSONSerialization.data(withJSONObject: [rawDeviceName]),
+                  let arr = String(data: data, encoding: .utf8),
+                  arr.count >= 2 else { return "null" }
+            return String(arr.dropFirst().dropLast())
+        }()
         let flag = WKUserScript(
-            source: "window.__digbyDesktop = { version: \"\(appVersion())\", platform: \"mac\", canSetupIMessage: true, canDictate: true, canManageSelfHost: true };",
+            source: "window.__digbyDesktop = { version: \"\(appVersion())\", platform: \"mac\", deviceName: \(deviceNameJson), canSetupIMessage: true, canDictate: true, canManageSelfHost: true, canSidebarBrowser: true, canSidebarTabs: true, canSidebarAgent: true, canTeachDemo: true };",
             injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(flag)
         // JS → native bridge: window.webkit.messageHandlers.digby.postMessage({...})
@@ -65,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         // Safari-like UA — improves compatibility with sites that sniff embedded web views.
-        webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
+        webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
         window = NSWindow(
             contentRect: webView.frame,
@@ -73,9 +115,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             backing: .buffered, defer: false)
         window.title = "Digby"
         window.setFrameAutosaveName("DigbyMainWindow")   // remembers size/position
-        window.contentView = webView
         window.minSize = NSSize(width: 720, height: 560)
         window.delegate = self            // so the red ✕ hides instead of quitting
+
+        // Side-by-side split view: Digby on the left, collapsible native Safari/WebKit
+        // Sidebar Browser on the right (real residential IP + local WKWebsiteDataStore).
+        splitView = NSSplitView(frame: window.contentView!.bounds)
+        splitView.autoresizingMask = [.width, .height]
+        splitView.isVertical = true
+        splitView.dividerStyle = .thin
+        splitView.delegate = self
+
+        sidebarBrowser = SidebarBrowserController(hostWindow: window)
+        sidebarBrowser.onClose = { [weak self] in
+            self?.closeSidebarBrowser()
+        }
+        sidebarBrowser.onAgentTakeOver = { [weak self] runId in
+            self?.dispatchSidebarControlEvent(action: "takeOver", runId: runId)
+        }
+        sidebarBrowser.onAgentHandBack = { [weak self] runId in
+            self?.dispatchSidebarControlEvent(action: "handBack", runId: runId)
+        }
+        sidebarBrowser.onTeachDemoUpdate = { [weak self] payload in
+            self?.updateTeachDemoMenuItem()
+            self?.dispatchTeachDemoEvent(payload)
+        }
+        sidebarBrowser.onStateChange = { [weak self] in
+            self?.updateTitlebarBrowserControls()
+            self?.scheduleSidebarBrowserStateDispatch()
+        }
+
+        splitView.addArrangedSubview(webView)
+        window.contentView = splitView
+        setupTitlebarBrowserAccessory()
         window.center()
         window.makeKeyAndOrderFront(nil)
 
@@ -163,6 +235,281 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 webView.load(URLRequest(url: DigbyServerConfig.shared.homeURL))
             }
         }
+    }
+
+    // ── Native Split-Sidebar Browser Controls & Agent Relay ───────────────────
+
+    private func setupTitlebarBrowserAccessory() {
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .trailing
+
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 176, height: 28))
+
+        titlebarNewTabButton.translatesAutoresizingMaskIntoConstraints = false
+        titlebarNewTabButton.bezelStyle = .rounded
+        titlebarNewTabButton.controlSize = .small
+        titlebarNewTabButton.toolTip = "New In-App Browser Tab (⌥⌘T)"
+        titlebarNewTabButton.target = self
+        titlebarNewTabButton.action = #selector(newSidebarBrowserTab)
+        if let img = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Browser Tab") {
+            titlebarNewTabButton.image = img.withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        } else {
+            titlebarNewTabButton.title = "+"
+        }
+        titlebarNewTabButton.isHidden = true
+
+        titlebarBrowserButton.translatesAutoresizingMaskIntoConstraints = false
+        titlebarBrowserButton.bezelStyle = .rounded
+        titlebarBrowserButton.controlSize = .small
+        titlebarBrowserButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        titlebarBrowserButton.imagePosition = .imageLeading
+        titlebarBrowserButton.toolTip = "Toggle In-App Sidebar Browser (⇧⌘B)"
+        titlebarBrowserButton.target = self
+        titlebarBrowserButton.action = #selector(toggleSidebarBrowser)
+        if let img = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "In-App Browser") {
+            titlebarBrowserButton.image = img.withSymbolConfiguration(.init(pointSize: 11.5, weight: .medium))
+        }
+
+        container.addSubview(titlebarNewTabButton)
+        container.addSubview(titlebarBrowserButton)
+
+        NSLayoutConstraint.activate([
+            titlebarBrowserButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+            titlebarBrowserButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            titlebarNewTabButton.trailingAnchor.constraint(equalTo: titlebarBrowserButton.leadingAnchor, constant: -4),
+            titlebarNewTabButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+        ])
+
+        accessory.view = container
+        window.addTitlebarAccessoryViewController(accessory)
+        updateTitlebarBrowserControls()
+    }
+
+    private func updateTitlebarBrowserControls() {
+        let update = { [weak self] in
+            guard let self = self, let sidebar = self.sidebarBrowser else { return }
+            let count = sidebar.tabCount
+            self.titlebarBrowserButton.title = count > 1 ? "Browser (\(count))" : "Browser"
+            self.titlebarBrowserButton.contentTintColor = self.sidebarOpen ? .controlAccentColor : .labelColor
+            self.titlebarNewTabButton.isHidden = !self.sidebarOpen
+        }
+        if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
+    }
+
+    private func scheduleSidebarBrowserStateDispatch() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.sidebarStateDispatchScheduled else { return }
+            self.sidebarStateDispatchScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self = self else { return }
+                self.sidebarStateDispatchScheduled = false
+                self.dispatchSidebarBrowserStateNow()
+            }
+        }
+    }
+
+    private func dispatchSidebarBrowserStateNow() {
+        guard let sidebar = sidebarBrowser else { return }
+        let payload = sidebar.statePayload(open: sidebarOpen)
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "window.dispatchEvent(new CustomEvent('digby:sidebar-browser-state', { detail: \(json) }));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func ensureSidebarBrowserVisible() {
+        if !sidebarOpen {
+            sidebarOpen = true
+            let desiredSidebar = min(savedSidebarWidth, max(360, splitView.bounds.width * 0.45))
+            let minCombined: CGFloat = 520 + desiredSidebar
+            if window.frame.width < minCombined, let screen = window.screen ?? NSScreen.main {
+                let targetW = min(minCombined, screen.visibleFrame.width - 40)
+                var f = window.frame
+                let delta = targetW - f.width
+                if delta > 0 {
+                    f.size.width = targetW
+                    f.origin.x = max(screen.visibleFrame.minX, f.origin.x - delta / 2)
+                    window.setFrame(f, display: true, animate: true)
+                }
+            }
+            splitView.addArrangedSubview(sidebarBrowser.containerView)
+            splitView.adjustSubviews()
+            let splitPos = max(500, splitView.bounds.width - desiredSidebar)
+            splitView.setPosition(splitPos, ofDividerAt: 0)
+            updateTitlebarBrowserControls()
+            scheduleSidebarBrowserStateDispatch()
+        }
+    }
+
+    private func closeSidebarBrowser() {
+        guard sidebarOpen else { return }
+        let currentW = sidebarBrowser.containerView.frame.width
+        if currentW >= 340 { savedSidebarWidth = currentW }
+        sidebarOpen = false
+        splitView.removeArrangedSubview(sidebarBrowser.containerView)
+        sidebarBrowser.containerView.removeFromSuperview()
+        splitView.adjustSubviews()
+        updateTitlebarBrowserControls()
+        scheduleSidebarBrowserStateDispatch()
+    }
+
+    private func openInSidebarBrowser(_ url: URL, preferNewTab: Bool = false, replaceActive: Bool = false) {
+        ensureSidebarBrowserVisible()
+        if replaceActive {
+            sidebarBrowser.open(url: url)
+        } else {
+            sidebarBrowser.openSmart(url: url, preferNewTab: preferNewTab)
+        }
+    }
+
+    private func handleSidebarBrowserAgent(cmdId: String, action: [String: Any]) {
+        let name = (action["name"] as? String) ?? ""
+        if name == "set_agent_status" {
+            let mode = (action["mode"] as? String) ?? "idle"
+            if mode == "driving" || mode == "takeover" {
+                ensureSidebarBrowserVisible()
+            }
+            sidebarBrowser.setAgentStatus(
+                mode: mode,
+                runId: action["runId"] as? String,
+                reason: action["reason"] as? String,
+                tabIndex: (action["tabIndex"] as? NSNumber)?.intValue
+            )
+            return
+        }
+        ensureSidebarBrowserVisible()
+        sidebarBrowser.executeAgentAction(action) { [weak self] payload in
+            self?.deliverSidebarAgentResult(cmdId: cmdId, payload: payload)
+        }
+    }
+
+    private func deliverSidebarAgentResult(cmdId: String, payload: [String: Any]) {
+        var envelope = payload
+        envelope["cmdId"] = cmdId
+        guard let data = try? JSONSerialization.data(withJSONObject: envelope),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "window.dispatchEvent(new CustomEvent('digby:sidebar-agent-result', { detail: \(json) }));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func dispatchSidebarControlEvent(action: String, runId: String) {
+        let obj: [String: Any] = ["action": action, "runId": runId]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "window.dispatchEvent(new CustomEvent('digby:sidebar-agent-control', { detail: \(json) }));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func dispatchTeachDemoEvent(_ payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "window.dispatchEvent(new CustomEvent('digby:demo-steps', { detail: \(json) }));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func handleStartTeachDemo(_ body: [String: Any]) {
+        ensureSidebarBrowserVisible()
+        var targetURL: URL? = nil
+        if let raw = (body["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            let normalized = raw.contains("://") ? raw : "https://\(raw)"
+            if let u = URL(string: normalized),
+               let scheme = u.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
+                targetURL = u
+            }
+        }
+        if targetURL == nil && sidebarBrowser.currentURL == nil {
+            targetURL = URL(string: "https://duckduckgo.com")
+        }
+        sidebarBrowser.startTeachDemo(startUrl: targetURL)
+        updateTeachDemoMenuItem()
+    }
+
+    private func handleStopTeachDemo() {
+        _ = sidebarBrowser.stopTeachDemo()
+        updateTeachDemoMenuItem()
+    }
+
+    @objc private func toggleTeachDemoFromMenu() {
+        if sidebarBrowser.isTeaching {
+            handleStopTeachDemo()
+        } else {
+            handleStartTeachDemo([:])
+        }
+    }
+
+    private func updateTeachDemoMenuItem() {
+        let update = { [weak self] in
+            guard let self = self, let sidebar = self.sidebarBrowser else { return }
+            self.teachDemoMenuItem.title = sidebar.isTeaching
+                ? "Stop Teaching Digby"
+                : "Teach Digby (Watch Me Once)"
+        }
+        if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
+    }
+
+    @objc private func toggleSidebarBrowser() {
+        if sidebarOpen {
+            closeSidebarBrowser()
+        } else {
+            ensureSidebarBrowserVisible()
+            if sidebarBrowser.currentURL == nil {
+                sidebarBrowser.focusAddressBar()
+            }
+        }
+    }
+
+    @objc private func newSidebarBrowserTab() {
+        ensureSidebarBrowserVisible()
+        _ = sidebarBrowser.newTab(url: nil, activate: true, focusBar: true)
+    }
+
+    @objc private func closeSidebarBrowserTab() {
+        guard sidebarOpen else { return }
+        sidebarBrowser.closeActiveTab(allowCloseSidebar: true)
+    }
+
+    @objc private func nextSidebarBrowserTab() {
+        guard sidebarOpen else { return }
+        sidebarBrowser.selectNextTab()
+    }
+
+    @objc private func previousSidebarBrowserTab() {
+        guard sidebarOpen else { return }
+        sidebarBrowser.selectPreviousTab()
+    }
+
+    @objc private func focusSidebarAddressBar() {
+        ensureSidebarBrowserVisible()
+        sidebarBrowser.focusAddressBar()
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        return 460
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        return max(460, splitView.bounds.width - 340)
+    }
+
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        if sidebarOpen {
+            let w = sidebarBrowser.containerView.frame.width
+            if w >= 340 { savedSidebarWidth = w }
+        }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        updateTeachDemoMenuItem()
     }
 
     // ── First-launch: move into /Applications ──────────────────────────────────
@@ -403,6 +750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard let host = webView.url?.host, !host.isEmpty else { window.title = "Digby"; return }
         let isDigby = DigbyServerConfig.shared.isAppHost(host)
         window.title = isDigby ? "Digby" : "Digby — \(host)"
+        scheduleSidebarBrowserStateDispatch()
     }
 
     private func injectPendingBootstrapTokenIfNeeded(for url: URL?) {
@@ -460,11 +808,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         if let url = url, downloadExtensions.contains(url.pathExtension.lowercased()) {
             decisionHandler(.download); return
         }
-        // 3. External links the user clicked → default browser
+        // 3. External links the user clicked → native split-sidebar browser
+        // Routed strictly on host (never widened by URL path patterns) so third-party
+        // pages never load inside the main shell that hosts the privileged JS bridge.
         if let url = url, let host = url.host,
-           navigationAction.navigationType == .linkActivated, !keepInApp(host) {
-            NSWorkspace.shared.open(url)
-            decisionHandler(.cancel); return
+           navigationAction.navigationType == .linkActivated {
+            if !keepInApp(host) || !DigbyServerConfig.shared.isAppHost(host) {
+                openInSidebarBrowser(url)
+                decisionHandler(.cancel); return
+            }
         }
         decisionHandler(.allow)
     }
@@ -535,6 +887,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func userContentController(_ controller: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         guard message.name == "digby",
+              message.webView === webView,
+              message.frameInfo.isMainFrame,
+              DigbyServerConfig.shared.isAppHost(message.frameInfo.securityOrigin.host),
               let body = message.body as? [String: Any],
               let type = body["type"] as? String else { return }
         switch type {
@@ -549,6 +904,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             DispatchQueue.main.async { [weak self] in
                 self?.openSelfHostSetup(focusUpdate: true)
             }
+        case "browser":
+            let action = (body["action"] as? String) ?? "open"
+            switch action {
+            case "open":
+                if let raw = (body["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !raw.isEmpty {
+                    let normalized = raw.contains("://") ? raw : "https://\(raw)"
+                    if let u = URL(string: normalized),
+                       let scheme = u.scheme?.lowercased(),
+                       scheme == "http" || scheme == "https" {
+                        let preferNewTab = (body["newTab"] as? Bool) == true
+                        let replaceActive = (body["replace"] as? Bool) == true
+                        openInSidebarBrowser(u, preferNewTab: preferNewTab, replaceActive: replaceActive)
+                    }
+                } else {
+                    ensureSidebarBrowserVisible()
+                    if sidebarBrowser.currentURL == nil {
+                        sidebarBrowser.focusAddressBar()
+                    }
+                }
+            case "close":
+                closeSidebarBrowser()
+            case "toggle":
+                toggleSidebarBrowser()
+            case "newTab":
+                ensureSidebarBrowserVisible()
+                var targetUrl: URL? = nil
+                if let raw = (body["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !raw.isEmpty {
+                    let normalized = raw.contains("://") ? raw : "https://\(raw)"
+                    if let u = URL(string: normalized),
+                       let scheme = u.scheme?.lowercased(),
+                       scheme == "http" || scheme == "https" {
+                        targetUrl = u
+                    }
+                }
+                _ = sidebarBrowser.newTab(url: targetUrl, activate: true, focusBar: targetUrl == nil)
+            case "switchTab":
+                ensureSidebarBrowserVisible()
+                if let tabId = body["tabId"] as? String, !tabId.isEmpty {
+                    _ = sidebarBrowser.selectTab(id: tabId)
+                } else if let idx = (body["tabIndex"] as? NSNumber)?.intValue {
+                    _ = sidebarBrowser.selectTab(at: idx)
+                }
+            case "closeTab":
+                let allowClose = (body["allowCloseSidebar"] as? Bool) ?? false
+                if let tabId = body["tabId"] as? String, !tabId.isEmpty {
+                    _ = sidebarBrowser.closeTab(id: tabId, allowCloseSidebar: allowClose)
+                } else if let idx = (body["tabIndex"] as? NSNumber)?.intValue {
+                    _ = sidebarBrowser.closeTab(at: idx, allowCloseSidebar: allowClose)
+                } else {
+                    sidebarBrowser.closeActiveTab(allowCloseSidebar: allowClose)
+                }
+            case "focusAddressBar":
+                focusSidebarAddressBar()
+            case "getState":
+                dispatchSidebarBrowserStateNow()
+            case "openExternal":
+                if let raw = body["url"] as? String,
+                   let u = URL(string: raw),
+                   let scheme = u.scheme?.lowercased(),
+                   scheme == "http" || scheme == "https" {
+                    NSWorkspace.shared.open(u)
+                }
+            default:
+                break
+            }
+        case "browserAgent":
+            if let cmdId = body["cmdId"] as? String,
+               let action = body["action"] as? [String: Any] {
+                handleSidebarBrowserAgent(cmdId: cmdId, action: action)
+            }
+        case "startTeachDemo":
+            handleStartTeachDemo(body)
+        case "stopTeachDemo":
+            handleStopTeachDemo()
         case "voice":   // VoiceMode.swift: reply-watcher events (replyStarted/Timeout/Failed)
                         // + the composer mic's `dictate` toggle (2026-10-20 —
                         // the web mic button hands its gesture to the native
@@ -682,8 +1113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if navigationAction.targetFrame == nil {
-            if let url = navigationAction.request.url, let host = url.host, !keepInApp(host) {
-                NSWorkspace.shared.open(url)
+            if let url = navigationAction.request.url, let host = url.host, (!keepInApp(host) || !isOAuthURL(url)) {
+                openInSidebarBrowser(url)
                 return nil
             }
             webView.load(navigationAction.request)
@@ -892,6 +1323,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let viewItem = NSMenuItem(); mainMenu.addItem(viewItem)
         let viewMenu = NSMenu(title: "View"); viewItem.submenu = viewMenu
+        viewMenu.delegate = self
+        let toggleBrowser = NSMenuItem(title: "Toggle Sidebar Browser", action: #selector(toggleSidebarBrowser), keyEquivalent: "B")
+        toggleBrowser.keyEquivalentModifierMask = [.shift, .command]
+        toggleBrowser.target = self
+        viewMenu.addItem(toggleBrowser)
+        let newTabItem = NSMenuItem(title: "New Browser Tab", action: #selector(newSidebarBrowserTab), keyEquivalent: "t")
+        newTabItem.keyEquivalentModifierMask = [.option, .command]
+        newTabItem.target = self
+        viewMenu.addItem(newTabItem)
+        let closeTabItem = NSMenuItem(title: "Close Browser Tab", action: #selector(closeSidebarBrowserTab), keyEquivalent: "w")
+        closeTabItem.keyEquivalentModifierMask = [.option, .command]
+        closeTabItem.target = self
+        viewMenu.addItem(closeTabItem)
+        let nextTabItem = NSMenuItem(title: "Next Browser Tab", action: #selector(nextSidebarBrowserTab), keyEquivalent: "]")
+        nextTabItem.keyEquivalentModifierMask = [.control, .command]
+        nextTabItem.target = self
+        viewMenu.addItem(nextTabItem)
+        let prevTabItem = NSMenuItem(title: "Previous Browser Tab", action: #selector(previousSidebarBrowserTab), keyEquivalent: "[")
+        prevTabItem.keyEquivalentModifierMask = [.control, .command]
+        prevTabItem.target = self
+        viewMenu.addItem(prevTabItem)
+        let focusUrlItem = NSMenuItem(title: "Focus Browser Address Bar", action: #selector(focusSidebarAddressBar), keyEquivalent: "L")
+        focusUrlItem.keyEquivalentModifierMask = [.shift, .command]
+        focusUrlItem.target = self
+        viewMenu.addItem(focusUrlItem)
+        viewMenu.addItem(.separator())
+        teachDemoMenuItem.title = "Teach Digby (Watch Me Once)"
+        teachDemoMenuItem.action = #selector(toggleTeachDemoFromMenu)
+        teachDemoMenuItem.target = self
+        viewMenu.addItem(teachDemoMenuItem)
+        viewMenu.addItem(.separator())
         let reload = NSMenuItem(title: "Reload", action: #selector(reloadPage), keyEquivalent: "r"); reload.target = self
         viewMenu.addItem(reload)
         let home = NSMenuItem(title: "Home", action: #selector(goHome), keyEquivalent: "H"); home.target = self
