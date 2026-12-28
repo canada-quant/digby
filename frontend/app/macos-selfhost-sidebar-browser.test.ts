@@ -85,6 +85,10 @@ describe('macOS self-host native split-sidebar browser pins', () => {
     expect(decideBody).not.toContain('isOAuthURL');
     expect(MAIN_SWIFT).not.toContain('path.contains("/oauth")');
     expect(MAIN_SWIFT).not.toContain('path.contains("/authorize")');
+    expect(MAIN_SWIFT).toContain('private func hostMatches(_ host: String, domain: String) -> Bool');
+    expect(MAIN_SWIFT).toContain('h == domain || h.hasSuffix("." + domain)');
+    expect(MAIN_SWIFT).not.toContain('host.contains("github.com")');
+    expect(MAIN_SWIFT).not.toContain('host.contains("google.com")');
     expect(MAIN_SWIFT).toContain('message.webView === webView');
     expect(MAIN_SWIFT).toContain('message.frameInfo.isMainFrame');
     expect(MAIN_SWIFT).toContain('DigbyServerConfig.shared.isAppHost(message.frameInfo.securityOrigin.host)');
@@ -94,6 +98,8 @@ describe('macOS self-host native split-sidebar browser pins', () => {
     expect(SIDEBAR_SWIFT).toContain('scheme != "file"');
     expect(SIDEBAR_SWIFT).toContain('navigationAction.navigationType == .linkActivated');
     expect(SIDEBAR_SWIFT).toContain('navigationAction.targetFrame?.isMainFrame == true');
+    expect(SIDEBAR_SWIFT).toContain('message.frameInfo.securityOrigin.host');
+    expect(SIDEBAR_SWIFT).toContain('if cookie.isSecure && !isHttps { return false }');
 
     // Minors 3-5: bounded streaming downloads, per-download destination map, superseding nav resolution
     expect(SIDEBAR_SWIFT).toContain('final class BoundedAgentDownloadDelegate');

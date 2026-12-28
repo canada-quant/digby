@@ -876,8 +876,10 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
     fileprivate func handleTeachScriptMessage(_ message: WKScriptMessage) {
         guard isTeaching,
               message.name == "digbyTeach",
+              message.frameInfo.isMainFrame,
               let raw = message.body as? [String: Any] else { return }
-        let sourceHost = message.webView?.url?.host ?? webView.url?.host ?? currentURL?.host ?? "site"
+        let originHost = message.frameInfo.securityOrigin.host
+        let sourceHost = originHost.isEmpty ? (message.webView?.url?.host ?? webView.url?.host ?? currentURL?.host ?? "site") : originHost
         let host = sourceHost.lowercased()
         guard let step = Self.sanitizeDemoStep(raw, currentHost: host) else { return }
 
@@ -2328,8 +2330,10 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
             return
         }
         let maxBytes = 25 * 1024 * 1024
+        let isHttps = url.scheme?.lowercased() == "https"
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
             let matching = cookies.filter { cookie in
+                if cookie.isSecure && !isHttps { return false }
                 let d = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
                 if d.isEmpty { return false }
                 return host == d || host.hasSuffix("." + d)
