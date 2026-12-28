@@ -39,6 +39,7 @@
  *     network voice would send the answer text to the browser vendor.
  */
 import type { MessageKey } from '@/lib/i18n/translate';
+import enCaChat from '@/lib/i18n/catalogs/en-CA/chat';
 
 /** The HTMLAudioElement surface the progressive Read aloud player uses —
  *  implemented by BOTH the Web Audio path and the <audio> fallback, so the
@@ -500,25 +501,46 @@ export interface ReadAloudSilenceOptions {
   playbackErrorName?: string;
 }
 
+export type ReadAloudSilenceReasonKey = Extract<
+  MessageKey<'chat'>,
+  | 'ttsSilenceBlocked'
+  | 'ttsSilenceNeedTap'
+  | 'ttsSilenceServerNoVoice'
+  | 'ttsSilenceServerNoVoicesInstalled'
+  | 'ttsSilenceNoVoices'
+  | 'ttsSilenceMuted'
+>;
+
 /**
- * The short inline reason the chat UI shows under an answer when read-aloud
- * produced no sound (ticket d6660cd9) — instead of failing silently. Ordered
- * most-actionable first: autoplay block, no user gesture, unavailable server
- * speech + no device voice, then the catch-all naming muted output.
+ * Catalog key for the short inline reason the chat UI shows under an answer
+ * when read-aloud produced no sound (ticket d6660cd9). Returns an i18n key
+ * from the `chat` namespace so callers render it in the user's active locale.
  */
-export function readAloudSilenceReason(cap: VoiceClientCapabilityReport, opts: ReadAloudSilenceOptions = {}): string {
+export function readAloudSilenceReasonKey(
+  cap: VoiceClientCapabilityReport,
+  opts: ReadAloudSilenceOptions = {},
+): ReadAloudSilenceReasonKey {
   if (opts.playbackErrorName === 'NotAllowedError' || cap.audioContextState === 'suspended' || cap.audioContextState === 'interrupted') {
-    return 'Your browser blocked audio playback — tap Read aloud again to allow sound.';
+    return 'ttsSilenceBlocked';
   }
   if (cap.userActivation === false) {
-    return 'Your browser needs a tap on the page before it can play audio — tap Read aloud again.';
+    return 'ttsSilenceNeedTap';
   }
   if (opts.serverTtsFailed) {
-    if (!cap.speechSynthesis) return 'The Digby speech service is unavailable right now, and this browser has no built-in voice to fall back on.';
-    if (cap.voiceCount === 0) return 'The Digby speech service is unavailable right now, and no voices are installed on this device.';
+    if (!cap.speechSynthesis) return 'ttsSilenceServerNoVoice';
+    if (cap.voiceCount === 0) return 'ttsSilenceServerNoVoicesInstalled';
   }
   if (cap.speechSynthesis && cap.voiceCount === 0) {
-    return 'No voices are installed on this device, so browser speech cannot read this answer.';
+    return 'ttsSilenceNoVoices';
   }
-  return 'Nothing was heard — check that your device volume is up and the output is not muted or on another speaker.';
+  return 'ttsSilenceMuted';
+}
+
+/**
+ * Default-locale (en-CA) helper resolving the inline read-aloud silence reason
+ * from the `chat` catalog. Callers with a translator should prefer
+ * `t(readAloudSilenceReasonKey(cap, opts))`.
+ */
+export function readAloudSilenceReason(cap: VoiceClientCapabilityReport, opts: ReadAloudSilenceOptions = {}): string {
+  return enCaChat[readAloudSilenceReasonKey(cap, opts)];
 }

@@ -33,7 +33,7 @@ import { googleApi, voiceApi, feedbackApi, filesApi, type GoogleAccount, type Fe
 import {
   unlockSpeechAudio, createAudioClip, playbackFailureKey, ttsStreamErrorKey, withoutDeviceVoiceOffer,
   speakWithBrowserTts, cancelBrowserTts, browserTtsAvailable, browserTtsSpeakable,
-  collectVoiceClientCapability, readAloudSilenceReason, type SpeechClipHandle,
+  collectVoiceClientCapability, readAloudSilenceReasonKey, type SpeechClipHandle,
 } from '@/lib/speech-audio';
 import type { TextSizeClasses } from '@/lib/preferences';
 import { Button } from '@/components/ui/button';
@@ -2514,7 +2514,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
     // AudioContext state — report the fresh capability too (deduped).
     void voiceApi.reportClientStatus(collectVoiceClientCapability() as unknown as Record<string, unknown>);
     const noteSilence = (opts: { serverTtsFailed?: boolean; playbackErrorName?: string } = {}) => {
-      setReadAloudNotice(readAloudSilenceReason(collectVoiceClientCapability(), opts));
+      setReadAloudNotice(t(readAloudSilenceReasonKey(collectVoiceClientCapability(), opts)));
     };
     setTtsLoading(true);
     if (!audioUnlocked && typeof Audio === 'undefined' && !browserTtsAvailable()) {
@@ -2620,7 +2620,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           // Awaited: the device voice may wait (≤ 1 s) for the voice list to load.
           if (await speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang)) {
             const capAfter = collectVoiceClientCapability();
-            setReadAloudNotice(browserTtsSpeakable() ? null : readAloudSilenceReason(capAfter));
+            setReadAloudNotice(browserTtsSpeakable() ? null : t(readAloudSilenceReasonKey(capAfter)));
             readAloudPlaying(deviceVoiceToken);
           }
           // Stopped (the button) or superseded (a Retry, another row's read)
@@ -2708,7 +2708,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         }
         if (deviceVoiceStarted) {
           const capAfter = collectVoiceClientCapability();
-          setReadAloudNotice(browserTtsSpeakable() ? null : readAloudSilenceReason(capAfter));
+          setReadAloudNotice(browserTtsSpeakable() ? null : t(readAloudSilenceReasonKey(capAfter)));
           readAloudPlaying(deviceVoiceToken);
           toast.info(t('ttsUsingDeviceVoice', { reason: specific }), { action: retryReadAloudAction() });
         } else {

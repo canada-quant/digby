@@ -30,8 +30,8 @@ describe('d6660cd9 — browser capability report + inline silence reason', () =>
   it('a silent read-aloud renders an inline role=status notice under the answer', () => {
     expect(TRANSCRIPT_SRC).toContain('data-read-aloud-notice');
     expect(TRANSCRIPT_SRC).toMatch(/role="status"/);
-    expect(TRANSCRIPT_SRC).toContain('readAloudSilenceReason(collectVoiceClientCapability()');
-    expect(SPEECH_LAYER_SRC).toMatch(/export function readAloudSilenceReason\(/);
+    expect(TRANSCRIPT_SRC).toContain('readAloudSilenceReasonKey(collectVoiceClientCapability()');
+    expect(SPEECH_LAYER_SRC).toMatch(/export function readAloudSilenceReasonKey\(/);
     // The notice keeps the hover-revealed action row pinned visible on desktop.
     expect(TRANSCRIPT_SRC).toContain('!!readAloudNotice');
   });
@@ -42,7 +42,7 @@ describe('d6660cd9 — browser capability report + inline silence reason', () =>
     // the zero-voice cause when the report says none are installed.
     expect(SPEECH_LAYER_SRC).toMatch(/export function browserTtsSpeakable\(/);
     expect(TRANSCRIPT_SRC).toContain('!ghostRead && browserTtsAvailable()');
-    expect(TRANSCRIPT_SRC).toMatch(/setReadAloudNotice\(browserTtsSpeakable\(\) \? null : readAloudSilenceReason\(capAfter\)\);\n\s+readAloudPlaying\(deviceVoiceToken\);/);
+    expect(TRANSCRIPT_SRC).toMatch(/setReadAloudNotice\(browserTtsSpeakable\(\) \? null : t\(readAloudSilenceReasonKey\(capAfter\)\)\);\n\s+readAloudPlaying\(deviceVoiceToken\);/);
   });
 
   it('the platform state exposes voice/TTS: a read_aloud setup feature for every viewer + an overview voice field', () => {
