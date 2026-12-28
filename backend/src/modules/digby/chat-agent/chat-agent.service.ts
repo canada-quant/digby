@@ -452,6 +452,44 @@ function scheduleBoundedDrainRetries(chatId: string, userId: string): void {
   pendingDrainRetryTimers.set(chatId, timers);
 }
 
+export type DetachedChatRunRefusalReason =
+  | 'retiring'
+  | 'supervisor_off'
+  | 'agent_paused'
+  | 'org_quota'
+  | 'email_unverified'
+  | 'spend_cap'
+  | 'redis_claim_unavailable';
+
+const lastDetachedRefusalByChat = new Map<string, { reason: DetachedChatRunRefusalReason; at: number }>();
+
+function recordDetachedRefusal(chatId: string | null, reason: DetachedChatRunRefusalReason): void {
+  if (!chatId) return;
+  if (lastDetachedRefusalByChat.size > 500) {
+    const cutoff = Date.now() - 30_000;
+    for (const [k, v] of lastDetachedRefusalByChat) if (v.at < cutoff) lastDetachedRefusalByChat.delete(k);
+  }
+  lastDetachedRefusalByChat.set(chatId, { reason, at: Date.now() });
+}
+
+/** Consume the refusal reason from a just-failed startDetachedChatRun on `chatId`, if any. */
+export function takeLastDetachedRefusal(chatId: string): DetachedChatRunRefusalReason | null {
+  const entry = lastDetachedRefusalByChat.get(chatId);
+  if (!entry) return null;
+  lastDetachedRefusalByChat.delete(chatId);
+  return Date.now() - entry.at <= 15_000 ? entry.reason : null;
+}
+
+/** Peek the last refusal reason stamped for `chatId` WITHOUT consuming it (takeLastDetachedRefusal owns the consume). */
+export function peekLastDetachedRefusal(chatId: string): DetachedChatRunRefusalReason | null {
+  const entry = lastDetachedRefusalByChat.get(chatId);
+  if (!entry) return null;
+  return Date.now() - entry.at <= 15_000 ? entry.reason : null;
+}
+
+/** Refusals that mean "no run right now, retry soon" — every OTHER reason is durable (the wake cannot run until the condition is fixed). */
+export const TRANSIENT_DETACHED_REFUSALS: ReadonlySet<DetachedChatRunRefusalReason> = new Set(['retiring', 'redis_claim_unavailable']);
+
 function evictLiveRun(key: string): void {
   if (typeof abortLiveRun === 'function') abortLiveRun(key);
   else endLiveRun(key);
@@ -476,6 +514,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   if (machineTriggered && isRetiring()) {
     logger.info(`chat-agent: retiring colour (since ${retiringSinceIso()}) — not starting machine run for ${chatId ?? 'anonymous'} (origin ${String(args.messageOrigin ?? (args.machineWake ? 'machineWake' : 'unknown'))}); it parks for the new colour`, { source: 'chat-agent' });
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.MACHINE_START_DEFERRED_RETIRING, sessionId: chatId ?? undefined, meta: { origin: String(args.messageOrigin ?? (args.machineWake ? 'machineWake' : 'unknown')) } });
+    recordDetachedRefusal(chatId, 'retiring');
     return null;
   }
   // SUPERVISOR OFF SWITCH backstop (owner 2026-09-26; platform/supervisor-
@@ -489,6 +528,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
     const off = await supervisorWakeSkipById(chatId, `detached:${origin}`).catch(() => null);
     if (off) {
       logger.info(`chat-agent: ${off} supervisor switch is OFF — not starting machine run for ${chatId} (origin ${origin})`, { source: 'chat-agent' });
+      recordDetachedRefusal(chatId, 'supervisor_off');
       return null;
     }
   }
@@ -504,6 +544,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       .catch(() => null);
     if (agentHold) {
       logger.info(`chat-agent: named agent for chat ${chatId} is ${agentHold} — not starting a run (it waits for resume)`, { source: 'chat-agent' });
+      recordDetachedRefusal(chatId, 'agent_paused');
       return null;
     }
   }
@@ -530,6 +571,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
     } catch (quotaErr: any) {
       if (quotaErr?.name === 'OrgQuotaExceededError') {
         logger.info(`chat-agent: org quota exhausted — not starting machine run for ${chatId ?? 'anonymous'} (origin ${String(args.messageOrigin ?? (args.machineWake ? 'machineWake' : 'unknown'))}): ${quotaErr.message}`, { source: 'chat-agent' });
+        recordDetachedRefusal(chatId, 'org_quota');
         return null;
       }
       // A POLICY verdict, not an infra fault (ticket fdb4523f): an unverified
@@ -537,6 +579,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       // refusal — do not start the run, and do not mislabel it "proceeding".
       if (quotaErr?.name === 'EmailVerificationRequiredError') {
         logger.info(`chat-agent: email verification required — not starting machine run for ${chatId ?? 'anonymous'}: ${quotaErr.message}`, { source: 'chat-agent' });
+        recordDetachedRefusal(chatId, 'email_unverified');
         return null;
       }
       // The ONE usage limit (owner directive 2026-11-07T06:40Z): a hard lifetime
@@ -548,6 +591,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       // fail-open this guard exists to prevent.
       if (quotaErr?.name === 'SpendCapReachedError') {
         logger.info(`chat-agent: lifetime spend cap reached — not starting machine run for ${chatId ?? 'anonymous'}: ${quotaErr.message}`, { source: 'chat-agent' });
+        recordDetachedRefusal(chatId, 'spend_cap');
         return null;
       }
       // NOT a quota verdict — an infra error must not silently swallow a wake.
@@ -565,7 +609,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
     || !!args.escalation;
   if (chatId && !(await claimChatLiveRun(chatId, { machineTriggered, failClosed: parkableClaim }))) {
     evictLiveRun(key); // zero-retention abort — another PROCESS owns this chat, or the Redis claim could not be made
-    if (parkableClaim) consumeChatClaimRefusal(chatId);
+    if (parkableClaim && consumeChatClaimRefusal(chatId)) recordDetachedRefusal(chatId, 'redis_claim_unavailable');
     return null;
   }
   if (chatId) clearPendingDrainRetries(chatId);
