@@ -96,6 +96,26 @@ export const PLATFORM_OBSERVE_TOOLS: ReadonlySet<string> = new Set([
  */
 export const INFRA_PROBE_SUBJECT_RE = /\b(?:box|tailnet|remote host)\b/i;
 
+/**
+ * Remote-infra probe subjects that even `get_fleet_telemetry` cannot observe:
+ * `get_fleet_telemetry` directly returns per-box SHA/health (`view: 'boxes'`),
+ * whereas `tailnet` and arbitrary `remote host` checks still require a shell
+ * or web probe (preserving the ticket 4df4bb41 anti-laundering invariant).
+ */
+export const NON_TELEMETRY_INFRA_PROBE_RE = /\b(?:tailnet|remote host)\b/i;
+
+/**
+ * True when an executed `get_fleet_telemetry` call evidences a box-health
+ * `probe` line that explicitly reports a `get_fleet_telemetry` read and makes
+ * no `tailnet` / `remote host` claim. Generic PLATFORM_OBSERVE_TOOLS
+ * (`get_chat_status`, `todo_get`, …) still never evidence any
+ * INFRA_PROBE_SUBJECT_RE line.
+ */
+export function fleetTelemetryEvidencesInfraProbe(tool: string, claimText?: string): boolean {
+  if (tool !== 'get_fleet_telemetry' || !claimText) return false;
+  return /\bget_fleet_telemetry\b/i.test(claimText) && !NON_TELEMETRY_INFRA_PROBE_RE.test(claimText);
+}
+
 // ── DEPLOY-OBSERVATION evidence tier (shortfall F32, 2026-10-22) ────────────
 //
 // The incident class (found by the verifier-strike surface probe, explorer
@@ -143,10 +163,27 @@ export const DEPLOY_HEALTH_SURFACE_RE = /\b(?:health\s?check|prod|digby\.ai)\b[^
  */
 export const DEPLOY_ACTION_VERB_RE = /\b(?:(?:re)?deploy\w*|shipped|rolled\s+out|went\s+live|pushed\s+to\s+prod)\b/i;
 
-/** True when a `deploy` claim line is the pure OBSERVATION shape (no deploy verb): "health check 200", "prod green", "digby.ai healthy". */
+const FLEET_TELEMETRY_VIEW_NAME = '(?:boxes|deploy|health|metrics|errors|all)';
+const FLEET_TELEMETRY_VIEW_ARG_RE = new RegExp(
+  `\\bview\\s*(?:[:=]\\s*)?['"\`]*${FLEET_TELEMETRY_VIEW_NAME}['"\`]*(?:\\s*(?:\\/|,|\\band\\s+(?:['"\`]*view\\s*)?)\\s*['"\`]*${FLEET_TELEMETRY_VIEW_NAME}['"\`]*)*`,
+  'gi',
+);
+
+/**
+ * True when a `deploy` claim line is the pure OBSERVATION shape (no deploy
+ * action verb): either a health-surface line ("health check 200", "prod green",
+ * "digby.ai healthy") OR an explicit `get_fleet_telemetry` read report whose
+ * only `deploy` token is the `view 'deploy'` parameter itself. Any deploy
+ * action verb outside the view selector still returns false (action-only).
+ */
 export function isDeployObservationClaimText(text?: string): boolean {
   if (!text) return false;
-  return DEPLOY_HEALTH_SURFACE_RE.test(text) && !DEPLOY_ACTION_VERB_RE.test(text);
+  if (DEPLOY_HEALTH_SURFACE_RE.test(text) && !DEPLOY_ACTION_VERB_RE.test(text)) return true;
+  if (/\bget_fleet_telemetry\b/i.test(text)) {
+    const withoutViewSelector = text.replace(FLEET_TELEMETRY_VIEW_ARG_RE, ' ');
+    return !DEPLOY_ACTION_VERB_RE.test(withoutViewSelector);
+  }
+  return false;
 }
 
 /**
