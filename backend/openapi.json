@@ -1542,6 +1542,21 @@
         ]
       }
     },
+    "/api/digby/coding/cli/install.sh": {
+      "get": {
+        "summary": "Sh",
+        "tags": [
+          "coding"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Self-hosted CLI one-line installer script (open, read-only, rate-limited)."
+      }
+    },
     "/api/digby/generated-files/{id}/download": {
       "get": {
         "summary": "Download generated file",
@@ -3768,6 +3783,49 @@
         "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured."
       }
     },
+    "/api/digby/inbound/signal/webhook": {
+      "post": {
+        "summary": "Signal webhook",
+        "tags": [
+          "inbound"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Self-host messaging gateways (Signal, Matrix Appservice/bridge, Home Assistant Assist/automation)."
+      }
+    },
+    "/api/digby/inbound/matrix/events": {
+      "post": {
+        "summary": "Matrix events",
+        "tags": [
+          "inbound"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/digby/inbound/homeassistant/webhook": {
+      "post": {
+        "summary": "Homeassistant webhook",
+        "tags": [
+          "inbound"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
     "/api/digby/inbound/channels": {
       "get": {
         "summary": "List channels",
@@ -5316,6 +5374,220 @@
         "parameters": [
           {
             "name": "questionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/platform/code/skills": {
+      "get": {
+        "summary": "List skills",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Skills CLI surface (`digby import --apply` + `digby skills list|install|import|review`)\nAccepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      },
+      "post": {
+        "summary": "Create skill",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      }
+    },
+    "/api/digby/platform/code/skills/import": {
+      "post": {
+        "summary": "Import skill",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      }
+    },
+    "/api/digby/platform/code/skills/import-url": {
+      "post": {
+        "summary": "Import skill from url",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      }
+    },
+    "/api/digby/platform/code/skills/suggestions": {
+      "get": {
+        "summary": "List skill suggestions",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      }
+    },
+    "/api/digby/platform/code/skills/suggestions/{id}/accept": {
+      "post": {
+        "summary": "Accept skill suggestion",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/platform/code/skills/suggestions/{id}/reject": {
+      "post": {
+        "summary": "Reject skill suggestion",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`.",
+        "parameters": [
+          {
+            "name": "id",
             "in": "path",
             "required": true,
             "schema": {
@@ -13342,6 +13614,31 @@
     "/api/digby/skills/hygiene": {
       "get": {
         "summary": "Deterministic duplicate, trigger-overlap, oversized, and stale skill library hygiene report",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/skills/import-url": {
+      "post": {
+        "summary": "Fetch, verify, scan, and save a SKILL.md from an allowlisted HTTPS URL (agentskills.io, GitHub)",
         "tags": [
           "skills"
         ],

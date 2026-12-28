@@ -1,7 +1,7 @@
 import apiClient from '../api-client';
 
-/** Inbound channels (AGT-2) — backend inbound/inbound.routes.ts /inbound/*. */
-export type InboundChannelId = 'slack' | 'discord' | 'whatsapp' | 'email' | 'imessage';
+/** Inbound channels (AGT-2 + self-host gateways) — backend inbound/inbound.routes.ts /inbound/*. */
+export type InboundChannelId = 'slack' | 'discord' | 'whatsapp' | 'email' | 'imessage' | 'signal' | 'matrix' | 'homeassistant';
 
 export interface InboundAllowlistEntry {
   handle: string;
