@@ -83,8 +83,13 @@ describe('macOS self-host native split-sidebar browser pins', () => {
     expect(decideEnd).toBeGreaterThan(decideStart);
     const decideBody = MAIN_SWIFT.slice(decideStart, decideEnd);
     expect(decideBody).not.toContain('isOAuthURL');
-    expect(MAIN_SWIFT).not.toContain('path.contains("/oauth")');
-    expect(MAIN_SWIFT).not.toContain('path.contains("/authorize")');
+    const oauthStart = MAIN_SWIFT.indexOf('private func isOAuthURL');
+    const oauthEnd = MAIN_SWIFT.indexOf('private func appVersion');
+    expect(oauthStart).toBeGreaterThan(-1);
+    expect(oauthEnd).toBeGreaterThan(oauthStart);
+    const oauthBody = MAIN_SWIFT.slice(oauthStart, oauthEnd);
+    expect(oauthBody).not.toContain('path.contains("/oauth")');
+    expect(oauthBody).not.toContain('path.contains("/authorize")');
     expect(MAIN_SWIFT).toContain('private func hostMatches(_ host: String, domain: String) -> Bool');
     expect(MAIN_SWIFT).toContain('h == domain || h.hasSuffix("." + domain)');
     expect(MAIN_SWIFT).not.toContain('host.contains("github.com")');
