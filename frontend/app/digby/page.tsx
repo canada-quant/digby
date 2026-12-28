@@ -53,7 +53,6 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
-  FolderUp,
   SquarePen,
   Share2,
   Users,
@@ -181,7 +180,8 @@ import { ChatExportMenuItems } from './components/ChatTransferMenu';
 import type { ChatImage, CodingMessage } from '@/lib/api/coding';
 import type { ChatComposerHandle } from './components/ChatComposerTextarea';
 import { readPrefill, withoutPrefill } from '@/lib/chat-prefill';
-import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN } from './components/ChatComposer';
+import ChatComposer, { COMPOSER_TOOL_BTN } from './components/ChatComposer';
+import ComposerAttachMenu from './components/ComposerAttachMenu';
 import { weatherIconFor } from '@/lib/weather-icon';
 import {
   AttachmentChips,
@@ -5427,26 +5427,13 @@ export default function DigbyPage() {
                       Paperclip). Ticket 625773b5: rendered for guests too — the
                       C3 "no attachments for guests" gate is lifted (owner
                       report); uploads go to the open /upload route. */}
-                  <button
-                    type="button"
-                    className={cn(COMPOSER_ATTACH_BTN, attachments.length > 0 && 'text-ink border-line-2')}
-                    onClick={() => fileInputRef.current?.click()}
+                  <ComposerAttachMenu
+                    onPickFiles={() => fileInputRef.current?.click()}
+                    onPickFolder={() => folderInputRef.current?.click()}
+                    busy={uploading}
                     disabled={uploading}
-                    title={tComposer('addFiles')}
-                    aria-label={tComposer('attachFiles')}
-                  >
-                    {uploading ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-[17px]" strokeWidth={1.75} />}
-                  </button>
-                  <button
-                    type="button"
-                    className={COMPOSER_TOOL_BTN}
-                    onClick={() => folderInputRef.current?.click()}
-                    disabled={uploading}
-                    title={tComposer('addFolder')}
-                    aria-label={tComposer('attachFolder')}
-                  >
-                    <FolderUp className="size-[16px]" strokeWidth={1.75} />
-                  </button>
+                    active={attachments.length > 0}
+                  />
                   {/* Ghost composer toggle (2026-10-22) — SIGNED-IN, home: ARMS
                       ghost for the chat the next send creates (createChatWithGhost
                       puts ghostMode:true on POST /chats), so the first message is

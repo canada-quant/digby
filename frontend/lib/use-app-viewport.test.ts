@@ -329,8 +329,10 @@ describe('composer rhythm (owner 2026-09-17 "not nicely even or centered … too
     expect(composer).toContain("'relative flex size-[34px] shrink-0 items-center justify-center rounded-full");
     expect(composer).toContain("'relative flex size-9 shrink-0 items-center justify-center rounded-full '");
     const view = read('app/digby/components/CodeSessionView.tsx');
-    // attach + mic ride the shared circles — no 44px touch-only floor that made the row taller than the send button on phones
-    expect(view).toContain('className={COMPOSER_ATTACH_BTN}');
+    // attach + mic ride the shared circles — no 44px touch-only floor that made the row taller than the send button on phones.
+    // The attach circle is the shared ComposerAttachMenu trigger (still COMPOSER_ATTACH_BTN).
+    expect(view).toContain('<ComposerAttachMenu');
+    expect(read('app/digby/components/ComposerAttachMenu.tsx')).toContain("triggerClassName ?? cn(COMPOSER_ATTACH_BTN, active && 'text-ink border-line-2')");
     expect(view).toContain(': COMPOSER_TOOL_BTN}');
     expect(view).not.toContain('min-h-11 min-w-11 [@media(pointer:fine)]:min-h-8');
   });
