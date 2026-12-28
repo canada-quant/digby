@@ -61,37 +61,67 @@ export async function resolveParkedQuestionWithOwnerText(input: {
     // The confirm-pending presence key is the cross-surface truth for "this
     // chat is parked on a human decision" (written by whichever tier runs the
     // agent — WEB for chat runs, WORKER for coding runs).
-    const { readConfirmPendingForChats } = await import('./confirm-pending');
+    const {
+      readConfirmPendingForChats,
+      claimQuestionResolution,
+      releaseQuestionResolutionClaim,
+      clearConfirmPending,
+    } = await import('./confirm-pending');
     const entry = (await readConfirmPendingForChats([input.chatId])).get(input.chatId);
     if (!entry || entry.kind !== 'question') return none;
 
-    // 1. Durable FIRST (first-writer-wins): the record must read 'answered'
-    //    with the owner's text BEFORE any cancel/stop path can write
-    //    'expired' (a preempt cancels the machine run right after this in the
-    //    chat lane — the answer must survive it).
-    try {
-      const { markDurableResolved } = await import('./coding/pending-durable');
-      await markDurableResolved('question', entry.id, 'answered', answer);
-    } catch { /* the live-wait resolve below still lands the answer */ }
+    // Atomic one-shot claim (Wave 9A P0 #3): if the UI card click or another
+    // message already claimed this questionId across boxes, return { resolved: false }
+    // so this follow-up queues cleanly instead of vanishing or overwriting.
+    // Failure-safe: keep `confirm:pending` intact until live delivery succeeds,
+    // and release the claim on failure so retries / card clicks succeed cleanly.
+    let claimed = false;
+    if (typeof claimQuestionResolution === 'function') {
+      claimed = await claimQuestionResolution(entry.id);
+      if (!claimed) return none;
+    }
 
-    // 2. Resolve the live wait: the in-process registry when the run executes
-    //    HERE (chat runs and this-instance coding runs), else the mailbox the
-    //    owning process drains (run-executor cancelPoll / chat-agent heartbeat).
+    let resolvedOk = false;
     let via: 'local' | 'mailbox' | null = null;
     try {
-      const { questionSession, resolveAnswer } = await import('./coding/question-registry');
-      if (questionSession(entry.id) === input.chatId) {
-        if (resolveAnswer(entry.id, answer)) via = 'local';
-      }
-    } catch { /* fall through to the mailbox */ }
-    if (!via) {
+      // 1. Durable FIRST (first-writer-wins): the record must read 'answered'
+      //    with the owner's text BEFORE any cancel/stop path can write
+      //    'expired' (a preempt cancels the machine run right after this in the
+      //    chat lane — the answer must survive it).
       try {
-        const { publishQuestionResolution } = await import('./coding/session-run-lock');
-        await publishQuestionResolution(input.chatId, entry.id, answer);
-        via = 'mailbox';
-      } catch { via = null; }
+        const { markDurableResolved } = await import('./coding/pending-durable');
+        await markDurableResolved('question', entry.id, 'answered', answer);
+      } catch { /* the live-wait resolve below still lands the answer */ }
+
+      // 2. Resolve the live wait: the in-process registry when the run executes
+      //    HERE (chat runs and this-instance coding runs), else the mailbox the
+      //    owning process drains (run-executor cancelPoll / chat-agent heartbeat).
+      try {
+        const { questionSession, resolveAnswer } = await import('./coding/question-registry');
+        if (questionSession(entry.id) === input.chatId) {
+          if (resolveAnswer(entry.id, answer)) via = 'local';
+        }
+      } catch { /* fall through to the mailbox */ }
+      if (!via) {
+        try {
+          const { publishQuestionResolution } = await import('./coding/session-run-lock');
+          const published = await publishQuestionResolution(input.chatId, entry.id, answer);
+          if (published !== false) via = 'mailbox';
+        } catch { via = null; }
+      }
+      if (!via) return none;
+
+      // Delivery succeeded — keep the one-shot claim permanent and clear the
+      // pending card ONLY now that the answer has actually landed.
+      resolvedOk = true;
+      if (typeof clearConfirmPending === 'function') {
+        await clearConfirmPending(input.chatId, entry.id);
+      }
+    } finally {
+      if (!resolvedOk && claimed && typeof releaseQuestionResolutionClaim === 'function') {
+        await releaseQuestionResolutionClaim(entry.id);
+      }
     }
-    if (!via) return none;
 
     // 3. Close the flagged owner-question rows for the same decision (the
     //    992c8374 machinery — which, ticket 356d21bb, also unblocks every

@@ -16,8 +16,10 @@ describe('composer attachment in-flight send guard', () => {
     expect(frComposer.uploadingAttachments.length).toBeGreaterThan(10);
   });
 
-  it('tracks counted attachBusy across processFiles and blocks home send while uploading', () => {
-    expect(PAGE).toContain('const attachBusyRef = useRef(0);');
+  it('tracks counted per-bucket attachBusy across processFiles and blocks home send while uploading', () => {
+    expect(PAGE).toContain('const attachBusyCountByChatRef = useRef<Map<string, number>>(new Map());');
+    expect(PAGE).toContain('beginBucketAttachBusy(bucketKey);');
+    expect(PAGE).toContain('endBucketAttachBusy(bucketKey);');
     expect(PAGE).toContain("if (attachBusy) {\n        toast.error(tComposer('uploadingAttachments'));\n        return;\n      }");
     expect(PAGE).toContain('attachmentsUploading: attachBusy,');
     expect(PAGE).toContain('canSubmit={(hasText || attachments.length > 0) && !attachBusy}');

@@ -31,8 +31,12 @@ jest.mock('./coding/question-registry', () => ({
 }));
 
 const mockReadPending: jest.Mock = jest.fn(async () => new Map());
+const mockClaimQuestionResolution: jest.Mock = jest.fn(async () => true);
+const mockClearConfirmPending: jest.Mock = jest.fn(async () => undefined);
 jest.mock('./confirm-pending', () => ({
   readConfirmPendingForChats: (...a: any[]) => mockReadPending(...a),
+  claimQuestionResolution: (...a: any[]) => mockClaimQuestionResolution(...a),
+  clearConfirmPending: (...a: any[]) => mockClearConfirmPending(...a),
 }));
 
 // Cross-instance seam (dynamically imported on a local-registry miss): the Redis
@@ -122,6 +126,8 @@ beforeEach(() => {
   mockQuestionSession.mockReturnValue('c1');
   mockResolveAnswer.mockReturnValue(true);
   mockReadPending.mockResolvedValue(new Map()); // clearAllMocks keeps prior mockResolvedValue — reset the default
+  mockClaimQuestionResolution.mockResolvedValue(true);
+  mockClearConfirmPending.mockResolvedValue(undefined);
   mockListPending.mockResolvedValue([]);
   mockListExpired.mockResolvedValue([]);
   mockResolvePending.mockResolvedValue(true);
@@ -154,14 +160,27 @@ describe('postChatQuestion', () => {
     expect(res.body).toEqual({ success: false, error: 'unknown_or_expired' });
   });
 
-  it('cross-instance: local registry miss + Redis pending key for THIS chat → mailbox publish + success', async () => {
+  it('cross-instance: local registry miss + Redis pending key for THIS chat → mailbox publish + immediate clearConfirmPending + success', async () => {
     mockQuestionSession.mockReturnValue(null); // run lives on the peer web instance
     mockGetPendingSession.mockResolvedValue('c1');
     const res = mkRes();
     await controller.postChatQuestion(mkReq(), res);
     expect(mockResolveAnswer).not.toHaveBeenCalled(); // nothing local to resolve
+    expect(mockClaimQuestionResolution).toHaveBeenCalledWith('q-1');
+    expect(mockClearConfirmPending).toHaveBeenCalledWith('c1', 'q-1');
     expect(mockPublishResolution).toHaveBeenCalledWith('c1', 'q-1', 'use staging');
     expect(res.body).toEqual({ success: true });
+  });
+
+  it('Wave 9A P0 #3: cross-instance card click returns unknown_or_expired without publishing when message-as-answer already claimed the question', async () => {
+    mockQuestionSession.mockReturnValue(null);
+    mockGetPendingSession.mockResolvedValue('c1');
+    mockClaimQuestionResolution.mockResolvedValueOnce(false);
+    const res = mkRes();
+    await controller.postChatQuestion(mkReq(), res);
+    expect(mockPublishResolution).not.toHaveBeenCalled();
+    expect(mockClearConfirmPending).not.toHaveBeenCalled();
+    expect(res.body).toEqual({ success: false, error: 'unknown_or_expired' });
   });
 
   it('cross-instance: Redis pending key belongs to ANOTHER chat → unknown, nothing published', async () => {

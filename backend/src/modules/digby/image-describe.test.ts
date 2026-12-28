@@ -26,7 +26,8 @@ jest.mock('./heic', () => ({
   isHeicMime: (m: string) => m === 'image/heic' || m === 'image/heif',
 }));
 
-import { answerImageQuestion, describeImageWithVision, ANSWER_MAX_TOKENS, ANSWER_TIMEOUT_MS, DEFAULT_IMAGE_QUESTION } from './image-describe';
+import { answerImageQuestion, describeImageWithVision, ANSWER_MAX_TOKENS, ANSWER_TIMEOUT_MS, DEFAULT_IMAGE_QUESTION, MAX_CONCURRENT_VISION_DESCRIBE } from './image-describe';
+import { __resetProviderCooldownForTests } from './coding/provider-cooldown';
 
 const SEAT = { model: 'glm-5.3-flash', label: 'Z.AI', url: 'https://api.z.ai/x', apiKey: 'k' };
 const FALLBACK = { model: 'exampleorg-vision', label: 'exampleorg', url: 'https://llm.example.test/v1/chat/completions', apiKey: '' };
@@ -104,5 +105,51 @@ describe('describeImageWithVision is unchanged', () => {
     expect(textOf(call)).toMatch(/File: kb\.png$/);
     expect(call[2]).toEqual({ maxTokens: 4000, timeoutMs: 45_000 });
     expect(mockSeatProviderChain).toHaveBeenCalledWith('vision_describe', 'glm-5.3-flash', { requiresVision: true });
+  });
+
+  it('Wave 9B Class 3.2: bounds concurrent vision calls to MAX_CONCURRENT_VISION_DESCRIBE (2)', async () => {
+    __resetProviderCooldownForTests();
+    mockSeatProviderChain.mockResolvedValue([SEAT]);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    mockSeatCompletion.mockImplementation(async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 25));
+      inFlight -= 1;
+      return ok('bounded');
+    });
+
+    const results = await Promise.all(
+      Array.from({ length: 6 }, (_, i) => describeImageWithVision(Buffer.from(`img-${i}`), 'image/png', `f${i}.png`)),
+    );
+    expect(results).toEqual(Array(6).fill('bounded'));
+    expect(MAX_CONCURRENT_VISION_DESCRIBE).toBe(2);
+    expect(maxInFlight).toBe(2);
+  });
+
+  it('Wave 9B Class 3.2: retries transient 429/5xx up to 2 times (honoring Retry-After) while skipping quota-exhausted latches', async () => {
+    __resetProviderCooldownForTests();
+    mockSeatProviderChain.mockResolvedValue([SEAT]);
+    const transient429 = Object.assign(new Error('HTTP 429'), { response: { status: 429, headers: { 'retry-after': '0' } } });
+    const transient503 = Object.assign(new Error('HTTP 503'), { response: { status: 503 } });
+    mockSeatCompletion
+      .mockRejectedValueOnce(transient429)
+      .mockRejectedValueOnce(transient503)
+      .mockResolvedValueOnce(ok('recovered on retry 2'));
+
+    const res = await describeImageWithVision(Buffer.from('x'), 'image/png', 'burst.png');
+    expect(res).toBe('recovered on retry 2');
+    expect(mockSeatCompletion).toHaveBeenCalledTimes(3);
+
+    mockSeatCompletion.mockClear();
+    const QUOTA_SEAT = { model: 'qwen-quota', label: 'quota-only', url: 'https://q.example/v1', apiKey: 'k' };
+    mockSeatProviderChain.mockResolvedValue([QUOTA_SEAT]);
+    const quotaErr = Object.assign(new Error('HTTP 429'), {
+      response: { status: 429, data: { error: { message: 'Your token-plan 1-month quota has been exhausted.' } } },
+    });
+    mockSeatCompletion.mockRejectedValueOnce(quotaErr);
+    await expect(describeImageWithVision(Buffer.from('x'), 'image/png', 'q.png')).rejects.toThrow('HTTP 429');
+    expect(mockSeatCompletion).toHaveBeenCalledTimes(1);
   });
 });

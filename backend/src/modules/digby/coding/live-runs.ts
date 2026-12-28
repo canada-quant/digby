@@ -356,13 +356,36 @@ export function subscribeRun(sessionId: string, emit: Subscriber): (() => void) 
   return () => { run.subscribers.delete(emit); };
 }
 
-/** Mark a run finished; drop subscribers and evict after a short retention window. */
+/**
+ * Mark a run finished; drop subscribers, cancel any mirror tap timer, and
+ * evict after a short retention window so a late attach still replays 'complete'.
+ */
 export function endLiveRun(sessionId: string): void {
   const run = runs.get(sessionId);
   if (!run) return;
   run.done = true;
   run.subscribers.clear();
+  const tap = run.tap as (((e: RunEvent) => void) & { cancel?: () => void }) | undefined;
+  run.tap = undefined;
+  try { tap?.cancel?.(); } catch { /* best-effort */ }
   setTimeout(() => { if (runs.get(sessionId) === run) runs.delete(sessionId); }, FINISHED_RETENTION_MS);
+}
+
+/**
+ * Immediately evict a reserved live-run slot with ZERO retention (pre-start
+ * abort when a cross-process claim, rerun truncation, or pre-persist consume
+ * fails before the run ever emits events). Leaving a `{ events: [], done: true }`
+ * retained entry behind would hijack GET /chats/:id/stream and hang SSE clients.
+ */
+export function abortLiveRun(sessionId: string): void {
+  const run = runs.get(sessionId);
+  if (!run) return;
+  run.done = true;
+  run.subscribers.clear();
+  const tap = run.tap as (((e: RunEvent) => void) & { cancel?: () => void }) | undefined;
+  run.tap = undefined;
+  try { tap?.cancel?.(); } catch { /* best-effort */ }
+  runs.delete(sessionId);
 }
 
 // ── P4: unified per-chat run keys + shared SSE attach ─────────────────────────
@@ -468,6 +491,14 @@ export function attachRunToResponse(opts: {
   };
   unsub = subscribeRun(runKey, emit);
   if (!unsub) { endSSEWithEvent(res, heartbeat, 'complete', { interrupted: true }); return; } // run vanished mid-attach
+  if (!isRunActive(runKey) && !ended) {
+    // Retained finished run whose buffer held no terminal event (e.g. an
+    // abnormal abort) — close cleanly instead of hanging the SSE connection.
+    unsub();
+    ended = true;
+    endSSEWithEvent(res, heartbeat, 'complete', { interrupted: true });
+    return;
+  }
   req.on('close', () => {
     if (opts.onDrop && !ended && !res.writableEnded && isRunActive(runKey)) {
       try { opts.onDrop({ eventsWritten: written, elapsedMs: Date.now() - openedAt }); } catch { /* telemetry never breaks the attach */ }

@@ -60,15 +60,18 @@ jest.mock('./chat-agent/chat-gate', () => ({
   chatReadAccessGranted: jest.fn(),
   streamAccessDeniedError: jest.fn(() => ({ message: 'Chat not found' })),
 }));
+const mockBuildIntegrationContext: jest.Mock = jest.fn(async () => ({ additionalContext: '', imessagePairedAgentId: null }));
 jest.mock('./integration-context', () => ({
-  buildIntegrationContext: jest.fn(async () => ({ additionalContext: '', imessagePairedAgentId: null })),
+  buildIntegrationContext: (...a: any[]) => mockBuildIntegrationContext(...a),
   buildIntegrationContextBounded: jest.fn(async (build) => build()),
 }));
 const mockReserve = jest.fn(async (..._a: any[]): Promise<any> => ({ allowed: true, used: 1, limit: 5, remaining: 4 }));
 const mockRefund = jest.fn(async (..._a: any[]) => {});
+const mockAllowance = jest.fn(async (..._a: any[]): Promise<any> => ({ allowed: true, remaining: 4, limit: 5 }));
 jest.mock('./rate-limit.service', () => ({
   checkDeepResearchQuota: jest.fn(),
   reserveDeepResearchQuota: (...a: any[]) => mockReserve(...a),
+  deepResearchAllowance: (...a: any[]) => mockAllowance(...a),
   getDeepResearchDailyLimit: jest.fn(),
   getAllDeepResearchUsageToday: jest.fn(),
   invalidateLimitCache: jest.fn(),
@@ -176,6 +179,8 @@ beforeEach(() => {
   mockPersistChatUploads.mockResolvedValue(undefined);
   mockChatFileFindMany.mockResolvedValue([]);
   mockLoadAttachment.mockResolvedValue(null);
+  mockBuildIntegrationContext.mockReset().mockResolvedValue({ additionalContext: '', imessagePairedAgentId: null });
+  mockRefund.mockClear();
   mockResolveSendMode.mockResolvedValue({
     mode: 'thinking',
     routing: { level: 'thinking', reasonKey: 'default_ensemble', source: 'heuristic', reason: 'default', suggestCode: false },
@@ -325,6 +330,89 @@ describe('stream-parked-answer attachment preservation & persistChatUploads dura
     const evs = parsedEvents(res);
     expect(evs).toEqual([
       { type: 'question_answered', data: { messageId: 'msg-qa-99', questionId: 'q-label-1' } },
+    ]);
+  });
+});
+
+describe('Wave 9A P1 #7 & P2 #11 — surviving uploadIds enqueue, buffered pre-run progress & Dig deeper quota refund', () => {
+  it('P1 #7: partially expired uploads enqueue ONLY loadedOk ids (no duplicate drop annotation at drain)', async () => {
+    mockIsChatBusy.mockResolvedValueOnce(true);
+    mockLoadAttachment.mockImplementation(async (id: string) =>
+      id === 'up-good'
+        ? { type: 'image', filename: 'ok.jpg', mimeType: 'image/jpeg', base64: Buffer.from('ok').toString('base64') }
+        : null);
+    const res = mkRes();
+    await controller.streamQuery(
+      mkReq({ query: { message: 'look at both', mode: 'auto', chatId: CHAT_ID, uploadId: ['up-good', 'up-expired'] } }),
+      res,
+      jest.fn(),
+    );
+    expect(mockEnqueueChatMessage).toHaveBeenCalledWith(expect.objectContaining({
+      uploadIds: ['up-good'],
+    }));
+    const enqueuedContent = mockEnqueueChatMessage.mock.calls[0][0].content as string;
+    expect(enqueuedContent).toContain('1 attachment(s) expired');
+  });
+
+  it('P2 #11: lost start race DISCARDS buffered integration progress before queued; admitted run flushes it AFTER routing', async () => {
+    mockBuildIntegrationContext.mockImplementation(async ({ sendEvent }: any) => {
+      sendEvent('progress', { stage: 'integrations', message: 'Checking Gmail...' });
+      return { additionalContext: 'gmail ctx', imessagePairedAgentId: null };
+    });
+    mockStartDetachedChatRun.mockResolvedValueOnce(null);
+    const resQueued = mkRes();
+    await controller.streamQuery(
+      mkReq({ query: { message: 'check my inbox', mode: 'auto', chatId: CHAT_ID } }),
+      resQueued,
+      jest.fn(),
+    );
+    expect(parsedEvents(resQueued).map((e) => e.type)).toEqual(['queued']);
+
+    mockStartDetachedChatRun.mockResolvedValueOnce('run-key-ok');
+    const resAdmitted = mkRes();
+    await controller.streamQuery(
+      mkReq({ query: { message: 'check my inbox', mode: 'auto', chatId: CHAT_ID } }),
+      resAdmitted,
+      jest.fn(),
+    );
+    const types = parsedEvents(resAdmitted).map((e) => e.type);
+    expect(types[0]).toBe('routing');
+    expect(types[1]).toBe('progress');
+  });
+
+  it('P2 #11: Dig deeper (escalation) losing start race REFUNDS reserved deep research quota before emitting ESCALATION_BUSY', async () => {
+    const ESC_MSG_ID = '11111111-2222-4333-8444-555555555555';
+    const prismaMod = require('../../config/database').default;
+    prismaMod.crossModelMessage.findUnique = jest.fn(async () => ({
+      id: ESC_MSG_ID,
+      chatId: CHAT_ID,
+      role: 'assistant',
+      content: 'initial answer',
+      createdAt: new Date(),
+      metadata: { mode: 'thinking' },
+    }));
+    prismaMod.crossModelMessage.findFirst = jest.fn(async () => ({
+      id: 'user-msg-1',
+      chatId: CHAT_ID,
+      role: 'user',
+      content: 'original question',
+      createdAt: new Date(Date.now() - 1000),
+    }));
+    mockDecideChatGate.mockReturnValueOnce({ action: 'agent', councilMode: true });
+    mockReserve.mockResolvedValueOnce({ allowed: true, used: 1, limit: 5, remaining: 4 });
+    mockStartDetachedChatRun.mockResolvedValueOnce(null);
+
+    const res = mkRes();
+    await controller.streamQuery(
+      mkReq({ query: { message: 'original question', mode: 'deep_research', chatId: CHAT_ID, escalationOf: ESC_MSG_ID } }),
+      res,
+      jest.fn(),
+    );
+    expect(mockReserve).toHaveBeenCalledWith('u1');
+    expect(mockRefund).toHaveBeenCalledWith('u1');
+    const evs = parsedEvents(res);
+    expect(evs).toEqual([
+      expect.objectContaining({ type: 'error', data: expect.objectContaining({ code: 'ESCALATION_BUSY' }) }),
     ]);
   });
 });
