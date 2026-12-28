@@ -163,11 +163,14 @@ function verifyChain(cmd: StackCommands): Array<keyof StackCommands> {
   return chain;
 }
 
+/** Well-known top-level package dirs inspected ONLY when the repo root itself has no manifest. */
+const MONOREPO_SUBDIRS = ['backend', 'frontend', 'web', 'agent', 'gateway', 'server', 'client', 'api', 'app'] as const;
+
 /**
  * Inspect the worktree and return the detected stack. Reads manifests/lockfiles
  * only — never executes anything.
  */
-export async function detectStack(root: string): Promise<DetectedStack> {
+export async function detectStack(root: string, opts?: { allowMonorepoSubdirs?: boolean }): Promise<DetectedStack> {
   const conventions: string[] = [];
   const cmd: StackCommands = { ...EMPTY_CMD };
   let label = '';
@@ -259,6 +262,37 @@ export async function detectStack(root: string): Promise<DetectedStack> {
   if (!label && (await exists(path.join(root, 'Gemfile')))) {
     label = 'Ruby'; source = 'Gemfile';
     cmd.install = 'bundle install'; cmd.test = 'bundle exec rspec';
+  }
+
+  // ── Monorepo subdirectories (ONLY when root itself carries no stack manifest) ──
+  if (!label && opts?.allowMonorepoSubdirs !== false) {
+    const found: Array<{ dir: string; stack: DetectedStack }> = [];
+    for (const sub of MONOREPO_SUBDIRS) {
+      const subPath = path.join(root, sub);
+      if (!(await exists(subPath))) continue;
+      const subStack = await detectStack(subPath, { allowMonorepoSubdirs: false });
+      if (!subStack.empty && subStack.label) found.push({ dir: sub, stack: subStack });
+    }
+    if (found.length >= 1) {
+      const joinCmd = (key: keyof StackCommands): string | null => {
+        const parts = found
+          .filter((f) => f.stack.cmd[key])
+          .map((f) => `(cd ${f.dir} && ${f.stack.cmd[key]})`);
+        return parts.length ? parts.join(' && ') : null;
+      };
+      label = found.length === 1
+        ? `${found[0].stack.label} (${found[0].dir}/)`
+        : `Monorepo (${found.map((f) => `${f.dir}: ${f.stack.label}`).join('; ')})`;
+      source = found.map((f) => `${f.dir}/${f.stack.source}`).join(', ');
+      cmd.install = joinCmd('install');
+      cmd.build = joinCmd('build');
+      cmd.typecheck = joinCmd('typecheck');
+      cmd.lint = joinCmd('lint');
+      cmd.test = joinCmd('test');
+      const devParts = found.filter((f) => f.stack.cmd.dev).map((f) => `(cd ${f.dir} && ${f.stack.cmd.dev})`);
+      if (devParts.length) cmd.dev = devParts.join(' · ');
+      conventions.push(`Monorepo with ${found.length} package root${found.length === 1 ? '' : 's'} (${found.map((f) => `${f.dir}/`).join(', ')}) — run each command from its package root.`);
+    }
   }
 
   // ── Makefile targets (augment any stack) ────────────────────────────────────
@@ -1053,4 +1087,31 @@ export async function ensureProjectDocs(
     }
   } catch { /* docs health must never break provisioning */ }
   return { scaffold, refresh };
+}
+
+/**
+ * Format a ready-to-review `.digby/config.json` verify blueprint detected purely
+ * from repo manifests (`package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`,
+ * `Gemfile`, `Makefile`, or standard monorepo subdirs). Reads manifests only —
+ * never executes commands or touches the network. Returns `''` when no runnable
+ * verify commands exist (empty / pure-docs / ops repos).
+ */
+export async function formatDetectedVerifyBlueprint(worktree: string): Promise<string> {
+  if (!worktree) return '';
+  try {
+    const stack = await detectStack(worktree);
+    if (!stack.verify.length) return '';
+    const commands: Record<string, string> = {};
+    for (const key of stack.verify) {
+      const cmd = stack.cmd[key];
+      if (cmd) commands[key] = cmd;
+    }
+    const verify = stack.verify.filter((key) => Boolean(commands[key]));
+    if (!verify.length) return '';
+    const snippet = JSON.stringify({ version: 1, verify, commands }, null, 2);
+    const provenance = [stack.source, stack.label].filter(Boolean).join(' — ');
+    return `\n\nDetected candidate verify commands from repo manifests${provenance ? ` (${provenance})` : ''} — review and write to .digby/config.json if accurate:\n\`\`\`json\n${snippet}\n\`\`\``;
+  } catch {
+    return '';
+  }
 }
