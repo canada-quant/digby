@@ -43,6 +43,8 @@ export interface InboundConfig {
   enabled: boolean;
   allowlist: string[];
   allowGroups: boolean;
+  /** Optional explicit list of allowlisted group chatGuids (G19 Group Privacy Mode). */
+  allowedGroups?: string[];
   pollSeconds: number;
 }
 
@@ -57,9 +59,12 @@ const MAX_POLL_SECONDS = 300;
  * kept). '' for anything else. MIRRORS backend/src/modules/digby/inbound/
  * handles.ts normalizeHandle — keep the two in step.
  */
+export const HANDLE_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F\p{Cf}]/u;
+
 export function normalizeHandle(raw: string): string {
   const s = String(raw ?? '').trim();
   if (!s) return '';
+  if (HANDLE_CONTROL_RE.test(s)) return '';
   if (s.includes('@')) return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s.toLowerCase() : '';
   const digits = s.replace(/\D/g, '');
   if (digits.length < 5 || digits.length > 15) return '';
@@ -78,14 +83,19 @@ export function handlesMatch(a: string, b: string): boolean {
   return dx.length >= 10 && dy.length >= 10 && dx.slice(-10) === dy.slice(-10);
 }
 
-/** The rows that may leave the Mac: allowlisted sender, text present, groups only when opted in. */
+/** The rows that may leave the Mac: allowlisted sender, text present, groups only when opted in (and allowlisted when specified). */
 export function selectForwardable(rows: InboundRow[], cfg: InboundConfig): InboundRow[] {
   if (!cfg.enabled || !cfg.allowlist.length) return [];
-  return rows.filter((r) =>
-    !!r.guid
-    && !!String(r.text ?? '').trim()
-    && (!r.isGroup || cfg.allowGroups)
-    && cfg.allowlist.some((h) => handlesMatch(h, r.handle)));
+  const hasGroupAllowlist = Array.isArray(cfg.allowedGroups);
+  return rows.filter((r) => {
+    if (!r.guid || !String(r.text ?? '').trim()) return false;
+    if (!cfg.allowlist.some((h) => handlesMatch(h, r.handle))) return false;
+    if (r.isGroup) {
+      if (!cfg.allowGroups) return false;
+      if (hasGroupAllowlist && (!r.chatGuid || !cfg.allowedGroups!.includes(r.chatGuid))) return false;
+    }
+    return true;
+  });
 }
 
 /** The watermark after reading `rows` (the highest ROWID seen, never lower than before). */
@@ -95,10 +105,14 @@ export function nextWatermark(current: number, rows: InboundRow[]): number {
 
 export function parseInboundConfig(body: any): InboundConfig {
   const poll = Number(body?.pollSeconds);
+  const allowedGroups = Array.isArray(body?.allowedGroups)
+    ? body.allowedGroups.filter((g: unknown): g is string => typeof g === 'string' && g.trim().length > 0).map((g: string) => g.trim())
+    : undefined;
   return {
     enabled: body?.enabled === true,
     allowlist: Array.isArray(body?.allowlist) ? body.allowlist.filter((h: unknown) => typeof h === 'string') : [],
     allowGroups: body?.allowGroups === true,
+    ...(allowedGroups !== undefined ? { allowedGroups } : {}),
     pollSeconds: Number.isFinite(poll) ? Math.min(MAX_POLL_SECONDS, Math.max(MIN_POLL_SECONDS, poll)) : 10,
   };
 }

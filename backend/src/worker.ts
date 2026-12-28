@@ -53,6 +53,7 @@ import { startBoxHealthReporter, workerDrainFile } from './modules/digby/fleet/i
 import { startClaimDrainGuard } from './modules/digby/coding/worker-drain-guard';
 import { processTagMeta } from './modules/digby/platform/process-tag';
 import { EVENT_WATCH_RENEW_JOB_ID, EVENT_WATCH_RENEW_INTERVAL_SEC } from './modules/digby/push-triggers/event-watch.service';
+import { AMBIENT_WATCH_CRON_JOB_ID, AMBIENT_WATCH_CRON_INTERVAL_SEC } from './modules/digby/proactive/account-watch.service';
 import { startWorkerSlotPublisher } from './modules/digby/coding/worker-slots';
 import { READINESS_JOB_ID as DECISION_GATE_READINESS_JOB_ID, readinessIntervalSec as decisionGateReadinessIntervalSec } from './modules/digby/platform/decision-gate-readiness';
 import { LIVE_CHAT_AUDIT_JOB_ID, LIVE_CHAT_AUDIT_INTERVAL_SEC } from './modules/digby/platform/live-chat-audit';
@@ -427,6 +428,7 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   { id: 'inbound-email-imap', intervalSec: 60 },
   { id: 'inbound-signal-poll', intervalSec: 30 },
   { id: EVENT_WATCH_RENEW_JOB_ID, intervalSec: EVENT_WATCH_RENEW_INTERVAL_SEC },
+  { id: AMBIENT_WATCH_CRON_JOB_ID, intervalSec: AMBIENT_WATCH_CRON_INTERVAL_SEC },
 ];
 
 /**
@@ -725,6 +727,10 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     [EVENT_WATCH_RENEW_JOB_ID]: async () => {
       const { runEventWatchRenewalOnce } = await import('./modules/digby/push-triggers/event-watch.service');
       return runEventWatchRenewalOnce();
+    },
+    [AMBIENT_WATCH_CRON_JOB_ID]: async () => {
+      const { runAmbientWatchCronOnce } = await import('./modules/digby/proactive/account-watch.service');
+      return runAmbientWatchCronOnce();
     },
     'training-capture': async () => {
       const { runTrainingCaptureOnce } = await import('./modules/digby/training/trajectory-export');

@@ -47,7 +47,11 @@ export interface SseCompleteEvent {
   type: 'complete';
   data: {
     finalText?: string;
-    models?: unknown[];
+    models?: Record<string, unknown> | unknown[];
+    modelLabels?: Record<string, string>;
+    check?: { state: string; changed?: string[]; revisionId?: string };
+    kind?: string;
+    mode?: string;
     synthesisTime?: number;
     totalTime?: number;
     sources?: unknown[];
@@ -58,10 +62,12 @@ export interface SseCompleteEvent {
     messageId?: string;
     queuedCount?: number;
     pendingCrossCheck?: boolean;
+    handedOff?: boolean;
+    interrupted?: boolean;
     [k: string]: unknown;
   };
 }
-/** Terminal failure. */
+/** Terminal failure (server SSE `error` frame OR client transport disconnect). */
 export interface SseErrorEvent {
   type: 'error';
   data: {
@@ -79,14 +85,136 @@ export interface SseErrorEvent {
 export interface SseInitEvent { type: 'init'; data: { mode?: string; engine?: string; webSearch?: boolean } }
 /** Replay backlog marker (coding attach). */
 export interface SseReplayEndEvent { type: 'replay_end'; data: { throughSeq: string | number } }
+/** Coding/supervisor streamed text delta (`text`). */
+export interface SseTextEvent { type: 'text'; data: { delta?: string } }
+/** Interim narration streamed before the final answer (`interim_text`). */
+export interface SseInterimTextEvent { type: 'interim_text'; data: { delta?: string } }
+/** Coding/supervisor reasoning delta (`reasoning`). */
+export interface SseReasoningEvent { type: 'reasoning'; data: { delta?: string; label?: string } }
+/** Coding/supervisor tool invocation (`tool_call`). */
+export interface SseToolCallEvent { type: 'tool_call'; data: { name?: string; label?: string; args?: unknown; concurrent?: boolean } }
+/** Coding/supervisor tool result (`tool_result`). */
+export interface SseToolResultEvent { type: 'tool_result'; data: { name?: string; label?: string; result?: unknown; concurrent?: boolean } }
+/** Inline background task card update (`task_card` / `task`). */
+export interface SseTaskCardEvent {
+  type: 'task_card' | 'task';
+  data: {
+    taskId?: string;
+    title?: string;
+    status?: string;
+    summary?: string;
+    stage?: string;
+    [k: string]: unknown;
+  };
+}
+/** Parked user question (`ask-user` / `ask_user`). */
+export interface SseAskUserEvent {
+  type: 'ask-user' | 'ask_user';
+  data: {
+    questionId?: string;
+    question?: string;
+    options?: string[];
+    optionDetails?: Array<{ label: string; description?: string }>;
+    multiSelect?: boolean;
+    expiresAt?: string;
+    source?: 'chat' | 'coding';
+  };
+}
+/** Resolved user question (`ask-user-resolved` / `ask_user_resolved`). */
+export interface SseAskUserResolvedEvent {
+  type: 'ask-user-resolved' | 'ask_user_resolved';
+  data: { questionId?: string; answered?: boolean };
+}
+/** Live iMessage confirm-before-send draft (`imessage-draft`). */
+export interface SseImessageDraftEvent {
+  type: 'imessage-draft';
+  data: { to?: string; displayName?: string; text: string; resolved?: boolean; decisionId?: string };
+}
+/** Canvas created/updated (`canvas`). */
+export interface SseCanvasEvent {
+  type: 'canvas';
+  data: {
+    id: string;
+    title: string;
+    type: string;
+    language?: string | null;
+    content: string;
+    version: number;
+    createdAt?: string;
+    updatedAt?: string;
+  };
+}
+/** Inline generated image or browser/computer screenshot (`image`). */
+export interface SseImageEvent {
+  type: 'image';
+  data: {
+    data?: string;
+    fileId?: string;
+    url?: string;
+    mediaType?: string;
+    name?: string;
+    source?: 'browser' | 'computer' | 'generated' | string;
+  };
+}
+/** Inline generated video (`video`). */
+export interface SseVideoEvent {
+  type: 'video';
+  data: {
+    fileId: string;
+    mediaType?: string;
+    name?: string;
+    durationSec?: number;
+    source?: string;
+  };
+}
+/** Live coding tool approval prompt (`permission_request`). */
+export interface SsePermissionRequestEvent {
+  type: 'permission_request';
+  data: { approvalId: string; tool: string; args?: unknown };
+}
+/** Live coding tool approval cleared (`permission_resolved`). */
+export interface SsePermissionResolvedEvent {
+  type: 'permission_resolved';
+  data: { approvalId?: string; decision?: string };
+}
+/** Browser/computer agent observation (`browser-observation` / `browser_observation`). */
+export interface SseBrowserObservationEvent {
+  type: 'browser-observation' | 'browser_observation' | 'computer-observation';
+  data: Record<string, unknown>;
+}
+/** Provisional interim reply (`interim`). */
+export interface SseInterimEvent {
+  type: 'interim';
+  data: { phase?: 'start' | 'delta' | 'supersede'; delta?: string; content?: string };
+}
 /** Reasoning deltas (agent activity). */
 export interface SseThinkingSummaryEvent { type: 'thinking-summary'; data: { summary: string } }
+/** Subagent / checker / researcher lifecycle (`subagent_start` / `subagent_end`). */
+export interface SseSubagentEvent {
+  type: 'subagent_start' | 'subagent_end';
+  data: { role?: string; title?: string; handle?: string; persona?: string; summary?: string; time?: number; cardKey?: string; model?: string };
+}
 /** Tool/agent activity rows. */
 export interface SseAgentActivityEvent {
   type: 'agent-activity';
   data: { kind: string; label: string; delta?: string; name?: string; detail?: string; size?: number; time?: number };
 }
-/** Busy-chat queue admission acknowledgement (`queued`). */
+/** Compute-policy Double Checker state pill (`check_state`). */
+export interface SseCheckStateEvent {
+  type: 'check_state';
+  data: { state: string; changed?: string[]; revisionId?: string; messageId?: string };
+}
+/** Follow-up suggestions & Dig-deeper escalation chip (`followups` / `chips`). */
+export interface SseFollowUpsEvent {
+  type: 'followups' | 'chips';
+  data: { followUps?: string[]; chips?: Array<{ kind?: string; label?: string; escalationOf?: string; nextRung?: string; etaText?: string }> };
+}
+/** Post-check revised answer content (`revision` / `answer-updated`). */
+export interface SseRevisionEvent {
+  type: 'revision' | 'answer-updated';
+  data: { content?: string; revisedContent?: string; messageId?: string; changed?: string[] };
+}
+/** Busy-chat queue acknowledgement (`queued`). */
 export interface SseQueuedEvent {
   type: 'queued';
   data: { id?: string; position?: number };
@@ -122,7 +250,13 @@ export interface SseRoutingEvent {
 export type SseEvent =
   | SseChunkEvent | SseProgressEvent | SseModelResponseEvent | SseChatTitleEvent
   | SseCompleteEvent | SseErrorEvent | SseInitEvent | SseReplayEndEvent
-  | SseThinkingSummaryEvent | SseAgentActivityEvent
+  | SseTextEvent | SseInterimTextEvent | SseInterimEvent | SseReasoningEvent
+  | SseToolCallEvent | SseToolResultEvent | SseTaskCardEvent
+  | SseAskUserEvent | SseAskUserResolvedEvent
+  | SseImessageDraftEvent | SseCanvasEvent | SseImageEvent | SseVideoEvent
+  | SsePermissionRequestEvent | SsePermissionResolvedEvent | SseBrowserObservationEvent
+  | SseThinkingSummaryEvent | SseSubagentEvent | SseAgentActivityEvent
+  | SseCheckStateEvent | SseFollowUpsEvent | SseRevisionEvent
   | SseQueuedEvent | SseQuestionAnsweredEvent | SseUserMessageEvent | SseRoutingEvent
   | { type: string; data?: unknown; raw: string };
 
@@ -166,6 +300,7 @@ export class SseParser {
 
   private parseFrame(raw: string): ParsedFrame | null {
     let id: string | undefined;
+    let sseEventName: string | undefined;
     const dataLines: string[] = [];
     for (const line of raw.split('\n')) {
       if (!line || line.startsWith(':')) continue; // blank/comment
@@ -176,6 +311,9 @@ export class SseParser {
       } else if (line.startsWith('id:')) {
         const v = line.slice(3);
         id = v.startsWith(' ') ? v.slice(1) : v;
+      } else if (line.startsWith('event:')) {
+        const v = line.slice(6);
+        sseEventName = (v.startsWith(' ') ? v.slice(1) : v).trim();
       }
     }
     if (dataLines.length === 0) return null;
@@ -183,9 +321,15 @@ export class SseParser {
     let event: SseEvent;
     try {
       const parsed = JSON.parse(data) as { type?: string; data?: unknown };
-      event = { type: String(parsed?.type ?? ''), data: parsed?.data, ...(id ? {} : {}) } as SseEvent;
+      if (typeof parsed?.type === 'string' && parsed.type.length > 0) {
+        event = { type: parsed.type, data: parsed.data } as SseEvent;
+      } else if (sseEventName) {
+        event = { type: sseEventName, data: parsed } as SseEvent;
+      } else {
+        event = { type: String(parsed?.type ?? ''), data: parsed?.data } as SseEvent;
+      }
     } catch {
-      event = { type: 'raw', raw: data };
+      event = { type: sseEventName || 'raw', raw: data };
     }
     return id !== undefined ? { event, id, frameId: id } : { event, id };
   }
@@ -305,10 +449,11 @@ async function postJsonWithTimeoutAndRetry(
  * Open a Bearer-authenticated SSE connection and pump events to `handlers`.
  * Works with any FetchLike whose responses expose `body.getReader()`
  * (expo/fetch, native fetch, undici). Passes an AbortSignal so `dispose()`
- * cancels the underlying transport task, retries once after `client.refresh()`
- * on an initial HTTP 401, and guards against half-open TCP stalls with a
- * configurable `readIdleTimeoutMs` watchdog (default 45_000 ms, reset on every
- * non-empty chunk including `: hb` / `: keepalive` comments).
+ * cancels the underlying native/fetch transport task instead of only cancelling
+ * the JS reader, retries once after `client.refresh()` on an initial HTTP 401,
+ * and guards against half-open TCP stalls with a configurable
+ * `readIdleTimeoutMs` watchdog (default 45_000 ms, reset on every non-empty
+ * chunk including `: hb` / `: keepalive` comments).
  */
 export async function openStream(
   client: DigbyApiClient,
@@ -391,7 +536,7 @@ export async function openStream(
       if (res.status === 401 && !disposed) {
         try {
           token = await client.refresh();
-          res = await fetchOnce(token);
+          if (!disposed) res = await fetchOnce(token);
         } catch {
           // keep original 401 response
         }
@@ -411,13 +556,22 @@ export async function openStream(
       if (!disposed) {
         handlers.onEvent({
           type: 'error',
-          data: { message: text || `Stream failed with status ${res.status}`, status: res.status },
+          data: {
+            message: text || `Stream failed with status ${res.status}`,
+            transport: res.status >= 500 || res.status === 408 || res.status === 429,
+            status: res.status,
+          },
         });
       }
       return;
     }
     if (!res.body?.getReader) {
-      if (!disposed) handlers.onEvent({ type: 'error', data: { message: 'Transport does not support streaming responses (body.getReader missing)' } });
+      if (!disposed) {
+        handlers.onEvent({
+          type: 'error',
+          data: { message: 'Transport does not support streaming responses (body.getReader missing)', transport: true },
+        });
+      }
       return;
     }
     const parser = new SseParser();
@@ -447,6 +601,7 @@ export async function openStream(
               ? decoder.decode(value, { stream: true })
               : byteFallback(value);
         for (const f of parser.push(text)) {
+          if (disposed) break;
           handlers.onEvent(f.event, f.id);
         }
       }
@@ -454,7 +609,12 @@ export async function openStream(
       // stream truncated mid-char yields U+FFFD here — the correct outcome).
       if (decoder && !disposed) {
         const tail = decoder.decode();
-        if (tail) for (const f of parser.push(tail)) handlers.onEvent(f.event, f.id);
+        if (tail) {
+          for (const f of parser.push(tail)) {
+            if (disposed) break;
+            handlers.onEvent(f.event, f.id);
+          }
+        }
       }
     } catch (err) {
       // A dropped connection or half-open stall ends the stream; the RUN
@@ -494,8 +654,13 @@ export interface SendMessageParams {
   mode?: 'single_thinking' | 'thinking' | 'deep_research' | 'auto';
   uploadIds?: string[];
   webSearch?: boolean;
+  /** "Dig deeper" escalation against a prior assistant message id. */
+  escalationOf?: string;
+  /** Optional native client browser ID so browser tasks route to the active device. */
   browserClientId?: string;
-  clientSurface?: string;
+  /** Originating surface ('ios' | 'ipados' | 'android' | 'mac_app' | 'web'). */
+  clientSurface?: 'ios' | 'ipados' | 'android' | 'mac_app' | 'web';
+  /** Optional friendly name of the originating device. */
   clientDeviceName?: string;
   /** Optional bounded timeout in ms for `/stream/register` (default 30_000). */
   timeoutMs?: number;
@@ -525,6 +690,7 @@ export async function sendMessageStream(
   if (params.chatId) body.chatId = params.chatId;
   if (params.uploadIds?.length) body.uploadId = params.uploadIds;
   if (params.webSearch !== undefined) body.webSearch = params.webSearch;
+  if (params.escalationOf) body.escalationOf = params.escalationOf;
   if (params.browserClientId) body.browserClientId = params.browserClientId;
   if (params.clientSurface) body.clientSurface = params.clientSurface;
   if (params.clientDeviceName) body.clientDeviceName = params.clientDeviceName;
@@ -600,12 +766,12 @@ const QUEUE_RUN_EXECUTION_FRAMES = new Set([
 
 /**
  * Queue a follow-up message behind a live chat run without disturbing the active
- * SSE stream (twin of web's `queuePlainBehindLive` in CodeSessionView.tsx).
+ * SSE stream (mobile twin of web's `queuePlainBehindLive` in CodeSessionView.tsx).
  *
  * Uses the same two-phase `/stream/register` → throwaway `/stream` SSE handshake
- * and immediately disposes the throwaway stream as soon as an explicit admission
- * or run-execution frame lands (`queued`, `question_answered`, `error`, or a
- * run-execution event if the prior turn ended in the race window).
+ * and immediately disposes the throwaway stream as soon as the first event lands
+ * (`queued`, `question_answered`, `error`, or an early live-run event if the
+ * prior turn ended in the race window).
  */
 export async function queueMessageBehindLive(
   client: DigbyApiClient,
@@ -722,7 +888,7 @@ export async function queueMessageBehindLive(
         }
         void h.done.then(() => {
           if (!settled) {
-            finishErr(new ApiError(502, 'Queue stream closed before acknowledgement', '/api/digby/stream'));
+            finishErr(new ApiError(500, 'Stream closed before queue acknowledgement', '/api/digby/stream'));
           }
         });
       })
@@ -770,8 +936,8 @@ export function attachChatStream(
 }
 
 /**
- * Open an SSE stream for a pre-registered `streamToken` (used by escalation /
- * Dig deeper & rerun handshakes where the caller registered its own token).
+ * Open a Bearer-authenticated SSE stream directly from a pre-minted `streamToken`
+ * (used by `regenerate`, `editMessage`, and escalation / Dig deeper handshakes).
  */
 export function openStreamWithToken(
   client: DigbyApiClient,
@@ -814,7 +980,7 @@ export async function uploadAttachment(
 
 /**
  * Upload an image (base64 JSON — the browser path's exact body shape) through
- * the existing open /upload endpoint. Alias of `uploadAttachment`.
+ * the existing /upload endpoint. Backwards-compatible alias of `uploadAttachment`.
  */
 export async function uploadImage(
   client: DigbyApiClient,

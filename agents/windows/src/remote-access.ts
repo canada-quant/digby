@@ -95,7 +95,7 @@ export const FIREWALL_RULE_NAME = 'Digby brokered remote access';
  *     admits NONE of them, so the channel cannot work as configured.
  * Scoping to the tunnel block is both strictly narrower than the LAN default
  * and the only range that actually admits a brokered peer. Overridable per
- * device (`remote-access enable <account> [tunnelCidr]`) for a fleet on a
+ * device (`remote-access enable <account> <tunnelCidr>`) for a fleet on a
  * different tunnel block.
  */
 export const DEFAULT_TUNNEL_CIDR = '100.64.0.0/10';
@@ -166,6 +166,22 @@ export function firewallScopedToTunnel(stdout: string, tunnelCidr: string): bool
 }
 
 /**
+ * d81d129b review MINOR-3 — the TOKEN-side scoping check. The advert claims
+ * "3389 is scoped to THE tunnel CIDR", so the proof requires the rule's
+ * RemoteIP set to contain that exact CIDR. `firewallScopedToTunnel` stays
+ * prefix-approximate ON PURPOSE (a rule scoped to a SUBSET of the tunnel
+ * range is still scoped — stricter than configured — and that verdict drives
+ * status/blockers); but a `100.64.0.0/24` rule against a configured `/10`
+ * must not mint the `tunnel` token, because the token's claim is exact.
+ * `null` = the rule is absent/unreadable (already the `no-firewall` path).
+ */
+export function firewallRuleScopesExactCidr(stdout: string, tunnelCidr: string): boolean | null {
+  const rule = parseFirewallRule(stdout);
+  if (!rule.exists) return null;
+  return rule.remoteIps.some((ip) => ip === tunnelCidr);
+}
+
+/**
  * `netsh advfirewall show allprofiles state` → which Windows firewall profiles
  * are actually ON.
  *
@@ -198,6 +214,52 @@ export function parseFirewallProfiles(stdout: string): { allOn: boolean; profile
   return { allOn: keys.every((k) => profiles[k]), profiles };
 }
 
+// ── Tunnel-binding facts (ticket d81d129b) ───────────────────────────────────
+//
+// THE PRODUCER the feature always lacked: `remote-ready` required the agent to
+// advertise `tunnel`, but every code path hard-coded `tunnelOnly: false`
+// ("a local probe cannot attest an outbound binding"), so the token had NO
+// producer on any platform and a healthy device read not-ready FOREVER. The
+// property the fleet needs — the RDP port is unreachable except from the
+// tunnel network — is locally provable on Windows: the Defender rule scopes
+// 3389 to the tunnel CIDR (probed above), and THIS check proves the device
+// actually HOLDS an address inside that CIDR (the interface the tunnel rides
+// is up). Both together = the brokered-tunnel binding, re-probed on every poll.
+
+/** `ipconfig` → this device's OWN IPv4 interface addresses (gateway, DHCP and
+ *  DNS servers print on their own labelled lines and never match the "IPv4
+ *  Address" label, so they cannot smuggle a foreign tailnet address in).
+ *  Follows the codebase's existing English-output contract (the netsh and
+ *  `parseFirewallProfiles` parsers above already pin English labels). */
+export function parseIpconfigIpv4(stdout: string, code = 0): string[] {
+  if (code !== 0) return [];
+  const out: string[] = [];
+  const re = /IPv4[^\r\n:]*:\s*((?:\d{1,3}\.){3}\d{1,3})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(String(stdout ?? ''))) !== null) out.push(m[1]);
+  return out;
+}
+
+/** Is `addr` inside `cidr` (`a.b.c.d/p`)? IPv4 does real mask math; anything
+ *  else (an IPv6 CIDR, or a bare address) falls back to the same
+ *  prefix-string test `firewallScopedToTunnel` already uses, so the binding
+ *  check can never be STRICTER or LOOSER than the rule check beside it. */
+export function addressInCidr(addr: string, cidr: string): boolean {
+  const [net, bitsRaw] = String(cidr).split('/');
+  const toInt = (ip: string): number | null => {
+    const parts = ip.split('.');
+    if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p) || Number(p) > 255)) return null;
+    return parts.reduce((acc, p) => (acc << 8) + Number(p), 0) >>> 0;
+  };
+  const a = toInt(addr);
+  const n = toInt(net);
+  if (a === null || n === null) return String(addr) === String(cidr) || String(addr).startsWith(net);
+  const bits = bitsRaw === undefined ? 32 : Number(bitsRaw);
+  if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return (a & mask) === (n & mask);
+}
+
 /** The whole Windows channel snapshot; every field degrades independently. */
 export interface WinRemoteSnapshot {
   /** fDenyTSConnections = 0. */
@@ -207,6 +269,11 @@ export interface WinRemoteSnapshot {
   /** The firewall rule exists AND is scoped to the tunnel AND is enforced
    *  (every firewall profile it applies to is ON). See parseFirewallProfiles. */
   firewallScopedToTunnel: boolean | null;
+  /** d81d129b review MINOR-3: the rule's RemoteIP set contains the configured
+   *  tunnel CIDR EXACTLY (null = rule absent/unreadable). The advert token's
+   *  claim is exact, so its proof is exact; status keeps the
+   *  prefix-approximate `firewallScopedToTunnel` verdict. */
+  tunnelRuleExactCidr: boolean | null;
   /** Every Windows firewall profile is ON (null = could not read). An OFF
    *  profile makes the Defender rule inert. */
   firewallProfilesOn: boolean | null;
@@ -216,8 +283,11 @@ export interface WinRemoteSnapshot {
    *  Equal to channelAccount ⇒ the channel accepts the machine's real login
    *  password, which is the `account-password` blocker. */
   primaryAccount: string | null;
-  /** The device is bound to the brokered tunnel (agent config — a local probe
-   *  cannot prove an OUTBOUND binding exists). */
+  /** The device is bound to the brokered tunnel, PROVED LIVE on every probe
+   *  (d81d129b): this PC holds an IPv4 address inside the tunnel CIDR (the
+   *  interface the tunnel rides is up). The old build copied a hard-coded
+   *  `false` here ("a local probe cannot prove an outbound binding"), which
+   *  made `remote-ready` structurally unreachable. */
   tunnelBound: boolean;
 }
 
@@ -233,18 +303,27 @@ export type WinRemoteBlocker =
 /** Read the snapshot. Nothing here writes or mutates. */
 export async function probeWinRemoteAccess(
   io: WinRemoteIo,
-  opts: { channelAccount?: string | null; tunnelCidr: string; tunnelBound: boolean },
+  opts: { channelAccount?: string | null; tunnelCidr: string },
 ): Promise<WinRemoteSnapshot> {
-  const [deny, nla, fw, primary, profiles] = await Promise.all([
+  const [deny, nla, fw, primary, profiles, ipconfig] = await Promise.all([
     io.run('reg', ['query', TS_KEY, '/v', 'fDenyTSConnections']),
     io.run('reg', ['query', RDP_TCP_KEY, '/v', 'UserAuthentication']),
     io.run('netsh', ['advfirewall', 'firewall', 'show', 'rule', `name=${FIREWALL_RULE_NAME}`, 'verbose']),
     io.run('reg', ['query', WINLOGON_KEY, '/v', 'DefaultUserName']),
     io.run('netsh', ['advfirewall', 'show', 'allprofiles', 'state']),
+    // d81d129b — the `tunnel` token's PRODUCER: the device's OWN addresses,
+    // read live so the binding tracks the real tunnel (a tunnel that goes
+    // down loses its address and the device flips to not-ready on the next
+    // poll — never a stale green). A failed read resolves NOT bound.
+    io.run('ipconfig', []),
   ]);
   const profileState = parseFirewallProfiles(profiles.code === 0 ? profiles.stdout : '');
   const firewallProfilesOn = profileState ? profileState.allOn : null;
   const ruleScoped = firewallScopedToTunnel(fw.code === 0 ? fw.stdout : '', opts.tunnelCidr);
+  // d81d129b review MINOR-3: the token side additionally requires the EXACT
+  // CIDR — prefix-approximate scoping keeps driving status, but only an exact
+  // RemoteIP match mints `tunnel`.
+  const ruleExact = firewallRuleScopesExactCidr(fw.code === 0 ? fw.stdout : '', opts.tunnelCidr);
   // ENFORCEMENT IS PART OF SCOPING. A scoped rule whose profile firewall is
   // OFF filters nothing. `false` when either is definitively wrong; only claim
   // `true` when the rule is scoped AND every profile is on.
@@ -253,14 +332,23 @@ export async function probeWinRemoteAccess(
     : ruleScoped === true && firewallProfilesOn === true
       ? true
       : null;
+  // d81d129b — the binding, PROVED LIVE: this PC holds an address inside the
+  // tunnel CIDR the firewall rule also scopes 3389 to.
+  const ownAddresses = parseIpconfigIpv4(ipconfig.stdout, ipconfig.code);
+  const tunnelBound = ownAddresses.some((a) => addressInCidr(a, opts.tunnelCidr));
   return {
     rdpEnabled: parseRdpEnabled(deny.stdout, deny.code),
     nlaRequired: parseNlaRequired(nla.code === 0 ? nla.stdout : ''),
     firewallScopedToTunnel: scoped,
+    tunnelRuleExactCidr: ruleExact,
     firewallProfilesOn,
     channelAccount: opts.channelAccount ?? null,
     primaryAccount: parseRegSz(primary.code === 0 ? primary.stdout : ''),
-    tunnelBound: opts.tunnelBound === true,
+    // 55fbb889: MEASURED, not a config echo — the netsh/reg probes this
+    // snapshot is built from are readable by a standard user on Windows, so
+    // the scoping is continuously attestable here (unlike macOS, where only
+    // root can read pf and the daemon composes from the root-written record).
+    tunnelBound,
   };
 }
 
@@ -285,8 +373,53 @@ export function evaluateWinRemoteAccess(snap: WinRemoteSnapshot): { enabled: boo
   if (enabled && snap.firewallScopedToTunnel === null) blockers.push('no-firewall');
   if (enabled && !snap.channelAccount) blockers.push('no-cred');
   if (enabled && snap.nlaRequired === false) blockers.push('no-nla');
-  if (enabled && !snap.tunnelBound) blockers.push('no-tunnel');
+  // d81d129b — the BINDING half, from the snapshot: no address inside the
+  // tunnel CIDR names its honest blocker even when the rule read is healthy
+  // (the not-ready CAUSE is the missing tunnel, never a silent permanent NO).
+  if (enabled && snap.tunnelBound !== true) blockers.push('no-tunnel');
+  // 55fbb889: no-tunnel fires on a DEFINITELY unscoped channel too (the same
+  // measurement `exposed` reads — they co-emit, two facts one measurement).
+  // The unknown case (scoped null) already emits no-firewall and NEVER reads
+  // as ready: the advert omits `tunnel` and the fleet fails CLOSED. This used
+  // to key on the config `tunnelOnly` echo (written false by enable, never
+  // true) — which made remote-ready unreachable for every correctly-enabled
+  // device (ticket 55fbb889).
+  if (enabled && snap.firewallScopedToTunnel === false && !blockers.includes('no-tunnel')) blockers.push('no-tunnel');
   return { enabled, blockers };
+}
+
+/**
+ * d81d129b — what the `tunnel` token in the poll advert actually requires, in
+ * one place so the poll, `remote-access status` and the tests cannot drift.
+ *
+ * The OLD premise — "a local probe cannot prove an outbound binding, so
+ * `tunnelOnly` stays false" — had no producer anywhere: no agent could ever
+ * emit `tunnel`, so the fleet's `remote-ready` was structurally unreachable
+ * (every enabled device read `blocked` forever, while the docs told the
+ * operator to wait for a "confirmation" no code would ever perform).
+ *
+ * The property the fleet needs — "the RDP port is unreachable except from the
+ * tunnel network" — is locally provable from two facts this module reads on
+ * every probe:
+ *   1. `tunnelBound`: this PC holds an IPv4 address inside the tunnel CIDR;
+ *   2. `firewallScopedToTunnel === true` — the Defender rule allows 3389 ONLY
+ *      from that CIDR and every firewall profile is ON — AND
+ *      `tunnelRuleExactCidr === true` (review MINOR-3): the rule's RemoteIP
+ *      set contains the configured CIDR exactly, because the token's claim
+ *      is exact while status keeps the prefix-approximate verdict.
+ * Together: the port answers nowhere but the tunnel.
+ *
+ * BOTH are required — that conjunction is the false-green guard. `null`
+ * scoping (a rule read that failed) must NOT emit `tunnel`: the token asserts
+ * an enforced boundary, and an unread boundary is not a proven one. The
+ * backend still fails closed on its own side (`ready` needs positive `tunnel`
+ * AND zero blockers), so an `exposed`/`no-firewall` device never reads ready
+ * even when the binding probe itself passes.
+ */
+export function tunnelAdvertProven(
+  snap: Pick<WinRemoteSnapshot, 'tunnelBound' | 'firewallScopedToTunnel' | 'tunnelRuleExactCidr'>,
+): boolean {
+  return snap.tunnelBound === true && snap.firewallScopedToTunnel === true && snap.tunnelRuleExactCidr === true;
 }
 
 /** `on,tunnel,<blockers…>` — closed vocabulary only, so a credential has

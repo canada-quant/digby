@@ -93,6 +93,23 @@ function fakeIo(overrides = {}) {
       stdout: '    DefaultUserName    REG_SZ    paul',
       code: 0,
     },
+    // d81d129b — the probe now reads this device's OWN IPv4 addresses live to
+    // prove the tunnel binding; the healthy default fixture holds one inside
+    // the scoped CIDR (the {tunnelBound:true} opt the callers pass is inert
+    // since d81d129b — the probe is the source now).
+    ipconfig: {
+      stdout: [
+        'Windows IP Configuration',
+        '',
+        'Ethernet adapter Ethernet:',
+        '',
+        '   Connection-specific DNS Suffix  . : lan',
+        '   IPv4 Address. . . . . . . . . . . : 10.8.0.5',
+        '   Subnet Mask . . . . . . . . . . . : 255.255.255.0',
+        '   Default Gateway . . . . . . . . . : 10.8.0.1',
+      ].join('\n'),
+      code: 0,
+    },
     ...overrides,
   };
   return {
@@ -493,9 +510,11 @@ test('DEFAULT_TUNNEL_CIDR actually ADMITS a tailnet peer (the old default admitt
 });
 
 test('no hardcoded 10.0.0.0/8 default survives anywhere in the agent', () => {
-  // Both the CLI default and the two probe defaults must go through the
-  // constant, or the fleet can report scoped-against-LAN while the rule is
-  // written against something else.
+  // The READ-path probes (poll + status) must go through the constant, or
+  // the fleet can report scoped-against-LAN while the rule is written
+  // against something else. The ENABLE path no longer references the
+  // constant at all: 0bbd8a39 made the boundary argument REQUIRED — an
+  // omitted CIDR refuses instead of silently selecting one.
   const idx = SRC('src/index.ts');
   assert.equal(
     (idx.match(/10\.0\.0\.0\/8/g) || []).length,
@@ -504,8 +523,8 @@ test('no hardcoded 10.0.0.0/8 default survives anywhere in the agent', () => {
   );
   assert.equal(
     (idx.match(/DEFAULT_TUNNEL_CIDR/g) || []).length,
-    4,
-    'expected the constant at all 3 call sites + the import',
+    3,
+    'expected the constant at the 2 READ call sites (poll + status) + the import — enable requires the operator to name the boundary (0bbd8a39)',
   );
   assert.match(idx, /DEFAULT_TUNNEL_CIDR/);
 });
@@ -517,4 +536,48 @@ test('an explicit per-device CIDR still wins over the default (override preserve
   // And a custom block is honoured verbatim, not silently replaced.
   const custom = mod.planWinRemoteEnable({ tunnelCidr: '192.0.2.0/24' });
   assert.ok(custom.find((s) => s.cmd === 'netsh' && s.args.includes('remoteip=192.0.2.0/24')));
+});
+// ── 55fbb889: readiness ATTESTED, not inferred ──────────────────────────────
+// The advert's `tunnel` mark and the `no-tunnel` blocker used to key on the
+// config `tunnelOnly` echo (written false by enable, never set true) —
+// remote-ready was unreachable for every correctly-enabled PC. On Windows the
+// scoping is MEASURED directly (netsh + reg are readable by a standard user),
+// so the attestation is continuous.
+test('55fbb889: tunnelBound on the snapshot is the MEASURED scoping, not a config echo', () => {
+  const hard = evaluateWinRemoteAccess({
+    rdpEnabled: true,
+    nlaRequired: true,
+    firewallScopedToTunnel: true,
+    firewallProfilesOn: true,
+    channelAccount: 'digby-op',
+    primaryAccount: 'owner',
+    tunnelBound: true,
+  });
+  assert.equal(hard.enabled, true);
+  assert.deepEqual(hard.blockers, []);
+  assert.equal(remoteAccessAdvertValue({ enabled: hard.enabled, tunnelOnly: true, blockers: hard.blockers }), 'on,tunnel');
+});
+
+test('55fbb889: a DEFINITELY unscoped channel co-emits exposed + no-tunnel (two facts, one measurement)', () => {
+  const v = evaluateWinRemoteAccess({
+    rdpEnabled: true,
+    nlaRequired: true,
+    firewallScopedToTunnel: false,
+    firewallProfilesOn: true,
+    channelAccount: 'digby-op',
+    primaryAccount: 'owner',
+    tunnelBound: false,
+  });
+  assert.ok(v.blockers.includes('exposed'));
+  assert.ok(v.blockers.includes('no-tunnel'));
+});
+
+test('55fbb889: the daemon poll advertises tunnel from the MEASUREMENT — the config echo must not reappear', () => {
+  // Structural pin (source scan): index.ts must build the advert's
+  // tunnelOnly from the measured snapshot field.
+  const src = SRC('src/index.ts');
+  assert.ok(src.includes('tunnelOnly: tunnelAdvertProven(snap)'),
+    'the advert must derive tunnel from the measured binding AND scoping (the d81d129b producer)');
+  assert.ok(!src.includes('tunnelOnly: config.remoteAccess?.tunnelOnly === true'),
+    'the config echo must not feed the advert');
 });

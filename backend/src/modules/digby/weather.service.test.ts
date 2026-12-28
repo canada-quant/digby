@@ -5,8 +5,10 @@
 
 jest.mock('../../config/redis', () => ({
   __esModule: true,
-  default: { get: jest.fn(), setEx: jest.fn() },
+  default: { get: jest.fn(), setEx: jest.fn(), set: jest.fn() },
 }));
+const mockGetFactMeta: jest.Mock = jest.fn(async () => ({}));
+jest.mock('./memory/fact-versions', () => ({ getFactMeta: (...a: any[]) => mockGetFactMeta(...a) }));
 jest.mock('../../config/database', () => ({
   __esModule: true,
   default: { userMemory: { findUnique: jest.fn() } },
@@ -25,16 +27,22 @@ jest.mock('axios', () => ({
 import axios from 'axios';
 import redisClient from '../../config/redis';
 import prisma from '../../config/database';
-import { getWeatherForUser, placeNameFromFacts } from './weather.service';
+import { getWeatherForUser, placeNameFromFacts, resolveWeatherPlace } from './weather.service';
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 const mockedRedis = redisClient as unknown as { get: jest.Mock; setEx: jest.Mock };
 const mockedPrisma = prisma as unknown as { userMemory: { findUnique: jest.Mock } };
 
+const fetchMock = jest.fn();
 beforeEach(() => {
   jest.clearAllMocks();
   mockedRedis.get.mockResolvedValue(null);
   mockedRedis.setEx.mockResolvedValue('OK');
+  mockGetFactMeta.mockResolvedValue({});
+  fetchMock.mockReset();
+  (global as any).fetch = fetchMock;
+  delete process.env.LIVE_LOCATION_DISABLED;
+  delete process.env.IP_GEO_DISABLED;
 });
 
 describe('placeNameFromFacts', () => {
@@ -84,8 +92,11 @@ describe('getWeatherForUser', () => {
       tempC: 16, tempF: 61, description: 'Partly cloudy', icon: '⛅', isDay: true, humidity: 82,
     });
     expect(result.today).toEqual({ maxC: 21, minC: 11, maxF: 70, minF: 52 });
-    // Payload cached per user
-    expect(mockedRedis.setEx).toHaveBeenCalledWith(expect.stringContaining('user:weather:u1'), expect.any(Number), expect.any(String));
+    expect(result.source).toBe('saved');
+    // The forecast is cached per PLACE (2026-11-24), never per user: a user who
+    // moves must get the new place at once, not a 30-minute-old header.
+    expect(mockedRedis.setEx).toHaveBeenCalledWith('weather:fc:49.25,-123.12', expect.any(Number), expect.any(String));
+    expect(mockedRedis.setEx).not.toHaveBeenCalledWith(expect.stringContaining('user:weather'), expect.any(Number), expect.any(String));
     // CRITICAL: Open-Meteo's search only matches bare place names — the query
     // must be the CITY segment only, never the full "Vancouver, BC" string
     // (which returns zero results and would negative-cache for 7 days).
@@ -210,13 +221,17 @@ describe('getWeatherForUser', () => {
     expect(result.available).toBe(false);
   });
 
-  it('serves from the per-user cache without hitting APIs', async () => {
-    const cached = { available: true, location: { name: 'Vancouver' } };
-    mockedRedis.get.mockResolvedValue(JSON.stringify(cached));
+  it('serves the forecast from the per-place cache without calling the weather API', async () => {
+    mockedPrisma.userMemory.findUnique.mockResolvedValue({ facts: { location: 'Vancouver, BC' } });
+    const numbers = { current: { tempC: 9, tempF: 48, apparentC: 7, code: 3, description: 'Overcast', icon: '☁️', windKph: 5, humidity: 90, isDay: true }, today: { maxC: 10, minC: 6, maxF: 50, minF: 43 }, updatedAt: '2026-11-24T00:00:00.000Z' };
+    mockedRedis.get.mockImplementation(async (key: string) => {
+      if (key.startsWith('weather:geo:')) return JSON.stringify({ latitude: 49.25, longitude: -123.12, name: 'Vancouver', admin1: 'British Columbia', country: 'Canada' });
+      if (key === 'weather:fc:49.25,-123.12') return JSON.stringify(numbers);
+      return null;
+    });
     const result = await getWeatherForUser('u3');
-    expect(result).toEqual(cached);
+    expect(result).toEqual({ available: true, location: { name: 'Vancouver', region: 'British Columbia', country: 'Canada' }, ...numbers, source: 'saved' });
     expect(mockedAxios.get).not.toHaveBeenCalled();
-    expect(mockedPrisma.userMemory.findUnique).not.toHaveBeenCalled();
   });
 
   it('never throws on forecast failure — degrades to unavailable', async () => {
@@ -229,5 +244,92 @@ describe('getWeatherForUser', () => {
     });
     const result = await getWeatherForUser('u4');
     expect(result.available).toBe(false);
+  });
+});
+
+/**
+ * 2026-11-24 — the header FOLLOWS the user. Before this it read the saved
+ * memory fact only: it never moved when they did, and a fact like "Ontario"
+ * showed Ontario, California.
+ */
+describe('resolveWeatherPlace — device, then saved-vs-connection, then the time zone', () => {
+  const VICTORIA = { latitude: 48.43, longitude: -123.37, name: 'Victoria', admin1: 'British Columbia', country: 'Canada' };
+  const geocodeReturns = (row: Record<string, unknown> | null) => {
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url.includes('geocoding-api')) return { data: { results: row ? [row] : [] } };
+      throw new Error('forecast not expected here');
+    });
+  };
+  const ipSays = (body: Record<string, unknown>) => fetchMock.mockResolvedValue({ ok: true, json: async () => ({ success: true, ...body }) });
+  const liveRecord = (record: unknown) => mockedRedis.get.mockImplementation(async (key: string) => (key === 'user:liveloc:u1' ? JSON.stringify(record) : null));
+
+  it('a recent DEVICE fix wins outright and needs no geocoding or IP lookup', async () => {
+    mockedPrisma.userMemory.findUnique.mockResolvedValue({ facts: { location: 'Victoria, BC' } });
+    liveRecord({ fix: { source: 'browser', label: 'Palm Springs, California, United States', city: 'Palm Springs', region: 'California', country: 'United States', lat: 33.83, lon: -116.55, at: new Date().toISOString() } });
+    expect(await resolveWeatherPlace('u1', '24.68.1.2')).toEqual({
+      geo: { latitude: 33.83, longitude: -116.55, name: 'Palm Springs', admin1: 'California', country: 'United States' },
+      source: 'device',
+    });
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('no saved fact → the connection area (this is what a user who never told Digby their city gets)', async () => {
+    mockedPrisma.userMemory.findUnique.mockResolvedValue({ facts: {} });
+    ipSays({ city: 'Calgary', region: 'Alberta', country: 'Canada', latitude: 51.05, longitude: -114.07 });
+    expect(await resolveWeatherPlace('u1', '24.68.1.2')).toEqual({
+      geo: { latitude: 51.05, longitude: -114.07, name: 'Calgary', admin1: 'Alberta', country: 'Canada' },
+      source: 'connection',
+    });
+  });
+
+  it('saved city + a connection in the SAME province → the saved city stays (an IP lookup is often off by a city)', async () => {
+    mockedPrisma.userMemory.findUnique.mockResolvedValue({ facts: { location: 'Victoria, BC' } });
+    geocodeReturns(VICTORIA);
+    ipSays({ city: 'Vancouver', region: 'British Columbia', country: 'Canada', latitude: 49.28, longitude: -123.12 });
+    expect(await resolveWeatherPlace('u1', '24.68.1.2')).toEqual({ geo: VICTORIA, source: 'saved' });
+  });
+
+  it('an OLD saved city + a connection elsewhere → they have moved: the connection area (the f456ddd4 trip)', async () => {
+    mockedPrisma.userMemory.findUnique.mockResolvedValue({ facts: { location: 'Victoria, BC' } });
+    mockGetFactMeta.mockResolvedValue({ location: { since: '2026-09-17T00:00:00.000Z' } });
+    geocodeReturns(VICTORIA);
+    ipSays({ city: 'Palm Springs', region: 'California', country: 'United States', latitude: 33.83, longitude: -116.55 });
+    expect((await resolveWeatherPlace('u1', '24.68.1.2'))?.source).toBe('connection');
+  });
+
+  it('a RECENTLY saved city + a connection elsewhere → what they told us (a VPN must not move the header)', async () => {
+    mockedPrisma.userMemory.findUnique.mockResolvedValue({ facts: { location: 'Victoria, BC' } });
+    mockGetFactMeta.mockResolvedValue({ location: { since: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString() } });
+    geocodeReturns(VICTORIA);
+    ipSays({ city: 'Amsterdam', region: 'North Holland', country: 'Netherlands', latitude: 52.37, longitude: 4.9 });
+    expect(await resolveWeatherPlace('u1', '24.68.1.2')).toEqual({ geo: VICTORIA, source: 'saved' });
+  });
+
+  it('a saved fact that names only the PROVINCE the connection is in → the connection\'s city (not Ontario, California)', async () => {
+    mockedPrisma.userMemory.findUnique.mockResolvedValue({ facts: { location: 'Ontario' } });
+    geocodeReturns({ latitude: 34.06, longitude: -117.65, name: 'Ontario', admin1: 'California', country: 'United States' });
+    ipSays({ city: 'Toronto', region: 'Ontario', country: 'Canada', latitude: 43.65, longitude: -79.38 });
+    expect(await resolveWeatherPlace('u1', '24.68.1.2')).toEqual({
+      geo: { latitude: 43.65, longitude: -79.38, name: 'Toronto', admin1: 'Ontario', country: 'Canada' },
+      source: 'connection',
+    });
+  });
+
+  it('no client address (and no device fix) keeps the saved fact, then the time-zone city', async () => {
+    mockedPrisma.userMemory.findUnique.mockResolvedValue({ facts: { timezone: 'America/Vancouver' } });
+    geocodeReturns({ latitude: 49.25, longitude: -123.12, name: 'Vancouver', admin1: 'British Columbia', country: 'Canada' });
+    expect((await resolveWeatherPlace('u1'))?.source).toBe('saved');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('LIVE_LOCATION_DISABLED=1 restores the memory-only order: no live record read, no IP lookup', async () => {
+    process.env.LIVE_LOCATION_DISABLED = '1';
+    mockedPrisma.userMemory.findUnique.mockResolvedValue({ facts: { location: 'Victoria, BC' } });
+    liveRecord({ fix: { source: 'browser', label: 'Palm Springs', city: 'Palm Springs', lat: 33.83, lon: -116.55, at: new Date().toISOString() } });
+    mockedAxios.get.mockImplementation(async () => ({ data: { results: [VICTORIA] } }));
+    ipSays({ city: 'Palm Springs', region: 'California', country: 'United States', latitude: 33.83, longitude: -116.55 });
+    expect(await resolveWeatherPlace('u1', '24.68.1.2')).toEqual({ geo: VICTORIA, source: 'saved' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

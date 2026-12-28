@@ -2,7 +2,7 @@
  * Retire every NON-self-managed Digby agent LaunchAgent (ticket 933e6ca4,
  * extended by ticket 405927c9).
  *
- * THE MISHAP THIS FIXES (reproduced live on examplelabtenant-mbp-1): the one-line
+ * THE MISHAP THIS FIXES (reproduced live on mac-host): the one-line
  * installer booted out the .app-bundled helper's launchd job but LEFT its
  * plist in ~/Library/LaunchAgents. launchd loads every plist in that folder
  * at login, so the stale bundled helper (an old build, no self-update)
