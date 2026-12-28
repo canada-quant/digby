@@ -618,6 +618,28 @@ async function renameIdentity(ctx: Ctx, change: ChatCapabilityChange): Promise<v
   await auditNamedAgent(ctx.userId, 'agent.updated', { agentId: ctx.identity.id, fields: ['name'], via: 'chat_capabilities' });
 }
 
+/**
+ * meeting.join — send this chat to ONE meeting now, by its join link
+ * (Google Meet, Zoom, or Microsoft Teams). Validates eligibility, instance
+ * configuration, and the join link BEFORE creating an identity, then delegates
+ * to meetings.startMeeting (which enforces live-meeting limits and announces
+ * the chat in the meeting).
+ */
+async function joinMeeting(ctx: Ctx, change: ChatCapabilityChange): Promise<void> {
+  requireEligible(ctx);
+  const avail = instanceAvailability(process.env, { admin: ctx.admin });
+  if (!avail.meetings.configured) throw new AppError(400, BLOCK_SENTENCE.not_set_up);
+  const url = String(change.url ?? '').trim();
+  if (!url) throw new AppError(400, 'Paste the meeting link.');
+  const { parseMeetingUrl } = await import('../meetings/meeting-shared');
+  if (!parseMeetingUrl(url)) throw new AppError(400, 'Paste a Google Meet, Zoom or Microsoft Teams join link.');
+  const identity = await ensureIdentity(ctx);
+  const meetings = await import('../meetings/meetings.service');
+  await inChatWords(() =>
+    meetings.startMeeting(ctx.viewer, identity.id, { url, ...(change.title ? { title: change.title } : {}) }),
+  );
+}
+
 /** POST /chats/:id/capabilities — one change, delegated; answers the chat's capabilities after it. */
 export async function setChatCapability(viewer: CapabilityViewer, chatId: string, change: ChatCapabilityChange): Promise<ChatCapabilitiesDto> {
   const ctx = await loadCtx(viewer, chatId);
@@ -633,6 +655,7 @@ export async function setChatCapability(viewer: CapabilityViewer, chatId: string
     case 'background.pause': await pauseBackground(ctx); break;
     case 'background.resume': await resumeBackground(ctx); break;
     case 'identity.rename': await renameIdentity(ctx, change); break;
+    case 'meeting.join': await joinMeeting(ctx, change); break;
     default: throw new AppError(400, 'Unknown change.');
   }
   return buildDto(await loadCtx(viewer, chatId));

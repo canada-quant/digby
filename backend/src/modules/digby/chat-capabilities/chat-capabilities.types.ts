@@ -32,8 +32,34 @@ export const CHAT_CAPABILITY_KINDS = [
   'background.resume',
   /** Extension (not in the first contract): change the name others see. */
   'identity.rename',
+  /**
+   * Extension: send this chat to ONE meeting now, by its join link
+   * (Google Meet, Zoom, Microsoft Teams). Meetings turn on for the chat first.
+   * Other people are in that meeting — an EXTERNAL change.
+   */
+  'meeting.join',
 ] as const;
 export type ChatCapabilityKind = (typeof CHAT_CAPABILITY_KINDS)[number];
+
+/**
+ * What a capability change does for non-UI callers (in-loop tools and the
+ * platform API):
+ *   off       turns something off or pauses it — allowed on every run;
+ *   on        turns something on for the owner's own use;
+ *   external  lets other people reach this chat or a template (or sends it into
+ *             a meeting) — owner's own session (JWT) only on the platform API.
+ */
+export type ChatCapabilityDirection = 'off' | 'on' | 'external';
+export const CHAT_CAPABILITY_EXTERNAL_KINDS: readonly ChatCapabilityKind[] = Object.freeze(['reach.connect', 'team.publish', 'template.share', 'meeting.join']);
+export const CHAT_CAPABILITY_OFF_KINDS: readonly ChatCapabilityKind[] = Object.freeze(['reach.disconnect', 'inbox_watch.disable', 'team.unpublish', 'background.pause']);
+
+/** The direction of one change kind (pure; an unknown kind reads as 'external' — the strictest). */
+export function chatCapabilityDirection(kind: unknown): ChatCapabilityDirection {
+  const k = String(kind ?? '') as ChatCapabilityKind;
+  if (CHAT_CAPABILITY_OFF_KINDS.includes(k)) return 'off';
+  if ((CHAT_CAPABILITY_KINDS as readonly string[]).includes(k) && !CHAT_CAPABILITY_EXTERNAL_KINDS.includes(k)) return 'on';
+  return 'external';
+}
 
 /** Every way others can reach a chat. Slack / Teams / meetings are PER CHAT; the rest are account-level channels. */
 export const REACH_PROVIDERS = ['slack', 'teams', 'meetings', 'email', 'whatsapp', 'imessage'] as const;
@@ -155,12 +181,17 @@ export interface ChatCapabilityChange {
   channelId?: string;
   channelName?: string | null;
   mode?: 'mentions' | 'watch';
+  /** reach.connect (meetings) — automatically join upcoming calendar events with a meeting link. */
+  autoJoin?: boolean;
   /** reach.disconnect — one Slack / Teams connection (default: all of that provider). */
   bindingId?: string;
   /** inbox_watch.enable — which sources (default: every connected one of mail + calendar). */
   sources?: Partial<Record<InboxSource, boolean>>;
   /** team.publish — everyone in the team may use it (default true). */
   everyone?: boolean;
+  /** meeting.join — the meeting's join link, and an optional title for its notes. */
+  url?: string;
+  title?: string;
 }
 
 /** One entry of GET /templates. `kind: 'team'` = a chat a teammate shared with your team (opens your own copy of the conversation). */
