@@ -10,14 +10,19 @@ private var homeURL: URL { DigbyServerConfig.shared.homeURL }
 private var updateFeedURL: URL { DigbyServerConfig.shared.originURL.appendingPathComponent("desktop-latest.json") }
 private let downloadExtensions: Set<String> = ["pkg", "dmg", "zip", "exe", "msi"]
 
+private func hostMatches(_ host: String, domain: String) -> Bool {
+    let h = host.lowercased()
+    return h == domain || h.hasSuffix("." + domain)
+}
+
 private func keepInApp(_ host: String) -> Bool {
     return DigbyServerConfig.shared.isAppHost(host)
-        || host.contains("google.com")            // sign-in / Workspace OAuth
-        || host.contains("microsoftonline.com")   // Microsoft 365 OAuth
-        || host == "login.live.com"               // Microsoft personal OAuth
-        || host.contains("github.com")            // sign-in OAuth
-        || host.contains("githubusercontent.com")
-        || host.contains("apple.com")
+        || hostMatches(host, domain: "google.com")            // sign-in / Workspace OAuth
+        || hostMatches(host, domain: "microsoftonline.com")   // Microsoft 365 OAuth
+        || hostMatches(host, domain: "login.live.com")        // Microsoft personal OAuth
+        || hostMatches(host, domain: "github.com")            // sign-in OAuth
+        || hostMatches(host, domain: "githubusercontent.com")
+        || hostMatches(host, domain: "apple.com")
 }
 
 /// True when a URL belongs to a known interactive OAuth sign-in provider flow
@@ -28,7 +33,7 @@ private func isOAuthURL(_ url: URL) -> Bool {
     if DigbyServerConfig.shared.isAppHost(host) { return true }
     let path = url.path.lowercased()
     if host == "accounts.google.com" || host == "appleid.apple.com" || host == "login.microsoftonline.com" || host == "login.live.com" { return true }
-    if host.contains("github.com") && (path.hasPrefix("/login") || path.hasPrefix("/sessions")) { return true }
+    if hostMatches(host, domain: "github.com") && (path.hasPrefix("/login") || path.hasPrefix("/sessions")) { return true }
     return false
 }
 
