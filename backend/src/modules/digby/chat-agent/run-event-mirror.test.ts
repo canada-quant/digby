@@ -56,7 +56,7 @@ jest.mock('./chat-busy', () => ({ isChatBusy: (...a: any[]) => mockIsChatBusy(..
 
 import {
   clearRunEventMirror, mirrorChatRunEvent, chatRunMirrorTap, readMirroredEvents, attachRemoteChatRun,
-  createChunkCoalescer, guestMirrorId, mirrorMaxEvents,
+  createChunkCoalescer, guestMirrorId, mirrorMaxEvents, newRunMirrorMarker, MIRROR_PUSH_IF_GEN_LUA,
   MIRROR_MAX_EVENTS, MIRROR_MAX_EVENTS_COALESCED, MIRROR_TTL_SEC, MIRROR_POLL_MS, MIRROR_COALESCE_MAX_MS,
   MIRROR_COALESCE_MAX_CHARS, MIRROR_TAIL_READ,
 } from './run-event-mirror';
@@ -515,5 +515,43 @@ describe('attachRemoteChatRun — stream-drop hooks, the guest busy probe, the t
     await flush();
     expect(onReplay).toHaveBeenCalledWith({ events: MIRROR_MAX_EVENTS_COALESCED, truncated: false });
     expect(sseEvents(res).some((e: any) => e.data?.stage === 'truncated')).toBe(false);
+  });
+});
+
+describe('Wave 9A P1 #8 — coalescer .cancel() & cross-generation mirror fence', () => {
+  it('createChunkCoalescer.cancel() stops a pending 250ms timer and ignores subsequent pushes', () => {
+    const written: any[] = [];
+    const tap = createChunkCoalescer((e) => written.push(e));
+    tap({ type: 'chunk', data: { content: 'turn1-tail' }, seq: 1 });
+    tap.cancel();
+    jest.advanceTimersByTime(MIRROR_COALESCE_MAX_MS * 3);
+    tap({ type: 'chunk', data: { content: 'after-cancel' }, seq: 2 });
+    jest.advanceTimersByTime(MIRROR_COALESCE_MAX_MS * 3);
+    expect(written).toEqual([]);
+  });
+
+  it('clearRunEventMirror(chatId, nextMarker) fences out late Turn 1 writes (in-process & via MIRROR_PUSH_IF_GEN_LUA)', async () => {
+    const gen1 = newRunMirrorMarker();
+    await clearRunEventMirror('c-gen', gen1);
+    const tap1 = chatRunMirrorTap('c-gen', gen1);
+    tap1({ type: 'init', data: { turn: 1 }, seq: 1 });
+    tap1({ type: 'chunk', data: { content: 'buffered-turn1' }, seq: 2 });
+    await flush();
+
+    const gen2 = newRunMirrorMarker();
+    expect(gen2).not.toBe(gen1);
+    await clearRunEventMirror('c-gen', gen2);
+    const tap2 = chatRunMirrorTap('c-gen', gen2);
+    tap2({ type: 'init', data: { turn: 2 }, seq: 1 });
+    await flush();
+
+    jest.advanceTimersByTime(MIRROR_COALESCE_MAX_MS * 2);
+    mirrorChatRunEvent('c-gen', gen1, { type: 'chunk', data: { content: 'stale-turn1' }, seq: 3 });
+    await flush();
+
+    const events = await readMirroredEvents('c-gen');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: 'init', data: { turn: 2 }, run: gen2 });
+    expect(MIRROR_PUSH_IF_GEN_LUA).toContain("if cur and cur ~= ARGV[1] then return 0 end");
   });
 });

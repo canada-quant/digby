@@ -19,8 +19,10 @@
 export type DeltaKind = 'text' | 'reasoning' | 'subagent:text' | 'subagent:reasoning';
 
 export interface DeltaCoalescer {
-  /** Buffer one delta; the first buffered delta arms the window timer. */
-  push(kind: DeltaKind, delta: string): void;
+  /** Buffer one delta; the first buffered delta arms the window timer.
+   *  `workerHandle` separates concurrent `delegate_parallel` / background
+   *  subagent streams so two workers' tokens never splice into one frame. */
+  push(kind: DeltaKind, delta: string, workerHandle?: string): void;
   /**
    * Emit any buffered deltas NOW (synchronously). MUST be called before any
    * non-delta event (ordering) and at run close (nothing left buffered).
@@ -32,31 +34,43 @@ export interface DeltaCoalescer {
 export const DELTA_COALESCE_MS = 200;
 
 export function createDeltaCoalescer(
-  emit: (kind: DeltaKind, delta: string) => void,
+  emit: (kind: DeltaKind, delta: string, workerHandle?: string) => void,
   windowMs: number = DELTA_COALESCE_MS,
 ): DeltaCoalescer {
-  // ONE buffer of ONE kind at a time (2026-08-28): the original design held
-  // text and reasoning in separate buffers and flushed text-then-reasoning —
-  // when the model interleaves thinking mid-sentence (kimi-k3 does), a window
-  // containing both kinds re-ordered them and the transcript stitched wrong
-  // (owner screenshot: "…step 5. Ver" | thought | "ifier watching…"). A kind
-  // switch now flushes the pending buffer first, so emit order == arrival
-  // order, always.
+  // ONE buffer of ONE (kind, workerHandle) key at a time (2026-08-28 + Wave 9B
+  // Class 2.4): a kind switch OR a worker switch flushes the pending buffer
+  // first, so emit order == arrival order and parallel subagent workers never
+  // splice tokens into a single frame.
   let kind: DeltaKind | null = null;
+  let handle: string | undefined;
   let buf = '';
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const flush = () => {
     if (timer) { clearTimeout(timer); timer = null; }
-    if (kind !== null && buf) { const k = kind; const b = buf; kind = null; buf = ''; emit(k, b); }
-    else { kind = null; buf = ''; }
+    if (kind !== null && buf) {
+      const k = kind;
+      const b = buf;
+      const h = handle;
+      kind = null;
+      handle = undefined;
+      buf = '';
+      if (h !== undefined) emit(k, b, h);
+      else emit(k, b);
+    } else {
+      kind = null;
+      handle = undefined;
+      buf = '';
+    }
   };
 
   return {
-    push(k, delta) {
+    push(k, delta, workerHandle) {
       if (!delta) return;
-      if (kind !== null && kind !== k) flush(); // kind switch → preserve arrival order
+      const normHandle = typeof workerHandle === 'string' && workerHandle ? workerHandle : undefined;
+      if (kind !== null && (kind !== k || (handle ?? '') !== (normHandle ?? ''))) flush();
       kind = k;
+      handle = normHandle;
       buf += delta;
       if (!timer) {
         timer = setTimeout(flush, windowMs);
