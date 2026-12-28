@@ -104,6 +104,9 @@
       "name": "microsoft"
     },
     {
+      "name": "migration"
+    },
+    {
       "name": "model-endpoints"
     },
     {
@@ -19468,6 +19471,56 @@
             }
           }
         ]
+      }
+    },
+    "/api/digby/migration/backup": {
+      "get": {
+        "summary": "Export the signed-in user's portable Digby workspace snapshot (no secrets, no ghost chats)",
+        "tags": [
+          "migration"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/migration/restore": {
+      "post": {
+        "summary": "Validate checksum & restore a portable Digby workspace snapshot (supports dryRun)",
+        "tags": [
+          "migration"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/digby/home-panels": {
