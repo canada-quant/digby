@@ -34,7 +34,7 @@ import {
   AUDIO_CAPTURE_INIT, AUDIO_DRAIN_SCRIPT, AUDIO_STATUS_SCRIPT, AUDIO_STOP_SCRIPT, audioStartScript, captionsScript, chatScript, clickScript,
   focusScript, locateScript, pickSetScript, probeScript, setValueScript, type LocateResult, type ProbeResult, type ScrapedEntry,
 } from './page-scripts';
-import { CaptionMerger, ChatDeduper, isLeaveCommand, isSelfSpeaker, type MeetingPlatform } from './shared';
+import { CaptionMerger, ChatDeduper, isLeaveCommand, isSelfSpeaker, type RemoteMeetingPlatform } from './shared';
 
 export type MeetingSessionState = 'starting' | 'navigating' | 'prejoin' | 'lobby' | 'joined' | 'leaving' | 'ended';
 
@@ -64,7 +64,7 @@ export interface MeetingPage {
 
 export interface MeetingStartOptions {
   sessionId: string;
-  platform: MeetingPlatform;
+  platform: RemoteMeetingPlatform;
   /** The normalised join link (shared.ts parseMeetingUrl). */
   url: string;
   botName: string;
@@ -176,7 +176,7 @@ export class MeetingSession {
   }
 
   get sessionId(): string { return this.opts.sessionId; }
-  get platform(): MeetingPlatform { return this.opts.platform; }
+  get platform(): RemoteMeetingPlatform { return this.opts.platform; }
   get active(): boolean { return this.state !== 'ended'; }
 
   // ── events ────────────────────────────────────────────────────────────────
