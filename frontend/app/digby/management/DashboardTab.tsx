@@ -550,7 +550,15 @@ function FleetSummaryCard({ summary, onOpenWake, onGoSupervisor }: {
   );
 }
 
-export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: () => void; onOpenWake?: (messageId: string) => void }) {
+export function DashboardTab({
+  onGoSupervisor,
+  onOpenWake,
+  isAdmin = true,
+}: {
+  onGoSupervisor: () => void;
+  onOpenWake?: (messageId: string) => void;
+  isAdmin?: boolean;
+}) {
   const router = useRouter();
   const [overview, setOverview] = useState<FleetOverview | null>(null);
   // Pulse: the hero digest (PRs/deploy/queue/guard). Section-scoped failure —
@@ -613,9 +621,11 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
     fleetApi.getPulse({ signal })
       .then(setPulse)
       .catch(() => { /* keep the last pulse — the strip shows its own generatedAt */ });
-    fleetApi.getLatestSupervisorSummary({ signal })
-      .then(setFleetSummary)
-      .catch(() => { /* keep the last note — the card shows its own timestamp */ });
+    if (isAdmin) {
+      fleetApi.getLatestSupervisorSummary({ signal })
+        .then(setFleetSummary)
+        .catch(() => { /* keep the last note — the card shows its own timestamp */ });
+    }
     fleetApi.getDigests({ showAcked: true, signal })
       .then((data) => {
         setDigests(data.digests);
@@ -646,7 +656,7 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
     platformFleetApi.listChats({ signal })
       .then((rows) => setChatTitles(new Map(rows.map((c) => [c.id, c.title]))))
       .catch(() => { /* keep the last map — labels fall back to chat <prefix> */ });
-  }, []);
+  }, [isAdmin]);
 
   // usePolling (P5): abortable ticks (each 20s tick cancels the previous
   // in-flight batch so a slow response can never overwrite newer data),
@@ -987,36 +997,40 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
       {/* Supervisor — a single slim borderless row (owner polish 2026-09-03:
           the old card said "Fleet Supervisor" twice around one badge). Same
           information, one line: status + queue + coding badges survive, and
-          "Open chat" is the click-through to the Supervisor Chat tab. */}
-      <div className="flex flex-wrap items-center gap-2 px-1">
-        <Gauge className="size-4 text-muted-foreground shrink-0" />
-        {supervisor ? (
-          <>
-            <span className="text-sm font-medium truncate">{supervisor.title}</span>
-            {supervisor.running
-              ? <Badge variant="success" className="text-[10px]">Running</Badge>
-              : <Badge variant="secondary" className="text-[10px]">Idle</Badge>}
-            {counts.queuedMessages > 0 && (
-              <Badge variant="warning" className="text-[10px]">{counts.queuedMessages} queued</Badge>
-            )}
-            {supervisor.codingStatus && (
-              <Badge variant="outline" className="text-[10px]">{supervisor.codingStatus}</Badge>
-            )}
-            <Button variant="ghost" size="sm" className="ml-auto h-7 text-xs" onClick={onGoSupervisor}>
-              Open chat
-            </Button>
-          </>
-        ) : (
-          <span className="text-xs text-muted-foreground">
-            Fleet Supervisor: not configured — pick a chat as your fleet supervisor in the Supervisor Chat tab.
-          </span>
-        )}
-      </div>
+          "Open chat" is the click-through to the Supervisor Chat tab.
+          Admin/owner-only: hidden for regular users so they never see a
+          broken "Fleet Supervisor: not configured" prompt. */}
+      {isAdmin && (
+        <div className="flex flex-wrap items-center gap-2 px-1">
+          <Gauge className="size-4 text-muted-foreground shrink-0" />
+          {supervisor ? (
+            <>
+              <span className="text-sm font-medium truncate">{supervisor.title}</span>
+              {supervisor.running
+                ? <Badge variant="success" className="text-[10px]">Running</Badge>
+                : <Badge variant="secondary" className="text-[10px]">Idle</Badge>}
+              {counts.queuedMessages > 0 && (
+                <Badge variant="warning" className="text-[10px]">{counts.queuedMessages} queued</Badge>
+              )}
+              {supervisor.codingStatus && (
+                <Badge variant="outline" className="text-[10px]">{supervisor.codingStatus}</Badge>
+              )}
+              <Button variant="ghost" size="sm" className="ml-auto h-7 text-xs" onClick={onGoSupervisor}>
+                Open chat
+              </Button>
+            </>
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              Fleet Supervisor: not configured yet — it provisions automatically.
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Fleet summary — the supervisor's latest wake note (Issue 7). THE hero
           card (owner polish 2026-09-03): directly under the pulse strip, above
-          everything else. */}
-      {fleetSummary?.note && <FleetSummaryCard summary={fleetSummary} onOpenWake={onOpenWake} onGoSupervisor={onGoSupervisor} />}
+          everything else. Admin/owner-only alongside Fleet Supervisor. */}
+      {isAdmin && fleetSummary?.note && <FleetSummaryCard summary={fleetSummary} onOpenWake={onOpenWake} onGoSupervisor={onGoSupervisor} />}
 
       {/* Goals — the live work breakdown (blocked first, then active). Todos
           lazy-load per goal on expand; finished goals sit behind a toggle. */}
@@ -1292,7 +1306,7 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                   <TableHead className="text-xs">Name</TableHead>
                   <TableHead className="text-xs w-16 text-right">Chats</TableHead>
                   <TableHead className="text-xs w-20 text-right">Running</TableHead>
-                  <TableHead className="text-xs w-24 text-right">Supervised</TableHead>
+                  {isAdmin && <TableHead className="text-xs w-24 text-right">Supervised</TableHead>}
                   <TableHead className="text-xs w-24 text-right">Supervisor</TableHead>
                   <TableHead className="text-xs w-24 text-right">Updated</TableHead>
                 </TableRow>
@@ -1301,7 +1315,7 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                 {projects.map((p) => {
                   const fleetOn = p.supervised !== false;
                   const psOn = p.projectSupervisorEnabled === true;
-                  const anySupervised = fleetOn || psOn;
+                  const anySupervised = isAdmin ? (fleetOn || psOn) : true;
                   return (
                   <TableRow
                     key={p.id}
@@ -1311,9 +1325,9 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                     <TableCell className="text-xs">
                       <Folder className="inline-block size-3.5 mr-1.5 text-muted-foreground align-text-bottom" />
                       <span className="font-medium">{p.name}</span>
-                      {!fleetOn && psOn ? (
+                      {(!isAdmin && psOn) || (isAdmin && !fleetOn && psOn) ? (
                         <Badge variant="outline" className="ml-2 text-[10px]">Project supervisor</Badge>
-                      ) : !fleetOn ? (
+                      ) : isAdmin && !fleetOn ? (
                         <Badge variant="secondary" className="ml-2 text-[10px]">Not supervised</Badge>
                       ) : null}
                       {isDupeName(p.name) && (
@@ -1330,10 +1344,10 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                       )}
                       {/* Project Pulse UNDER the project title (owner 2026-09-04):
                           hourly summary + goal-progress/ETA chips, joined from the
-                          digests this poll already fetched. Shown for both Fleet-watched
-                          and standalone Project Supervisor projects; truly unsupervised
-                          projects have no digest by design. */}
-                      {(p.supervised !== false || p.projectSupervisorEnabled === true) && (
+                          digests this poll already fetched. Shown for non-admin
+                          projects and for admin Fleet-watched / Project Supervisor
+                          projects; truly unsupervised admin projects have no digest. */}
+                      {(!isAdmin || p.supervised !== false || p.projectSupervisorEnabled === true) && (
                         <ProjectPulse digest={digestByProject.get(p.id) ?? null} compact className="mt-1" />
                       )}
                     </TableCell>
@@ -1344,18 +1358,20 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                         : <span className="text-xs text-muted-foreground">—</span>}
                     </TableCell>
                     {/* stopPropagation: toggling must not trigger the row navigation */}
-                    <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                      <Switch
-                        checked={p.supervised !== false}
-                        onCheckedChange={(v) => toggleSupervision(p.id, v)}
-                        aria-label={`Fleet supervision for ${p.name}`}
-                        title={fleetOn
-                          ? 'Supervised — the fleet supervisor watches this project (hooks, digests, alerts)'
-                          : psOn
-                            ? 'Project supervisor only — click to also include this project in fleet supervision'
-                            : 'Not supervised — click to put this project back under fleet supervision'}
-                      />
-                    </TableCell>
+                    {isAdmin && (
+                      <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                        <Switch
+                          checked={p.supervised !== false}
+                          onCheckedChange={(v) => toggleSupervision(p.id, v)}
+                          aria-label={`Fleet supervision for ${p.name}`}
+                          title={fleetOn
+                            ? 'Supervised — the fleet supervisor watches this project (hooks, digests, alerts)'
+                            : psOn
+                              ? 'Project supervisor only — click to also include this project in fleet supervision'
+                              : 'Not supervised — click to put this project back under fleet supervision'}
+                        />
+                      </TableCell>
+                    )}
                     {/* stopPropagation: toggling must not trigger the row navigation.
                         Defaults false — checked only on explicit true (unlike
                         supervised's !== false above). */}

@@ -35,6 +35,7 @@ import {
   grantFullAutonomy,
   repairAutonomyIfMissing,
 } from './supervisor.service';
+import { userRowIsEntitled } from './fleet-supervisor-entitlement';
 import { DORMANT_LAST_STATUS, evaluateProjectDormancy } from '../coding/dormancy-gate.service';
 import { eligibleForOrdinaryProjectSurface, excludeUserSpaceWhere } from './user-space-policy';
 import { PROJECT_SWEEP_INTERVAL_SEC, PROJECT_SWEEP_MAX_INTERVAL_SEC, projectSweepFloorHealOwnerRowsEnabled, latestIntervalAttribution } from '../coding/schedule-cadence';
@@ -372,6 +373,25 @@ async function repairProjectStockPromptIfStale(
  * a hook or a schedule and never creates a chat. A CUSTOMIZED prompt (no
  * stock opener) is never touched. Returns what it did; never throws.
  */
+/**
+ * Effective Fleet Supervision flag for a project's supervisor prompts.
+ * Non-admin accounts are not entitled to a Fleet Supervisor: even though
+ * `crossmodel_projects.supervised` defaults to `true`, a non-admin owner has
+ * no Fleet Supervisor chat, so their Project Supervisor must run in standalone
+ * mode (flagging the owner directly rather than attempting to message a
+ * non-existent 'Fleet Supervisor' chat). When `user.role` is absent (e.g.
+ * partial unit-test user stubs `{ isChild: false }`), fall back to the stored
+ * `supervised` flag so pre-provision admin paths stay testable.
+ */
+function effectiveFleetSupervision(
+  projectSupervised: boolean | null | undefined,
+  user: { role?: string | null; email?: string | null } | null | undefined,
+): boolean {
+  if (projectSupervised === false) return false;
+  if (user != null && user.role !== undefined && !userRowIsEntitled(user)) return false;
+  return true;
+}
+
 export async function rescaffoldProjectSupervisorPrompt(
   chatId: string,
   opts: { dryRun?: boolean; force?: boolean } = {},
@@ -379,12 +399,12 @@ export async function rescaffoldProjectSupervisorPrompt(
   try {
     const chat = await prisma.crossModelChat.findUnique({
       where: { id: chatId },
-      select: { id: true, userId: true, projectId: true, isProjectSupervisor: true, systemPrompt: true, project: { select: { id: true, name: true, supervised: true, description: true, repoUrl: true, repoProvider: true, defaultBranch: true, githubLabel: true } } },
+      select: { id: true, userId: true, projectId: true, isProjectSupervisor: true, systemPrompt: true, user: { select: { role: true, email: true } }, project: { select: { id: true, name: true, supervised: true, description: true, repoUrl: true, repoProvider: true, defaultBranch: true, githubLabel: true } } },
     });
     if (!chat || !chat.isProjectSupervisor || !chat.projectId || !chat.project) return { chatId, outcome: 'not_found' };
     if (chat.systemPrompt && !chat.systemPrompt.startsWith(PROJECT_SUPERVISOR_PROMPT_OPENER)) return { chatId, outcome: 'customized' };
     const wasLayered = isLayeredPrompt(chat.systemPrompt);
-    const fleetSupervised = (chat.project as any).supervised !== false;
+    const fleetSupervised = effectiveFleetSupervision((chat.project as any).supervised, (chat as any).user);
     const fleetChat = fleetSupervised ? await findFleetSupervisorChat(chat.userId).catch(() => null) : null;
     const brief = await loadProjectBrief(chat.projectId, chat.userId, { project: chat.project, supervisorChatId: chat.id, bypassCache: true });
     const current = buildProjectSupervisorPrompt({ projectName: chat.project.name, projectId: chat.projectId, fleetSupervisorChatId: fleetSupervised ? (fleetChat?.id ?? null) : null, brief, ...(fleetSupervised ? {} : { fleetSupervised: false }) });
@@ -763,14 +783,14 @@ export async function ensureProjectSupervisor(userId: string, projectId: string)
     // Kid guard (mirrors ensureFleetSupervisor): child accounts are confined
     // to the locked-down kid pipeline — no autonomous agents for them.
     const user = await prisma.user
-      .findUnique({ where: { id: userId }, select: { isChild: true } })
+      .findUnique({ where: { id: userId }, select: { isChild: true, role: true, email: true } })
       .catch(() => null);
     if (user?.isChild) {
       logger.info(`project supervisor: skipped for child account ${userId.slice(0, 8)}`);
       return null;
     }
 
-    const fleetSupervised = (project as any).supervised !== false;
+    const fleetSupervised = effectiveFleetSupervision((project as any).supervised, user);
     const fleetChat = fleetSupervised ? await findFleetSupervisorChat(userId).catch(() => null) : null;
     const fleetSupervisorChatId = fleetSupervised ? (fleetChat?.id ?? null) : null;
     const title = projectSupervisorTitle(project.name);

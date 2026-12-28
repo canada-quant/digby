@@ -395,6 +395,8 @@ export default function ProjectPage() {
     }
   }, [project?.memberHidden, projectId]);
 
+  const isAdmin = user?.role === 'ADMIN' || (user?.email ?? '').toLowerCase() === 'example-user@example.com';
+
   const handleSaveSettings = useCallback(async () => {
     setSaving(true);
     try {
@@ -403,7 +405,7 @@ export default function ProjectPage() {
         description: editDescription.trim() || undefined,
         systemPrompt: editSystemPrompt.trim() || undefined,
         crossProjectMemory: editCrossProjectMemory,
-        supervised: editSupervised,
+        ...(isAdmin ? { supervised: editSupervised } : {}),
         autoIngestGmailAttachments: autoIngestGmail,
       });
       await loadProject();
@@ -413,7 +415,7 @@ export default function ProjectPage() {
     } finally {
       setSaving(false);
     }
-  }, [projectId, editName, editDescription, editSystemPrompt, editCrossProjectMemory, editSupervised, autoIngestGmail, project, loadProject]);
+  }, [projectId, editName, editDescription, editSystemPrompt, editCrossProjectMemory, isAdmin, editSupervised, autoIngestGmail, project, loadProject]);
 
   /**
    * Project supervisor toggle (2026-09-14) — immediate (applies on flip, not via
@@ -422,16 +424,21 @@ export default function ProjectPage() {
    * disabled, history never deleted). Optimistic; revert + toast on failure.
    */
   /**
-   * 4-state Autonomy selector: represents every valid `(supervised, projectSupervisorEnabled)`
+   * 4-state Autonomy selector for admins (represents every valid `(supervised, projectSupervisorEnabled)`
    * pair cleanly — NEVER silently flipping `supervised: false → true` when viewing or saving
-   * a standalone dedicated Project Supervisor. Framework projects stay permanently fleet-supervised.
+   * a standalone dedicated Project Supervisor; framework projects stay permanently fleet-supervised).
+   * Non-admin users do not have a Fleet Supervisor, so they see the 2 modes that apply to them:
+   * Manual vs. Project supervisor (`dedicated_standalone`).
    */
   type AutonomyMode = 'manual' | 'fleet' | 'dedicated_standalone' | 'dedicated_with_fleet';
-  const currentAutonomyMode: AutonomyMode = supervisorEnabled
-    ? (editSupervised ? 'dedicated_with_fleet' : 'dedicated_standalone')
-    : (editSupervised ? 'fleet' : 'manual');
+  const currentAutonomyMode: AutonomyMode = isAdmin
+    ? (supervisorEnabled
+      ? (editSupervised ? 'dedicated_with_fleet' : 'dedicated_standalone')
+      : (editSupervised ? 'fleet' : 'manual'))
+    : (supervisorEnabled ? 'dedicated_standalone' : 'manual');
 
   const applyAutonomyMode = useCallback(async (mode: AutonomyMode) => {
+    if (!isAdmin && (mode === 'fleet' || mode === 'dedicated_with_fleet')) return;
     if (project?.isFrameworkProject && (mode === 'manual' || mode === 'dedicated_standalone')) return;
     const prevSupervised = editSupervised;
     const prevSupervisorEnabled = supervisorEnabled;
@@ -440,30 +447,34 @@ export default function ProjectPage() {
       : (mode === 'fleet' || mode === 'dedicated_with_fleet');
     const nextSupervisorEnabled = mode === 'dedicated_standalone' || mode === 'dedicated_with_fleet';
     setAutonomyBusy(true);
-    setEditSupervised(nextSupervised);
+    if (isAdmin) setEditSupervised(nextSupervised);
     setSupervisorEnabled(nextSupervisorEnabled);
     try {
       await projectsApi.update(projectId, {
-        ...(project?.isFrameworkProject ? {} : { supervised: nextSupervised }),
+        ...(isAdmin && !project?.isFrameworkProject ? { supervised: nextSupervised } : {}),
         projectSupervisorEnabled: nextSupervisorEnabled,
       });
       toast.success(
-        mode === 'dedicated_standalone'
-          ? 'Standalone Project Supervisor enabled (opted out of Fleet supervision).'
-          : mode === 'dedicated_with_fleet'
-            ? 'Dedicated Project Supervisor + Fleet oversight enabled.'
-            : mode === 'fleet'
-              ? 'Folder set to Fleet-watched supervision.'
-              : 'Folder set to Manual mode (no background supervision).',
+        !isAdmin
+          ? (nextSupervisorEnabled
+            ? 'Project supervisor enabled for this folder.'
+            : 'Folder set to Manual mode (no background supervisor).')
+          : mode === 'dedicated_standalone'
+            ? 'Standalone Project Supervisor enabled (opted out of Fleet supervision).'
+            : mode === 'dedicated_with_fleet'
+              ? 'Dedicated Project Supervisor + Fleet oversight enabled.'
+              : mode === 'fleet'
+                ? 'Folder set to Fleet-watched supervision.'
+                : 'Folder set to Manual mode (no background supervision).',
       );
     } catch {
-      setEditSupervised(prevSupervised);
+      if (isAdmin) setEditSupervised(prevSupervised);
       setSupervisorEnabled(prevSupervisorEnabled);
       toast.error('Could not update folder autonomy mode.');
     } finally {
       setAutonomyBusy(false);
     }
-  }, [projectId, project?.isFrameworkProject, editSupervised, supervisorEnabled]);
+  }, [isAdmin, projectId, project?.isFrameworkProject, editSupervised, supervisorEnabled]);
 
   const toggleProjectSupervisor = useCallback(async (enabled: boolean) => {
     setSupervisorEnabled(enabled);
@@ -1417,7 +1428,7 @@ export default function ProjectPage() {
 
             <Separator />
 
-            {/* 4-state Autonomy selector — preserves (supervised: false, projectSupervisorEnabled: true) cleanly */}
+            {/* Autonomy selector: 4 states for admins, 2 states (Manual vs. Project supervisor) for regular users */}
             <div className="space-y-3">
               <div className="space-y-1">
                 <h3 className="font-semibold text-sm">Autonomy &amp; Supervision</h3>
@@ -1441,8 +1452,10 @@ export default function ProjectPage() {
                   },
                   {
                     id: 'dedicated_standalone' as const,
-                    label: 'Dedicated (standalone)',
-                    desc: 'Runs its own Project Supervisor only — opted out of Fleet supervision.',
+                    label: isAdmin ? 'Dedicated (standalone)' : 'Project supervisor',
+                    desc: isAdmin
+                      ? 'Runs its own Project Supervisor only — opted out of Fleet supervision.'
+                      : 'Runs a dedicated Project Supervisor to coordinate sessions and long-running work inside this folder.',
                     disabled: !!project?.isFrameworkProject,
                   },
                   {
@@ -1451,7 +1464,7 @@ export default function ProjectPage() {
                     desc: 'Dedicated Project Supervisor with Fleet digests and escalation.',
                     disabled: false,
                   },
-                ]).map((opt) => {
+                ]).filter((opt) => isAdmin || opt.id === 'manual' || opt.id === 'dedicated_standalone').map((opt) => {
                   const active = currentAutonomyMode === opt.id;
                   return (
                     <button
@@ -1481,11 +1494,8 @@ export default function ProjectPage() {
 
             <Separator />
 
-            {/* Fleet-supervision toggle (ticket 3217e287) — same flag as the
-                Management dashboard's Supervised column. TICKET dca83b85: the
-                framework project is permanently fleet-supervised, so no
-                off/disable control renders for it (the API refuses it too). */}
-            {!project?.isFrameworkProject && (
+            {/* Fleet-supervision toggle — admin-only and hidden on framework project (permanently fleet-supervised) */}
+            {isAdmin && !project?.isFrameworkProject && (
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0 space-y-1">
                   <h3 className="font-semibold text-sm">Fleet supervision</h3>

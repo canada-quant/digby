@@ -164,8 +164,8 @@ afterEach(async () => {
 });
 
 describe('d3d2ac90 — source pins (the gate is in the file, not only in a comment)', () => {
-  it('the tab list is filtered by a server-confirmed admin role', () => {
-    expect(MGMT_SRC).toContain("tabs={isAdmin === true ? TABS : TABS.filter((t) => t.id !== 'framework')}");
+  it('the tab list filters admin-only tabs (framework + fleet supervisor chat) by a server-confirmed admin role', () => {
+    expect(MGMT_SRC).toContain("tabs={isAdmin === true ? TABS : TABS.filter((t) => t.id !== 'framework' && t.id !== 'supervisor')}");
   });
 
   it('the admin predicate mirrors the SERVER (role OR the production owner e-mail)', () => {
@@ -177,13 +177,14 @@ describe('d3d2ac90 — source pins (the gate is in the file, not only in a comme
     );
   });
 
-  it('the deep link is PARKED until the role resolves, never honoured up front', () => {
-    expect(MGMT_SRC).toContain("return tab === 'framework' ? 'dashboard' : tab;");
+  it('admin deep links (?tab=framework and ?tab=supervisor) are PARKED until the role resolves, never honoured up front', () => {
+    expect(MGMT_SRC).toContain("return tab === 'framework' || tab === 'supervisor' ? 'dashboard' : tab;");
     expect(MGMT_SRC).toMatch(/if \(admin && pendingFrameworkTab\) setActiveTab\('framework'\)/);
+    expect(MGMT_SRC).toMatch(/if \(admin && pendingSupervisorTab\) setActiveTab\('supervisor'\)/);
   });
 
-  it('the switch handler refuses a non-admin programmatic jump to framework', () => {
-    expect(MGMT_SRC).toContain("if (next === 'framework' && isAdmin !== true) return;");
+  it('the switch handler refuses a non-admin programmatic jump to framework or supervisor', () => {
+    expect(MGMT_SRC).toContain("if ((next === 'framework' || next === 'supervisor') && isAdmin !== true) return;");
   });
 
   it('the role state starts UNRESOLVED (null) so nothing renders on a guess', () => {
@@ -194,18 +195,21 @@ describe('d3d2ac90 — source pins (the gate is in the file, not only in a comme
     expect(MGMT_SRC).toMatch(/type Tab = .*'framework'/);
     expect(MGMT_SRC).toContain("{ id: 'framework',  label: 'Framework',       icon: Bot           },");
     expect(MGMT_SRC).toContain("tab === 'framework'");
-    expect(MGMT_SRC).toContain("{activeTab === 'framework'  && <FrameworkTab />}");
+    expect(MGMT_SRC).toContain("{activeTab === 'framework'  && isAdmin === true && <FrameworkTab />}");
+    expect(MGMT_SRC).toContain("{activeTab === 'supervisor' && isAdmin === true && <SupervisorChatTab");
     expect(MGMT_SRC).toContain("import { FrameworkTab } from './FrameworkTab';");
   });
 });
 
 describe('d3d2ac90 — a signed-in USER never sees or fetches the framework surface', () => {
-  it('is offered no Framework tab and fires NO framework read', async () => {
+  it('is offered no Framework or Supervisor Chat tab, gets Ask about my projects, and fires NO framework read', async () => {
     currentUser = { id: 'u-user', role: 'USER', email: 'user@example.com' };
     const html = await renderPage();
     expect(html).toContain('data-testid="tabbar"'); // page rendered, not the spinner
+    expect(html).toContain('data-testid="management-ask-projects"');
     expect(offered()).not.toBeNull();
     expect(offered()).not.toContain('framework');
+    expect(offered()).not.toContain('supervisor');
     expect(offered()).toContain('dashboard');
     expect(frameworkReads()).toEqual([]);
   });
@@ -215,24 +219,35 @@ describe('d3d2ac90 — a signed-in USER never sees or fetches the framework surf
     await renderPage('?tab=framework');
     expect(offered()).not.toBeNull();
     expect(offered()).not.toContain('framework');
+    expect(offered()).not.toContain('supervisor');
     // The parked deep link must NOT have switched the page to framework.
     expect(host.querySelector('[data-testid="tabbar"]')!.getAttribute('data-value')).toBe('dashboard');
     expect(frameworkReads()).toEqual([]);
   });
 
+  it('a ?tab=supervisor deep link lands on the Dashboard for a regular USER and never mounts SupervisorChatTab', async () => {
+    currentUser = { id: 'u-user', role: 'USER', email: 'user@example.com' };
+    await renderPage('?tab=supervisor');
+    expect(offered()).not.toContain('supervisor');
+    expect(host.querySelector('[data-testid="tabbar"]')!.getAttribute('data-value')).toBe('dashboard');
+    expect(frameworkReads()).toEqual([]);
+  });
+
   it('a non-admin whose e-mail is not the owner keeps the gate (no email bypass)', async () => {
-    currentUser = { id: 'u-user', role: 'USER', email: 'not-paul@example.com' };
+    currentUser = { id: 'u-user', role: 'USER', email: 'not-owner@example.com' };
     await renderPage();
     expect(offered()).not.toContain('framework');
+    expect(offered()).not.toContain('supervisor');
     expect(frameworkReads()).toEqual([]);
   });
 });
 
 describe('d3d2ac90 — an ADMIN (and the production owner account) keeps the surface', () => {
-  it('an ADMIN is offered the Framework tab', async () => {
+  it('an ADMIN is offered both Framework and Supervisor Chat tabs', async () => {
     currentUser = { id: 'u-admin', role: 'ADMIN', email: 'admin@example.com' };
     await renderPage();
     expect(offered()).toContain('framework');
+    expect(offered()).toContain('supervisor');
     expect(offered()).toContain('dashboard');
   });
 
@@ -240,6 +255,12 @@ describe('d3d2ac90 — an ADMIN (and the production owner account) keeps the sur
     currentUser = { id: 'u-admin', role: 'ADMIN', email: 'admin@example.com' };
     await renderPage('?tab=framework');
     expect(host.querySelector('[data-testid="tabbar"]')!.getAttribute('data-value')).toBe('framework');
+  });
+
+  it('an ADMIN honours ?tab=supervisor (deep link still works for them)', async () => {
+    currentUser = { id: 'u-admin', role: 'ADMIN', email: 'admin@example.com' };
+    await renderPage('?tab=supervisor');
+    expect(host.querySelector('[data-testid="tabbar"]')!.getAttribute('data-value')).toBe('supervisor');
   });
 
   it('the OWNER E-MAIL without the role is still offered the tab (production parity with isAdminViewer)', async () => {

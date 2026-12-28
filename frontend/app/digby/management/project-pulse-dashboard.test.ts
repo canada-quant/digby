@@ -46,8 +46,8 @@ describe('DashboardTab [owner 2026-09-04] Project Pulse under the project titles
     expect(pulse).toBeLessThan(cellClose);
   });
 
-  it('renders pulse for Fleet-watched AND standalone Project Supervisor projects, skipping truly unsupervised ones', () => {
-    expect(SRC).toContain('{(p.supervised !== false || p.projectSupervisorEnabled === true) && (');
+  it('renders pulse for non-admin projects and admin Fleet-watched / standalone Project Supervisor projects, skipping truly unsupervised admin ones', () => {
+    expect(SRC).toContain('{(!isAdmin || p.supervised !== false || p.projectSupervisorEnabled === true) && (');
     expect(SRC).toContain('Project supervisor</Badge>');
   });
 });
