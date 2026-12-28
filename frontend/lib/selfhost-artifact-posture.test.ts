@@ -64,23 +64,30 @@ const readRepo = (p: string) => readFileSync(path.join(REPO_ROOT, p), 'utf8');
 
 const DOCKERFILE = read(path.join(FRONTEND_ROOT, 'Dockerfile'));
 
-/** Every artifact the release audit names for removal on a self-host. */
-const ALL_SIX_ARTIFACTS = [
+/** Every Digby Cloud-only production artifact removed on a self-host.
+ *  `digby-imessage-agent.tar.gz` is intentionally NOT here — it is a pure MIT
+ *  source tarball built from `agents/macos/` that self-hosted installs serve
+ *  from their own origin for Connect Device (iMessage / Browser / Computer Use). */
+const CLOUD_ONLY_ARTIFACTS = [
   'Digby.dmg',
   'Digby-Setup.exe',
   'DigbyAgent.pkg',
-  'digby-imessage-agent.tar.gz',
   'desktop-latest.json',
   'windows-latest.json',
 ] as const;
 
 /** Only the artifacts this repository actually tracks (see the header note). */
-const ARTIFACTS_IN_THIS_TREE = ALL_SIX_ARTIFACTS.filter((f) =>
+const ARTIFACTS_IN_THIS_TREE = CLOUD_ONLY_ARTIFACTS.filter((f) =>
   existsSync(path.join(FRONTEND_ROOT, 'public', f)),
 );
 
-/** Public files that must SURVIVE the prune (the site needs them). */
-const SURVIVORS = ['manifest.json', 'favicon-32x32.png', 'install-digby-agent.sh'] as const;
+/** Public files that must SURVIVE the prune (the site and self-host Connect Device need them). */
+const SURVIVORS = [
+  'manifest.json',
+  'favicon-32x32.png',
+  'install-digby-agent.sh',
+  'digby-imessage-agent.tar.gz',
+] as const;
 
 /**
  * Pull the prune's shell body out of the Dockerfile: the `RUN if [ … DIGBY_
@@ -176,11 +183,14 @@ describe('Self-Hosted image prunes production artifacts from BOTH copies (L2/R1)
     expect(pruneScript()).toMatch(/\.next\/standalone/);
   });
 
-  it('names every artifact the release audit requires', () => {
+  it('names every Cloud-only artifact for pruning and preserves digby-imessage-agent.tar.gz', () => {
     const script = pruneScript();
-    for (const artifact of ALL_SIX_ARTIFACTS) {
+    for (const artifact of CLOUD_ONLY_ARTIFACTS) {
       expect(script, `${artifact} is not pruned`).toContain(artifact);
     }
+    expect(script, 'digby-imessage-agent.tar.gz must survive self-host builds').not.toContain(
+      'digby-imessage-agent.tar.gz',
+    );
   });
 
   it('next.config.ts excludes public/** from the output-file trace', () => {
