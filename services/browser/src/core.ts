@@ -89,9 +89,31 @@ export interface PlaywrightContext {
   addInitScript?(script: any): Promise<void>;
   route?(url: any, handler: (route: any) => Promise<void> | void): Promise<void>;
   newCDPSession?(page: any): Promise<PlaywrightCDPSession>;
+  /** Ticket 3676aa63 — Playwright's APIRequestContext (BrowserContext.request):
+   *  shares THIS context's cookie jar, so a signed-in document URL can be
+   *  fetched as RAW bytes without running any page JavaScript. Absent on
+   *  minimal test fakes. */
+  request?: PlaywrightRequestContext;
+}
+
+/** Ticket 3676aa63 — the subset of Playwright's APIResponse the `download`
+ *  action reads (context.request.get). */
+export interface PlaywrightApiResponse {
+  status(): number;
+  headers(): Record<string, string>;
+  body(): Promise<Buffer>;
+  dispose?(): Promise<void>;
+}
+
+/** Ticket 3676aa63 — the subset of Playwright's APIRequestContext used by the
+ *  `download` action. */
+export interface PlaywrightRequestContext {
+  get(url: string, opts?: { timeout?: number; maxRedirects?: number; failOnStatusCode?: boolean }): Promise<PlaywrightApiResponse>;
 }
 
 export interface PlaywrightPage {
+  /** Ticket b887f84b — set a file input (upload action). */
+  setInputFiles?(selector: string, files: { name: string; mimeType: string; buffer: Buffer }): Promise<unknown>;
   goto(url: string, opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
   content(): Promise<string>;
   title(): Promise<string>;
@@ -100,8 +122,17 @@ export interface PlaywrightPage {
   click(selector: string, opts?: { timeout?: number }): Promise<void>;
   fill(selector: string, text: string, opts?: { timeout?: number }): Promise<void>;
   press(selector: string, key: string, opts?: { timeout?: number }): Promise<void>;
-  evaluate<T>(fn: string): Promise<T>;
+  evaluate<T>(fn: string, arg?: unknown): Promise<T>;
   screenshot(opts?: Record<string, unknown>): Promise<Buffer>;
+  /** Optional Playwright Locator/Frame helpers — absent on minimal test fakes. */
+  locator?(selector: string): any;
+  frames?(): Array<{
+    url(): string;
+    evaluate<T>(fn: string, arg?: unknown): Promise<T>;
+    locator?(selector: string): any;
+  }>;
+  selectOption?(selector: string, values: unknown, opts?: { timeout?: number }): Promise<string[]>;
+  waitForSelector?(selector: string, opts?: { timeout?: number; state?: string }): Promise<unknown>;
   /** Ticket 9a4ee7d5 — print the page to PDF bytes (Chromium print pipeline;
    * headless only). Optional so a test fake need not implement it. */
   pdf?(opts?: Record<string, unknown>): Promise<Buffer>;
@@ -136,6 +167,10 @@ export interface PlaywrightPage {
 }
 
 export interface BrowserTabInfo {
+  /** Stable tab id (ticket c8c54edb): assigned when the page joins the context
+   *  and never reused — unlike `index`, it survives other callers opening or
+   *  closing tabs, so a run can pin its actions to ITS tab by id. */
+  id: string;
   index: number;
   url: string;
   title: string;
@@ -288,6 +323,68 @@ interface LiveContext {
   lastUsed: number;
   proxied: boolean;
   proxyZone?: string;
+  /** Ticket c8c54edb — stable id per open page (see BrowserTabInfo.id). */
+  tabIds: Map<PlaywrightPage, string>;
+  tabSeq: number;
+}
+
+/** A pinned action named a tab id that is no longer open in the context. The
+ *  action FAILS instead of silently landing on whichever page is active now
+ *  (the old behaviour turned one run's click into another run's page). */
+export class TabNotFoundError extends Error {
+  readonly code = 'tab_not_found';
+  constructor(tabId: string) {
+    super(`tab ${tabId} not found (it was closed or its context was reset)`);
+  }
+}
+
+/** How long one operation may hold a per-key lifecycle lock, wait for the one
+ *  ahead of it, or spend opening a context (ticket c8c54edb, conductor review).
+ *  A legitimate call takes seconds; its slowest step is a cold proxy browser
+ *  launch. The backend calls this service with a 60 s request timeout
+ *  (session-browser-client.ts, `client(sessionKey, timeoutMs = 60_000)`), so
+ *  the bound sits at half of that: the caller of a hung operation receives this
+ *  named error instead of its own timeout, and an operation queued behind a
+ *  hung one still has half its budget once the key is free. */
+export const LIFECYCLE_LOCK_DEADLINE_MS = 30_000;
+
+function deadlineSpan(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${Math.round(ms / 1000)} seconds`;
+}
+
+/** A context lifecycle operation (or the wait for the one ahead of it) ran
+ *  past `LIFECYCLE_LOCK_DEADLINE_MS` (ticket c8c54edb, conductor review). The
+ *  lock is released first, so the context stays usable; only the operation
+ *  that overran, or gave up waiting, fails. */
+export class LifecycleDeadlineError extends Error {
+  readonly code = 'lifecycle_deadline_exceeded';
+  constructor(message: string) {
+    super(message);
+  }
+
+  /** The operation that HELD the lock overran the deadline and was given up. */
+  static held(what: string, ms: number): LifecycleDeadlineError {
+    return new LifecycleDeadlineError(
+      `${what} did not finish within ${deadlineSpan(ms)} and was given up; `
+        + 'the browser context was released for the next operation — retry the step',
+    );
+  }
+
+  /** A caller gave up WAITING for the operation ahead of it. */
+  static waiting(ms: number): LifecycleDeadlineError {
+    return new LifecycleDeadlineError(
+      `Gave up waiting ${deadlineSpan(ms)} for an earlier browser operation on this context to finish; `
+        + 'nothing was changed — retry the step',
+    );
+  }
+}
+
+/** Handed to a guarded lifecycle call. Once the lock's deadline passes the
+ *  caller has already failed; `abandoned` tells the still-running call to stop
+ *  at its next safe point instead of changing the context under the operation
+ *  that took the lock over. */
+export interface LifecycleGuard {
+  abandoned: boolean;
 }
 
 export class BrowserContextManager {
@@ -510,7 +607,105 @@ export class BrowserContextManager {
    *  first-requests for the same key share one creation (review M2). A corrupt
    *  persisted state file is detected at newContext, DELETED, and retried
    *  fresh (review M1) — one bad JSON never bricks a session. */
+  /**
+   * Ticket 3676aa63 — fetch a URL's RAW BYTES with this session's own cookies.
+   * Playwright's BrowserContext.request shares the context's cookie jar, so a
+   * signed-in document URL (Chase statement docKey) downloads directly and NO
+   * page JavaScript runs — a Download button whose click throws and blanks the
+   * page cannot break it.
+   */
+  async downloadFor(
+    key: string,
+    url: string,
+    timeoutMs = 45_000,
+  ): Promise<
+    | { ok: true; buffer: Buffer; contentType: string; filename: string; status: number }
+    | { ok: false; error: string; status?: number; errorCode?: ActionErrorCode }
+  > {
+    const live = await this.ensureContext(key);
+    const req = live.context.request;
+    if (!req || typeof req.get !== 'function') {
+      return { ok: false, error: 'this browser context cannot fetch file bytes directly', errorCode: 'browser_error' };
+    }
+    try {
+      // Ticket 3676aa63 (review B1) — redirects are followed MANUALLY with an
+      // SSRF re-check on EVERY hop: Playwright's APIRequestContext issues its
+      // own Node HTTP request and does NOT consult the context's route guard,
+      // so a page-supplied URL could 302 to an internal host (IMDS/loopback/
+      // RFC1918). maxRedirects: 0 returns the 3xx UNFOLLOWED with its
+      // Location header readable.
+      let current = url;
+      for (let hop = 0; hop <= BROWSER_DOWNLOAD_MAX_REDIRECTS; hop++) {
+        const resp = await req.get(current, { timeout: timeoutMs, maxRedirects: 0 });
+        const status = typeof resp.status === 'function' ? resp.status() : 0;
+        const headers = typeof resp.headers === 'function' ? resp.headers() : {};
+        const header = (name: string): string => {
+          const v = headers[name] ?? headers[name.toLowerCase()] ?? headers[name.toUpperCase()];
+          return typeof v === 'string' ? v : '';
+        };
+        if (status >= 300 && status < 400) {
+          const loc = header('location');
+          try { await resp.dispose?.(); } catch { /* ignore */ }
+          if (!loc) {
+            return { ok: false, status, error: `download failed: HTTP ${status} with no Location header`, errorCode: 'download_failed' };
+          }
+          let next = '';
+          try { next = new URL(loc, current).toString(); } catch { next = ''; }
+          if (!next || !/^https?:\/\//i.test(next)) {
+            return { ok: false, status, error: 'download failed: redirect to an invalid or non-http(s) url', errorCode: 'download_failed' };
+          }
+          const blocked = await this.checkBlockedUrlAsync(next);
+          if (blocked) {
+            return { ok: false, status, error: `download redirect blocked: ${blocked}`, errorCode: 'download_failed' };
+          }
+          current = next;
+          continue;
+        }
+        if (status >= 400 || status === 0) {
+          try { await resp.dispose?.(); } catch { /* ignore */ }
+          return { ok: false, status, error: `download failed: HTTP ${status}`, errorCode: status === 0 ? 'browser_error' : 'download_failed' };
+        }
+        // Review N1: refuse a declared-oversize body before buffering it.
+        const declared = Number(header('content-length'));
+        if (Number.isFinite(declared) && declared > BROWSER_DOWNLOAD_MAX_BYTES) {
+          try { await resp.dispose?.(); } catch { /* ignore */ }
+          return {
+            ok: false,
+            status,
+            error: `download too large: ${declared} bytes exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))}MB cap`,
+            errorCode: 'download_too_large',
+          };
+        }
+        const raw = await resp.body();
+        const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+        if (buffer.length > BROWSER_DOWNLOAD_MAX_BYTES) {
+          return {
+            ok: false,
+            status,
+            error: `download too large: ${buffer.length} bytes exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))}MB cap`,
+            errorCode: 'download_too_large',
+          };
+        }
+        const contentType = header('content-type').split(';')[0].trim() || 'application/octet-stream';
+        const filename =
+          downloadFilenameFromDisposition(header('content-disposition')) || downloadFilenameFromUrl(current) || 'download';
+        return { ok: true, buffer, contentType, filename, status };
+      }
+      return { ok: false, error: `download failed: too many redirects (>${BROWSER_DOWNLOAD_MAX_REDIRECTS})`, errorCode: 'download_failed' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, error: msg, errorCode: /timeout \d+ms exceeded|timed out/i.test(msg) ? 'timeout' : 'browser_error' };
+    }
+  }
+
+  /** External callers wait for an in-progress whole-context swap (review P-2):
+   *  a tab created mid-swap would land in a context that is being replaced. */
   async ensureContext(key: string, createOpts?: { proxied?: boolean }): Promise<LiveContext> {
+    await this.awaitKeyLock(key);
+    return this.ensureContextUnlocked(key, createOpts);
+  }
+
+  async ensureContextUnlocked(key: string, createOpts?: { proxied?: boolean }): Promise<LiveContext> {
     const existing = this.live.get(key);
     if (existing) {
       existing.lastUsed = Date.now();
@@ -526,6 +721,18 @@ export class BrowserContextManager {
     let fail!: (e: unknown) => void;
     const created = new Promise<LiveContext>((res, rej) => { settle = res; fail = rej; });
     this.creating.set(key, created);
+    // Every later caller for this key joins `created`, so the creation answers
+    // to the lifecycle deadline as well (ticket c8c54edb): a Chromium call that
+    // never settles fails the waiting callers by name and frees the next
+    // caller to start a fresh creation. One that settles late is closed, never
+    // installed over a context a later caller already opened.
+    let abandoned = false;
+    const creationDeadline = setTimeout(() => {
+      abandoned = true;
+      if (this.creating.get(key) === created) this.creating.delete(key);
+      fail(LifecycleDeadlineError.held('Opening the browser context', this.lifecycleDeadlineMs));
+    }, this.lifecycleDeadlineMs);
+    created.finally(() => clearTimeout(creationDeadline)).catch(() => {});
 
     void (async () => {
       try {
@@ -578,24 +785,21 @@ export class BrowserContextManager {
             lastUsed: Date.now(),
             proxied: usingProxy,
             proxyZone,
+            tabIds: new Map(),
+            tabSeq: 0,
           };
           if (typeof context.addInitScript === 'function') {
             await context.addInitScript(STEALTH_INIT_SCRIPT).catch(() => {});
           }
-          // Network-level SSRF guard on real Playwright contexts: enforces BOTH
-          // synchronous syntax/single-label/IP checks AND async DNS resolution
-          // on every redirect hop and subresource so DNS-rebinding or compose
-          // service redirects cannot reach IMDS, RFC1918, CGNAT, or internal
-          // hosts (meetings run against loopback fixtures in tests, so skip meeting:*).
+          // Network-level SSRF guard on real Playwright contexts: stops
+          // redirects/subresources from reaching AWS IMDS or internal hosts
+          // (meetings run against loopback fixtures in tests, so skip meeting:*).
           if (typeof context.route === 'function' && !key.startsWith('meeting:')) {
             await context.route('**/*', async (route) => {
               const reqUrl = route.request().url();
-              if (/^https?:\/\//i.test(reqUrl)) {
-                const blocked = isBlockedBrowserUrl(reqUrl) ?? await this.checkBlockedUrlAsync(reqUrl);
-                if (blocked) {
-                  await route.abort('blockedbyclient').catch(() => {});
-                  return;
-                }
+              if (/^https?:\/\//i.test(reqUrl) && isBlockedBrowserUrl(reqUrl)) {
+                await route.abort('blockedbyclient').catch(() => {});
+                return;
               }
               await route.continue().catch(() => {});
             }).catch(() => {});
@@ -604,6 +808,12 @@ export class BrowserContextManager {
             context.on('page', (popup: PlaywrightPage) => {
               this.registerPage(live, popup, true);
             });
+          }
+          if (abandoned) {
+            // Settled after the deadline: installing it would replace the
+            // context a later caller opened once this creation was given up.
+            try { await context.close(); } catch { /* best-effort */ }
+            throw LifecycleDeadlineError.held('Opening the browser context', this.lifecycleDeadlineMs);
           }
           this.live.set(key, live);
           return live;
@@ -630,7 +840,9 @@ export class BrowserContextManager {
       } catch (e) {
         fail(e);
       } finally {
-        this.creating.delete(key);
+        // Identity-checked: a creation given up at its deadline can still be
+        // running here after a later caller registered a fresh one.
+        if (this.creating.get(key) === created) this.creating.delete(key);
       }
     })();
 
@@ -639,21 +851,132 @@ export class BrowserContextManager {
 
   /** Migrate an existing session context between direct egress and BrightData
    *  proxy while preserving persisted cookies/storageState and live /v1/stream
-   *  CDP listeners. Returns null if proxy escalation could not activate. */
+   *  CDP listeners. Returns null if proxy escalation could not activate.
+   *  `carryTabId` (ticket c8c54edb) is the stable id of the page whose navigate
+   *  triggered the migration: the fresh page inherits it, so the run that hit
+   *  the bot wall keeps its pinned tab across the context swap instead of its
+   *  next action failing with tab-not-found. */
+  /** Per-context-key lifecycle lock (ticket c8c54edb, review P-2): whole-context
+   *  swaps, profile imports and tab creation each run one at a time per key,
+   *  and every other context/page operation waits for one in flight.
+   *
+   *  The lock is BOUNDED (conductor review of the same ticket). It used to be
+   *  released only in a `finally`, so a guarded call that never settles — a
+   *  tab creation whose Chromium call hangs — held the key until the service
+   *  restarted, and with it every later operation for that user's context.
+   *  Both halves now answer to `lifecycleDeadlineMs`: the wait for the
+   *  operation ahead, and the guarded call itself. */
+  private keyLocks = new Map<string, Promise<unknown>>();
+
+  /** `LIFECYCLE_LOCK_DEADLINE_MS`; a field so tests can shorten it. */
+  private lifecycleDeadlineMs = LIFECYCLE_LOCK_DEADLINE_MS;
+
+  private async awaitKeyLock(key: string): Promise<void> {
+    // Bounded by the holder's own deadline: a guarded call releases the key
+    // when its deadline passes, so this wait ends within one deadline.
+    const held = this.keyLocks.get(key);
+    if (held) await held.catch(() => {});
+  }
+
+  private async runExclusive<T>(key: string, what: string, fn: (guard: LifecycleGuard) => Promise<T>): Promise<T> {
+    const ms = this.lifecycleDeadlineMs;
+    const prev = this.keyLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const chained = prev.then(() => gate);
+    this.keyLocks.set(key, chained);
+    const guard: LifecycleGuard = { abandoned: false };
+    let waitTimer: NodeJS.Timeout | undefined;
+    let callTimer: NodeJS.Timeout | undefined;
+    try {
+      // Waiting for the operation ahead is itself bounded: a caller never
+      // waits longer than one deadline for its turn.
+      await Promise.race([
+        prev.catch(() => {}),
+        new Promise<never>((_resolve, reject) => {
+          waitTimer = setTimeout(() => reject(LifecycleDeadlineError.waiting(ms)), ms);
+        }),
+      ]);
+      // The guarded call too. When the deadline passes the lock is released
+      // (the `finally` below), this caller fails by name, and the call is told
+      // it was abandoned so a late settle changes nothing.
+      return await Promise.race([
+        fn(guard),
+        new Promise<never>((_resolve, reject) => {
+          callTimer = setTimeout(() => {
+            guard.abandoned = true;
+            reject(LifecycleDeadlineError.held(what, ms));
+          }, ms);
+        }),
+      ]);
+    } finally {
+      clearTimeout(waitTimer);
+      clearTimeout(callTimer);
+      release();
+      if (this.keyLocks.get(key) === chained) this.keyLocks.delete(key);
+    }
+  }
+
+  /** Replace the WHOLE context only while no tab is open in it (review P-1):
+   *  importing a profile closes the shared context, which must never destroy
+   *  another run's tab. Resolves false when tabs are open. */
+  async replaceContextIfEmpty(key: string, replace: (guard: LifecycleGuard) => Promise<void>): Promise<boolean> {
+    return this.runExclusive(key, 'Importing browser state', async (guard) => {
+      const live = this.live.get(key);
+      if (live) {
+        this.pruneClosedPages(live);
+        if (live.pages.length > 0) return false;
+      }
+      await replace(guard);
+      return true;
+    });
+  }
+
   async switchContextProxy(
     key: string,
     wantProxied: boolean,
+    carryTabId?: string,
+  ): Promise<{ page: PlaywrightPage; proxied: boolean; zone?: string } | null> {
+    // One whole-context swap at a time per context key: two runs hitting a bot
+    // wall together used to interleave two swaps of the SAME shared context.
+    return this.runExclusive(key, 'Switching the browser proxy', (guard) =>
+      this.doSwitchContextProxy(key, wantProxied, carryTabId, guard));
+  }
+
+  private async doSwitchContextProxy(
+    key: string,
+    wantProxied: boolean,
+    carryTabId: string | undefined,
+    guard: LifecycleGuard,
   ): Promise<{ page: PlaywrightPage; proxied: boolean; zone?: string } | null> {
     if (wantProxied) {
       const handle = await this.ensureProxyBrowser();
       if (!handle) return null;
     }
+    // Given up while the proxy browser was launching (the slow step): finishing
+    // the swap now would close tabs a later operation opened after the lock was
+    // released, so the swap stops here, BEFORE anything is closed.
+    if (guard.abandoned) throw LifecycleDeadlineError.held('Switching the browser proxy', this.lifecycleDeadlineMs);
     const existing = this.live.get(key);
     if (existing && existing.proxied === wantProxied) {
-      const page = await this.pageFor(key);
+      const own = carryTabId ? existing.pages.find((p) => existing.tabIds.get(p) === carryTabId) : undefined;
+      const page = own ?? await this.pageForUnlocked(key);
       return { page, proxied: existing.proxied, zone: existing.proxyZone };
     }
+    // The tab that was active before the swap stays the one unpinned callers
+    // address afterwards.
+    const activeId = existing ? existing.tabIds.get(existing.pages[existing.activeIndex] ?? existing.pages[0]) : undefined;
+    // Every open tab of the shared context is about to be closed. Remember
+    // each one's stable id: the context serves several runs at once and each
+    // of THEIR pinned tabs must survive this swap too, not only the run that
+    // hit the bot wall.
+    const carried: string[] = [];
     if (existing) {
+      this.pruneClosedPages(existing);
+      for (const p of existing.pages) {
+        const id = existing.tabIds.get(p);
+        if (id && !carried.includes(id)) carried.push(id);
+      }
       await this.persist(key);
       this.live.delete(key);
       for (const p of existing.pages) {
@@ -664,8 +987,32 @@ export class BrowserContextManager {
         await this.maybeReapProxyBrowser();
       }
     }
-    const next = await this.ensureContext(key, { proxied: wantProxied });
-    const page = await this.pageFor(key);
+    const next = await this.ensureContextUnlocked(key, { proxied: wantProxied });
+    const page = await this.pageForUnlocked(key);
+    // Given up while the fresh context or its first page was being opened: that
+    // context stays (later operations may already be using it) but the swap
+    // stops here — no tab is re-numbered and no extra page is opened under it.
+    if (guard.abandoned) throw LifecycleDeadlineError.held('Switching the browser proxy', this.lifecycleDeadlineMs);
+    // The fresh page the caller continues on takes the triggering run's id.
+    const order = carryTabId ? [carryTabId, ...carried.filter((id) => id !== carryTabId)] : carried;
+    if (order.length) {
+      for (const [p, id] of next.tabIds) if (order.includes(id)) next.tabIds.delete(p);
+      next.tabIds.set(page, order[0]);
+      for (const id of order) {
+        const n = Number(String(id).replace(/^t/, ''));
+        if (Number.isFinite(n)) next.tabSeq = Math.max(next.tabSeq, n);
+      }
+      // Each OTHER run's tab is re-opened as a blank page under its own id, so
+      // its next pinned action finds a live tab instead of tab-not-found (its
+      // page content is gone — the context was replaced — but the run goes on).
+      for (const id of order.slice(1)) {
+        const extra = await next.context.newPage();
+        this.registerPage(next, extra, false);
+        next.tabIds.set(extra, id);
+      }
+      const activeIdx = activeId ? next.pages.findIndex((p) => next.tabIds.get(p) === activeId) : -1;
+      if (activeIdx >= 0) next.activeIndex = activeIdx;
+    }
     this.notifyPageChange(next);
     return { page, proxied: next.proxied, zone: next.proxyZone };
   }
@@ -682,7 +1029,9 @@ export class BrowserContextManager {
     const before = live.pages.length;
     if (!before) return;
     const active = live.pages[live.activeIndex] ?? null;
-    live.pages = live.pages.filter((p) => !(typeof p.isClosed === 'function' && p.isClosed()));
+    const isClosed = (p: PlaywrightPage) => typeof p.isClosed === 'function' && p.isClosed();
+    for (const p of live.pages) if (isClosed(p)) live.tabIds.delete(p);
+    live.pages = live.pages.filter((p) => !isClosed(p));
     if (!live.pages.length) {
       live.activeIndex = -1;
       live.page = null;
@@ -693,9 +1042,30 @@ export class BrowserContextManager {
     live.page = live.pages[live.activeIndex] ?? null;
   }
 
-  private registerPage(live: LiveContext, page: PlaywrightPage, activate: boolean): void {
+  /** Ticket c8c54edb — the stable id of an open page (undefined for a page
+   *  this context never registered). */
+  tabIdFor(key: string, page: PlaywrightPage): string | undefined {
+    return this.live.get(key)?.tabIds.get(page);
+  }
+
+  /** Ticket c8c54edb — resolve a tab by its stable id. Never creates a page
+   *  and never moves the context's active tab: the caller's run keeps working
+   *  in ITS tab while the user (or another run) works in theirs. */
+  async pageById(key: string, tabId: string): Promise<PlaywrightPage | null> {
+    const live = this.live.get(key);
+    if (!live) return null;
+    this.pruneClosedPages(live);
+    return live.pages.find((p) => live.tabIds.get(p) === tabId) ?? null;
+  }
+
+  private registerPage(live: LiveContext, page: PlaywrightPage, activate: boolean): string {
     this.pruneClosedPages(live);
     let idx = live.pages.indexOf(page);
+    let id = live.tabIds.get(page);
+    if (!id) {
+      id = `t${++live.tabSeq}`;
+      live.tabIds.set(page, id);
+    }
     if (idx < 0) {
       live.pages.push(page);
       idx = live.pages.length - 1;
@@ -704,6 +1074,7 @@ export class BrowserContextManager {
         page.on('close', () => {
           const i = live.pages.indexOf(page);
           if (i >= 0) live.pages.splice(i, 1);
+          live.tabIds.delete(page);
           live.activeIndex = live.pages.length ? Math.min(Math.max(0, live.activeIndex), live.pages.length - 1) : -1;
           live.page = live.activeIndex >= 0 ? live.pages[live.activeIndex] : null;
           void this.persist(live.key).catch(() => {});
@@ -716,10 +1087,16 @@ export class BrowserContextManager {
       live.page = page;
       this.notifyPageChange(live);
     }
+    return id;
   }
 
   async pageFor(key: string): Promise<PlaywrightPage> {
-    const live = await this.ensureContext(key);
+    await this.awaitKeyLock(key);
+    return this.pageForUnlocked(key);
+  }
+
+  private async pageForUnlocked(key: string): Promise<PlaywrightPage> {
+    const live = await this.ensureContextUnlocked(key);
     this.pruneClosedPages(live);
     if (live.page) return live.page;
     const page = await live.context.newPage();
@@ -754,6 +1131,7 @@ export class BrowserContextManager {
       let title = '';
       try { title = (await p.title()) || ''; } catch { title = ''; }
       out.push({
+        id: live.tabIds.get(p) || '',
         index: i,
         url: safeUrl(p),
         title: title.slice(0, 120),
@@ -761,6 +1139,30 @@ export class BrowserContextManager {
       });
     }
     return out;
+  }
+
+  /** Ticket c8c54edb — resolve a tab by stable id (optionally making it the
+   *  context's active tab). Returns null when the id is no longer open. */
+  async switchTabById(key: string, tabId: string, activate = true): Promise<PlaywrightPage | null> {
+    const live = this.live.get(key);
+    const page = await this.pageById(key, tabId);
+    if (!live || !page) return null;
+    if (activate) {
+      live.activeIndex = live.pages.indexOf(page);
+      live.page = page;
+      await page.bringToFront?.().catch(() => {});
+      this.notifyPageChange(live);
+    }
+    live.lastUsed = Date.now();
+    return page;
+  }
+
+  /** Close a tab by stable id. Returns false when the id is no longer open. */
+  async closeTabById(key: string, tabId: string): Promise<boolean> {
+    const live = this.live.get(key);
+    const page = await this.pageById(key, tabId);
+    if (!live || !page) return false;
+    return this.closeTab(key, live.pages.indexOf(page));
   }
 
   async switchTab(key: string, tabIndex: number): Promise<PlaywrightPage | null> {
@@ -776,6 +1178,53 @@ export class BrowserContextManager {
     return live.page;
   }
 
+  /** Open a fresh tab in the session's context (capped at 16 tabs). */
+  async newTab(key: string, activate = true): Promise<{ page: PlaywrightPage; index: number; id: string }> {
+    // Tab creation and id allocation run under the per-key lifecycle lock, so
+    // a swap cannot interleave and hand out an id that is about to be carried.
+    return this.runExclusive(key, 'Opening a tab', (guard) => this.newTabUnlocked(key, activate, guard));
+  }
+
+  private async newTabUnlocked(key: string, activate: boolean, guard: LifecycleGuard): Promise<{ page: PlaywrightPage; index: number; id: string }> {
+    const live = await this.ensureContextUnlocked(key);
+    this.pruneClosedPages(live);
+    if (live.pages.length >= 16) {
+      throw new Error('maximum open tabs (16) reached — close a tab first');
+    }
+    const page = await live.context.newPage();
+    if (guard.abandoned) {
+      // The caller was already told the deadline passed: a page that appears
+      // afterwards belongs to no run, so it is closed instead of registered.
+      try { await page.close(); } catch { /* best-effort */ }
+      throw LifecycleDeadlineError.held('Opening a tab', this.lifecycleDeadlineMs);
+    }
+    const id = this.registerPage(live, page, activate);
+    live.lastUsed = Date.now();
+    const index = live.pages.indexOf(page);
+    if (activate) await page.bringToFront?.().catch(() => {});
+    return { page, index: index >= 0 ? index : live.pages.length - 1, id };
+  }
+
+  /** Resolve the page an action targets: a pinned tab id (ticket c8c54edb)
+   *  wins and never moves the active tab; else an explicit index; else the
+   *  context's active page. */
+  async pageForTab(key: string, tabIndex?: number, tabId?: string): Promise<PlaywrightPage> {
+    // A pinned action waits for an in-progress swap, then lands on the page
+    // its id was carried to.
+    await this.awaitKeyLock(key);
+    if (typeof tabId === 'string' && tabId) {
+      const page = await this.pageById(key, tabId);
+      if (!page) throw new TabNotFoundError(tabId);
+      return page;
+    }
+    if (typeof tabIndex === 'number' && Number.isInteger(tabIndex) && tabIndex >= 0) {
+      const switched = await this.switchTab(key, tabIndex);
+      if (!switched) throw new Error(`tab ${tabIndex} not found`);
+      return switched;
+    }
+    return this.pageFor(key);
+  }
+
   async closeTab(key: string, tabIndex: number): Promise<boolean> {
     const live = this.live.get(key);
     if (!live) return false;
@@ -783,6 +1232,7 @@ export class BrowserContextManager {
     if (!Number.isInteger(tabIndex) || tabIndex < 0 || tabIndex >= live.pages.length) return false;
     const target = live.pages[tabIndex];
     live.pages.splice(tabIndex, 1);
+    live.tabIds.delete(target);
     live.activeIndex = live.pages.length ? Math.min(live.activeIndex, live.pages.length - 1) : -1;
     live.page = live.activeIndex >= 0 ? live.pages[live.activeIndex] : null;
     try { await target.close(); } catch { /* best-effort */ }
@@ -817,12 +1267,21 @@ export class BrowserContextManager {
   }
 
   async closeContext(key: string): Promise<void> {
+    await this.awaitKeyLock(key);
+    await this.closeContextUnlocked(key);
+  }
+
+  async closeContextUnlocked(key: string, guard?: LifecycleGuard): Promise<void> {
     const live = this.live.get(key);
     if (!live) return;
     // Persist FIRST — persist() looks the context up in the live map, so the
     // entry must still exist when it runs. A failing save must not block
     // teardown (best-effort: state persists from the last successful save).
     try { await this.persist(key); } catch { /* best-effort */ }
+    // A replace given up at its deadline while the state was being saved must
+    // not finish the teardown afterwards: by then a later operation may have
+    // opened a tab in this very context (ticket c8c54edb).
+    if (guard?.abandoned) throw LifecycleDeadlineError.held('Importing browser state', this.lifecycleDeadlineMs);
     this.live.delete(key);
     for (const p of live.pages) {
       try { await p.close(); } catch { /* best-effort */ }
@@ -894,8 +1353,26 @@ export interface ActionRequest {
     url?: string;
     format?: 'text' | 'html' | 'snapshot';
     selector?: string;
+    /** Snapshot element ref (e.g. "e12" or child-frame "f1_e4"). */
+    ref?: string;
+    /** Human-readable element hint fallback when ref/selector misses. */
+    element?: string;
     text?: string;
+    /** Clear existing text before typing (default true). */
+    clear?: boolean;
     submit?: boolean;
+    /** select_option parameters for native <select> and custom ARIA comboboxes. */
+    value?: string;
+    label?: string;
+    index?: number;
+    /** press_key parameters. */
+    key?: string;
+    modifiers?: string[];
+    /** Ticket b887f84b — `upload`: the file to set on the page's file input
+     *  (resolved by the backend; the service only receives bytes). */
+    file?: { name: string; mimeType: string; dataBase64: string };
+    /** wait duration in seconds (0.5–10). */
+    seconds?: number;
     direction?: string;
     amount?: number;
     reasoning?: string;
@@ -906,16 +1383,28 @@ export interface ActionRequest {
     imageFormat?: 'png' | 'jpeg';
     /** JPEG quality 30..95 (default 72) when imageFormat === 'jpeg'. */
     quality?: number;
-    /** Tab index for switch_tab / close_tab. */
+    /** Tab index for switch_tab / close_tab / per-tab action targeting. */
     tabIndex?: number;
+    /** Ticket c8c54edb — stable tab id for per-tab action targeting (wins over
+     *  tabIndex; the action never moves the context's active tab). */
+    tabId?: string;
+    /** Optional activate flag for new_tab (default true). */
+    activate?: boolean;
+    /** Optional newTab flag for navigate (the new tab follows `activate`). */
+    newTab?: boolean;
     /** Serialized Playwright storageState JSON for cross-box profile sync (import_state). */
     stateJson?: string;
+    /** Apply the state only while no tab is open in the context (ticket c8c54edb). */
+    onlyWhenEmpty?: boolean;
     /** Optional explicit proxy override for navigate (true = force BrightData proxy, false = force direct). */
     useProxy?: boolean;
     /** Ticket 9a4ee7d5 — action 'pdf': raw HTML document to render instead of
      * navigating a url (an email's HTML body has no URL). Exactly one of
      * url | html. */
     html?: string;
+    /** Action 'viewport': resize page viewport (e.g. mobile 390×780 or desktop 1280×900). */
+    width?: number;
+    height?: number;
   };
 }
 
@@ -999,6 +1488,8 @@ export async function applyTakeoverInput(page: PlaywrightPage, input: TakeoverIn
 }
 
 export interface ActionResponse {
+  /** import_state{onlyWhenEmpty} was not applied because tabs are open (ticket c8c54edb). */
+  skipped?: boolean;
   ok: boolean;
   action: string;
   url?: string;
@@ -1009,8 +1500,17 @@ export interface ActionResponse {
   pdfBase64?: string;
   /** Raw PDF byte count for the pdf action (pre-base64). */
   pdfBytes?: number;
+  /** Ticket 3676aa63 — action 'download': the fetched file's raw bytes as
+   * base64 (the caller mints the file row; the bytes never appear in a log),
+   * the byte count, the server-suggested file name and the MIME type (mime). */
+  downloadBase64?: string;
+  downloadBytes?: number;
+  filename?: string;
   mime?: string;
   tabs?: BrowserTabInfo[];
+  /** Ticket c8c54edb — the stable id of the tab this action was applied to
+   *  (navigate / new_tab / switch_tab / close_tab). */
+  tabId?: string;
   links?: Array<{ text: string; href: string }>;
   error?: string;
   truncated?: boolean;
@@ -1047,7 +1547,12 @@ export type ActionErrorCode =
   | 'timeout'                // 504 — the page/action exceeded its budget
   | 'screenshot_too_large'   // 413 — the payload would blow the API budget
   | 'pdf_too_large'          // 413 — the printed PDF would blow the API budget
+  | 'upload_too_large'       // 413 — an uploaded file exceeds the 25MB cap (ticket b887f84b)
+  | 'download_too_large'     // 413 — a downloaded file exceeds the 25MB cap (ticket 3676aa63)
+  | 'download_failed'        // 502 — the file URL could not be fetched (ticket 3676aa63)
   | 'capacity'               // 503 — context cap reached, retry shortly
+  | 'tab_not_found'          // 404 — the pinned tab id is no longer open
+  | 'lifecycle_deadline_exceeded' // 504 — a context lifecycle operation, or the wait for one, overran its deadline and was given up
   | 'browser_error';         // 500 — anything else from the driver
 
 /** Failure code → the HTTP status a caller (and a monitor) must see. */
@@ -1059,7 +1564,12 @@ export const STATUS_FOR_ERROR_CODE: Record<ActionErrorCode, number> = {
   timeout: 504,
   screenshot_too_large: 413,
   pdf_too_large: 413,
+  upload_too_large: 413,
+  download_too_large: 413,
+  download_failed: 502,
   capacity: 503,
+  tab_not_found: 404,
+  lifecycle_deadline_exceeded: 504,
   browser_error: 500,
 };
 
@@ -1300,9 +1810,493 @@ export async function settleAfterNavigate(page: PlaywrightPage): Promise<SettleR
   };
 }
 
-function clip(s: string): { content: string; truncated: boolean } {
-  if (s.length <= MAX_CONTENT_CHARS) return { content: s, truncated: false };
-  return { content: s.slice(0, MAX_CONTENT_CHARS) + '\n…[truncated]', truncated: true };
+const SNAPSHOT_MAX_CONTENT_CHARS = 12_000;
+
+function clip(s: string, max = MAX_CONTENT_CHARS): { content: string; truncated: boolean } {
+  if (s.length <= max) return { content: s, truncated: false };
+  return { content: s.slice(0, max) + '\n…[truncated]', truncated: true };
+}
+
+/** Normalize human-friendly key names (e.g. "return", "esc", "cmd") into Playwright key strings. */
+export function normalizeBrowserKey(key: string, modifiers?: string[]): string | null {
+  const rawKey = String(key || '').trim();
+  if (!rawKey) return null;
+  const keyMap: Record<string, string> = {
+    return: 'Enter',
+    enter: 'Enter',
+    esc: 'Escape',
+    escape: 'Escape',
+    tab: 'Tab',
+    space: 'Space',
+    ' ': 'Space',
+    backspace: 'Backspace',
+    delete: 'Delete',
+    del: 'Delete',
+    up: 'ArrowUp',
+    arrowup: 'ArrowUp',
+    down: 'ArrowDown',
+    arrowdown: 'ArrowDown',
+    left: 'ArrowLeft',
+    arrowleft: 'ArrowLeft',
+    right: 'ArrowRight',
+    arrowright: 'ArrowRight',
+    home: 'Home',
+    end: 'End',
+    pageup: 'PageUp',
+    pagedown: 'PageDown',
+  };
+  const modMap: Record<string, string> = {
+    cmd: 'Meta',
+    command: 'Meta',
+    meta: 'Meta',
+    ctrl: 'Control',
+    control: 'Control',
+    alt: 'Alt',
+    opt: 'Alt',
+    option: 'Alt',
+    shift: 'Shift',
+  };
+  const parts = rawKey.includes('+') ? rawKey.split('+') : [rawKey];
+  const basePart = parts.pop()!;
+  const mappedBase = keyMap[basePart.toLowerCase()] ?? basePart;
+  const mods = [
+    ...(Array.isArray(modifiers) ? modifiers : []),
+    ...parts,
+  ]
+    .map((m) => modMap[String(m || '').trim().toLowerCase()] ?? String(m || '').trim())
+    .filter(Boolean);
+  const dedupedMods = [...new Set(mods)];
+  const chord = dedupedMods.length ? `${dedupedMods.join('+')}+${mappedBase}` : mappedBase;
+  return validTakeoverKey(chord) ? chord : null;
+}
+
+/**
+ * SOTA Deep Interactive Snapshot script — walks Light DOM + open Shadow DOM +
+ * same-origin iframes in TWO passes (Pass 1: form controls, buttons, dialogs,
+ * options; Pass 2: links), stamping `data-digby-ref` attributes up to maxElems
+ * and capturing rich ARIA/form metadata (values, checked, required, disabled,
+ * invalid, expanded, <select> options, alerts, dialogs).
+ */
+export function buildInteractiveSnapshotScript(refPrefix: string, maxElems: number): string {
+  const prefixLit = JSON.stringify(refPrefix);
+  const maxLit = Math.max(10, Math.min(250, Math.floor(maxElems)));
+  return `(function(prefix, maxElems) {
+  const url = location.href || '';
+  const title = document.title || '';
+  const shortText = (s, max) => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, max);
+  const collectRoots = (root, out, seen, crossOrigin) => {
+    if (!root || seen.has(root)) return;
+    seen.add(root);
+    out.push(root);
+    let nodes = [];
+    try { nodes = root.querySelectorAll('*'); } catch { return; }
+    for (const el of nodes) {
+      if (el.shadowRoot) collectRoots(el.shadowRoot, out, seen, crossOrigin);
+      const tag = el.tagName ? el.tagName.toLowerCase() : '';
+      if (tag === 'iframe' || tag === 'frame') {
+        try {
+          const doc = el.contentDocument || (el.contentWindow && el.contentWindow.document);
+          if (doc && doc.documentElement) collectRoots(doc, out, seen, crossOrigin);
+        } catch {
+          const src = el.getAttribute('src') || '';
+          const lbl = el.getAttribute('title') || el.getAttribute('name') || src.slice(0, 80);
+          if (lbl) crossOrigin.push(lbl);
+        }
+      }
+    }
+  };
+  const roots = [];
+  const crossOriginFrames = [];
+  collectRoots(document, roots, new Set(), crossOriginFrames);
+
+  for (const r of roots) {
+    try { r.querySelectorAll('[data-digby-ref]').forEach((el) => el.removeAttribute('data-digby-ref')); } catch {}
+  }
+
+  const isVisible = (el) => {
+    if (!el || !el.getBoundingClientRect) return false;
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+    const style = win.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 1 && rect.height > 1;
+  };
+  const isActionableVisible = (el) => {
+    if (isVisible(el)) return true;
+    const tag = el.tagName ? el.tagName.toLowerCase() : '';
+    const t = (el.type || '').toLowerCase();
+    if (tag === 'input' && (t === 'checkbox' || t === 'radio')) {
+      const lbls = el.labels ? Array.from(el.labels) : [];
+      if (lbls.some((l) => isVisible(l))) return true;
+    }
+    return false;
+  };
+  const resolveLabel = (el, root) => {
+    const doc = el.ownerDocument || document;
+    const ariaLabel = el.getAttribute('aria-label');
+    if (ariaLabel) return shortText(ariaLabel, 90);
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const parts = labelledBy.split(/\\s+/).map((id) => {
+        const t = (root.getElementById ? root.getElementById(id) : null) || doc.getElementById(id);
+        return t ? (t.innerText || t.textContent || '') : '';
+      }).filter(Boolean);
+      if (parts.length) return shortText(parts.join(' '), 90);
+    }
+    if (el.id) {
+      try {
+        const esc = CSS.escape(el.id);
+        const l = (root.querySelector && root.querySelector('label[for="' + esc + '"]')) || doc.querySelector('label[for="' + esc + '"]');
+        if (l) return shortText(l.innerText || l.textContent, 90);
+      } catch {}
+    }
+    const wrapLabel = el.closest ? el.closest('label') : null;
+    if (wrapLabel) {
+      const txt = shortText(wrapLabel.innerText || wrapLabel.textContent, 90);
+      if (txt) return txt;
+    }
+    return shortText(
+      el.getAttribute('placeholder') ||
+      el.innerText ||
+      el.getAttribute('title') ||
+      el.getAttribute('name') ||
+      ((el.tagName && el.tagName.toLowerCase() === 'input' && (el.type === 'submit' || el.type === 'button')) ? el.value : ''),
+      90
+    );
+  };
+
+  const formSel = 'input, textarea, select, button, [role="button"], [role="textbox"], [role="combobox"], [role="listbox"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [contenteditable="true"]';
+  const linkSel = 'a[href], [role="link"]';
+  const seenEl = new Set();
+  const ordered = [];
+  for (const sel of [formSel, linkSel]) {
+    for (const r of roots) {
+      let matches = [];
+      try { matches = Array.from(r.querySelectorAll(sel)); } catch { continue; }
+      for (const el of matches) {
+        if (seenEl.has(el)) continue;
+        seenEl.add(el);
+        ordered.push({ el, root: r });
+      }
+    }
+  }
+
+  const elems = [];
+  let idx = 0;
+  for (const item of ordered) {
+    if (idx >= maxElems) break;
+    const el = item.el;
+    const tag = el.tagName ? el.tagName.toLowerCase() : '';
+    if (tag === 'input' && (el.type || '').toLowerCase() === 'hidden') continue;
+    if (!isActionableVisible(el)) continue;
+    idx += 1;
+    const ref = prefix + 'e' + idx;
+    try { el.setAttribute('data-digby-ref', ref); } catch {}
+    const type = tag === 'input' ? (el.type || 'text').toLowerCase() : '';
+    const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? ('input[' + type + ']') : tag);
+    const label = resolveLabel(el, item.root);
+    const flags = [];
+    if (tag === 'input' && (type === 'checkbox' || type === 'radio')) {
+      flags.push(el.checked ? 'checked' : 'unchecked');
+    } else if (el.hasAttribute('aria-checked')) {
+      flags.push(el.getAttribute('aria-checked') === 'true' ? 'checked' : 'unchecked');
+    }
+    if (el.required || el.getAttribute('aria-required') === 'true') flags.push('required');
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') flags.push('disabled');
+    if (el.getAttribute('aria-invalid') === 'true') flags.push('invalid');
+    const exp = el.getAttribute('aria-expanded');
+    if (exp === 'true' || exp === 'false') flags.push(exp === 'true' ? 'expanded' : 'collapsed');
+    const isPwd = tag === 'input' && type === 'password';
+    let valHint = '';
+    if (!isPwd) {
+      if (tag === 'select') {
+        const opts = Array.from(el.options || []).slice(0, 20).map((o) => {
+          const t = shortText(o.text || o.label || o.value, 36);
+          return (o.selected ? '*' : '') + t;
+        });
+        const extra = (el.options && el.options.length > 20) ? (' (+' + (el.options.length - 20) + ' more)') : '';
+        if (opts.length) valHint = ' options=[' + opts.join(' | ') + ']' + extra;
+      } else if ((tag === 'input' && !['checkbox', 'radio', 'submit', 'button', 'reset'].includes(type)) || tag === 'textarea') {
+        if (el.value) valHint = ' value="' + shortText(el.value, 50) + '"';
+      } else if (el.isContentEditable) {
+        const cv = shortText(el.innerText || el.textContent, 50);
+        if (cv) valHint = ' value="' + cv + '"';
+      }
+    }
+    const idHint = el.id ? (' #' + el.id) : '';
+    const hrefHint = (tag === 'a' && el.href && /^https?:/i.test(el.href)) ? (' -> ' + el.href.slice(0, 110)) : '';
+    const flagHint = flags.length ? (' [' + flags.join(',') + ']') : '';
+    elems.push('[' + ref + '] ' + role + (label ? (' "' + label + '"') : '') + idHint + flagHint + valHint + hrefHint);
+  }
+
+  const alerts = [];
+  const dialogs = [];
+  for (const r of roots) {
+    try {
+      r.querySelectorAll('[role="alert"], [aria-live="assertive"]').forEach((a) => {
+        if (alerts.length < 6 && isVisible(a)) {
+          const t = shortText(a.innerText || a.textContent, 160);
+          if (t && !alerts.includes(t)) alerts.push(t);
+        }
+      });
+      r.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog[open]').forEach((d) => {
+        if (dialogs.length < 4 && isVisible(d)) {
+          const h = d.querySelector('h1, h2, h3, [role="heading"]');
+          const t = shortText((h && h.innerText) || d.getAttribute('aria-label') || '', 100);
+          if (t && !dialogs.includes(t)) dialogs.push(t);
+        }
+      });
+    } catch {}
+  }
+
+  const links = [];
+  const seenHref = new Set();
+  for (const r of roots) {
+    try {
+      r.querySelectorAll('a[href]').forEach((a) => {
+        if (links.length >= 50 || !isVisible(a)) return;
+        const href = a.href || '';
+        if (!/^https?:/i.test(href) || seenHref.has(href)) return;
+        const text = shortText(a.innerText || a.getAttribute('aria-label') || a.title, 100);
+        if (!text) return;
+        seenHref.add(href);
+        links.push({ text, href });
+      });
+    } catch {}
+  }
+
+  const bodyText = shortText((document.body && document.body.innerText) ? document.body.innerText : '', 6500);
+  return JSON.stringify({
+    __digbySnapshot: true,
+    url,
+    title,
+    elems,
+    alerts,
+    dialogs,
+    crossOriginFrames: crossOriginFrames.slice(0, 8),
+    bodyText,
+    links,
+  });
+})(${prefixLit}, ${maxLit});`;
+}
+
+interface ParsedFrameSnapshot {
+  __digbySnapshot: true;
+  url?: string;
+  title?: string;
+  elems: string[];
+  alerts?: string[];
+  dialogs?: string[];
+  crossOriginFrames?: string[];
+  bodyText?: string;
+  links?: Array<{ text: string; href: string }>;
+}
+
+function parseSnapshotJson(raw: unknown): ParsedFrameSnapshot | null {
+  if (typeof raw !== 'string' || !raw.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ParsedFrameSnapshot>;
+    if (!parsed || parsed.__digbySnapshot !== true || !Array.isArray(parsed.elems)) return null;
+    return parsed as ParsedFrameSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+/** Capture a rich interactive DOM + Shadow DOM + multi-frame snapshot on real
+ *  Playwright pages; returns null on minimal test fakes so callers fall back
+ *  cleanly to htmlToText + extractLinks. */
+async function captureInteractiveSnapshot(
+  page: PlaywrightPage,
+): Promise<{ content: string; truncated: boolean; links: Array<{ text: string; href: string }> } | null> {
+  let mainSnap: ParsedFrameSnapshot | null = null;
+  try {
+    const raw = await page.evaluate<string>(buildInteractiveSnapshotScript('', 180));
+    mainSnap = parseSnapshotJson(raw);
+  } catch {
+    return null;
+  }
+  if (!mainSnap) return null;
+
+  const allElems = [...mainSnap.elems];
+  const allAlerts = [...(mainSnap.alerts || [])];
+  const allDialogs = [...(mainSnap.dialogs || [])];
+  const allLinks = [...(mainSnap.links || [])];
+  const frameTexts: string[] = [];
+
+  // Playwright's page.frames() also accesses cross-origin child iframes!
+  if (typeof page.frames === 'function') {
+    const childFrames = page.frames().slice(1, 6);
+    for (let i = 0; i < childFrames.length; i++) {
+      const f = childFrames[i];
+      const fUrl = (() => { try { return f.url() || ''; } catch { return ''; } })();
+      if (!fUrl || fUrl === 'about:blank' || fUrl.startsWith('javascript:')) continue;
+      try {
+        const fRaw = await f.evaluate<string>(buildInteractiveSnapshotScript(`f${i + 1}_`, 50));
+        const fSnap = parseSnapshotJson(fRaw);
+        if (!fSnap) continue;
+        if (fSnap.elems.length) {
+          allElems.push(`--- Embedded frame f${i + 1} (${fUrl.slice(0, 100)}) ---`);
+          allElems.push(...fSnap.elems);
+        }
+        if (fSnap.alerts?.length) allAlerts.push(...fSnap.alerts);
+        if (fSnap.bodyText) frameTexts.push(`[Frame f${i + 1}]: ${fSnap.bodyText.slice(0, 1200)}`);
+      } catch { /* detached/restricted frame — skip cleanly */ }
+    }
+  }
+
+  const sections: string[] = [];
+  if (mainSnap.title) sections.push(`Title: ${mainSnap.title}`);
+  if (allDialogs.length) sections.push(`Active dialogs:\n${allDialogs.map((d) => `- ${d}`).join('\n')}`);
+  if (allAlerts.length) sections.push(`Validation/alerts:\n${allAlerts.map((al) => `! ${al}`).join('\n')}`);
+  if (allElems.length) sections.push(`Interactive elements:\n${allElems.join('\n')}`);
+  if (mainSnap.crossOriginFrames?.length && typeof page.frames !== 'function') {
+    sections.push(`Cross-origin iframes:\n${mainSnap.crossOriginFrames.map((f) => `- ${f}`).join('\n')}`);
+  }
+  const combinedBody = [mainSnap.bodyText || '', ...frameTexts].filter(Boolean).join('\n\n');
+  if (combinedBody) sections.push(`Page text:\n${combinedBody}`);
+  const c = clip(sections.join('\n\n'), SNAPSHOT_MAX_CONTENT_CHARS);
+  return { content: c.content, truncated: c.truncated, links: allLinks.slice(0, 50) };
+}
+
+/** Resolve a target locator across main frame and child frames (Playwright's
+ *  CSS locator automatically pierces open Shadow DOM). Returns null when the
+ *  page is a minimal test fake without `.locator()`. */
+async function resolveDeepLocator(
+  page: PlaywrightPage,
+  target: { ref?: string; selector?: string; element?: string; kind?: 'click' | 'input' | 'select' },
+): Promise<{ locator: any; frame: any } | null> {
+  if (typeof page.locator !== 'function') return null;
+  const frames: any[] = typeof page.frames === 'function' ? page.frames() : [page];
+  const ref = String(target.ref || '').trim();
+  if (ref) {
+    const fMatch = /^f(\d+)_/.exec(ref);
+    const orderedFrames = fMatch && frames[Number(fMatch[1])]
+      ? [frames[Number(fMatch[1])], ...frames]
+      : frames;
+    const seen = new Set();
+    for (const f of orderedFrames) {
+      if (!f || seen.has(f) || typeof f.locator !== 'function') continue;
+      seen.add(f);
+      try {
+        const loc = f.locator(`[data-digby-ref="${ref.replace(/"/g, '\\"')}"]`).first();
+        if ((await loc.count()) > 0) return { locator: loc, frame: f };
+      } catch { /* try next frame */ }
+    }
+  }
+  const sel = String(target.selector || '').trim();
+  if (sel) {
+    for (const f of frames) {
+      if (!f || typeof f.locator !== 'function') continue;
+      try {
+        const loc = f.locator(sel).first();
+        if ((await loc.count()) > 0) return { locator: loc, frame: f };
+      } catch { /* invalid CSS selector — fall through to text/label fallback */ }
+    }
+  }
+  const hint = (sel || String(target.element || '')).trim();
+  if (hint) {
+    for (const f of frames) {
+      if (!f) continue;
+      const tryLoc = async (fn: () => any) => {
+        try {
+          const l = fn().first();
+          if (l && (await l.count()) > 0) return l;
+        } catch { /* continue */ }
+        return null;
+      };
+      if (target.kind === 'input' || target.kind === 'select') {
+        const byLabel = typeof f.getByLabel === 'function' ? await tryLoc(() => f.getByLabel(hint, { exact: false })) : null;
+        if (byLabel) return { locator: byLabel, frame: f };
+        const byPh = typeof f.getByPlaceholder === 'function' ? await tryLoc(() => f.getByPlaceholder(hint, { exact: false })) : null;
+        if (byPh) return { locator: byPh, frame: f };
+      } else {
+        const byBtn = typeof f.getByRole === 'function' ? await tryLoc(() => f.getByRole('button', { name: hint, exact: false })) : null;
+        if (byBtn) return { locator: byBtn, frame: f };
+        const byLink = typeof f.getByRole === 'function' ? await tryLoc(() => f.getByRole('link', { name: hint, exact: false })) : null;
+        if (byLink) return { locator: byLink, frame: f };
+        const byText = typeof f.getByText === 'function' ? await tryLoc(() => f.getByText(hint, { exact: false })) : null;
+        if (byText) return { locator: byText, frame: f };
+      }
+    }
+  }
+  return null;
+}
+
+/** Select an option in a native <select> or custom ARIA combobox/listbox. */
+async function performSelectOption(
+  page: PlaywrightPage,
+  loc: any,
+  frame: any,
+  opts: { value?: string; label?: string; index?: number },
+): Promise<{ ok: boolean; selected?: string; error?: string }> {
+  const tag = String(await loc.evaluate((el: any) => (el.tagName || '').toLowerCase()).catch(() => ''));
+  if (tag === 'select') {
+    const res = await loc.evaluate(
+      (el: any, args: { value?: string; label?: string; index?: number }) => {
+        const options = Array.from(el.options || []) as any[];
+        if (!options.length) return { ok: false, error: 'select element has no options' };
+        let chosen: any = null;
+        if (typeof args.index === 'number' && Number.isInteger(args.index) && args.index >= 0 && args.index < options.length) {
+          chosen = options[args.index];
+        }
+        const wantVal = (args.value || '').trim();
+        const wantLbl = (args.label || args.value || '').trim();
+        const norm = (s: string) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!chosen && wantVal) {
+          chosen = options.find((o) => o.value === wantVal) || options.find((o) => norm(o.value) === norm(wantVal));
+        }
+        if (!chosen && wantLbl) {
+          chosen =
+            options.find((o) => norm(o.text || o.label) === norm(wantLbl)) ||
+            options.find((o) => norm(o.text || o.label).includes(norm(wantLbl)));
+        }
+        if (!chosen) {
+          const sample = options.slice(0, 12).map((o) => (o.text || o.value || '').trim()).join(', ');
+          return { ok: false, error: `option "${wantLbl || wantVal}" not found. Available: ${sample}` };
+        }
+        const SelectCtor = (globalThis as any).HTMLSelectElement;
+        const desc = SelectCtor ? Object.getOwnPropertyDescriptor(SelectCtor.prototype, 'value') : undefined;
+        if (desc && desc.set) desc.set.call(el, chosen.value);
+        else el.value = chosen.value;
+        chosen.selected = true;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        return { ok: true, selected: (chosen.text || chosen.value || '').trim() };
+      },
+      opts,
+    );
+    return res as { ok: boolean; selected?: string; error?: string };
+  }
+
+  // Custom ARIA combobox / dropdown trigger: click to open, then pick matching option.
+  await loc.click({ timeout: ACT_TIMEOUT_MS });
+  await new Promise((r) => setTimeout(r, 250));
+  const needle = (opts.label || opts.value || '').trim();
+  if (!needle) return { ok: false, error: 'select_option requires value, label, or index' };
+  const targetFrame = frame || page;
+  if (typeof targetFrame.getByRole === 'function') {
+    for (const role of ['option', 'menuitem', 'radio']) {
+      try {
+        const optLoc = targetFrame.getByRole(role, { name: needle, exact: false }).first();
+        if ((await optLoc.count()) > 0) {
+          await optLoc.click({ timeout: ACT_TIMEOUT_MS });
+          return { ok: true, selected: needle };
+        }
+      } catch { /* try next role */ }
+    }
+  }
+  if (typeof targetFrame.getByText === 'function') {
+    try {
+      const txtLoc = targetFrame.getByText(needle, { exact: false }).first();
+      if ((await txtLoc.count()) > 0) {
+        await txtLoc.click({ timeout: ACT_TIMEOUT_MS });
+        return { ok: true, selected: needle };
+      }
+    } catch { /* fall through */ }
+  }
+  return { ok: false, error: `Opened dropdown but could not find option "${needle}" — inspect snapshot and click the option ref.` };
 }
 
 /** Extract links from rendered HTML (kept compact for the model). */
@@ -1360,7 +2354,7 @@ async function inspectAndMaybeEscalate(
 
   mgr.markHostBlocked(extractHostname(targetUrl));
   mgr.markHostBlocked(extractHostname(currentUrl));
-  const switched = await mgr.switchContextProxy(key, true);
+  const switched = await mgr.switchContextProxy(key, true, mgr.tabIdFor(key, page));
   if (!switched || !switched.proxied) {
     return { escalated: false, page };
   }
@@ -1382,6 +2376,53 @@ async function inspectAndMaybeEscalate(
 
 /** Execute one browser action against a session's page. Pure-ish: all Playwright
  *  access goes through the manager so a fake module tests the full HTTP path. */
+/** Ticket 3676aa63 — cap on a `download` action's fetched bytes. */
+export const BROWSER_DOWNLOAD_MAX_BYTES = 25 * 1024 * 1024;
+/** Ticket 3676aa63 — how many redirects a `download` follows (each hop
+ *  SSRF-checked by downloadFor). */
+export const BROWSER_DOWNLOAD_MAX_REDIRECTS = 5;
+
+/**
+ * Ticket 3676aa63 — the file name for a `download` action's fetched bytes:
+ * the server's Content-Disposition wins (RFC 5987 `filename*` first, then
+ * `filename=`), else the URL path's last segment, else 'download'. Path
+ * separators and control characters are stripped — this is a label, never a
+ * filesystem path.
+ */
+export function downloadFilenameFromDisposition(header: string): string {
+  const h = String(header || '');
+  if (!h) return '';
+  const star = /filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i.exec(h);
+  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(h);
+  const raw = String(star?.[1] ?? plain?.[1] ?? '').trim();
+  if (!raw) return '';
+  try {
+    return sanitizeDownloadFilename(decodeURIComponent(raw));
+  } catch {
+    return sanitizeDownloadFilename(raw);
+  }
+}
+
+export function downloadFilenameFromUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    const last = u.pathname.split('/').filter(Boolean).pop() || '';
+    let decoded = last;
+    try { decoded = decodeURIComponent(last); } catch { /* keep raw */ }
+    return sanitizeDownloadFilename(decoded);
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeDownloadFilename(name: string): string {
+  return String(name || '')
+    .replace(/[\\/\u0000-\u001f\u007f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
 export async function executeAction(
   mgr: BrowserContextManager,
   req: ActionRequest,
@@ -1415,30 +2456,71 @@ export async function executeAction(
         return { ...base, error: 'import_state stateJson must be valid JSON object', errorCode: 'invalid_request' };
       }
       // Close any existing in-memory context first so the next ensureContext loads the imported state cleanly.
+      const stateJson: string = a.stateJson;
+      const writeState = () => {
+        fs.mkdirSync(path.dirname(mgr.statePath(key)), { recursive: true });
+        fs.writeFileSync(mgr.statePath(key), stateJson, 'utf8');
+      };
+      if (a.onlyWhenEmpty) {
+        // ticket c8c54edb (review P-1): importing replaces the whole shared
+        // context, so it is applied only while no tab is open in it.
+        const applied = await mgr.replaceContextIfEmpty(key, (guard) => mgr.closeContextUnlocked(key, guard));
+        if (!applied) return { ...base, ok: true, skipped: true, content: 'The browser is in use; its saved sign-in state was left as is.' };
+        writeState();
+        return { ...base, ok: true };
+      }
       await mgr.closeContext(key);
-      fs.mkdirSync(path.dirname(mgr.statePath(key)), { recursive: true });
-      fs.writeFileSync(mgr.statePath(key), a.stateJson, 'utf8');
+      writeState();
       return { ...base, ok: true };
     }
     if (a.name === 'close') {
       await mgr.closeContext(key);
       return { ...base, ok: true };
     }
-    if (a.name === 'tabs') {
+    if (a.name === 'tabs' || a.name === 'list_tabs') {
       const tabs = await mgr.tabsFor(key);
       const active = tabs.find((t) => t.active);
-      return { ...base, ok: true, url: active?.url, tabs, ...proxyMeta() };
+      const summary = tabs.length
+        ? tabs.map((t) => `[${t.index}]${t.active ? '*' : ''} ${t.title || '(untitled)'} — ${t.url || 'about:blank'}`).join('\n')
+        : 'No open tabs.';
+      return { ...base, ok: true, url: active?.url, content: summary, tabs, ...proxyMeta() };
+    }
+    if (a.name === 'new_tab') {
+      const activate = a.activate !== false;
+      const created = await mgr.newTab(key, activate);
+      if (a.url) {
+        const nav = await executeAction(mgr, {
+          sessionId: key,
+          action: { name: 'navigate', url: a.url, tabId: created.id, ...(a.useProxy !== undefined ? { useProxy: a.useProxy } : {}) },
+        });
+        if (!nav.ok) return { ...base, error: nav.error, errorCode: nav.errorCode };
+        const tabs = await mgr.tabsFor(key);
+        return { ...base, ok: true, url: nav.url, tabs, tabId: created.id, ...proxyMeta() };
+      }
+      const tabs = await mgr.tabsFor(key);
+      return { ...base, ok: true, url: safeUrl(created.page), tabs, tabId: created.id, ...proxyMeta() };
     }
     if (a.name === 'switch_tab') {
-      const idx = Number(a.tabIndex);
-      const switched = await mgr.switchTab(key, idx);
+      // c8c54edb: a stable tabId wins over the index; `activate: false` lets a
+      // run move between ITS tabs without pulling the user's view away.
+      const switched = typeof a.tabId === 'string' && a.tabId
+        ? await mgr.switchTabById(key, a.tabId, a.activate !== false)
+        : await mgr.switchTab(key, Number(a.tabIndex));
       if (!switched) return { ...base, error: 'tab not found', errorCode: 'invalid_request' };
       const tabs = await mgr.tabsFor(key);
-      return { ...base, ok: true, url: safeUrl(switched), tabs, ...proxyMeta() };
+      const snap = await captureInteractiveSnapshot(switched).catch(() => null);
+      return { ...base, ok: true, url: safeUrl(switched), ...(snap ? { content: snap.content, truncated: snap.truncated, links: snap.links } : {}), tabs, tabId: mgr.tabIdFor(key, switched), ...proxyMeta() };
     }
     if (a.name === 'close_tab') {
-      const idx = Number(a.tabIndex);
-      const closed = await mgr.closeTab(key, idx);
+      let closed: boolean;
+      if (typeof a.tabId === 'string' && a.tabId) {
+        closed = await mgr.closeTabById(key, a.tabId);
+      } else {
+        const tabsBefore = await mgr.tabsFor(key);
+        const activeBefore = tabsBefore.find((t) => t.active);
+        const idx = typeof a.tabIndex === 'number' ? Number(a.tabIndex) : (activeBefore ? activeBefore.index : 0);
+        closed = await mgr.closeTab(key, idx);
+      }
       if (!closed) return { ...base, error: 'tab not found', errorCode: 'invalid_request' };
       const tabs = await mgr.tabsFor(key);
       const active = tabs.find((t) => t.active);
@@ -1454,27 +2536,38 @@ export async function executeAction(
         return { ...base, error: `blocked url: ${blocked}`, errorCode: 'invalid_request' };
       }
 
+      // c8c54edb: the tab this navigate targets — a pinned id, a new tab, an
+      // explicit index, or (legacy callers) the context's active page.
+      let navTabId = typeof a.tabId === 'string' && a.tabId ? a.tabId : undefined;
+      if (a.newTab === true) {
+        navTabId = (await mgr.newTab(key, a.activate !== false)).id;
+      } else if (navTabId) {
+        await mgr.pageForTab(key, undefined, navTabId);
+      } else if (typeof a.tabIndex === 'number') {
+        await mgr.pageForTab(key, a.tabIndex);
+      }
+
       const host = extractHostname(a.url);
       let proxyEscalated = false;
       let proxyReason: string | undefined;
 
       // Explicit proxy switch or cached blocked host → route via BrightData upfront
       if (a.useProxy === false && mgr.isContextProxied(key).proxied) {
-        await mgr.switchContextProxy(key, false);
+        await mgr.switchContextProxy(key, false, navTabId);
       } else if (
         a.useProxy !== false
         && !mgr.isContextProxied(key).proxied
         && mgr.hasProxyAvailable()
         && (a.useProxy === true || mgr.isHostBlocked(host))
       ) {
-        const pre = await mgr.switchContextProxy(key, true);
+        const pre = await mgr.switchContextProxy(key, true, navTabId);
         if (pre?.proxied) {
           proxyEscalated = true;
           proxyReason = a.useProxy === true ? 'explicit' : 'cached-blocked-host';
         }
       }
 
-      let activePage = await mgr.pageFor(key);
+      let activePage = await mgr.pageForTab(key, undefined, navTabId);
       let navResp: unknown = null;
       try {
         navResp = await activePage.goto(a.url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
@@ -1488,7 +2581,7 @@ export async function executeAction(
           && isRetriableBlockedNavError(errMsg)
         ) {
           mgr.markHostBlocked(host);
-          const switched = await mgr.switchContextProxy(key, true);
+          const switched = await mgr.switchContextProxy(key, true, mgr.tabIdFor(key, activePage));
           if (switched?.proxied) {
             activePage = switched.page;
             proxyEscalated = true;
@@ -1526,8 +2619,39 @@ export async function executeAction(
         url: activePage.url(),
         settle,
         tabs,
+        tabId: mgr.tabIdFor(key, activePage),
         ...proxyMeta(),
         ...(proxyEscalated ? { proxyEscalated: true, ...(proxyReason ? { proxyReason } : {}) } : {}),
+      };
+    }
+
+    if (a.name === 'download') {
+      // Ticket 3676aa63 — save a file straight from its URL using THIS
+      // session's own cookie jar (context.request), never page JavaScript.
+      // On Chase's Statements & Documents page the Download button throws and
+      // blanks the page, and the doc URL with download=true fails the same
+      // way — while the docKey URL itself answers an authenticated GET.
+      if (!a.url || !/^https?:\/\//i.test(a.url)) {
+        return { ...base, error: 'download requires an http(s) url', errorCode: 'invalid_request' };
+      }
+      const blocked = await mgr.checkBlockedUrlAsync(a.url);
+      if (blocked) {
+        return { ...base, error: `blocked url: ${blocked}`, errorCode: 'invalid_request' };
+      }
+      const got = await mgr.downloadFor(key, a.url);
+      if (!got.ok) {
+        // downloadFor classifies every failure (download_failed / download_too_large / timeout / browser_error).
+        return { ...base, error: got.error, errorCode: got.errorCode ?? 'browser_error' };
+      }
+      return {
+        ...base,
+        ok: true,
+        url: a.url,
+        downloadBase64: got.buffer.toString('base64'),
+        downloadBytes: got.buffer.length,
+        filename: got.filename,
+        mime: got.contentType,
+        ...proxyMeta(),
       };
     }
 
@@ -1558,13 +2682,23 @@ export async function executeAction(
         // — a capture IS a navigation followed by a print.
         const nav = await executeAction(mgr, {
           sessionId: key,
-          action: { name: 'navigate', url: a.url, ...(a.useProxy !== undefined ? { useProxy: a.useProxy } : {}) },
+          action: {
+            name: 'navigate',
+            url: a.url,
+            ...(a.useProxy !== undefined ? { useProxy: a.useProxy } : {}),
+            // c8c54edb: a pinned run's capture is taken in ITS tab, never in
+            // whichever page is active in the shared context.
+            ...(a.tabId ? { tabId: a.tabId } : {}),
+            ...(typeof a.tabIndex === 'number' ? { tabIndex: a.tabIndex } : {}),
+          },
         });
         if (!nav.ok) {
           return { ...base, error: nav.error, errorCode: nav.errorCode };
         }
       }
-      const page = await mgr.pageFor(key);
+      const page = a.tabId || typeof a.tabIndex === 'number'
+        ? await mgr.pageForTab(key, a.tabIndex, a.tabId)
+        : await mgr.pageFor(key);
       if (a.html) {
         if (typeof page.setContent !== 'function') {
           return { ...base, error: 'pdf html is not supported by this page driver', errorCode: 'browser_error' };
@@ -1608,8 +2742,22 @@ export async function executeAction(
       };
     }
 
-    const page = await mgr.pageFor(key);
+    // c8c54edb: a pinned action reads back the page it was applied to. Only
+    // legacy (un-pinned) callers follow a popup the click opened.
+    const pinned = typeof a.tabId === 'string' && a.tabId.length > 0;
+    const page = await mgr.pageForTab(key, a.tabIndex, a.tabId);
     switch (a.name) {
+      case 'viewport': {
+        const rawW = Number(a.width);
+        const rawH = Number(a.height);
+        const width = Number.isFinite(rawW) ? Math.max(320, Math.min(1920, Math.round(rawW))) : 1280;
+        const height = Number.isFinite(rawH) ? Math.max(480, Math.min(1200, Math.round(rawH))) : 900;
+        if (typeof page.setViewportSize === 'function') {
+          await page.setViewportSize({ width, height });
+        }
+        const tabs = await mgr.tabsFor(key);
+        return { ...base, ok: true, url: page.url(), tabs, ...proxyMeta() };
+      }
       case 'back': {
         if (typeof page.goBack === 'function') {
           await page.goBack({ waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS }).catch(() => {});
@@ -1657,26 +2805,44 @@ export async function executeAction(
           ...(proxyEscalated ? { proxyEscalated: true, ...(proxyReason ? { proxyReason } : {}) } : {}),
         };
       }
-      case 'get_content': {
-        const html = await page.content();
+      case 'get_content':
+      case 'extract': {
         if (a.format === 'html') {
+          const html = await page.content();
           const c = clip(html);
           return { ...base, ok: true, url: page.url(), ...c, ...proxyMeta() };
         }
+        if (a.name === 'get_content' && a.format === 'snapshot') {
+          const snap = await captureInteractiveSnapshot(page);
+          if (snap) {
+            const tabs = await mgr.tabsFor(key);
+            return { ...base, ok: true, url: page.url(), ...snap, tabs, ...proxyMeta() };
+          }
+        }
+        const html = await page.content();
         const text = htmlToText(html);
         const c = clip(text);
         return { ...base, ok: true, url: page.url(), ...c, links: extractLinks(html), ...proxyMeta() };
       }
       case 'click': {
-        if (!a.selector) return { ...base, error: 'click requires a selector', errorCode: 'invalid_request' };
+        if (!a.selector && !a.ref && !a.element) return { ...base, error: 'click requires a selector or ref', errorCode: 'invalid_request' };
         // BS-1 D2b: a click that routes the app must settle before the caller
         // reads — otherwise get_content returns the empty shell with ok:true.
+        const resolved = await resolveDeepLocator(page, { ref: a.ref, selector: a.selector, element: a.element, kind: 'click' });
         const inter = await settleAfterInteraction(page, {
-          act: () => page.click(a.selector as string, { timeout: ACT_TIMEOUT_MS }),
+          act: async () => {
+            if (resolved) {
+              await resolved.locator.click({ timeout: ACT_TIMEOUT_MS });
+            } else if (a.selector) {
+              await page.click(a.selector as string, { timeout: ACT_TIMEOUT_MS });
+            } else {
+              throw new Error(`element not found for ${a.ref || a.element || 'click'}`);
+            }
+          },
         });
         await mgr.persist(key);
         // A click may have opened an OAuth popup — read the active page now.
-        let activeNow = await mgr.pageFor(key);
+        let activeNow = pinned ? page : await mgr.pageFor(key);
         let settle = inter.settle;
         let proxyEscalated = false;
         let proxyReason: string | undefined;
@@ -1693,10 +2859,12 @@ export async function executeAction(
           }
         }
         const tabs = await mgr.tabsFor(key);
+        const snap = resolved ? await captureInteractiveSnapshot(activeNow).catch(() => null) : null;
         return {
           ...base,
           ok: true,
           url: activeNow.url(),
+          ...(snap ? { content: snap.content, truncated: snap.truncated, links: snap.links } : {}),
           tabs,
           ...(settle ? { settle } : {}),
           ...proxyMeta(),
@@ -1704,18 +2872,200 @@ export async function executeAction(
         };
       }
       case 'type': {
-        if (!a.selector || a.text == null) return { ...base, error: 'type requires selector + text', errorCode: 'invalid_request' };
+        if ((!a.selector && !a.ref && !a.element) || a.text == null) return { ...base, error: 'type requires selector/ref + text', errorCode: 'invalid_request' };
+        const resolved = await resolveDeepLocator(page, { ref: a.ref, selector: a.selector, element: a.element, kind: 'input' });
         // `submit` may navigate (a search form); a plain fill may not. The
         // pre-check inside settleAfterInteraction decides, so `type` without
         // submit pays nothing unless the page actually moved.
         const inter = await settleAfterInteraction(page, {
           act: async () => {
-            await page.fill(a.selector as string, a.text as string, { timeout: ACT_TIMEOUT_MS });
-            if (a.submit) await page.press(a.selector as string, 'Enter', { timeout: ACT_TIMEOUT_MS });
+            if (resolved) {
+              const tag = String(await resolved.locator.evaluate((el: any) => (el.tagName || '').toLowerCase()).catch(() => ''));
+              if (tag === 'select') {
+                const sr = await performSelectOption(page, resolved.locator, resolved.frame, { label: String(a.text), value: String(a.text) });
+                if (!sr.ok) throw new Error(sr.error || 'select failed');
+                return;
+              }
+              if (a.clear === false && typeof resolved.locator.pressSequentially === 'function') {
+                await resolved.locator.click({ timeout: ACT_TIMEOUT_MS });
+                await resolved.locator.pressSequentially(String(a.text), { timeout: ACT_TIMEOUT_MS });
+              } else {
+                await resolved.locator.fill(String(a.text), { timeout: ACT_TIMEOUT_MS });
+              }
+              if (a.submit) {
+                await resolved.locator.press('Enter', { timeout: ACT_TIMEOUT_MS });
+              } else {
+                await resolved.locator.evaluate((el: any) => {
+                  try { el.dispatchEvent(new Event('change', { bubbles: true })); } catch {}
+                }).catch(() => {});
+              }
+            } else if (a.selector) {
+              await page.fill(a.selector as string, a.text as string, { timeout: ACT_TIMEOUT_MS });
+              if (a.submit) await page.press(a.selector as string, 'Enter', { timeout: ACT_TIMEOUT_MS });
+            } else {
+              throw new Error(`input element not found for ${a.ref || a.element || 'type'}`);
+            }
           },
         });
         await mgr.persist(key);
-        return { ...base, ok: true, url: page.url(), ...(inter.settle ? { settle: inter.settle } : {}) };
+        const snap = resolved ? await captureInteractiveSnapshot(page).catch(() => null) : null;
+        return {
+          ...base,
+          ok: true,
+          url: page.url(),
+          ...(snap ? { content: snap.content, truncated: snap.truncated, links: snap.links } : {}),
+          ...(inter.settle ? { settle: inter.settle } : {}),
+        };
+      }
+      case 'select_option': {
+        if (!a.selector && !a.ref && !a.element) {
+          return { ...base, error: 'select_option requires a ref or selector', errorCode: 'invalid_request' };
+        }
+        if (a.value == null && a.label == null && typeof a.index !== 'number') {
+          return { ...base, error: 'select_option requires value, label, or index', errorCode: 'invalid_request' };
+        }
+        const resolved = await resolveDeepLocator(page, { ref: a.ref, selector: a.selector, element: a.element, kind: 'select' });
+        if (!resolved) {
+          if (a.selector && typeof page.selectOption === 'function') {
+            await page.selectOption(
+              a.selector,
+              a.label != null ? { label: a.label } : a.value != null ? { value: a.value } : { index: a.index },
+              { timeout: ACT_TIMEOUT_MS },
+            );
+            await mgr.persist(key);
+            return { ...base, ok: true, url: page.url(), ...proxyMeta() };
+          }
+          return { ...base, error: `select element not found for ${a.ref || a.selector || a.element}`, errorCode: 'selector_not_found' };
+        }
+        const sr = await performSelectOption(page, resolved.locator, resolved.frame, {
+          value: a.value,
+          label: a.label,
+          index: a.index,
+        });
+        if (!sr.ok) {
+          return { ...base, error: sr.error || 'select_option failed', errorCode: 'selector_not_found' };
+        }
+        await mgr.persist(key);
+        const snap = await captureInteractiveSnapshot(page).catch(() => null);
+        const tabs = await mgr.tabsFor(key);
+        return {
+          ...base,
+          ok: true,
+          url: page.url(),
+          content: snap ? `Selected: ${sr.selected || a.label || a.value}\n\n${snap.content}` : `Selected: ${sr.selected || a.label || a.value}`,
+          ...(snap ? { truncated: snap.truncated, links: snap.links } : {}),
+          tabs,
+          ...proxyMeta(),
+        };
+      }
+      case 'upload': {
+        // Ticket b887f84b: set a page's <input type="file"> from bytes the
+        // backend resolved. Targets the FIRST file input when no ref/selector
+        // is given; a hidden input is fine (setInputFiles needs no visibility).
+        const file = a.file;
+        if (!file || typeof file.dataBase64 !== 'string' || !file.dataBase64) {
+          return { ...base, error: 'upload requires file {name, mimeType, dataBase64}', errorCode: 'invalid_request' };
+        }
+        // Judge the DECODED size before allocating it (base64 length bounds it).
+        if (file.dataBase64.length > Math.ceil(BROWSER_UPLOAD_MAX_BYTES / 3) * 4) {
+          return { ...base, error: 'upload file exceeds the 25MB cap', errorCode: 'upload_too_large' };
+        }
+        const bytes = Buffer.from(file.dataBase64, 'base64');
+        if (bytes.length === 0) return { ...base, error: 'upload file is empty', errorCode: 'invalid_request' };
+        if (bytes.length > BROWSER_UPLOAD_MAX_BYTES) return { ...base, error: 'upload file exceeds the 25MB cap', errorCode: 'upload_too_large' };
+        const resolved = (a.ref || a.selector || a.element)
+          ? await resolveDeepLocator(page, { ref: a.ref, selector: a.selector, element: a.element, kind: 'input' })
+          : null;
+        const payload = { name: String(file.name || 'upload.bin').slice(0, 180), mimeType: String(file.mimeType || 'application/octet-stream'), buffer: bytes };
+        if (resolved) {
+          if (typeof resolved.locator.setInputFiles !== 'function') {
+            return { ...base, error: 'upload target does not support file input', errorCode: 'invalid_request' };
+          }
+          await resolved.locator.setInputFiles(payload);
+        } else {
+          if (a.ref || a.selector || a.element) {
+            return { ...base, error: `file input not found for ${a.ref || a.selector || a.element}`, errorCode: 'selector_not_found' };
+          }
+          if (typeof page.setInputFiles !== 'function') {
+            return { ...base, error: 'no file input on this page', errorCode: 'selector_not_found' };
+          }
+          await page.setInputFiles('input[type="file"]', payload);
+        }
+        await settleAfterInteraction(page, { act: async () => {}, urlBefore: page.url() }).catch(() => null);
+        await mgr.persist(key);
+        const snap = await captureInteractiveSnapshot(page).catch(() => null);
+        const tabs = await mgr.tabsFor(key);
+        return {
+          ...base,
+          ok: true,
+          url: page.url(),
+          content: `Uploaded: ${payload.name} (${payload.mimeType}, ${bytes.length} bytes)${snap ? `\n\n${snap.content}` : ''}`,
+          ...(snap ? { truncated: snap.truncated, links: snap.links } : {}),
+          tabs,
+          ...proxyMeta(),
+        };
+      }
+      case 'press_key': {
+        const chord = normalizeBrowserKey(a.key || '', a.modifiers);
+        if (!chord) return { ...base, error: `press_key requires a valid key (got "${a.key || ''}")`, errorCode: 'invalid_request' };
+        const resolved = (a.ref || a.selector || a.element)
+          ? await resolveDeepLocator(page, { ref: a.ref, selector: a.selector, element: a.element, kind: 'click' })
+          : null;
+        const inter = await settleAfterInteraction(page, {
+          act: async () => {
+            if (resolved) {
+              await resolved.locator.focus?.({ timeout: ACT_TIMEOUT_MS }).catch(() => {});
+              await resolved.locator.press(chord, { timeout: ACT_TIMEOUT_MS });
+            } else if (page.keyboard) {
+              await page.keyboard.press(chord);
+            } else if (a.selector) {
+              await page.press(a.selector, chord, { timeout: ACT_TIMEOUT_MS });
+            } else {
+              throw new Error('keyboard input unavailable on this page');
+            }
+          },
+        });
+        await mgr.persist(key);
+        const snap = await captureInteractiveSnapshot(page).catch(() => null);
+        const tabs = await mgr.tabsFor(key);
+        return {
+          ...base,
+          ok: true,
+          url: page.url(),
+          ...(snap ? { content: snap.content, truncated: snap.truncated, links: snap.links } : {}),
+          ...(inter.settle ? { settle: inter.settle } : {}),
+          tabs,
+          ...proxyMeta(),
+        };
+      }
+      case 'wait': {
+        const secs = Math.max(0.5, Math.min(10, Number(a.seconds) || 2));
+        const waitMs = Math.round(secs * 1000);
+        if (a.selector && typeof page.waitForSelector === 'function') {
+          await page.waitForSelector(a.selector, { timeout: waitMs, state: 'visible' }).catch(() => {});
+        } else if (a.text) {
+          const deadline = Date.now() + waitMs;
+          const want = String(a.text).toLowerCase();
+          while (Date.now() < deadline) {
+            const found = await page.evaluate<boolean>(
+              `(() => ((document.body && document.body.innerText) || '').toLowerCase().includes(${JSON.stringify(want)}))()`,
+            ).catch(() => false);
+            if (found) break;
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        } else {
+          await new Promise((r) => setTimeout(r, waitMs));
+        }
+        const snap = await captureInteractiveSnapshot(page).catch(() => null);
+        const tabs = await mgr.tabsFor(key);
+        return {
+          ...base,
+          ok: true,
+          url: page.url(),
+          ...(snap ? { content: snap.content, truncated: snap.truncated, links: snap.links } : {}),
+          tabs,
+          ...proxyMeta(),
+        };
       }
       case 'scroll': {
         const px = Math.max(0, Math.min(10_000, Math.floor(Number(a.amount ?? 800)) || 0)) || 800;
@@ -1764,7 +3114,7 @@ export async function executeAction(
           throw e;
         }
         await mgr.persist(key);
-        const activeNow = await mgr.pageFor(key);
+        const activeNow = pinned ? page : await mgr.pageFor(key);
         const tabs = await mgr.tabsFor(key);
         return { ...base, ok: true, url: activeNow.url(), tabs, ...proxyMeta() };
       }
@@ -1775,7 +3125,11 @@ export async function executeAction(
     const msg = e instanceof Error ? e.message : String(e);
     // BS-1 D1: the catch-all carries a classified code so the HTTP status is
     // the real one (never a 200 dressing up a failure).
-    return { ...base, error: msg.slice(0, 500), errorCode: classifyActionError(msg) };
+    return {
+      ...base,
+      error: msg.slice(0, 500),
+      errorCode: e instanceof TabNotFoundError || e instanceof LifecycleDeadlineError ? e.code : classifyActionError(msg),
+    };
   }
 }
 
@@ -1801,17 +3155,38 @@ export function htmlToText(html: string): string {
 
 // ── HTTP server ──────────────────────────────────────────────────────────────
 
+/** Ticket b887f84b — one uploaded file is at most 25MB (matches the backend's
+ *  BROWSER_UPLOAD_MAX_BYTES); as base64 in a JSON action that is ~34MB. */
+export const BROWSER_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+export const BROWSER_SERVICE_ACTION_BODY_MAX_BYTES = 36 * 1024 * 1024;
+
+export class BodyTooLargeError extends Error {
+  readonly errorCode: 'upload_too_large';
+  constructor(message = 'upload file exceeds the 25MB cap') {
+    super(message);
+    this.name = 'BodyTooLargeError';
+    this.errorCode = 'upload_too_large';
+  }
+}
+
 export function readBody(req: http.IncomingMessage, limit = 10 * 1024 * 1024): Promise<string> {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let done = false;
     const chunks: Buffer[] = [];
+    const fail = (err: Error): void => {
+      if (done) return;
+      done = true;
+      req.pause();
+      reject(err);
+    };
     req.on('data', (c: Buffer) => {
       size += c.length;
-      if (size > limit) { reject(new Error('body too large')); req.destroy(); return; }
+      if (size > limit) { fail(new BodyTooLargeError()); return; }
       chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    req.on('end', () => { if (!done) { done = true; resolve(Buffer.concat(chunks).toString('utf8')); } });
+    req.on('error', (err) => fail(err));
   });
 }
 
@@ -1850,7 +3225,10 @@ export function createServer(mgr: BrowserContextManager, opts: { routes?: ExtraR
       }
 
       if (url.pathname === '/v1/action' && req.method === 'POST') {
-        const raw = await readBody(req);
+        // Ticket b887f84b: an `upload` carries its file as base64 (~4/3 of the
+        // bytes), so the action route allows a body that fits the 25MB upload
+        // cap. Every other route keeps the 10MB default.
+        const raw = await readBody(req, BROWSER_SERVICE_ACTION_BODY_MAX_BYTES);
         let parsed: ActionRequest;
         try { parsed = JSON.parse(raw) as ActionRequest; } catch { return send(res, 400, { error: 'invalid json' }); }
         if (!parsed || typeof parsed.sessionId !== 'string' || !parsed.sessionId || !parsed.action?.name) {
@@ -1883,6 +3261,15 @@ export function createServer(mgr: BrowserContextManager, opts: { routes?: ExtraR
           return send(res, 409, { ok: false, error: 'meeting sessions cannot be streamed via /v1/stream' });
         }
         const quality = Math.max(30, Math.min(95, Math.round(Number(url.searchParams.get('quality')) || 72)));
+        // Ticket c8c54edb: a run's live view follows ITS tab by stable id. When
+        // that tab closes the stream ENDS instead of drifting to whichever
+        // page is active in the shared context (another run's or the user's).
+        const streamTabId = url.searchParams.get('tabId') || '';
+        const streamPage = async (): Promise<PlaywrightPage | null> =>
+          (streamTabId ? mgr.pageById(key, streamTabId) : mgr.pageFor(key));
+        if (streamTabId && !(await streamPage())) {
+          return send(res, 404, { ok: false, error: 'tab not found' });
+        }
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'Cache-Control': 'no-cache, no-transform',
@@ -1906,7 +3293,8 @@ export function createServer(mgr: BrowserContextManager, opts: { routes?: ExtraR
         const captureAndSend = async () => {
           if (closed) return;
           try {
-            const p = await mgr.pageFor(key);
+            const p = await streamPage();
+            if (!p) { cleanup(); return; }
             const buf = await p.screenshot({ type: 'jpeg', quality, fullPage: false });
             const b64 = buf.toString('base64');
             if (b64.length <= 4_000_000) {
@@ -1936,7 +3324,8 @@ export function createServer(mgr: BrowserContextManager, opts: { routes?: ExtraR
           if (closed) return;
           try {
             const live = await mgr.ensureContext(key);
-            const p = await mgr.pageFor(key);
+            const p = await streamPage();
+            if (!p) { cleanup(); return; }
             if (typeof live.context.newCDPSession !== 'function') return;
             const session = await live.context.newCDPSession(p);
             if (closed) { await session.detach().catch(() => {}); return; }
@@ -2022,7 +3411,13 @@ export function createServer(mgr: BrowserContextManager, opts: { routes?: ExtraR
 
       return send(res, 404, { error: 'not found' });
     } catch (e: unknown) {
+      // b887f84b: an over-limit body is a coded 413, never a 500 / reset.
+      if (e instanceof BodyTooLargeError) {
+        if (!res.headersSent) return send(res, 413, { ok: false, error: e.message, errorCode: 'upload_too_large' });
+        return;
+      }
       const msg = e instanceof Error ? e.message : String(e);
+      if (res.headersSent) return;
       return send(res, 500, { error: msg.slice(0, 300) });
     }
   });

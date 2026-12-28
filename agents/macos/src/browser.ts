@@ -50,7 +50,7 @@ import {
 } from './cdp-attach.js';
 
 const PROFILE_DIR = join(homedir(), '.config', 'digby-agent', 'browser-profile');
-const MAX_CONTENT_CHARS = 8000;
+const MAX_CONTENT_CHARS = 12000;
 const NAV_TIMEOUT_MS = 30000;
 /** Cap a browser command's wait for the first-run Chromium download, so the
  *  backend's 45s dispatch window gets a fast, honest "setting up" error instead
@@ -335,6 +335,254 @@ export async function navigate(url: string, opts: { attach?: boolean } = {}): Pr
   return stamp({ ok: true, url: p.url() });
 }
 
+/** Normalize friendly key names (return/esc/cmd/ctrl/arrows) into Playwright keys. */
+function normalizePlaywrightKey(key: string, modifiers?: string[]): string {
+  const raw = String(key || '').trim();
+  if (!raw) return '';
+  const kMap: Record<string, string> = {
+    return: 'Enter', enter: 'Enter', esc: 'Escape', escape: 'Escape',
+    tab: 'Tab', space: 'Space', ' ': 'Space', backspace: 'Backspace',
+    delete: 'Delete', del: 'Delete', up: 'ArrowUp', down: 'ArrowDown',
+    left: 'ArrowLeft', right: 'ArrowRight', home: 'Home', end: 'End',
+    pageup: 'PageUp', pagedown: 'PageDown',
+  };
+  const mMap: Record<string, string> = {
+    cmd: 'Meta', command: 'Meta', meta: 'Meta', ctrl: 'Control', control: 'Control',
+    alt: 'Alt', opt: 'Alt', option: 'Alt', shift: 'Shift',
+  };
+  const parts = raw.includes('+') ? raw.split('+') : [raw];
+  const base = parts.pop()!;
+  const mappedBase = kMap[base.toLowerCase()] ?? base;
+  const mods = [...(modifiers || []), ...parts]
+    .map((m) => mMap[String(m || '').trim().toLowerCase()] ?? String(m || '').trim())
+    .filter(Boolean);
+  const uniq = [...new Set(mods)];
+  return uniq.length ? `${uniq.join('+')}+${mappedBase}` : mappedBase;
+}
+
+/** Deep DOM + Shadow DOM + same-origin iframe interactive snapshot (form-first). */
+function buildFrameSnapshotExpr(refPrefix: string, maxElems: number): string {
+  return `(function(prefix, maxElems) {
+    const shortText = (s, max) => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, max);
+    const collectRoots = (root, out, seen) => {
+      if (!root || seen.has(root)) return;
+      seen.add(root);
+      out.push(root);
+      let nodes = [];
+      try { nodes = root.querySelectorAll('*'); } catch { return; }
+      for (const el of nodes) {
+        if (el.shadowRoot) collectRoots(el.shadowRoot, out, seen);
+        const tag = el.tagName ? el.tagName.toLowerCase() : '';
+        if (tag === 'iframe' || tag === 'frame') {
+          try {
+            const doc = el.contentDocument || (el.contentWindow && el.contentWindow.document);
+            if (doc && doc.documentElement) collectRoots(doc, out, seen);
+          } catch {}
+        }
+      }
+    };
+    const roots = [];
+    collectRoots(document, roots, new Set());
+    for (const r of roots) {
+      try { r.querySelectorAll('[data-digby-ref]').forEach((el) => el.removeAttribute('data-digby-ref')); } catch {}
+    }
+    const isVisible = (el) => {
+      if (!el || !el.getBoundingClientRect) return false;
+      const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      const s = win.getComputedStyle(el);
+      if (!s || s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity || '1') === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 1 && r.height > 1;
+    };
+    const isActionableVisible = (el) => {
+      if (isVisible(el)) return true;
+      const tag = el.tagName ? el.tagName.toLowerCase() : '';
+      const t = (el.type || '').toLowerCase();
+      if (tag === 'input' && (t === 'checkbox' || t === 'radio')) {
+        const lbls = el.labels ? Array.from(el.labels) : [];
+        if (lbls.some((l) => isVisible(l))) return true;
+      }
+      return false;
+    };
+    const resolveLabel = (el, root) => {
+      const doc = el.ownerDocument || document;
+      const aria = el.getAttribute('aria-label');
+      if (aria) return shortText(aria, 90);
+      const lb = el.getAttribute('aria-labelledby');
+      if (lb) {
+        const parts = lb.split(/\\s+/).map((id) => {
+          const t = (root.getElementById ? root.getElementById(id) : null) || doc.getElementById(id);
+          return t ? (t.innerText || t.textContent || '') : '';
+        }).filter(Boolean);
+        if (parts.length) return shortText(parts.join(' '), 90);
+      }
+      if (el.id) {
+        try {
+          const esc = CSS.escape(el.id);
+          const l = (root.querySelector && root.querySelector('label[for="' + esc + '"]')) || doc.querySelector('label[for="' + esc + '"]');
+          if (l) return shortText(l.innerText || l.textContent, 90);
+        } catch {}
+      }
+      const wrap = el.closest ? el.closest('label') : null;
+      if (wrap) {
+        const txt = shortText(wrap.innerText || wrap.textContent, 90);
+        if (txt) return txt;
+      }
+      return shortText(el.getAttribute('placeholder') || el.innerText || el.getAttribute('title') || el.getAttribute('name') || '', 90);
+    };
+    const formSel = 'input, textarea, select, button, [role="button"], [role="textbox"], [role="combobox"], [role="listbox"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [contenteditable="true"]';
+    const linkSel = 'a[href], [role="link"]';
+    const seenEl = new Set();
+    const ordered = [];
+    for (const sel of [formSel, linkSel]) {
+      for (const r of roots) {
+        let list = [];
+        try { list = Array.from(r.querySelectorAll(sel)); } catch { continue; }
+        for (const el of list) {
+          if (seenEl.has(el)) continue;
+          seenEl.add(el);
+          ordered.push({ el, root: r });
+        }
+      }
+    }
+    const elems = [];
+    let idx = 0;
+    for (const item of ordered) {
+      if (idx >= maxElems) break;
+      const el = item.el;
+      const tag = el.tagName ? el.tagName.toLowerCase() : '';
+      if (tag === 'input' && (el.type || '').toLowerCase() === 'hidden') continue;
+      if (!isActionableVisible(el)) continue;
+      idx += 1;
+      const ref = prefix + 'e' + idx;
+      try { el.setAttribute('data-digby-ref', ref); } catch {}
+      const type = tag === 'input' ? (el.type || 'text').toLowerCase() : '';
+      const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? ('input[' + type + ']') : tag);
+      const label = resolveLabel(el, item.root);
+      const flags = [];
+      if (tag === 'input' && (type === 'checkbox' || type === 'radio')) flags.push(el.checked ? 'checked' : 'unchecked');
+      else if (el.hasAttribute('aria-checked')) flags.push(el.getAttribute('aria-checked') === 'true' ? 'checked' : 'unchecked');
+      if (el.required || el.getAttribute('aria-required') === 'true') flags.push('required');
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') flags.push('disabled');
+      if (el.getAttribute('aria-invalid') === 'true') flags.push('invalid');
+      const isPwd = tag === 'input' && type === 'password';
+      let valHint = '';
+      if (!isPwd) {
+        if (tag === 'select') {
+          const opts = Array.from(el.options || []).slice(0, 20).map((o) => (o.selected ? '*' : '') + shortText(o.text || o.label || o.value, 36));
+          if (opts.length) valHint = ' options=[' + opts.join(' | ') + ']';
+        } else if ((tag === 'input' && !['checkbox', 'radio', 'submit', 'button', 'reset'].includes(type)) || tag === 'textarea') {
+          if (el.value) valHint = ' value="' + shortText(el.value, 50) + '"';
+        }
+      }
+      const idHint = el.id ? (' #' + el.id) : '';
+      const flagHint = flags.length ? (' [' + flags.join(',') + ']') : '';
+      elems.push('[' + ref + '] ' + role + (label ? (' "' + label + '"') : '') + idHint + flagHint + valHint);
+    }
+    const alerts = [];
+    for (const r of roots) {
+      try {
+        r.querySelectorAll('[role="alert"], [aria-live="assertive"]').forEach((a) => {
+          if (alerts.length < 6 && isVisible(a)) {
+            const t = shortText(a.innerText || a.textContent, 160);
+            if (t && !alerts.includes(t)) alerts.push(t);
+          }
+        });
+      } catch {}
+    }
+    const bodyText = shortText((document.body && document.body.innerText) ? document.body.innerText : '', 6500);
+    return JSON.stringify({ title: document.title || '', elems, alerts, bodyText });
+  })(${JSON.stringify(refPrefix)}, ${maxElems})`;
+}
+
+async function capturePageSnapshot(p: Page): Promise<{ content: string; truncated: boolean; links: Array<{ text: string; href: string }> }> {
+  const frames = p.frames();
+  const mainRaw = await p.evaluate(buildFrameSnapshotExpr('', 180)).catch(() => null);
+  const links = await getLinks(p);
+  if (typeof mainRaw !== 'string') {
+    const text = (await p.innerText('body').catch(() => '')) || '';
+    const { content, truncated } = clip(text);
+    return { content, truncated, links };
+  }
+  const mainSnap = JSON.parse(mainRaw) as { title: string; elems: string[]; alerts: string[]; bodyText: string };
+  const allElems = [...mainSnap.elems];
+  const allAlerts = [...(mainSnap.alerts || [])];
+  const frameTexts: string[] = [];
+  for (let i = 1; i < Math.min(frames.length, 6); i++) {
+    const f = frames[i];
+    const fUrl = f.url();
+    if (!fUrl || fUrl === 'about:blank' || fUrl.startsWith('javascript:')) continue;
+    try {
+      const fRaw = await f.evaluate(buildFrameSnapshotExpr(`f${i}_`, 50));
+      if (typeof fRaw !== 'string') continue;
+      const fSnap = JSON.parse(fRaw) as { elems: string[]; alerts: string[]; bodyText: string };
+      if (fSnap.elems.length) {
+        allElems.push(`--- Embedded frame f${i} (${fUrl.slice(0, 100)}) ---`, ...fSnap.elems);
+      }
+      if (fSnap.alerts?.length) allAlerts.push(...fSnap.alerts);
+      if (fSnap.bodyText) frameTexts.push(`[Frame f${i}]: ${fSnap.bodyText.slice(0, 1200)}`);
+    } catch { /* skip detached/unreadable frame */ }
+  }
+  const sections: string[] = [];
+  if (mainSnap.title) sections.push(`Title: ${mainSnap.title}`);
+  if (allAlerts.length) sections.push(`Validation/alerts:\n${allAlerts.map((a) => `! ${a}`).join('\n')}`);
+  if (allElems.length) sections.push(`Interactive elements:\n${allElems.join('\n')}`);
+  const body = [mainSnap.bodyText, ...frameTexts].filter(Boolean).join('\n\n');
+  if (body) sections.push(`Page text:\n${body}`);
+  const { content, truncated } = clip(sections.join('\n\n'));
+  return { content, truncated, links };
+}
+
+/** Resolve a target locator across all frames (Playwright locators pierce open Shadow DOM). */
+async function resolveLocator(
+  p: Page,
+  target: { ref?: string; selector?: string; element?: string; kind?: 'click' | 'input' | 'select' },
+): Promise<{ loc: Locator; frame: ReturnType<Page['frames']>[number] } | null> {
+  const frames = p.frames();
+  const ref = (target.ref || '').trim();
+  if (ref) {
+    const fMatch = /^f(\d+)_/.exec(ref);
+    const ordered = fMatch && frames[Number(fMatch[1])] ? [frames[Number(fMatch[1])], ...frames] : frames;
+    const seen = new Set();
+    for (const f of ordered) {
+      if (seen.has(f)) continue;
+      seen.add(f);
+      try {
+        const l = f.locator(`[data-digby-ref="${ref.replace(/"/g, '\\"')}"]`).first();
+        if ((await l.count()) > 0) return { loc: l, frame: f };
+      } catch {}
+    }
+  }
+  const sel = (target.selector || '').trim();
+  if (sel) {
+    for (const f of frames) {
+      try {
+        const l = f.locator(sel).first();
+        if ((await l.count()) > 0) return { loc: l, frame: f };
+      } catch {}
+    }
+  }
+  const hint = (sel || target.element || '').trim();
+  if (hint) {
+    for (const f of frames) {
+      if (target.kind === 'input' || target.kind === 'select') {
+        for (const cand of [f.getByLabel(hint, { exact: false }).first(), f.getByPlaceholder(hint, { exact: false }).first()]) {
+          try { if ((await cand.count()) > 0) return { loc: cand, frame: f }; } catch {}
+        }
+      } else {
+        for (const cand of [
+          f.getByRole('button', { name: hint, exact: false }).first(),
+          f.getByRole('link', { name: hint, exact: false }).first(),
+          f.getByText(hint, { exact: false }).first(),
+        ]) {
+          try { if ((await cand.count()) > 0) return { loc: cand, frame: f }; } catch {}
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export async function getContent(format: 'text' | 'html' | 'snapshot' = 'text', opts: { attach?: boolean } = {}): Promise<Observation> {
   const p = await ensurePage(opts);
   if (format === 'html') {
@@ -342,69 +590,212 @@ export async function getContent(format: 'text' | 'html' | 'snapshot' = 'text', 
     const { content, truncated } = clip(html);
     return stamp({ ok: true, url: p.url(), content, truncated });
   }
+  if (format === 'snapshot') {
+    const snap = await capturePageSnapshot(p);
+    return stamp({ ok: true, url: p.url(), ...snap });
+  }
   const text = (await p.innerText('body').catch(() => '')) || '';
   const { content, truncated } = clip(text);
-  if (format === 'snapshot') {
-    return stamp({ ok: true, url: p.url(), content, truncated, links: await getLinks(p) });
-  }
   return stamp({ ok: true, url: p.url(), content, truncated });
 }
 
-/** Click a CSS selector; fall back to a visible-text locator if that fails. */
-export async function click(selector: string, opts: { attach?: boolean } = {}): Promise<Observation> {
-  if (!selector) return { ok: false, error: 'click requires a selector' };
+/** Click a ref, CSS selector, or visible text (piercing Shadow DOM & iframes). */
+export async function click(selector: string, opts: { attach?: boolean; ref?: string; element?: string } = {}): Promise<Observation> {
+  if (!selector && !opts.ref && !opts.element) return { ok: false, error: 'click requires a ref or selector' };
   const p = await ensurePage(opts);
+  const resolved = await resolveLocator(p, { ref: opts.ref, selector, element: opts.element, kind: 'click' });
   // Attach-mode rail (4258335e): never submit forms in the owner's real Chrome.
   if (sessionMode === 'attached') {
-    const attrs = await inspectElement(p, selector);
+    const attrs = resolved ? await inspectLocator(resolved.loc) : (selector ? await inspectElement(p, selector) : null);
     if (attrs && classifyElement(attrs) === 'submit') {
-      log(`attach rail: refusing to click a form-submit control ("${selector.slice(0, 60)}")`);
+      log(`attach rail: refusing to click a form-submit control ("${(opts.ref || selector).slice(0, 60)}")`);
       return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_SUBMIT });
     }
   }
-  try {
-    await p.click(selector, { timeout: 8000 });
-  } catch {
-    const fb = p.getByText(selector, { exact: false }).first();
-    // Attach-mode rail (4258335e, C4 review finding): the visible-text fallback
-    // resolves an element the CSS-path rail above never saw — inspect THIS
-    // element before clicking, so a schema-advertised text selector like
-    // "Sign in" cannot bypass the form-submit refusal.
-    if (sessionMode === 'attached') {
-      const fbAttrs = await inspectLocator(fb);
-      if (fbAttrs && classifyElement(fbAttrs) === 'submit') {
-        log(`attach rail: refusing to click a form-submit control via the text fallback ("${selector.slice(0, 60)}")`);
-        return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_SUBMIT });
+  if (resolved) {
+    await resolved.loc.click({ timeout: 8000 });
+  } else {
+    try {
+      await p.click(selector, { timeout: 8000 });
+    } catch {
+      const fb = p.getByText(selector, { exact: false }).first();
+      if (sessionMode === 'attached') {
+        const fbAttrs = await inspectLocator(fb);
+        if (fbAttrs && classifyElement(fbAttrs) === 'submit') {
+          log(`attach rail: refusing to click a form-submit control via the text fallback ("${selector.slice(0, 60)}")`);
+          return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_SUBMIT });
+        }
       }
+      await fb.click({ timeout: 8000 });
     }
-    await fb.click({ timeout: 8000 });
   }
   await p.waitForLoadState('domcontentloaded').catch(() => {});
   return stamp({ ok: true, url: p.url() });
 }
 
-export async function type(selector: string, text: string, submit = false, opts: { attach?: boolean } = {}): Promise<Observation> {
-  if (!selector) return { ok: false, error: 'type requires a selector' };
+export async function type(
+  selector: string,
+  text: string,
+  submit = false,
+  opts: { attach?: boolean; ref?: string; element?: string; clear?: boolean } = {},
+): Promise<Observation> {
+  if (!selector && !opts.ref && !opts.element) return { ok: false, error: 'type requires a ref or selector' };
   const p = await ensurePage(opts);
+  const resolved = await resolveLocator(p, { ref: opts.ref, selector, element: opts.element, kind: 'input' });
   // Attach-mode rails (4258335e): never type into password/credential fields,
   // never press Enter to submit — the owner does those by hand in their Chrome.
   if (sessionMode === 'attached') {
-    const attrs = await inspectElement(p, selector);
+    const attrs = resolved ? await inspectLocator(resolved.loc) : (selector ? await inspectElement(p, selector) : null);
     if (attrs && classifyElement(attrs) === 'credential') {
-      log(`attach rail: refusing to type into a credential field ("${selector.slice(0, 60)}")`);
+      log(`attach rail: refusing to type into a credential field ("${(opts.ref || selector).slice(0, 60)}")`);
       return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_CREDENTIAL });
     }
     if (submit) {
-      log(`attach rail: refusing Enter-to-submit ("${selector.slice(0, 60)}")`);
+      log(`attach rail: refusing Enter-to-submit ("${(opts.ref || selector).slice(0, 60)}")`);
       return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_SUBMIT_KEY });
     }
   }
-  await p.fill(selector, text || '');
-  if (submit) {
-    await p.keyboard.press('Enter');
-    await p.waitForLoadState('domcontentloaded').catch(() => {});
+  if (resolved) {
+    const tag = String(await resolved.loc.evaluate((el) => el.tagName.toLowerCase()).catch(() => ''));
+    if (tag === 'select') {
+      return selectOption({ ref: opts.ref, selector, element: opts.element, label: text, value: text, attach: opts.attach });
+    }
+    if (opts.clear === false) {
+      await resolved.loc.click({ timeout: 8000 });
+      await resolved.loc.pressSequentially(text || '');
+    } else {
+      await resolved.loc.fill(text || '');
+    }
+    if (submit) {
+      await resolved.loc.press('Enter');
+      await p.waitForLoadState('domcontentloaded').catch(() => {});
+    }
+  } else {
+    await p.fill(selector, text || '');
+    if (submit) {
+      await p.keyboard.press('Enter');
+      await p.waitForLoadState('domcontentloaded').catch(() => {});
+    }
   }
   return stamp({ ok: true, url: p.url() });
+}
+
+export async function selectOption(opts: {
+  ref?: string;
+  selector?: string;
+  element?: string;
+  value?: string;
+  label?: string;
+  index?: number;
+  attach?: boolean;
+}): Promise<Observation> {
+  if (!opts.ref && !opts.selector && !opts.element) {
+    return { ok: false, error: 'select_option requires a ref or selector' };
+  }
+  const p = await ensurePage(opts);
+  const resolved = await resolveLocator(p, { ref: opts.ref, selector: opts.selector, element: opts.element, kind: 'select' });
+  if (!resolved) {
+    return stamp({ ok: false, url: p.url(), error: `Dropdown not found for ${opts.ref || opts.selector || opts.element}` });
+  }
+  const tag = String(await resolved.loc.evaluate((el) => el.tagName.toLowerCase()).catch(() => ''));
+  if (tag === 'select') {
+    const res = await resolved.loc.evaluate((el: HTMLSelectElement, args: { value?: string; label?: string; index?: number }) => {
+      const options = Array.from(el.options || []);
+      if (!options.length) return { ok: false, error: 'select has no options' };
+      let chosen: HTMLOptionElement | undefined;
+      if (typeof args.index === 'number' && args.index >= 0 && args.index < options.length) chosen = options[args.index];
+      const norm = (s: string) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (!chosen && args.value) {
+        chosen = options.find((o) => o.value === args.value) || options.find((o) => norm(o.value) === norm(args.value!));
+      }
+      const lbl = args.label || args.value;
+      if (!chosen && lbl) {
+        chosen = options.find((o) => norm(o.text || o.label) === norm(lbl)) || options.find((o) => norm(o.text || o.label).includes(norm(lbl)));
+      }
+      if (!chosen) {
+        return { ok: false, error: `Option "${lbl || args.value}" not found. Available: ${options.slice(0, 12).map((o) => o.text.trim()).join(', ')}` };
+      }
+      const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+      if (desc && desc.set) desc.set.call(el, chosen.value);
+      else el.value = chosen.value;
+      chosen.selected = true;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+      return { ok: true, selected: chosen.text.trim() };
+    }, { value: opts.value, label: opts.label, index: opts.index });
+    if (!res.ok) return stamp({ ok: false, url: p.url(), error: res.error });
+    const snap = await capturePageSnapshot(p);
+    return stamp({ ok: true, url: p.url(), ...snap });
+  }
+  await resolved.loc.click({ timeout: 8000 });
+  await new Promise((r) => setTimeout(r, 250));
+  const needle = (opts.label || opts.value || '').trim();
+  if (needle) {
+    for (const role of ['option', 'menuitem', 'radio'] as const) {
+      const optLoc = resolved.frame.getByRole(role, { name: needle, exact: false }).first();
+      if ((await optLoc.count().catch(() => 0)) > 0) {
+        await optLoc.click({ timeout: 8000 });
+        const snap = await capturePageSnapshot(p);
+        return stamp({ ok: true, url: p.url(), ...snap });
+      }
+    }
+    const txtLoc = resolved.frame.getByText(needle, { exact: false }).first();
+    if ((await txtLoc.count().catch(() => 0)) > 0) {
+      await txtLoc.click({ timeout: 8000 });
+      const snap = await capturePageSnapshot(p);
+      return stamp({ ok: true, url: p.url(), ...snap });
+    }
+  }
+  return stamp({ ok: false, url: p.url(), error: `Opened dropdown but could not find option "${needle}"` });
+}
+
+export async function pressKey(
+  key: string,
+  modifiers?: string[],
+  opts: { ref?: string; selector?: string; attach?: boolean } = {},
+): Promise<Observation> {
+  const chord = normalizePlaywrightKey(key, modifiers);
+  if (!chord) return { ok: false, error: 'press_key requires a key' };
+  const p = await ensurePage(opts);
+  // Attach-mode rail: never send Enter to submit a form in the owner's Chrome.
+  if (sessionMode === 'attached' && /(?:^|\+)Enter$/i.test(chord)) {
+    log('attach rail: refusing Enter key press in attached mode');
+    return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_SUBMIT_KEY });
+  }
+  if (opts.ref || opts.selector) {
+    const resolved = await resolveLocator(p, { ref: opts.ref, selector: opts.selector, kind: 'click' });
+    if (resolved) {
+      await resolved.loc.focus({ timeout: 5000 }).catch(() => {});
+      await resolved.loc.press(chord, { timeout: 8000 });
+      await p.waitForLoadState('domcontentloaded').catch(() => {});
+      return stamp({ ok: true, url: p.url() });
+    }
+  }
+  await p.keyboard.press(chord);
+  await p.waitForLoadState('domcontentloaded').catch(() => {});
+  return stamp({ ok: true, url: p.url() });
+}
+
+export async function waitFor(opts: { seconds?: number; selector?: string; text?: string; attach?: boolean } = {}): Promise<Observation> {
+  const p = await ensurePage(opts);
+  const secs = Math.max(0.5, Math.min(10, Number(opts.seconds) || 2));
+  const waitMs = Math.round(secs * 1000);
+  if (opts.selector) {
+    await p.waitForSelector(opts.selector, { timeout: waitMs, state: 'visible' }).catch(() => {});
+  } else if (opts.text) {
+    const deadline = Date.now() + waitMs;
+    const want = opts.text.toLowerCase();
+    while (Date.now() < deadline) {
+      const has = await p.evaluate((w) => ((document.body && document.body.innerText) || '').toLowerCase().includes(w), want).catch(() => false);
+      if (has) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  } else {
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  const snap = await capturePageSnapshot(p);
+  return stamp({ ok: true, url: p.url(), ...snap });
 }
 
 export async function scroll(direction: 'up' | 'down' | 'top' | 'bottom' = 'down', amount?: number, opts: { attach?: boolean } = {}): Promise<Observation> {

@@ -55,7 +55,7 @@ import { freshLocalBrowserStatus, localBrowserStatus } from './router';
 
 const WIN_AGENT = {
   id: 'win-1',
-  label: 'examplelabtenant-msi-win',
+  label: 'cql-stanne-msi-win',
   platform: 'windows',
   agentVersion: '0.9.0',
   capabilities: ['browser', 'computer'],

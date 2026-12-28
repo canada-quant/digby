@@ -80,6 +80,20 @@ function lastSeenAgo(lastSeenAt: Date | null | undefined): string {
   return `last seen ${Math.round(hours / 24)} d ago`;
 }
 
+export type DesktopPlatformHint = 'macos' | 'windows' | 'unknown' | null | undefined;
+
+/** The ONE "no desktop agent is paired" line, shared by computer use and the
+ *  local browser so both name the actual next step on the right OS. */
+export function noPairedAgentStatus(platformHint: DesktopPlatformHint, purpose: string): string {
+  if (platformHint === 'windows') {
+    return `not connected — no Digby Windows agent is paired (open the Digby app on this PC → Account → Integrations → Connect your PC → "Set up the Digby agent on this PC" to ${purpose})`;
+  }
+  if (platformHint === 'macos') {
+    return `not connected — no Digby Mac agent is paired (pair the Mac app to ${purpose})`;
+  }
+  return `not connected — no Digby desktop agent is paired (open the Digby app on your Mac or Windows PC → Account → Integrations → Connect your Mac / Connect your PC to ${purpose})`;
+}
+
 /** Human-readable computer-use availability for the paired Mac.
  *  W0: Windows rows get Windows-app copy; legacy/advertised Mac rows keep the
  *  exact historical strings (pinned by tests and surfaced in the product). */
