@@ -340,4 +340,48 @@ describe('DeployCardView — Smart Upstream Sync & fork-aware Deployment card', 
     expect(html).toContain('Update to v1.1.0');
     expect(html).toContain('Manage local server');
   });
+
+  it('suppresses the top Deployed badge and marks prior sync historical when newer upstream updates exist', () => {
+    const html = renderCard({
+      upstream: baseUpstream({
+        sync: {
+          phase: 'deployed',
+          phaseLabel: 'Deployed (2cba19f6)',
+          sessionStatus: 'ready',
+          latestRunStatus: 'completed',
+          record: {
+            id: 's-old',
+            startedAt: '2026-12-26T19:50:00Z',
+            startedBy: 'admin@example.com',
+            sessionId: 'chat-old',
+            sessionBranch: 'digby/session-chat-old',
+            upstreamRepo: 'canada-quant/digby',
+            upstreamRef: 'main',
+            upstreamHeadSha: 'c40fa0e2',
+            forkRepo: 'operator/digby-fork',
+            forkBranch: 'main',
+            autoMerge: true,
+            autoDeploy: true,
+            prNumber: 146,
+            prUrl: 'https://github.com/operator/digby-fork/pull/146',
+            prState: 'merged',
+            mergeCommitSha: '2cba19f6239b1700',
+            deployTriggeredAt: '2026-12-26T22:05:00Z',
+          },
+        },
+      }),
+    });
+    expect(html).toContain('Last sync: Deployed (2cba19f6)');
+    expect(html).toContain('4 updates available');
+    expect(html).not.toContain('>Deployed<');
+  });
+
+  it('renders an inline Open sync session action alongside the status message right after Smart Sync starts', () => {
+    const html = renderCard({
+      message: 'Smart upstream sync started — the coding model is merging upstream.',
+      startedSyncSessionId: 'chat-new-sync',
+    });
+    expect(html).toContain('data-testid="deploy-action-message"');
+    expect(html).toContain('Open sync session');
+  });
 });

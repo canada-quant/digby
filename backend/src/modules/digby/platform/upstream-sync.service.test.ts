@@ -53,11 +53,13 @@ import {
   buildSmartUpstreamSyncPrompt,
   collectActiveEnvKeyInventory,
   deriveSmartSyncPhase,
+  extractPortedUpstreamRefs,
   extractSyncedUpstreamShas,
   fetchUpstreamComparison,
   findMergeBaseFromCommitLists,
   getUpstreamSyncStatus,
   hasHighRiskAutoMergeBlock,
+  isUpstreamCommitPorted,
   mergeSmartSyncPrAndDeploy,
   provisionFrameworkProject,
   quoteUntrustedMetadata,
@@ -317,6 +319,56 @@ describe('findMergeBaseFromCommitLists (standalone mirror-fork fallback)', () =>
     expect(
       extractSyncedUpstreamShas([{ sha: '11112222', commit: { message: 'custom merge title' } }], 'canada-quant/digby', ['fbfe9063']),
     ).toEqual(['fbfe9063']);
+  });
+
+  it('filters already-cherry-picked upstream PRs and verbatim-subject ports out of aheadCommits (respecting Reverts)', () => {
+    const upstream = [
+      { sha: '9999000100000000', commit: { message: 'feat(browser): truly unported feature (#289)' } },
+      { sha: '9999000200000000', commit: { message: 'fix(coding-model): autonomously self-heal custom-endpoint HTTP 400s (#281)' } },
+      { sha: '9999000300000000', commit: { message: 'fix(chat-queue): unify busy-chat queue (#279)' } },
+      { sha: '9999000400000000', commit: { message: 'fix(ui): eliminate Thinking/steps streaming jiggle (#264)' } },
+      { sha: '9999000500000000', commit: { message: 'feat(chat,ui): unify session birth path (#271)' } },
+      { sha: '9999000600000000', commit: { message: 'fix(reverted): something later reverted (#272)' } },
+      { sha: 'c40fa0e211111111', commit: { message: 'chore: base watermark (#268)' } },
+    ];
+    const fork = [
+      {
+        sha: 'f0000001',
+        commit: { message: 'Revert "feat(sync): port upstream ordinary OSS waves (#272) (#148b)"' },
+      },
+      {
+        sha: 'f0000002',
+        commit: { message: 'fix(coding-model): autonomously self-heal custom-endpoint HTTP 400s (#154)' },
+      },
+      {
+        sha: 'f0000003',
+        commit: { message: 'feat(sync): port upstream Wave 8 unified busy-chat queue (canada-quant/digby#279) (#150)' },
+      },
+      {
+        sha: 'f0000004',
+        commit: { message: 'feat(sync): port upstream ordinary OSS waves (#271, #272) (#148)' },
+      },
+      {
+        sha: 'f0000005',
+        commit: { message: 'fix(ui): eliminate Thinking/steps streaming jiggle (upstream #264) (#141)' },
+      },
+      {
+        sha: 'f0000006',
+        commit: { message: 'chore(sync): smart upstream sync from canada-quant/digby@c40fa0e2 (#146)' },
+      },
+    ];
+    const refs = extractPortedUpstreamRefs(fork, 'canada-quant/digby');
+    expect(refs.prNumbers.has(279)).toBe(true);
+    expect(refs.prNumbers.has(271)).toBe(true);
+    expect(refs.prNumbers.has(264)).toBe(true);
+    expect(refs.prNumbers.has(272)).toBe(false);
+    expect(refs.prNumbers.has(148)).toBe(false);
+    expect(isUpstreamCommitPorted(upstream[1], refs)).toBe(true);
+
+    const mb = findMergeBaseFromCommitLists(upstream, fork, { upstreamRepo: 'canada-quant/digby' });
+    expect(mb.mergeBaseSha).toBe('c40fa0e211111111');
+    expect(mb.commitsAhead).toBe(2);
+    expect(mb.aheadCommits.map((c) => c.shortSha)).toEqual(['99990001', '99990006']);
   });
 });
 
@@ -1049,6 +1101,61 @@ describe('startSmartUpstreamSync & mergeSmartSyncPrAndDeploy', () => {
     expect(mockRequestDeploy).toHaveBeenCalledWith({ mode: 'fork', by: 'admin@example.com' });
     expect(status.sync.phase).toBe('deploying');
     expect(status.sync.record?.mergeCommitSha).toBe('dddd444455556666');
+    expect(status.sync.record?.deployTriggeredAt).toBeTruthy();
+  });
+
+  it('does NOT fire a phantom stale deploy when the fork already deployed a newer revision past mergeCommitSha', async () => {
+    const tracked: UpstreamSyncRecord = {
+      id: 'sync-old',
+      startedAt: '2026-12-26T19:50:00Z',
+      startedBy: 'admin@example.com',
+      sessionId: 'sess-old',
+      sessionBranch: 'digby/session-sess-old',
+      upstreamRepo: 'canada-quant/digby',
+      upstreamRef: 'main',
+      upstreamHeadSha: 'c40fa0e211111111',
+      forkRepo: 'operator/digby-fork',
+      forkBranch: 'main',
+      autoMerge: true,
+      autoDeploy: true,
+      prNumber: 146,
+      prState: 'merged',
+      mergeCommitSha: '2cba19f6239b17000edfdd747ef5719b29d17347',
+      deployTriggeredAt: null,
+    };
+    mockStoreGet.mockResolvedValue(tracked);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue({ status: 'ready', branch: 'digby/session-sess-old', errorMessage: null });
+    mockPrisma.agentRun.findFirst.mockResolvedValue({ status: 'completed', error: null });
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/releases/latest')) return { data: null } as any;
+      if (url.includes('/compare/')) {
+        return {
+          data: {
+            ahead_by: 0,
+            behind_by: 0,
+            base_commit: { sha: '1538f8091418ec5baf45a6ee9803ca993ea0137c' },
+            commits: [],
+            files: [],
+          },
+        } as any;
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+
+    const status = await getUpstreamSyncStatus({
+      callerUserId: 'u-admin',
+      refresh: true,
+      env: {
+        DIGBY_INSTANCE: 'selfhost',
+        SELF_REPO: 'operator/digby-fork',
+        DEPLOY_ENABLED: '1',
+        DEPLOY_DEFAULT_MODE: 'fork',
+        DEPLOY_SHA: '1538f8091418ec5baf45a6ee9803ca993ea0137c',
+      } as any,
+    });
+
+    expect(mockRequestDeploy).not.toHaveBeenCalled();
+    expect(status.sync.phase).toBe('deployed');
     expect(status.sync.record?.deployTriggeredAt).toBeTruthy();
   });
 });
