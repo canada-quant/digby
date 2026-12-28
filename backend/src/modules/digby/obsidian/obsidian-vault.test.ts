@@ -56,9 +56,13 @@ jest.mock('../../../config/database', () => ({
         mockNotes.set(id, row);
         return { id, updatedAt: row.updatedAt };
       }),
+      count: jest.fn(async ({ where }: any) =>
+        [...mockNotes.values()].filter((n) => n.userId === where.userId).length,
+      ),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const existing = mockNotes.get(where.id);
         if (!existing || existing.userId !== where.userId) return { count: 0 };
+        if (typeof where.version === 'number' && existing.version !== where.version) return { count: 0 };
         existing.title = data.title ?? existing.title;
         existing.body = data.body ?? existing.body;
         existing.folder = data.folder !== undefined ? data.folder : existing.folder;
@@ -68,6 +72,9 @@ jest.mock('../../../config/database', () => ({
         existing.updatedAt = new Date();
         return { count: 1 };
       }),
+    },
+    noteRevision: {
+      create: jest.fn(async () => ({ id: 'rev-1' })),
     },
     userMemory: {
       findUnique: jest.fn(async () => ({ facts: mockUserMemoryFacts })),
@@ -574,6 +581,66 @@ describe('obsidian-vault-sync service', () => {
       expect(r2.importedNotes).toBe(0);
       expect(r2.updatedNotes).toBe(0);
       expect(r2.skippedUnchanged).toBeGreaterThanOrEqual(1);
+
+      // MAJOR (round 3): edit the note in Digby and export back -> all four rich YAML constructs survive byte-for-byte!
+      const liveRich = [...mockNotes.values()].find((n) => n.userId === richUser)!;
+      liveRich.body = '# Rich YAML Note\n\nUpdated from Digby Notes page.';
+      liveRich.updatedAt = new Date(Date.now() + 5000);
+      const r3 = await syncObsidianVault(richUser);
+      expect(r3.exportedNotes).toBe(1);
+      const afterExport = fs.readFileSync(richPath, 'utf8');
+      expect(afterExport).toContain('Updated from Digby Notes page.');
+      expect(afterExport).toContain('# Personal frontmatter comment');
+      expect(afterExport).toContain('summary: |\n  First line of multi-line block scalar\n  Second line preserved verbatim');
+      expect(afterExport).toContain('author:\n  name: Ada Lovelace\n  role: Systems Architect');
+      expect(afterExport).toContain('"custom.key/v1": keep-me');
+
+      // BOM-prefixed frontmatter is detected cleanly without prepending a duplicate block
+      const bomPath = path.join(richVault, 'BomNote.md');
+      fs.writeFileSync(bomPath, '\uFEFF---\ntitle: BOM Note\n---\n\nHello BOM.\n', 'utf8');
+      const rBom = await syncObsidianVault(richUser);
+      expect(rBom.importedNotes).toBe(1);
+      const bomAfter = fs.readFileSync(bomPath, 'utf8');
+      expect(bomAfter.match(/^---$/gm)?.length).toBe(2);
+      expect(bomAfter).toContain('title: BOM Note');
+      expect(bomAfter).toContain('digby_id:');
+
+      // Optimistic concurrency: stale version on concurrent Notes-page save produces conflict instead of silent overwrite
+      const staleUser = 'user-version-race';
+      const staleVault = makeTempVault();
+      try {
+        const racePath = path.join(staleVault, 'Race.md');
+        fs.writeFileSync(racePath, '# Race\n\nOriginal.\n', 'utf8');
+        await saveObsidianVaultConfig(staleUser, { enabled: true, vaultPath: staleVault, direction: 'bidirectional', includeMemory: false });
+        await syncObsidianVault(staleUser);
+        const raceNote = [...mockNotes.values()].find((n) => n.userId === staleUser)!;
+        // Simulate vault edit + concurrent version bump in DB right as updateMany executes
+        fs.writeFileSync(racePath, fs.readFileSync(racePath, 'utf8').replace('Original.', 'Vault edit.'), 'utf8');
+        const prismaMod = (await import('../../../config/database')).default as any;
+        prismaMod.note.updateMany.mockResolvedValueOnce({ count: 0 });
+        const raceRes = await syncObsidianVault(staleUser);
+        expect(raceRes.conflicts).toHaveLength(1);
+        expect(raceRes.updatedNotes).toBe(0);
+        expect(raceNote.body).toBe('# Race\n\nOriginal.');
+      } finally {
+        fs.rmSync(staleVault, { recursive: true, force: true });
+      }
+
+      // Stale memory mirror removed when all memory facts are deleted/filtered
+      const memUser = 'user-mem-clear';
+      const memVault = makeTempVault();
+      try {
+        mockUserMemoryFacts = { city: 'Victoria' };
+        await saveObsidianVaultConfig(memUser, { enabled: true, vaultPath: memVault, direction: 'export_only', includeMemory: true });
+        await syncObsidianVault(memUser);
+        const memFile = path.join(memVault, 'Digby', 'Memory', 'Digby Memory.md');
+        expect(fs.existsSync(memFile)).toBe(true);
+        mockUserMemoryFacts = {};
+        await syncObsidianVault(memUser);
+        expect(fs.existsSync(memFile)).toBe(false);
+      } finally {
+        fs.rmSync(memVault, { recursive: true, force: true });
+      }
     } finally {
       fs.rmSync(richVault, { recursive: true, force: true });
     }

@@ -28,6 +28,8 @@ import prisma from '../../../config/database';
 import { AppError } from '../../../middleware/app-error';
 import logger from '../../../utils/logger';
 import { storeGet, storePut } from '../memory/context-store';
+import { NOTE_LIMITS } from '../notes/note-limits';
+import { normalizeFolder, normalizeTags } from '../notes/notes.service';
 import {
   computeObsidianContentHash,
   parseObsidianMarkdown,
@@ -35,6 +37,7 @@ import {
   slugifyObsidianFilename,
   stampDigbyFrontmatter,
   stripNul,
+  updateObsidianNotePreservingFrontmatter,
 } from './obsidian-markdown';
 
 export type ObsidianSyncDirection = 'bidirectional' | 'export_only' | 'import_only';
@@ -372,17 +375,21 @@ export async function syncObsidianVault(
       folder: string | null;
       tags: string[];
       pinned: boolean;
+      version?: number;
       updatedAt: Date;
     }> = (prisma as any).note?.findMany
       ? await (prisma as any).note.findMany({
           where: { userId, archivedAt: null },
           orderBy: { updatedAt: 'desc' },
           take: OBSIDIAN_LIMITS.maxFilesPerSync,
-          select: { id: true, title: true, body: true, folder: true, tags: true, pinned: true, updatedAt: true },
+          select: { id: true, title: true, body: true, folder: true, tags: true, pinned: true, version: true, updatedAt: true },
         })
       : [];
 
     const liveNoteById = new Map(liveNotes.map((n) => [n.id, n]));
+    let totalUserNotes: number = typeof (prisma as any).note?.count === 'function'
+      ? await (prisma as any).note.count({ where: { userId } })
+      : liveNotes.length;
 
     // Determine liveness for previously synced notes from an UNBOUNDED id-only
     // lookup (accounts may hold up to 2,000 notes while exports cap at 500 per
@@ -396,11 +403,12 @@ export async function syncObsidianVault(
       folder: string | null;
       tags: string[];
       pinned: boolean;
+      version?: number;
       updatedAt: Date;
     }> = trackedIds.length > 0 && (prisma as any).note?.findMany
       ? await (prisma as any).note.findMany({
           where: { userId, id: { in: trackedIds }, archivedAt: null },
-          select: { id: true, title: true, body: true, folder: true, tags: true, pinned: true, updatedAt: true },
+          select: { id: true, title: true, body: true, folder: true, tags: true, pinned: true, version: true, updatedAt: true },
         })
       : [];
     const liveByIdForReconcile = new Map(liveNoteById);
@@ -447,6 +455,17 @@ export async function syncObsidianVault(
       }
     }
 
+    const normalizeVaultFields = (
+      doc: ReturnType<typeof parseObsidianMarkdown>,
+      folderCandidate: string | null,
+    ) => ({
+      title: stripNul(doc.title).replace(/[\r\n]+/g, ' ').trim().slice(0, NOTE_LIMITS.titleMax) || 'Untitled',
+      body: stripNul(doc.body).slice(0, NOTE_LIMITS.bodyMax),
+      folder: normalizeFolder(stripNul(folderCandidate ?? '', NOTE_LIMITS.folderMax)),
+      tags: normalizeTags(doc.tags),
+      pinned: doc.pinned === true,
+    });
+
     // Helper: apply 3-way import/update for an already-linked note (matched by digby_id or relPath)
     const reconcileLinkedVaultDoc = async (
       noteId: string,
@@ -464,13 +483,8 @@ export async function syncObsidianVault(
         summary.skippedTombstoned += 1;
         return;
       }
-      const vaultHash = computeObsidianContentHash({
-        title: doc.title,
-        body: doc.body,
-        folder: effectiveFolder,
-        tags: doc.tags,
-        pinned: doc.pinned,
-      });
+      const norm = normalizeVaultFields(doc, effectiveFolder);
+      const vaultHash = computeObsidianContentHash(norm);
       const digbyHash = computeObsidianContentHash({
         title: live.title,
         body: live.body,
@@ -486,8 +500,7 @@ export async function syncObsidianVault(
         summary.skippedUnchanged += 1;
         return;
       }
-      if (vaultChanged && digbyChanged && vaultHash !== digbyHash) {
-        // 3-way conflict: preserve BOTH sides without silently clobbering user prose
+      const recordConflict = (): void => {
         let conflictFilePath: string | undefined;
         if (!dryRun && cfg.direction === 'bidirectional') {
           const absTarget = resolveContainedPath(
@@ -515,28 +528,57 @@ export async function syncObsidianVault(
           reason: 'both_modified',
           ...(conflictFilePath ? { conflictFilePath } : {}),
         });
+      };
+
+      if (vaultChanged && digbyChanged && vaultHash !== digbyHash) {
+        // 3-way conflict: preserve BOTH sides without silently clobbering user prose
+        recordConflict();
         return;
       }
 
-      // Only vault changed -> update Digby Note cleanly
+      // Only vault changed -> update Digby Note with optimistic concurrency check on `version`
       if (!dryRun && (prisma as any).note?.updateMany) {
-        await (prisma as any).note.updateMany({
-          where: { id: live.id, userId },
+        const updateRes = await (prisma as any).note.updateMany({
+          where: {
+            id: live.id,
+            userId,
+            ...(typeof live.version === 'number' ? { version: live.version } : {}),
+          },
           data: {
-            title: stripNul(doc.title).slice(0, 200),
-            body: stripNul(doc.body),
-            folder: effectiveFolder,
-            tags: doc.tags,
-            pinned: doc.pinned,
+            title: norm.title,
+            body: norm.body,
+            folder: norm.folder,
+            tags: norm.tags,
+            pinned: norm.pinned,
             version: { increment: 1 },
           },
         });
+        if (typeof updateRes?.count === 'number' && updateRes.count === 0) {
+          // Concurrent Notes-page save advanced `version` — preserve both sides as a conflict
+          recordConflict();
+          return;
+        }
+        const nextVersion = typeof live.version === 'number' ? live.version + 1 : 2;
+        live.version = nextVersion;
+        if (typeof (prisma as any).noteRevision?.create === 'function') {
+          await (prisma as any).noteRevision.create({
+            data: {
+              noteId: live.id,
+              version: nextVersion,
+              title: norm.title,
+              body: norm.body,
+              source: 'user',
+              chatId: null,
+              summary: 'Synced from Obsidian vault',
+            },
+          }).catch(() => undefined);
+        }
       }
-      live.title = doc.title;
-      live.body = doc.body;
-      live.folder = effectiveFolder;
-      live.tags = doc.tags;
-      live.pinned = doc.pinned;
+      live.title = norm.title;
+      live.body = norm.body;
+      live.folder = norm.folder;
+      live.tags = norm.tags;
+      live.pinned = norm.pinned;
       nextEntries[live.id] = { noteId: live.id, relPath: rel, baseHash: vaultHash, syncedAt: nowIso };
       prevByRelPath.set(rel, nextEntries[live.id]);
       stateDirty = true;
@@ -574,8 +616,13 @@ export async function syncObsidianVault(
           continue;
         }
 
-        // Brand-new Obsidian note -> import into Digby Notes
+        // Brand-new Obsidian note -> import into Digby Notes (enforcing NOTE_LIMITS)
+        if (totalUserNotes >= NOTE_LIMITS.notesPerUser) {
+          continue;
+        }
+        const norm = normalizeVaultFields(doc, inferredFolder);
         if (dryRun) {
+          totalUserNotes += 1;
           summary.importedNotes += 1;
           continue;
         }
@@ -583,33 +630,43 @@ export async function syncObsidianVault(
           const created = await (prisma as any).note.create({
             data: {
               userId,
-              title: stripNul(doc.title).slice(0, 200),
-              body: stripNul(doc.body),
-              folder: inferredFolder,
-              tags: doc.tags,
-              pinned: doc.pinned,
+              title: norm.title,
+              body: norm.body,
+              folder: norm.folder,
+              tags: norm.tags,
+              pinned: norm.pinned,
+              version: 1,
               createdVia: 'obsidian_sync',
             },
             select: { id: true, updatedAt: true },
           });
-          const importedHash = computeObsidianContentHash({
-            title: doc.title,
-            body: doc.body,
-            folder: inferredFolder,
-            tags: doc.tags,
-            pinned: doc.pinned,
-          });
+          if (typeof (prisma as any).noteRevision?.create === 'function') {
+            await (prisma as any).noteRevision.create({
+              data: {
+                noteId: created.id,
+                version: 1,
+                title: norm.title,
+                body: norm.body,
+                source: 'create',
+                chatId: null,
+                summary: 'Imported from Obsidian vault',
+              },
+            }).catch(() => undefined);
+          }
+          totalUserNotes += 1;
+          const importedHash = computeObsidianContentHash(norm);
           nextEntries[created.id] = { noteId: created.id, relPath: rel, baseHash: importedHash, syncedAt: nowIso };
           prevByRelPath.set(rel, nextEntries[created.id]);
           stateDirty = true;
           vaultRelByDigbyId.set(created.id, rel);
           liveNoteById.set(created.id, {
             id: created.id,
-            title: doc.title,
-            body: doc.body,
-            folder: inferredFolder,
-            tags: doc.tags,
-            pinned: doc.pinned,
+            title: norm.title,
+            body: norm.body,
+            folder: norm.folder,
+            tags: norm.tags,
+            pinned: norm.pinned,
+            version: 1,
             updatedAt: created.updatedAt ?? new Date(),
           });
           summary.importedNotes += 1;
@@ -627,6 +684,7 @@ export async function syncObsidianVault(
               });
               try {
                 fs.writeFileSync(absTarget, stamped, 'utf8');
+                rawVaultByRel.set(rel, stamped);
               } catch (err: any) {
                 logger.warn(`obsidian: failed to stamp frontmatter for note ${created.id.slice(0, 8)}: ${err?.message ?? err}`);
               }
@@ -673,8 +731,8 @@ export async function syncObsidianVault(
         const absTarget = resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, relPath));
         if (!absTarget) continue;
 
-        const existingParsed = parsedVaultByRel.get(relPath);
-        const rendered = renderObsidianNote({
+        const existingRaw = rawVaultByRel.get(relPath);
+        const noteRenderInput = {
           id: note.id,
           title: note.title,
           body: note.body,
@@ -682,12 +740,15 @@ export async function syncObsidianVault(
           tags: note.tags,
           pinned: note.pinned,
           updatedAt: note.updatedAt,
-          extraFrontmatter: existingParsed?.frontmatter,
-        });
+        };
+        const rendered = existingRaw !== undefined
+          ? updateObsidianNotePreservingFrontmatter(existingRaw, noteRenderInput)
+          : renderObsidianNote(noteRenderInput);
 
         if (!dryRun) {
           fs.mkdirSync(path.dirname(absTarget), { recursive: true });
           fs.writeFileSync(absTarget, rendered.markdown, 'utf8');
+          rawVaultByRel.set(relPath, rendered.markdown);
         }
         nextEntries[note.id] = { noteId: note.id, relPath, baseHash: rendered.hash, syncedAt: nowIso };
         stateDirty = true;
@@ -705,7 +766,9 @@ export async function syncObsidianVault(
           .filter(([k, v]) => !isSensitiveMemoryFact(k, v))
           .sort(([a], [b]) => a.localeCompare(b));
 
-        if (factEntries.length > 0) {
+        const memRel = `${cfg.exportSubdir}/Memory/Digby Memory.md`;
+        const absMem = resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, memRel));
+        if (factEntries.length > 0 && absMem) {
           const memLines = [
             '# Digby Personal Memory',
             '',
@@ -716,24 +779,23 @@ export async function syncObsidianVault(
               return `- **${stripNul(k)}**: ${val}`;
             }),
           ];
-          const memRel = `${cfg.exportSubdir}/Memory/Digby Memory.md`;
-          const absMem = resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, memRel));
-          if (absMem) {
-            const rendered = renderObsidianNote({
-              id: `memory:${userId}`,
-              kind: 'memory',
-              title: 'Digby Personal Memory',
-              body: memLines.join('\n'),
-              folder: `${cfg.exportSubdir}/Memory`,
-              tags: ['digby-memory'],
-              updatedAt: nowIso,
-            });
-            if (!dryRun) {
-              fs.mkdirSync(path.dirname(absMem), { recursive: true });
-              fs.writeFileSync(absMem, rendered.markdown, 'utf8');
-            }
-            summary.exportedMemoryFacts = factEntries.length;
+          const rendered = renderObsidianNote({
+            id: `memory:${userId}`,
+            kind: 'memory',
+            title: 'Digby Personal Memory',
+            body: memLines.join('\n'),
+            folder: `${cfg.exportSubdir}/Memory`,
+            tags: ['digby-memory'],
+            updatedAt: nowIso,
+          });
+          if (!dryRun) {
+            fs.mkdirSync(path.dirname(absMem), { recursive: true });
+            fs.writeFileSync(absMem, rendered.markdown, 'utf8');
           }
+          summary.exportedMemoryFacts = factEntries.length;
+        } else if (factEntries.length === 0 && absMem && !dryRun && fs.existsSync(absMem)) {
+          // Remove stale memory mirror when all facts were deleted or secret-filtered
+          try { fs.unlinkSync(absMem); } catch { /* ignore */ }
         }
       }
     }
