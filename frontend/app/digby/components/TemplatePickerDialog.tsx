@@ -2,8 +2,8 @@
 
 /**
  * "Start from a template" (F1, owner 2026-11-22: "everything is a chat") — the
- * new-chat flow's picker (the home composer's button and the sidebar row under
- * New chat). Lists the caller's templates, the ones shared with them, the
+ * new-chat flow's picker (the home composer's button and the sidebar's account
+ * menu). Lists the caller's templates, the ones shared with them, the
  * workspace gallery and the chats teammates shared with their team (GET
  * /templates); picking one starts a new chat seeded from it — or, for a team
  * chat, opens the caller's own conversation with it — and hands the chat id to
