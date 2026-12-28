@@ -296,6 +296,8 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   // CHAT-15: Digby editing one of your notes in place (each edit is a revision you can undo).
   // create_note is not rule-governed — a new note is your own new content, like create_document.
   edit_note: 'documents',
+  // Authorized local folders: writing a file inside an allowed local folder on the user's paired desktop.
+  local_write_file: 'documents',
   // SUP-7 telephony: an outbound text / call (staged card id = the tool), and a reply to someone who texted the line.
   send_sms: 'sms_send',
   sms_reply: 'sms_send',

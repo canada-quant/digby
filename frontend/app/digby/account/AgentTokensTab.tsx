@@ -23,6 +23,7 @@ import { LoadErrorState } from '@/components/ui/load-error-state';
 import { relativeTime, absoluteDate } from '@/lib/relative-time';
 import { KeyRound, Loader2, Plus, Trash2, Copy, Check, AlertTriangle } from 'lucide-react';
 import { DigbyCliCard } from './DigbyCliCard';
+import { LocalFoldersSection } from './LocalFoldersSection';
 
 const SCOPES: { id: AgentTokenScope; blurb: string }[] = [
   { id: 'chats:read',      blurb: 'List chats and read live chat status.' },
@@ -265,6 +266,8 @@ export function AgentTokensTab() {
           <p className="text-[11px] text-muted-foreground mt-2">Revoked tokens stay listed for audit but no longer work.</p>
         )}
       </div>
+
+      <LocalFoldersSection />
 
       {/* ── Revoke confirm ── */}
       <AlertDialog open={!!revokeTarget} onOpenChange={(open) => !open && setRevokeTarget(null)}>
