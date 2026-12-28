@@ -23540,6 +23540,54 @@
         "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/digby/notifications/ntfy/admin/settings": {
+      "get": {
+        "summary": "Admin-only read of instance ntfy private-URL SSRF policy",
+        "tags": [
+          "notifications"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      },
+      "put": {
+        "summary": "Admin-only toggle for allowing private/LAN ntfy URLs (IMDS always blocked)",
+        "tags": [
+          "notifications"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      }
+    },
     "/api/digby/reports": {
       "post": {
         "summary": "Report a message (content moderation)",

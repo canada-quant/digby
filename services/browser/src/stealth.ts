@@ -119,7 +119,7 @@ export function resolveStealthLaunch(opts: {
         fallbackReason: 'Playwright firefox launcher unavailable; falling back to playwright-stealth Chromium.',
       };
     }
-    if (execPath && !checkExists(execPath)) {
+    if (!execPath || !checkExists(execPath)) {
       return {
         requested,
         effective: 'playwright-stealth',
@@ -127,14 +127,16 @@ export function resolveStealthLaunch(opts: {
         args: [...ENHANCED_STEALTH_CHROMIUM_ARGS],
         initScript: ENHANCED_STEALTH_INIT_SCRIPT,
         userAgent: CHROMIUM_USER_AGENT,
-        fallbackReason: `Configured BROWSER_EXECUTABLE_PATH "${execPath}" does not exist; falling back to playwright-stealth Chromium.`,
+        fallbackReason: execPath
+          ? `Configured BROWSER_EXECUTABLE_PATH "${execPath}" does not exist; falling back to playwright-stealth Chromium.`
+          : 'BROWSER_STEALTH_ENGINE=camoufox requires BROWSER_EXECUTABLE_PATH pointing to an installed Camoufox binary; falling back to playwright-stealth Chromium.',
       };
     }
     return {
       requested,
       effective: 'camoufox',
       browserFamily: 'firefox',
-      ...(execPath ? { executablePath: execPath } : {}),
+      executablePath: execPath,
       args: [],
       initScript: BASE_STEALTH_INIT_SCRIPT,
       userAgent: CAMOUFOX_USER_AGENT,

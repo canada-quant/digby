@@ -54,9 +54,19 @@ describe('browser stealth / Camoufox launch resolver', () => {
     assert.equal(missingBin.browserFamily, 'chromium');
     assert.match(missingBin.fallbackReason ?? '', /does not exist/);
 
+    const noExecPath = resolveStealthLaunch({
+      engineEnv: 'camoufox',
+      hasFirefoxLauncher: true,
+    });
+    assert.equal(noExecPath.effective, 'playwright-stealth');
+    assert.equal(noExecPath.browserFamily, 'chromium');
+    assert.match(noExecPath.fallbackReason ?? '', /BROWSER_EXECUTABLE_PATH/);
+
     const noFirefox = resolveStealthLaunch({
       engineEnv: 'camoufox',
+      executablePathEnv: '/usr/local/bin/camoufox',
       hasFirefoxLauncher: false,
+      existsSync: () => true,
     });
     assert.equal(noFirefox.effective, 'playwright-stealth');
     assert.match(noFirefox.fallbackReason ?? '', /firefox launcher unavailable/);
