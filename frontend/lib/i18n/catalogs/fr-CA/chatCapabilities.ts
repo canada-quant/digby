@@ -134,6 +134,22 @@ const chatCapabilities: NamespaceTranslation<typeof en> = {
   startFailed: 'Impossible de commencer la discussion.',
   starting: 'Démarrage…',
   close: 'Fermer',
+
+  // Capture audio locale de réunion sans robot
+  localMeetingTitle: 'Notes de réunion locales',
+  localMeetingHint: 'Captez l’audio système et votre microphone sur ce Mac sans robot de réunion. L’audio est transcrit localement sur votre appareil.',
+  localMeetingTitlePlaceholder: 'Titre de la réunion (facultatif)',
+  localMeetingRecordButton: 'Enregistrer localement (sans robot)',
+  localMeetingStopButton: 'Arrêter et enregistrer les notes',
+  localMeetingRecordingStatus: 'Enregistrement local — l’audio reste sur ce Mac',
+  localMeetingStartingStatus: 'Démarrage de la capture locale…',
+  localMeetingFinalizingStatus: 'Enregistrement des notes de réunion…',
+  localMeetingSaved: 'Notes de réunion enregistrées dans cette discussion.',
+  localMeetingLinesCaptured: { one: '{count} ligne transcrite captée', other: '{count} lignes transcrites captées' },
+  localMeetingWhispersTitle: 'Rappels d’engagements',
+  localMeetingWhispersHint: 'Suivis ouverts liés à cette réunion — visibles uniquement par vous.',
+  localMeetingWhisperDue: 'Échéance\u00A0: {date}',
+  localMeetingUnavailable: 'La capture locale de réunion requiert l’application Mac Digby.',
 };
 
 export default chatCapabilities;

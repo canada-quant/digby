@@ -266,7 +266,7 @@ jest.mock('./named-agents/team/team.controller', () => {
 // leave lifecycle and the settings are covered by meetings/meetings.routes.test.ts).
 jest.mock('./meetings/meetings.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
-  return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok };
+  return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok, localStart: ok, localLines: ok, localFinish: ok };
 });
 
 // Telephony (SUP-7): the signed-in routes — the real router, zod schemas and
