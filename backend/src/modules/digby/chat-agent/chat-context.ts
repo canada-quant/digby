@@ -1249,7 +1249,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     }
   }
 
-  const retrievalQuery = retrievalMessage;
+  let retrievalQuery = retrievalMessage;
   const recallTimeoutMs = args.machineWake ? MACHINE_WAKE_CONTEXT_TIMEOUT_MS : INTERACTIVE_RECALL_CEILING_MS;
   const ragGhostOpt = chatGhostMode ? { ghostMode: true as const } : undefined;
   const tocChainIds = projectId && !projectMemoryIsolated
