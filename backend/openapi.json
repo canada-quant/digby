@@ -15895,6 +15895,101 @@
         "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
       }
     },
+    "/api/digby/meetings/local/start": {
+      "post": {
+        "summary": "Start a bot-free local audio meeting capture session (returns session + active Commitment Whispers).",
+        "tags": [
+          "meetings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Returns 201 Created; errors: 400 validation, 403 child/agents disabled, 404 agent/chat not found, 409 concurrency cap or ghost chat, 503 meetings disabled.\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/meetings/local/{id}/lines": {
+      "post": {
+        "summary": "Ingest a bounded batch of locally transcribed lines into an active local meeting.",
+        "tags": [
+          "meetings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Returns 200 OK; errors: 400 validation, 403 child, 404 not found, 409 non-local/ended/max lines.\nChild sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/meetings/local/{id}/finish": {
+      "post": {
+        "summary": "Finish a local audio meeting session and trigger summary + follow-through finalization.",
+        "tags": [
+          "meetings"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Returns 200 OK; errors: 403 child, 404 not found, 409 non-local.\nChild sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/digby/named-agents/{id}/meetings": {
       "get": {
         "summary": "The meetings one of my agents was sent to (newest first; cursor ?before=)",
