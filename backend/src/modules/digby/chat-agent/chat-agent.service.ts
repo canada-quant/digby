@@ -1180,7 +1180,7 @@ export async function runChatAgentTurn(args: ChatAgentRunArgs): Promise<void> {
     // (the pure leaf's mark); fire-and-forget, never blocks or fails the turn.
     if (takeGhostPythonTurn(args.chatId)) {
       const ghostChatId = String(args.chatId);
-      void import('../coding/chat-python-sandbox').then((m) => m.removeChatPythonSandbox(ghostChatId)).catch(() => undefined);
+      void import('../code-interpreter').then((m) => m.removeChatPythonSandboxAnywhere(ghostChatId)).catch(() => undefined);
     }
   }
 }
