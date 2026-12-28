@@ -116,7 +116,7 @@ export interface PlainSessionProps {
   /** Re-stage attachments a FAILED send already snapshotted (audit 2026-11-10
       #3): takeAttachments empties the page's bar before the URL build, so a
       throw has to put the chips back — otherwise the retry is text-only. */
-  restoreAttachments?: (atts: PlainAttachmentRef[]) => void;
+  restoreAttachments?: (atts: PlainAttachmentRef[], targetChatId?: string | null) => void;
   attachmentsBar?: React.ReactNode;
   onAttachFiles?: (files: File[]) => void;
   /** bg-ES handoff: the view opened its own SSE for this chat — the page must
