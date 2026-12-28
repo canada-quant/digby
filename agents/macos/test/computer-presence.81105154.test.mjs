@@ -2,7 +2,7 @@
  * Ticket 81105154 (2026-10-24, lane d41a6069) — the owner-presence detector
  * SELF-TRIPS on the run's own synthetic input.
  *
- * THE INCIDENT (05:25Z, Mac examplelabnodembp1): the owner was away 46 min. The
+ * THE INCIDENT (05:25Z, Mac cqlstannembp1): the owner was away 46 min. The
  * helper's ONLY input was its own synthetic click (done 05:25:11.184Z); the
  * harness then rendered "OBSERVE-ONLY (owner active: human input 2 s ago)".
  * Root cause: the raw HID idle is measured inside the `displays` JXA at

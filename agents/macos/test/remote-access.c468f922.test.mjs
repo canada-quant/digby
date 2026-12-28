@@ -38,6 +38,9 @@ const {
   parsePfEnabled,
   parseAnchorReferenced,
   evaluateMacRemoteAccess,
+  macScopingComposite,
+  readPfConfAnchorReference,
+  SCOPING_ATTESTATION_MAX_AGE_MS,
   remoteAccessAdvertValue,
   planMacRemoteEnable,
   planMacRemoteRevert,
@@ -59,7 +62,7 @@ function fakeIo(overrides = {}) {
     'defaults read com.apple.RemoteManagement ALLOW_SCREENSHARING': { stdout: '1', code: 0 },
     '/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate': { stdout: 'Firewall is enabled. (State = 1)', code: 0 },
     'pfctl -a com.digby.brokered -sr': {
-      stdout: 'pass in quick on utun proto tcp from any to any port 5900\nblock drop in quick proto tcp from any to any port 5900',
+      stdout: 'pass in quick on utun4 proto tcp from any to any port 5900\nblock drop in quick proto tcp from any to any port 5900',
       code: 0,
     },
     // ENFORCEMENT probes (added 2026-10-29). Rules that merely read back are
@@ -67,6 +70,14 @@ function fakeIo(overrides = {}) {
     // our anchor. Default fixture = the healthy, enforced case.
     'pfctl -s info': { stdout: 'Status: Enabled for 1 days 02:03:04', code: 0 },
     'pfctl -sr': { stdout: 'anchor "com.apple/*" all\nanchor "com.digby.brokered" all', code: 0 },
+    // d81d129b — the probe now reads the RECORDED interface live to derive the
+    // tunnel binding; the default fixture is a healthy tailnet-bound device
+    // (the {tunnelBound:true} opt the callers pass is inert since d81d129b —
+    // the flag is no longer accepted, the probe is the source).
+    'ifconfig utun4': {
+      stdout: 'utun4: flags=8051<UP,POINTOPOINT,RUNNING,IPv4,IPv6> mtu 1380\n\tinet6 fe80::1c2d:3eff:fe4a:5b6c%utun4 prefixlen 64 scopeid 0x14\n\tinet 100.64.1.9 --> 100.64.1.9 netmask 0xffffffc0',
+      code: 0,
+    },
     ...overrides,
   };
   return {
@@ -141,13 +152,13 @@ test('parsePfAnchor: separates tunnel PASS from blanket BLOCK and reads the inte
   const out = parsePfAnchor(
     [
       '# comment',
-      'pass in quick on utun proto tcp from any to any port 5900',
+      'pass in quick on utun4 proto tcp from any to any port 5900',
       'block drop in quick proto tcp from any to any port 5900',
     ].join('\n'),
   );
   assert.deepEqual(out.passPorts, [5900]);
   assert.deepEqual(out.blockPorts, [5900]);
-  assert.deepEqual(out.passOnInterfaces, ['utun']);
+  assert.deepEqual(out.passOnInterfaces, ['utun4']);
 });
 
 test('parsePfAnchor: an empty anchor parses to empty sets (never a throw)', () => {
@@ -156,7 +167,7 @@ test('parsePfAnchor: an empty anchor parses to empty sets (never a throw)', () =
 
 // ── The ordering pin: firewall BEFORE the service can listen ────────────────
 test('planMacRemoteEnable applies the firewall anchor BEFORE any kickstart step', () => {
-  const steps = planMacRemoteEnable({ vncPassword: 'pw', account: 'brokered', tunnelInterface: 'utun' });
+  const steps = planMacRemoteEnable({ vncPassword: 'pw', account: 'brokered', tunnelInterface: 'utun4' });
   const firstKickstart = steps.findIndex((s) => s.cmd === KICKSTART);
   const firewallStep = steps.findIndex((s) => s.cmd === 'pfctl' && s.args.includes('-f'));
   assert.ok(firewallStep >= 0, 'a pfctl -f step must exist');
@@ -171,7 +182,7 @@ test('planMacRemoteEnable applies the firewall anchor BEFORE any kickstart step'
 // read `exposed` forever — and worse, the pre-fix plan DID leave the port
 // unfiltered while reporting success. This pin is the other half of the fix.
 test('planMacRemoteEnable ENABLES pf and REFERENCES the anchor before writing rules', () => {
-  const steps = planMacRemoteEnable({ vncPassword: 'pw', account: 'brokered', tunnelInterface: 'utun' });
+  const steps = planMacRemoteEnable({ vncPassword: 'pw', account: 'brokered', tunnelInterface: 'utun4' });
   const enforceStep = steps.findIndex((s) => s.cmd === 'sh' && s.args.join(' ').includes('PLAN_PF_ENFORCEMENT') === false && /pfctl -e/.test(s.args.join(' ')));
   assert.ok(enforceStep >= 0, 'an enforcement step must exist');
   const firewallStep = steps.findIndex((s) => s.cmd === 'pfctl' && s.args.includes('-f'));
@@ -190,7 +201,7 @@ test('planMacRemoteEnable ENABLES pf and REFERENCES the anchor before writing ru
 });
 
 test('the revert leaves the pf.conf reference but empties the anchor (inert, not a hole)', () => {
-  const steps = planMacRemoteRevert('utun');
+  const steps = planMacRemoteRevert('utun4');
   const flat = steps.map((s) => `${s.cmd} ${s.args.join(' ')}`).join(' | ');
   // Clearing the anchor's RULES is what closes the port; the leftover
   // reference in pf.conf then filters nothing, so it is not a hole. Revert must
@@ -200,16 +211,16 @@ test('the revert leaves the pf.conf reference but empties the anchor (inert, not
 });
 
 test('the enable plan reads the anchor back afterwards instead of assuming the write landed', () => {
-  const steps = planMacRemoteEnable({ vncPassword: 'pw', account: 'brokered', tunnelInterface: 'utun' });
+  const steps = planMacRemoteEnable({ vncPassword: 'pw', account: 'brokered', tunnelInterface: 'utun4' });
   const last = steps[steps.length - 1];
   assert.equal(last.cmd, 'pfctl');
   assert.deepEqual(last.args, ['-a', 'com.digby.brokered', '-sr']);
 });
 
 test('planFirewallRule: pass ONLY on the tunnel (quick), drop everywhere else', () => {
-  const rule = planFirewallRule('utun');
+  const rule = planFirewallRule('utun4');
   const lines = rule.split('\n').filter((l) => l && !l.startsWith('#'));
-  assert.match(lines[0], /^pass in quick on utun .*port 5900$/);
+  assert.match(lines[0], /^pass in quick on utun4 .*port 5900$/);
   assert.match(lines[1], /^block drop in quick .*port 5900$/);
   // The pass must be `quick` or the blanket block below it would swallow tunnel
   // traffic too.
@@ -224,7 +235,7 @@ test('planFirewallRule honours a non-default tunnel interface name', () => {
 
 // ── Credential discipline ──────────────────────────────────────────────────
 test('the dedicated VNC password is set and -allUsers is NEVER used', () => {
-  const steps = planMacRemoteEnable({ vncPassword: 'the-vnc-pw', account: 'brokered', tunnelInterface: 'utun' });
+  const steps = planMacRemoteEnable({ vncPassword: 'the-vnc-pw', account: 'brokered', tunnelInterface: 'utun4' });
   const flat = steps.map((s) => s.args.join(' ')).join(' | ');
   assert.match(flat, /-setvncpw -vncpw the-vnc-pw/);
   assert.match(flat, /-setvnclegacy -vnclegacy yes/);
@@ -235,7 +246,7 @@ test('the dedicated VNC password is set and -allUsers is NEVER used', () => {
 });
 
 test('the ACCOUNT password is never part of the plan (only a dedicated VNC one)', () => {
-  const steps = planMacRemoteEnable({ vncPassword: 'vnc-only', account: 'brokered', tunnelInterface: 'utun' });
+  const steps = planMacRemoteEnable({ vncPassword: 'vnc-only', account: 'brokered', tunnelInterface: 'utun4' });
   // Nothing writes /etc/kcpassword — that is the unattended preset's job and the
   // whole point of this channel needing no account password.
   const flat = steps.map((s) => `${s.cmd} ${s.args.join(' ')}`).join(' | ');
@@ -253,7 +264,7 @@ test('argvContainsSecret detects the credential so a caller can refuse to log it
 
 test('runMacRemotePlan WITHHOLDS the argv of any step carrying the secret', async () => {
   const io = fakeIo();
-  const steps = planMacRemoteEnable({ vncPassword: 'top-secret-pw', account: 'brokered', tunnelInterface: 'utun' });
+  const steps = planMacRemoteEnable({ vncPassword: 'top-secret-pw', account: 'brokered', tunnelInterface: 'utun4' });
   const results = await runMacRemotePlan(io, steps, { secret: 'top-secret-pw' });
   const serialised = JSON.stringify(results);
   // The credential must not appear anywhere in the reported outcome.
@@ -270,16 +281,21 @@ test('the module never logs argv: no console/logger call inside it', () => {
 
 // ── Evaluation: exposure outranks everything, unknown never accuses ────────
 test('evaluateMacRemoteAccess: an enabled channel with no tunnel scoping is EXPOSED', () => {
+  // 55fbb889: the scoping comes in as the COMPOSITE verdict (measurement),
+  // not a snapshot echo — scoped:false is the definite-unbound case.
   const v = evaluateMacRemoteAccess({
     screenSharingEnabled: true,
     vncCredentialPresent: true,
     firewallEnabled: true,
     firewallScopedToTunnel: false,
     tunnelBound: true,
-    tunnelInterface: 'utun',
-  });
+    tunnelInterface: 'utun4',
+  }, { scoped: false });
   assert.equal(v.enabled, true);
   assert.ok(v.blockers.includes('exposed'));
+  // exposed and no-tunnel CO-EMIT: two facts (reachable beyond the tunnel /
+  // no tunnel binding) from one measurement.
+  assert.ok(v.blockers.includes('no-tunnel'));
 });
 
 test('evaluateMacRemoteAccess: a fully hardened device has NO blockers', () => {
@@ -289,7 +305,7 @@ test('evaluateMacRemoteAccess: a fully hardened device has NO blockers', () => {
     firewallEnabled: true,
     firewallScopedToTunnel: true,
     tunnelBound: true,
-    tunnelInterface: 'utun',
+    tunnelInterface: 'utun4',
   });
   assert.deepEqual(v.blockers, []);
   assert.equal(v.enabled, true);
@@ -302,7 +318,7 @@ test('evaluateMacRemoteAccess: UNKNOWN values do not fabricate blockers', () => 
     firewallEnabled: null,
     firewallScopedToTunnel: null,
     tunnelBound: false,
-    tunnelInterface: 'utun',
+    tunnelInterface: 'utun4',
   });
   // Not enabled ⇒ no exposure claim. And `no-tunnel` only fires for an ENABLED
   // channel, so an unknown device is not accused.
@@ -310,18 +326,24 @@ test('evaluateMacRemoteAccess: UNKNOWN values do not fabricate blockers', () => 
   assert.equal(v.enabled, false);
 });
 
-test('evaluateMacRemoteAccess: missing credential, firewall and tunnel binding each report', () => {
+test('evaluateMacRemoteAccess: missing credential and tunnel binding each report', () => {
+  // 55fbb889: `no-firewall` is RETIRED — the application firewall never gated
+  // port 5900 (screensharingd is an Apple system service it auto-permits),
+  // so keying ready on it made every stock, correctly-enabled Mac permanently
+  // not-ready with a remedy the owner could not apply. The PF anchor IS the
+  // boundary (REMOTE_HARDEN_REQUIREMENTS names "macOS pf / socketfilterfw").
   const v = evaluateMacRemoteAccess({
     screenSharingEnabled: true,
     vncCredentialPresent: false,
-    firewallEnabled: false,
+    firewallEnabled: false, // informational only now — must NOT produce a blocker
     firewallScopedToTunnel: false,
     tunnelBound: false,
-    tunnelInterface: 'utun',
-  });
-  for (const token of ['exposed', 'no-firewall', 'no-cred', 'no-tunnel']) {
+    tunnelInterface: 'utun4',
+  }, { scoped: false });
+  for (const token of ['exposed', 'no-cred', 'no-tunnel']) {
     assert.ok(v.blockers.includes(token), `expected ${token}`);
   }
+  assert.equal(v.blockers.includes('no-firewall'), false, 'no-firewall is retired (app firewall never gated 5900)');
 });
 
 // ── The advert value ───────────────────────────────────────────────────────
@@ -389,19 +411,22 @@ test('the advert value cannot carry a secret even if one is passed', () => {
 // ── Probe + revert verification ────────────────────────────────────────────
 test('probeMacRemoteAccess reads four surfaces and reports the scoping verdict', async () => {
   const io = fakeIo();
-  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun' });
+  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun4' });
   assert.equal(snap.screenSharingEnabled, true);
   assert.equal(snap.vncCredentialPresent, true);
   assert.equal(snap.firewallEnabled, true);
   assert.equal(snap.firewallScopedToTunnel, true);
+  // 55fbb889 + d81d129b: no more `tunnelBound` CONFIG ECHO — the merged probe
+  // MEASURES the binding live (the fake's ifconfig utun4 carries a tailnet
+  // address), and the composite (below) is the scoping attestation.
   assert.equal(snap.tunnelBound, true);
 });
 
 test('probeMacRemoteAccess: an anchor missing the blanket block is NOT scoped (exposure)', async () => {
   const io = fakeIo({
-    'pfctl -a com.digby.brokered -sr': { stdout: 'pass in quick on utun proto tcp from any to any port 5900', code: 0 },
+    'pfctl -a com.digby.brokered -sr': { stdout: 'pass in quick on utun4 proto tcp from any to any port 5900', code: 0 },
   });
-  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun' });
+  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun4' });
   // A pass alone does not prove the port is unreachable everywhere else.
   assert.equal(snap.firewallScopedToTunnel, false);
 });
@@ -417,11 +442,13 @@ test('probeMacRemoteAccess: correct rules with pf DISABLED are NOT scoped (the f
   const io = fakeIo({
     'pfctl -s info': { stdout: 'Status: Disabled', code: 0 },
   });
-  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun' });
+  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun4' });
   assert.equal(snap.pfEnabled, false);
   // The rules are perfect; the filter is OFF. That IS exposure.
   assert.equal(snap.firewallScopedToTunnel, false);
-  const v = evaluateMacRemoteAccess(snap);
+  // 55fbb889: a root context that reads this composes exposed through the
+  // scoping argument, exactly as the CLI/daemon do now.
+  const v = evaluateMacRemoteAccess(snap, { scoped: false });
   assert.ok(v.blockers.includes('exposed'), 'an inert rule must report exposed');
 });
 
@@ -430,10 +457,10 @@ test('probeMacRemoteAccess: correct rules with the anchor UNREFERENCED are NOT s
     // Stock macOS main ruleset: our anchor is never mentioned, so it is inert.
     'pfctl -sr': { stdout: 'anchor "com.apple/*" all', code: 0 },
   });
-  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun' });
+  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun4' });
   assert.equal(snap.anchorReferenced, false);
   assert.equal(snap.firewallScopedToTunnel, false);
-  assert.ok(evaluateMacRemoteAccess(snap).blockers.includes('exposed'));
+  assert.ok(evaluateMacRemoteAccess(snap, { scoped: false }).blockers.includes('exposed'));
 });
 
 test('probeMacRemoteAccess: unreadable enforcement state is UNKNOWN, never a claimed green', async () => {
@@ -441,7 +468,7 @@ test('probeMacRemoteAccess: unreadable enforcement state is UNKNOWN, never a cla
     'pfctl -s info': { stdout: '', code: 1 },
     'pfctl -sr': { stdout: '', code: 1 },
   });
-  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun' });
+  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun4' });
   assert.equal(snap.pfEnabled, null);
   assert.equal(snap.anchorReferenced, null);
   // Cannot prove enforcement ⇒ must NOT claim scoped.
@@ -464,12 +491,12 @@ test('probeMacRemoteAccess: a pass on the WRONG interface is not scoped to our t
       code: 0,
     },
   });
-  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun' });
+  const snap = await probeMacRemoteAccess(io, { tunnelBound: true, tunnelInterface: 'utun4' });
   assert.equal(snap.firewallScopedToTunnel, false);
 });
 
 test('planMacRemoteRevert removes the credential file, the anchor and the service', () => {
-  const steps = planMacRemoteRevert('utun');
+  const steps = planMacRemoteRevert('utun4');
   const flat = steps.map((s) => `${s.cmd} ${s.args.join(' ')}`).join(' | ');
   assert.match(flat, new RegExp(`rm -f ${VNC_SETTINGS_FILE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   assert.match(flat, /pfctl -a com.digby.brokered -F rules/);
@@ -486,7 +513,7 @@ test('verifyMacRemoteRevert: clean only when all three surfaces are clear', () =
   assert.equal(verifyMacRemoteRevert({ allowScreenSharing: '1', vncFileExists: false, anchorRules: '' }).clean, false);
   assert.equal(verifyMacRemoteRevert({ allowScreenSharing: '', vncFileExists: true, anchorRules: '' }).clean, false);
   assert.equal(
-    verifyMacRemoteRevert({ allowScreenSharing: '', vncFileExists: false, anchorRules: 'pass in quick on utun proto tcp from any to any port 5900' }).clean,
+    verifyMacRemoteRevert({ allowScreenSharing: '', vncFileExists: false, anchorRules: 'pass in quick on utun4 proto tcp from any to any port 5900' }).clean,
     false,
   );
 });
@@ -495,7 +522,7 @@ test('verifyMacRemoteRevert names every surviving item (no silent partial revoke
   const out = verifyMacRemoteRevert({
     allowScreenSharing: '1',
     vncFileExists: true,
-    anchorRules: 'pass in quick on utun proto tcp from any to any port 5900',
+    anchorRules: 'pass in quick on utun4 proto tcp from any to any port 5900',
   });
   assert.equal(out.clean, false);
   assert.equal(out.remaining.length, 3);
@@ -584,4 +611,225 @@ test('config resolves the INVOKING user home under sudo (not root home)', () => 
   // The config must not be a bare homedir() join any more — that was the bug.
   assert.ok(!/const CONFIG_DIR = join\(homedir\(\)/.test(cfg),
     'CONFIG_DIR must go through configHomeDir(), never bare homedir()');
+});
+
+// ── 55fbb889: THE SCOPING ATTESTATION COMPOSITE (attested, not inferred) ────
+// The advert's `tunnel` mark used to key on the config `tunnelOnly` echo —
+// written false by enable, never set true by ANY code path — so remote-ready
+// was unreachable for every correctly-enabled device, on the CLI AND the
+// fleet. The composite replaces the echo with measurement: the root-written
+// record + the continuous /etc/pf.conf anchor read + the live pfctl read when
+// root. These pins hold the honest failure modes.
+test('55fbb889 macScopingComposite: a fresh root record + pf.conf anchor reference ⇒ scoped (the go-green path)', () => {
+  const now = Date.parse('2026-12-02T19:00:00Z');
+  const v = macScopingComposite({
+    live: null, // the unprivileged daemon cannot read pfctl
+    pfConfRef: true, // /etc/pf.conf still references our anchor (continuous read)
+    attested: { scoped: true, verifiedAt: '2026-12-02T10:00:00Z' }, // root wrote this at enable
+    now,
+  });
+  assert.deepEqual(v, { scoped: true });
+});
+
+test('55fbb889 macScopingComposite: pf.conf reference GONE ⇒ scoped:false, whatever the record says', () => {
+  // The continuous, unprivileged file read outranks the record: an OS update
+  // or restore-from-backup that rewrote /etc/pf.conf makes the anchor inert
+  // NOW — the advert must say exposed, not re-trust the stale root proof.
+  const v = macScopingComposite({
+    live: null,
+    pfConfRef: false,
+    attested: { scoped: true, verifiedAt: new Date().toISOString() },
+  });
+  assert.deepEqual(v, { scoped: false });
+});
+
+test('55fbb889 macScopingComposite: a root live read is authoritative (both directions)', () => {
+  assert.deepEqual(macScopingComposite({ live: true, pfConfRef: true, attested: null }), { scoped: true });
+  assert.deepEqual(macScopingComposite({ live: false, pfConfRef: true, attested: { scoped: true, verifiedAt: new Date().toISOString() } }), { scoped: false });
+});
+
+test('55fbb889 macScopingComposite: a root record older than 7d ages OUT — fail closed, never silently trusted', () => {
+  const now = Date.parse('2026-12-09T20:00:00Z'); // 7d + 1h after the verification
+  const v = macScopingComposite({
+    live: null,
+    pfConfRef: true,
+    attested: { scoped: true, verifiedAt: '2026-12-02T19:00:00Z' },
+    now,
+  });
+  // M3 (adversarial review): the age-out is distinguishable from a plain
+  // unknown — `agedOut: true` is what makes evaluate emit `scoping-stale`
+  // (a clock complaint with its remedy), instead of falling through to the
+  // backend's generic "treated as exposed" accusation beside a fresh clock.
+  assert.deepEqual(v, { scoped: null, agedOut: true });
+});
+
+test('55fbb889 m3: a FUTURE-dated record never ages out under `now - t > MAX` — it must fail closed, not read fresh forever', () => {
+  const now = Date.parse('2026-12-02T19:00:00Z');
+  const v = macScopingComposite({
+    live: null,
+    pfConfRef: true,
+    attested: { scoped: true, verifiedAt: '2026-12-02T21:00:00Z' }, // 2h in the future
+    now,
+  });
+  // Fail closed, and it is NOT an aged-out (no remedy naming — the record is
+  // corrupt or the clock moved, not stale).
+  assert.deepEqual(v, { scoped: null });
+});
+
+test('55fbb889 M3: an AGED-OUT record emits the scoping-stale blocker — a clock complaint, not an exposure accusation', () => {
+  const now = Date.parse('2026-12-09T20:00:00Z');
+  const scoping = macScopingComposite({
+    live: null,
+    pfConfRef: true,
+    attested: { scoped: true, verifiedAt: '2026-12-02T19:00:00Z' },
+    now,
+  });
+  const v = evaluateMacRemoteAccess({
+    screenSharingEnabled: true,
+    vncCredentialPresent: true,
+    firewallEnabled: true,
+    firewallScopedToTunnel: null,
+    tunnelBound: true, // binding proven (d81d129b) — this test isolates the scoping dimension
+    tunnelInterface: 'utun',
+  }, scoping);
+  assert.deepEqual(v.blockers, ['scoping-stale']);
+  // The advert stays fail-closed (no `tunnel` token) but NAMES the state:
+  // `on,scoping-stale` — the backend renders its scoping-stale reason with
+  // the root re-verify remedy, never the "treated as exposed" line.
+  assert.equal(
+    remoteAccessAdvertValue({ enabled: v.enabled, tunnelOnly: scoping.scoped === true, blockers: v.blockers }),
+    'on,scoping-stale',
+  );
+});
+
+test('55fbb889 macScopingComposite: no record at all (the unprivileged daemon on a fresh device) ⇒ unknown', () => {
+  assert.deepEqual(macScopingComposite({ live: null, pfConfRef: null, attested: null }), { scoped: null });
+  assert.deepEqual(macScopingComposite({ live: null, pfConfRef: true, attested: null }), { scoped: null });
+});
+
+test('55fbb889: unknown scoping NEVER fabricates a blocker and never advertises tunnel', () => {
+  // The composite says null → evaluate emits no blocker (a device we cannot
+  // probe is not accused of being exposed) and the advert carries no `tunnel`
+  // — the fleet fails CLOSED with its own honest reason.
+  const v = evaluateMacRemoteAccess({
+    screenSharingEnabled: true,
+    vncCredentialPresent: true,
+    firewallEnabled: true,
+    firewallScopedToTunnel: null,
+    tunnelBound: true, // binding proven (d81d129b) — the unknown-is-scoping-only case
+    tunnelInterface: 'utun',
+  }, { scoped: null });
+  assert.deepEqual(v.blockers, []);
+  assert.equal(remoteAccessAdvertValue({ enabled: v.enabled, tunnelOnly: false, blockers: v.blockers }), 'on');
+});
+
+test('55fbb889 END-TO-END: a correct enable CAN go green — on,tunnel with zero blockers', () => {
+  // THE TICKET REPLAY: "even after a correct remote-access enable the badge
+  // has no mechanism to turn green". A correct enable (root) proves pf on +
+  // anchor referenced + rules present, records it, and the daemon composes:
+  const scoping = macScopingComposite({
+    live: null,
+    pfConfRef: true,
+    attested: { scoped: true, verifiedAt: new Date().toISOString() },
+  });
+  const verdict = evaluateMacRemoteAccess({
+    screenSharingEnabled: true, // measured by the daemon every poll
+    vncCredentialPresent: true, // measured by the daemon every poll
+    firewallEnabled: false, // app firewall OFF — the stock-Mac case, NOT a blocker anymore
+    firewallScopedToTunnel: null, // the daemon cannot read pfctl (root-only)
+    tunnelBound: true, // binding proven (d81d129b) — green needs binding AND attested scoping
+    tunnelInterface: 'utun',
+  }, scoping);
+  const advert = remoteAccessAdvertValue({
+    enabled: verdict.enabled,
+    tunnelOnly: scoping.scoped === true,
+    blockers: verdict.blockers,
+  });
+  // The fleet's verdict for `on,tunnel` with zero blockers is state 'on',
+  // ready YES — the badge CAN go green now, through measurement only.
+  assert.equal(advert, 'on,tunnel');
+  assert.equal(verdict.blockers.length, 0);
+});
+
+test('55fbb889: readPfConfAnchorReference — the continuous unprivileged /etc/pf.conf read', async () => {
+  const io = fakeIo({
+    'cat /etc/pf.conf': { stdout: 'scrub-anchor "com.apple/*"\nanchor "com.digby.brokered"\npass all\n', code: 0 },
+  });
+  assert.equal(await readPfConfAnchorReference(io), true);
+  const io2 = fakeIo({
+    'cat /etc/pf.conf': { stdout: 'anchor "com.apple/*" all\npass all\n', code: 0 },
+  });
+  assert.equal(await readPfConfAnchorReference(io2), false);
+  const io3 = fakeIo({ 'cat /etc/pf.conf': { stdout: '', code: 1 } });
+  assert.equal(await readPfConfAnchorReference(io3), null);
+  assert.equal(SCOPING_ATTESTATION_MAX_AGE_MS, 7 * 24 * 60 * 60 * 1000);
+});
+
+test('55fbb889: the daemon poll composes the advert from the composite, not the config echo', () => {
+  // Structural pin (source scan): index.ts must build the advert's
+  // tunnelOnly from macScopingComposite and readPfConfAnchorReference — the
+  // config `tunnelOnly ===` echo (the inference this ticket exists to end)
+  // must not reappear on the advert path.
+  const src = SRC('src/index.ts');
+  assert.ok(src.includes('macScopingComposite({'), 'the poll must compose the scoping');
+  assert.ok(src.includes('readPfConfAnchorReference(realMacRemoteIo)'), 'the poll must read /etc/pf.conf');
+  assert.ok(!src.includes('tunnelOnly: config.remoteAccess?.tunnelOnly === true'), 'the config echo must not feed the advert');
+});
+
+// ── COUNCIL HOLES (55fbb889 review): the reboot wipe + the commented line ───
+// A frontier-council adversarial pass on the composite found the two ways it
+// could claim `tunnel` while the port is actually reachable: a reboot (macOS
+// boots with pf DISABLED; runtime-loaded anchor rules do not survive it, while
+// the record and the /etc/pf.conf line both do) and a commented anchor line
+// reading as a live reference. Both pins hold the fail-closed behavior.
+test('55fbb889 COUNCIL: a record that predates the BOOT is worthless — reboot wiped the kernel pf state', () => {
+  // enable verified at 18:00; the host booted at 19:00. The record and the
+  // /etc/pf.conf anchor line both "survived", but the kernel state they vouch
+  // for was wiped at boot and nothing root has re-attested since. The
+  // composite must degrade to unknown (no `tunnel`), never trust the record.
+  const v = macScopingComposite({
+    live: null,
+    pfConfRef: true,
+    attested: { scoped: true, verifiedAt: '2026-12-02T18:00:00Z' },
+    bootTime: Date.parse('2026-12-02T19:00:00Z'),
+    now: Date.parse('2026-12-02T19:30:00Z'),
+  });
+  assert.deepEqual(v, { scoped: null, agedOut: true });
+  // M3: agedOut — the reboot-wipe case is the one unknown whose remedy a
+  // root re-verify names, so evaluate emits `scoping-stale` for it (a clock
+  // complaint), never a silent unknown NOR an exposure accusation.
+});
+
+test('55fbb889 COUNCIL: a record written AFTER the boot still attests (the normal no-reboot case)', () => {
+  const v = macScopingComposite({
+    live: null,
+    pfConfRef: true,
+    attested: { scoped: true, verifiedAt: '2026-12-02T19:10:00Z' },
+    bootTime: Date.parse('2026-12-02T19:00:00Z'),
+    now: Date.parse('2026-12-02T19:30:00Z'),
+  });
+  assert.deepEqual(v, { scoped: true });
+});
+
+test('55fbb889 COUNCIL: a root live read OUTRANKS the boot binding (root measured the CURRENT kernel)', () => {
+  // A sudo status right after a reboot reads pf live: authoritative even
+  // though the record predates the boot (and refreshes it as a side effect).
+  const v = macScopingComposite({
+    live: true,
+    pfConfRef: true,
+    attested: { scoped: true, verifiedAt: '2026-12-02T18:00:00Z' },
+    bootTime: Date.parse('2026-12-02T19:00:00Z'),
+    now: Date.parse('2026-12-02T19:30:00Z'),
+  });
+  assert.deepEqual(v, { scoped: true });
+});
+
+test('55fbb889 COUNCIL: a COMMENTED anchor line in /etc/pf.conf is not a reference', () => {
+  // The commented line must not read as a live reference: a readable file with
+  // no live anchor line is a DEFINITE false (the reference is absent), so the
+  // composite can never corroborate the record with a comment.
+  assert.equal(parseAnchorReferenced('scrub-anchor "com.apple/*"\n# anchor "com.digby.brokered"\npass all\n', 'com.digby.brokered'), false);
+  assert.equal(parseAnchorReferenced('# anchor "com.digby.brokered"\n', 'com.digby.brokered'), false);
+  assert.equal(parseAnchorReferenced('anchor "com.digby.brokered" all\n', 'com.digby.brokered'), true);
+  assert.equal(parseAnchorReferenced('', 'com.digby.brokered'), null);
 });
