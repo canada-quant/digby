@@ -145,6 +145,7 @@ const PRESENCE_KEY = (userId: string) => `bagent:desktop-sidebar:presence:${user
 const CLIENTS_KEY = (userId: string) => `bagent:desktop-sidebar:clients:${userId}`;
 const CMD_KEY = (userId: string) => `bagent:desktop-sidebar:cmd:${userId}`;
 const CMD_CLIENT_KEY = (userId: string, clientId: string) => `bagent:desktop-sidebar:cmd:${userId}:${clientId}`;
+const PENDING_KEY = (userId: string, cmdId: string) => `bagent:desktop-sidebar:pending:${userId}:${cmdId}`;
 const RES_KEY = (userId: string, cmdId: string) => `bagent:desktop-sidebar:res:${userId}:${cmdId}`;
 const LASTOK_KEY = (userId: string) => `bagent:desktop-sidebar:lastok:${userId}`;
 const CHAT_CLIENT_KEY = (userId: string, chatId: string) => `bagent:desktop-sidebar:chat-client:${userId}:${chatId}`;
@@ -703,7 +704,12 @@ export async function submitDesktopSidebarResult(
   cmdId: string,
   result: DesktopSidebarResult,
 ): Promise<void> {
-  await (await store()).set(RES_KEY(userId, cmdId), JSON.stringify(result), DESKTOP_SIDEBAR_RES_TTL_SEC);
+  const s = await store();
+  // Only store results for an active in-flight command dispatched for this user;
+  // unsolicited or already-consumed cmdIds are inert no-ops (no Redis write).
+  const pending = await s.get(PENDING_KEY(userId, cmdId));
+  if (!pending) return;
+  await s.set(RES_KEY(userId, cmdId), JSON.stringify(result), DESKTOP_SIDEBAR_RES_TTL_SEC);
 }
 
 /**
@@ -727,7 +733,14 @@ export async function dispatchDesktopSidebarCommand(
     timeoutMs,
   };
   const queueKey = opts.targetClientId ? CMD_CLIENT_KEY(userId, opts.targetClientId) : CMD_KEY(userId);
-  await s.rPush(queueKey, JSON.stringify(cmd), DESKTOP_SIDEBAR_CMD_TTL_SEC);
+  const writes: Array<Promise<unknown>> = [
+    s.rPush(queueKey, JSON.stringify(cmd), DESKTOP_SIDEBAR_CMD_TTL_SEC),
+  ];
+  if (!opts.fireAndForget) {
+    const pendingTtl = Math.max(DESKTOP_SIDEBAR_CMD_TTL_SEC, Math.ceil(timeoutMs / 1000) + 15);
+    writes.push(s.set(PENDING_KEY(userId, cmdId), '1', pendingTtl));
+  }
+  await Promise.all(writes);
   if (opts.fireAndForget) return { ok: true };
 
   const pollMs = Math.max(10, opts.pollMs ?? DEFAULT_RESULT_POLL_MS);
@@ -735,6 +748,7 @@ export async function dispatchDesktopSidebarCommand(
   while (Date.now() < deadline) {
     const raw = await s.getDel(RES_KEY(userId, cmdId));
     if (raw) {
+      await s.del(PENDING_KEY(userId, cmdId)).catch(() => {});
       try {
         const parsed = JSON.parse(raw) as DesktopSidebarResult;
         // Ticket bb89fe35: remember the last action that completed so a later
@@ -747,6 +761,7 @@ export async function dispatchDesktopSidebarCommand(
     }
     await sleep(Math.min(pollMs, Math.max(10, deadline - Date.now())));
   }
+  await s.del(PENDING_KEY(userId, cmdId)).catch(() => {});
   // Ticket bb89fe35: keep the signature sentence FIRST (glm-loop matches it
   // for the connected-but-unresponsive early abort), then the read-back.
   const clients = await listDesktopSidebarClients(userId).catch(() => [] as DesktopSidebarPresence[]);

@@ -782,7 +782,7 @@ test('SSRF guard blocks metadata, loopback, RFC1918 and internal hosts while all
     'http://169.254.169.254/latest/meta-data/',
     'http://127.0.0.1:3100/health',
     'http://localhost:8080/',
-    'http://10.60.1.22:8201/',
+    'http://10.0.0.42:8201/',
     'http://192.168.1.1/',
     'http://172.16.0.5/',
     'http://redis:6379/',

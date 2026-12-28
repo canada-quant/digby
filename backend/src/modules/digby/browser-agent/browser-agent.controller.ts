@@ -551,10 +551,11 @@ export async function takeoverStreamHandler(req: AuthRequest, res: Response, nex
     res.flushHeaders?.();
     let closed = false;
     let lastTs = 0;
+    let timer: NodeJS.Timeout | null = null;
     const stop = () => {
       if (closed) return;
       closed = true;
-      clearInterval(timer);
+      if (timer) { clearInterval(timer); timer = null; }
       if (!res.writableEnded) res.end();
     };
     req.on('close', stop);
@@ -562,6 +563,7 @@ export async function takeoverStreamHandler(req: AuthRequest, res: Response, nex
     const push = async () => {
       if (closed) return;
       const cur = await getTakeover(run.runId).catch(() => null);
+      if (closed) return;
       if (!cur || cur.userId !== userId || cur.state !== 'active') { stop(); return; }
       const frame = await getTakeoverFrame(run.runId).catch(() => null);
       if (frame && frame.ts !== lastTs && !closed && !res.writableEnded) {
@@ -570,7 +572,8 @@ export async function takeoverStreamHandler(req: AuthRequest, res: Response, nex
       }
     };
     await push();
-    const timer = setInterval(() => void push(), 300);
+    if (closed || res.writableEnded) return;
+    timer = setInterval(() => void push(), 300);
   } catch (error) {
     next(error);
   }
@@ -872,17 +875,20 @@ export async function sessionStreamHandler(req: AuthRequest, res: Response, next
 
     let closed = false;
     let lastTs = 0;
+    let frameTimer: NodeJS.Timeout | null = null;
+    let viewerTimer: NodeJS.Timeout | null = null;
     const stop = () => {
       if (closed) return;
       closed = true;
-      clearInterval(frameTimer);
-      clearInterval(viewerTimer);
+      if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
+      if (viewerTimer) { clearInterval(viewerTimer); viewerTimer = null; }
       if (!res.writableEnded) res.end();
     };
     req.on('close', stop);
     res.on('close', stop);
 
     await markSessionViewer(userId);
+    if (closed || res.writableEnded) return;
     const push = async () => {
       if (closed) return;
       const frame = await getRelayedSessionFrame(userId).catch(() => null);
@@ -892,8 +898,9 @@ export async function sessionStreamHandler(req: AuthRequest, res: Response, next
       }
     };
     await push();
-    const frameTimer = setInterval(() => void push(), 300);
-    const viewerTimer = setInterval(() => void markSessionViewer(userId), 5_000);
+    if (closed || res.writableEnded) return;
+    frameTimer = setInterval(() => void push(), 300);
+    viewerTimer = setInterval(() => void markSessionViewer(userId), 5_000);
   } catch (error) {
     next(error);
   }
@@ -1028,21 +1035,27 @@ export async function desktopSidebarStreamHandler(req: AuthRequest, res: Respons
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const presence = await registerDesktopSidebarPresence(userId, { clientId, version, platform, ...(deviceName ? { deviceName } : {}) });
-    res.write(`event: connected\ndata: ${JSON.stringify({ clientId: presence.clientId })}\n\n`);
-
     let closed = false;
     let pumping = false;
+    let cmdTimer: NodeJS.Timeout | null = null;
+    let hbTimer: NodeJS.Timeout | null = null;
     const stop = () => {
       if (closed) return;
       closed = true;
-      clearInterval(cmdTimer);
-      clearInterval(hbTimer);
+      if (cmdTimer) { clearInterval(cmdTimer); cmdTimer = null; }
+      if (hbTimer) { clearInterval(hbTimer); hbTimer = null; }
       void clearDesktopSidebarPresence(userId, clientId).catch(() => {});
       if (!res.writableEnded) res.end();
     };
     req.on('close', stop);
     res.on('close', stop);
+
+    const presence = await registerDesktopSidebarPresence(userId, { clientId, version, platform, ...(deviceName ? { deviceName } : {}) });
+    if (closed || res.writableEnded) {
+      void clearDesktopSidebarPresence(userId, clientId).catch(() => {});
+      return;
+    }
+    res.write(`event: connected\ndata: ${JSON.stringify({ clientId: presence.clientId })}\n\n`);
 
     const pump = async () => {
       if (closed || pumping) return;
@@ -1050,7 +1063,7 @@ export async function desktopSidebarStreamHandler(req: AuthRequest, res: Respons
       try {
         for (let i = 0; i < 8 && !closed && !res.writableEnded; i++) {
           const cmd = await popDesktopSidebarCommand(userId, clientId).catch(() => null);
-          if (!cmd) break;
+          if (!cmd || closed || res.writableEnded) break;
           res.write(`event: command\ndata: ${JSON.stringify({ cmdId: cmd.cmdId, action: cmd.action })}\n\n`);
         }
       } finally {
@@ -1059,8 +1072,9 @@ export async function desktopSidebarStreamHandler(req: AuthRequest, res: Respons
     };
 
     await pump();
-    const cmdTimer = setInterval(() => void pump(), 150);
-    const hbTimer = setInterval(() => {
+    if (closed || res.writableEnded) return;
+    cmdTimer = setInterval(() => void pump(), 150);
+    hbTimer = setInterval(() => {
       if (closed || res.writableEnded) return;
       void refreshDesktopSidebarPresence(userId, presence).catch(() => {});
       try { res.write(': ping\n\n'); } catch { stop(); }
