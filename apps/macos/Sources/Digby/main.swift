@@ -20,15 +20,15 @@ private func keepInApp(_ host: String) -> Bool {
         || host.contains("apple.com")
 }
 
-/// True only for genuine OAuth / authentication popups that must share the main
-/// web view's session rather than opening as a readable page in the sidebar.
+/// True when a URL belongs to a known interactive OAuth sign-in provider flow
+/// that must stay in the main web view's popup session rather than opening as a
+/// readable page in the side-by-side native sidebar browser.
 private func isOAuthURL(_ url: URL) -> Bool {
     guard let host = url.host?.lowercased() else { return false }
     if DigbyServerConfig.shared.isAppHost(host) { return true }
     let path = url.path.lowercased()
     if host == "accounts.google.com" || host == "appleid.apple.com" || host == "login.microsoftonline.com" || host == "login.live.com" { return true }
     if host.contains("github.com") && (path.hasPrefix("/login") || path.hasPrefix("/sessions")) { return true }
-    if path.contains("/oauth") || path.contains("/authorize") { return true }
     return false
 }
 
@@ -1376,8 +1376,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 decisionHandler(.cancel); return
             }
         }
+        // 3. External links the user clicked → native split-sidebar browser
+        // Routed strictly on host (never widened by URL path patterns) so third-party
+        // pages never load inside the main shell that hosts the privileged JS bridge.
         if let url = url, let host = url.host,
-           navigationAction.navigationType == .linkActivated, !isOAuthURL(url) {
+           navigationAction.navigationType == .linkActivated {
             if !keepInApp(host) || !DigbyServerConfig.shared.isAppHost(host) {
                 openInSidebarBrowser(url)
                 decisionHandler(.cancel); return
@@ -1447,6 +1450,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func userContentController(_ controller: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         guard message.name == "digby",
+              message.webView === webView,
+              message.frameInfo.isMainFrame,
+              DigbyServerConfig.shared.isAppHost(message.frameInfo.securityOrigin.host),
               let body = message.body as? [String: Any],
               let type = body["type"] as? String else { return }
         switch type {

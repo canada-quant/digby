@@ -73,4 +73,37 @@ describe('macOS self-host native split-sidebar browser pins', () => {
     expect(SELFHOST_WINDOW).toContain('id="chkBrowser"');
     expect(SELFHOST_WINDOW).toContain('enableLocalBrowser');
   });
+
+  it('hardens main-shell bridge origin/frame checks, link routing, and sidebar scheme hand-off', () => {
+    // Major 1: decidePolicyFor step 3 routes strictly on host (no !isOAuthURL bypass)
+    // and isOAuthURL never matches arbitrary third-party /oauth or /authorize paths.
+    const decideStart = MAIN_SWIFT.indexOf('decidePolicyFor navigationAction');
+    const decideEnd = MAIN_SWIFT.indexOf('decidePolicyFor navigationResponse');
+    expect(decideStart).toBeGreaterThan(-1);
+    expect(decideEnd).toBeGreaterThan(decideStart);
+    const decideBody = MAIN_SWIFT.slice(decideStart, decideEnd);
+    expect(decideBody).not.toContain('isOAuthURL');
+    const oauthStart = MAIN_SWIFT.indexOf('private func isOAuthURL');
+    const oauthEnd = MAIN_SWIFT.indexOf('private func appVersion');
+    expect(oauthStart).toBeGreaterThan(-1);
+    expect(oauthEnd).toBeGreaterThan(oauthStart);
+    const oauthBody = MAIN_SWIFT.slice(oauthStart, oauthEnd);
+    expect(oauthBody).not.toContain('path.contains("/oauth")');
+    expect(oauthBody).not.toContain('path.contains("/authorize")');
+    expect(MAIN_SWIFT).toContain('message.webView === webView');
+    expect(MAIN_SWIFT).toContain('message.frameInfo.isMainFrame');
+    expect(MAIN_SWIFT).toContain('DigbyServerConfig.shared.isAppHost(message.frameInfo.securityOrigin.host)');
+
+    // Major 2: SidebarBrowser only hands off mailto/tel/sms on main-frame link activation, refusing file:
+    expect(SIDEBAR_SWIFT).toContain('let allowedExternalSchemes: Set<String> = ["mailto", "tel", "sms"]');
+    expect(SIDEBAR_SWIFT).toContain('scheme != "file"');
+    expect(SIDEBAR_SWIFT).toContain('navigationAction.navigationType == .linkActivated');
+    expect(SIDEBAR_SWIFT).toContain('navigationAction.targetFrame?.isMainFrame == true');
+
+    // Minors 3-5: bounded streaming downloads, per-download destination map, superseding nav resolution
+    expect(SIDEBAR_SWIFT).toContain('final class BoundedAgentDownloadDelegate');
+    expect(SIDEBAR_SWIFT).toContain('expectedContentLength');
+    expect(SIDEBAR_SWIFT).toContain('pendingDownloadDests[ObjectIdentifier(download)]');
+    expect(SIDEBAR_SWIFT).toContain('Navigation superseded by a newer request');
+  });
 });
