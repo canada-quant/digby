@@ -2991,7 +2991,25 @@ export class ToolCache {
             } else if (upload) {
               return `Upload ${uploadId} is a ${upload.type}, not a PDF — fill_pdf_form only works on PDF attachments.`;
             } else {
-              return `Upload ${uploadId} expired or was not found — attachments live for ~15 minutes after upload. Ask the user to re-attach the PDF, then retry fill_pdf_form with the new uploadId.`;
+              // Durable ChatFile fallback (Wave 9A P1 #7): if the transient Redis
+              // upload blob expired or was evicted (e.g. long queue dwell), recover
+              // the persisted PDF bytes from this chat's ChatFile row.
+              const chatFile = this.chatId && typeof (prisma as any)?.chatFile?.findFirst === 'function'
+                ? await (prisma as any).chatFile.findFirst({
+                    where: { chatId: this.chatId, uploadId },
+                    select: { filename: true, mimeType: true, data: true },
+                  }).catch(() => null)
+                : null;
+              if (chatFile && chatFile.data) {
+                const mime = String(chatFile.mimeType || '').toLowerCase();
+                if (mime !== 'application/pdf' && !/\.pdf$/i.test(String(chatFile.filename || ''))) {
+                  return `Upload ${uploadId} is not a PDF (${mime || 'unknown'}) — fill_pdf_form only works on PDF attachments.`;
+                }
+                template = Buffer.from(chatFile.data);
+                sourceBase = String(chatFile.filename || 'form').replace(/\.pdf$/i, '');
+              } else {
+                return `Upload ${uploadId} expired or was not found — attachments live for ~15 minutes after upload. Ask the user to re-attach the PDF, then retry fill_pdf_form with the new uploadId.`;
+              }
             }
           } else {
             return "fill_pdf_form needs a source PDF: pass `fileId` (a generated PDF from list_files) or `uploadId` (from an attached PDF's context line).";

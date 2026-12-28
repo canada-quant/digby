@@ -11,7 +11,11 @@ const mockStore = new Map<string, string>();
 jest.mock('../../config/redis', () => ({
   __esModule: true,
   default: {
-    set: jest.fn(async (k: string, v: string) => { mockStore.set(k, v); return 'OK'; }),
+    set: jest.fn(async (k: string, v: string, opts?: { NX?: boolean; EX?: number }) => {
+      if (opts?.NX && mockStore.has(k)) return null;
+      mockStore.set(k, v);
+      return 'OK';
+    }),
     get: jest.fn(async (k: string) => mockStore.get(k) ?? null),
     del: jest.fn(async (k: string) => { mockStore.delete(k); return 1; }),
     mGet: jest.fn(async (keys: string[]) => keys.map(k => mockStore.get(k) ?? null)),
@@ -19,12 +23,19 @@ jest.mock('../../config/redis', () => ({
 }));
 
 import redisClient from '../../config/redis';
-import { publishConfirmPending, clearConfirmPending, readConfirmPendingForChats } from './confirm-pending';
+import {
+  publishConfirmPending,
+  clearConfirmPending,
+  readConfirmPendingForChats,
+  claimQuestionResolution,
+  resetLocalQuestionClaimsForTests,
+} from './confirm-pending';
 
 const KEY = (chatId: string) => `confirm:pending:${chatId}`;
 
 beforeEach(() => {
   mockStore.clear();
+  resetLocalQuestionClaimsForTests();
   jest.clearAllMocks();
 });
 
@@ -177,5 +188,31 @@ describe('readConfirmPendingForChats', () => {
     expect(entry.questions?.[1]).not.toHaveProperty('recommendedIndex');
     expect(entry.questions?.[2]).not.toHaveProperty('recommendedIndex');
     expect(entry.questions?.[3].recommendedIndex).toBe(1);
+  });
+});
+
+describe('Wave 9A P0 #3 — claimQuestionResolution atomic one-shot claim', () => {
+  it('wins exactly once via Redis SET NX EX 3600 and rejects concurrent/second callers', async () => {
+    const [a, b, c] = await Promise.all([
+      claimQuestionResolution('q-race-1'),
+      claimQuestionResolution('q-race-1'),
+      claimQuestionResolution('q-race-1'),
+    ]);
+    expect([a, b, c].filter(Boolean)).toHaveLength(1);
+    expect(redisClient.set).toHaveBeenCalledWith('coding:question:claimed:q-race-1', '1', { NX: true, EX: 3600 });
+  });
+
+  it('falls back to in-memory one-shot Set when Redis is unavailable or throws', async () => {
+    (redisClient.set as jest.Mock).mockRejectedValue(new Error('redis down'));
+    try {
+      await expect(claimQuestionResolution('q-fallback-1')).resolves.toBe(true);
+      await expect(claimQuestionResolution('q-fallback-1')).resolves.toBe(false);
+    } finally {
+      (redisClient.set as jest.Mock).mockImplementation(async (k: string, v: string, opts?: { NX?: boolean }) => {
+        if (opts?.NX && mockStore.has(k)) return null;
+        mockStore.set(k, v);
+        return 'OK';
+      });
+    }
   });
 });

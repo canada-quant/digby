@@ -65,14 +65,15 @@ jest.mock('../platform/hooks.service', () => ({
 }));
 
 import {
-  requestRunCancel, readRunCancelActor, takeRunCancelRequest, pushSteerMessage, drainSteerMessages,
+  requestRunCancel, readRunCancelActor, takeRunCancelRequest, clearRunCancel,
+  pushSteerMessage, drainSteerMessages, restoreSteerEntries,
   publishApprovalPending, getApprovalPendingSession, unpublishApprovalPending,
   publishQuestionPending, getQuestionPendingSession, unpublishQuestionPending, refreshQuestionPending,
   publishApprovalResolution, publishQuestionResolution, drainResolutions,
   isSessionRunLockedStrict,
   acquireSessionRunLock, refreshSessionRunLock, releaseSessionRunLock, runLockOwnerToken, LOCK_TTL_SEC,
 } from './session-run-lock';
-import { ChatImage, MAX_IMAGES } from './chat-images';
+import { ChatImage, MAX_IMAGES, MAX_TOTAL_BYTES } from './chat-images';
 import mockLogger from '../../../utils/logger';
 
 const IMG = (n: number): ChatImage => ({ mediaType: 'image/png', data: `aW1hZ2U=${n}`, name: `i${n}.png` });
@@ -215,7 +216,8 @@ describe('cross-process cancel channel', () => {
   it('cancel-actor round trip: stop_run writes the requester (1 h TTL), the finalize reads it back; the owner Stop button writes none', async () => {
     const redis = (await import('../../../config/redis')).default;
     await requestRunCancel('s1', { runId: 'run-9', actorChatId: 'sup-1' });
-    expect(mockStore.get('coding:session:cancel:s1')).toBe('1'); // the cancel itself is unchanged
+    expect(mockStore.get('coding:run:cancel:run-9')).toBe('1'); // Wave 9B: scoped to run-9, never pollutes session key
+    expect(mockStore.has('coding:session:cancel:s1')).toBe(false);
     expect(redis.set).toHaveBeenCalledWith('cancel-actor:run-9', 'sup-1', { EX: 3600 });
     expect(await readRunCancelActor('run-9')).toBe('sup-1');
     expect(await readRunCancelActor('run-other')).toBeNull();
@@ -449,5 +451,126 @@ describe('resolution mailbox', () => {
     const rest = await drainResolutions('s1');
     expect(rest).toHaveLength(5);
     expect((rest[0] as any).id).toBe('q21');
+  });
+});
+
+describe('Wave 9B — atomic Lua lock, run-scoped CANCEL_KEY, steer MAX_TOTAL_BYTES & reverse-LPUSH restore', () => {
+  it('uses atomic Lua eval for refreshSessionRunLock & releaseSessionRunLock when Redis client supports eval', async () => {
+    const redis = (await import('../../../config/redis')).default as any;
+    const evalSpy = jest.fn(async (script: string, opts: { keys: string[]; arguments: string[] }) => {
+      const k = opts.keys[0];
+      const tok = opts.arguments[0];
+      if (script.includes('EXPIRE')) {
+        const cur = mockStore.get(k);
+        if (!cur) { mockStore.set(k, tok); return ['reacquired']; }
+        if (cur === tok) return ['refreshed'];
+        return ['mismatch', cur];
+      }
+      if (script.includes('DEL')) {
+        const cur = mockStore.get(k);
+        if (!cur) return ['missing'];
+        if (cur === tok) { mockStore.delete(k); return ['released']; }
+        return ['mismatch', cur];
+      }
+      return null;
+    });
+    redis.eval = evalSpy;
+    try {
+      await acquireSessionRunLock('s-lua', 'owner-1');
+      (redis.get as jest.Mock).mockClear();
+      (redis.set as jest.Mock).mockClear();
+      (redis.del as jest.Mock).mockClear();
+
+      // Owner refresh uses atomic Lua (zero GET/SET calls)
+      await refreshSessionRunLock('s-lua', 'owner-1');
+      expect(evalSpy).toHaveBeenCalledTimes(1);
+      expect(redis.get).not.toHaveBeenCalled();
+      expect(redis.set).not.toHaveBeenCalled();
+
+      // Non-owner release refused atomically without deleting holder lock
+      await releaseSessionRunLock('s-lua', 'owner-2');
+      expect(mockStore.get('coding:session:run:s-lua')).toBe('owner-1');
+      expect(redis.del).not.toHaveBeenCalled();
+
+      // Owner release deletes atomically
+      await releaseSessionRunLock('s-lua', 'owner-1');
+      expect(mockStore.has('coding:session:run:s-lua')).toBe(false);
+
+      // Missing lock re-acquired atomically
+      await refreshSessionRunLock('s-lua', 'owner-1');
+      expect(mockStore.get('coding:session:run:s-lua')).toBe('owner-1');
+    } finally {
+      delete redis.eval;
+    }
+  });
+
+  it('run-scoped CANCEL_KEY: stale Stop for run-A NEVER kills run-B, and clearRunCancel cleans up', async () => {
+    await requestRunCancel('s1', { runId: 'run-A' });
+    expect(mockStore.get('coding:run:cancel:run-A')).toBe('1');
+    expect(mockStore.has('coding:session:cancel:s1')).toBe(false);
+
+    // Next run on the same session must NOT consume run-A's cancel!
+    expect(await takeRunCancelRequest('s1', 'run-B')).toBe(false);
+    // Run-A itself still observes its cancel once
+    expect(await takeRunCancelRequest('s1', 'run-A')).toBe(true);
+    expect(await takeRunCancelRequest('s1', 'run-A')).toBe(false);
+
+    // clearRunCancel removes unconsumed run-scoped key at finalize
+    await requestRunCancel('s1', 'run-C');
+    expect(mockStore.has('coding:run:cancel:run-C')).toBe(true);
+    await clearRunCancel('s1', 'run-C');
+    expect(mockStore.has('coding:run:cancel:run-C')).toBe(false);
+    expect(await takeRunCancelRequest('s1', 'run-C')).toBe(false);
+
+    // Legacy no-runId request still cancels an active run via fallback
+    await requestRunCancel('s1');
+    expect(await takeRunCancelRequest('s1', 'run-D')).toBe(true);
+  });
+
+  it('drainSteerMessages enforces MAX_TOTAL_BYTES across merged steers and returns exact rawEntries', async () => {
+    // 4.5 MB decoded each (~6M base64 chars) -> 3 images = 13.5 MB > MAX_TOTAL_BYTES (12 MB)
+    const bigB64 = 'A'.repeat(Math.ceil((4.5 * 1024 * 1024 * 4) / 3 / 4) * 4);
+    const bigImg = (name: string): ChatImage => ({ mediaType: 'image/png', data: bigB64, name });
+    await pushSteerMessage('s-img', { text: 'steer 1', images: [bigImg('a.png'), bigImg('b.png')], origin: 'user', messageIds: ['m1'] });
+    await pushSteerMessage('s-img', { text: 'steer 2', images: [bigImg('c.png')], origin: 'webhook', sourceChatId: 'wh-1', messageIds: ['m2'] });
+
+    const drained = await drainSteerMessages('s-img');
+    expect(drained).not.toBeNull();
+    expect(drained!.images).toHaveLength(2); // 9 MB kept; 3rd pushes over 12 MB
+    expect(drained!.text).toContain('combined steer images exceed');
+    expect(drained!.text).toContain(`${Math.round(MAX_TOTAL_BYTES / (1024 * 1024))} MB`);
+    expect(drained!.rawEntries).toHaveLength(2);
+    expect(drained!.rawEntries[0]).toMatchObject({ text: 'steer 1', origin: 'user', messageIds: ['m1'] });
+    expect(drained!.rawEntries[1]).toMatchObject({ text: 'steer 2', origin: 'webhook', sourceChatId: 'wh-1', messageIds: ['m2'] });
+  });
+
+  it('restoreSteerEntries LPUSHes in reverse order so restored entries stay AHEAD of newer steers in exact FIFO order', async () => {
+    const redis = (await import('../../../config/redis')).default as any;
+    redis.lPush = jest.fn(async (k: string, v: string) => {
+      const l = mockLists.get(k) ?? [];
+      l.unshift(v);
+      mockLists.set(k, l);
+      return l.length;
+    });
+    try {
+      await pushSteerMessage('s-fifo', { text: 'first-user', origin: 'user', messageIds: ['m1'] });
+      await pushSteerMessage('s-fifo', { text: 'second-webhook', origin: 'webhook', sourceChatId: 'wh-9', messageIds: ['m2'] });
+      const drained = await drainSteerMessages('s-fifo');
+      expect(drained).not.toBeNull();
+
+      // A newer steer arrives while recovery is racing SessionBusyError
+      await pushSteerMessage('s-fifo', { text: 'third-agent', origin: 'agent', sourceChatId: 'sup-1', messageIds: ['m3'] });
+
+      await restoreSteerEntries('s-fifo', drained!.rawEntries);
+      const redrained = await drainSteerMessages('s-fifo');
+      expect(redrained?.entries).toEqual([
+        { text: 'first-user', origin: 'user' },
+        { text: 'second-webhook', origin: 'webhook', sourceChatId: 'wh-9' },
+        { text: 'third-agent', origin: 'agent', sourceChatId: 'sup-1' },
+      ]);
+      expect(redrained?.messageIds).toEqual(['m1', 'm2', 'm3']);
+    } finally {
+      delete redis.lPush;
+    }
   });
 });

@@ -32,7 +32,7 @@ function region(src: string, from: string, to: string): string {
  *  function's plain branch). */
 const CATCH = region(
   VIEW,
-  '} catch (err) {\n        // The turn never started (the URL build / >1500-char register threw):',
+  '} catch (err) {\n          // The turn never started (the URL build / >1500-char register threw):',
   '      return;\n    }\n    const sendRoute = routeSend({',
 );
 
@@ -69,8 +69,8 @@ describe('send failure — retract the echo and restore the draft', () => {
     // hand-off passes overrideMessage and STILL empties the bar via
     // takeAttachments, so the old gate silently dropped staged files whenever
     // the first send of a new chat failed.
-    expect(CATCH).toContain('if (atts.length) plainCfg.restoreAttachments?.(atts);');
-    expect(CATCH).not.toContain('if (!overrideMessage && atts.length) plainCfg.restoreAttachments?.(atts);');
+    expect(CATCH).toContain('if (atts.length) plainCfg.restoreAttachments?.(atts, sid);');
+    expect(CATCH).not.toContain('if (!overrideMessage && atts.length) plainCfg.restoreAttachments?.(atts');
   });
 
   it('the busy-queue failure path retracts its echo and restores the draft (review M3a)', () => {
@@ -82,7 +82,7 @@ describe('send failure — retract the echo and restore the draft', () => {
     expect(queued).toContain('const withoutEcho = messagesRef.current.filter(m => m.id !== echoId);');
     expect(queued).toContain('plainCfg.onTranscriptChange?.(withoutEcho);');
     expect(queued).toContain('composerRef.current.setValue(message);');
-    expect(queued).toContain('plainCfg.restoreAttachments?.(atts);');
+    expect(queued).toContain('plainCfg.restoreAttachments?.(atts, sid);');
     // The producer must actually invoke it on both failure branches.
     const producer = region(VIEW, 'const queuePlainBehindLive = async', 'const send = async (');
     expect(producer).toContain("opts?.onFailed?.('Could not queue the message.');");
@@ -104,8 +104,8 @@ describe('send failure — retract the echo and restore the draft', () => {
 });
 
 describe('send failure — the page re-stages the chips', () => {
-  it('wires restoreAttachments back into the attachment bar, deduped', () => {
-    expect(PAGE).toContain('restoreAttachments: (atts) => setAttachments(prev => {');
-    expect(PAGE).toContain('const seen = new Set(prev.map(a => a.uploadId));');
+  it('wires restoreAttachments back into the originating per-chat attachment bucket, deduped', () => {
+    expect(PAGE).toContain('restoreAttachments: (atts, targetChatId) => {');
+    expect(PAGE).toContain('setAttachmentsFor(targetKey, prev => mergeRestoredAttachments(');
   });
 });

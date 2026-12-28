@@ -348,13 +348,18 @@ export async function createMessagesConsumingPending(args: {
     return rows as Array<{ id: string; createdAt: Date }>;
   }
   const rows = await prisma.$transaction(async (tx) => {
+    // Delete FIRST inside the atomic transaction (Wave 9A P0 #2): if the
+    // pending row(s) were cancelled or consumed concurrently (e.g. user clicked
+    // Cancel while drainChatQueue was peeking), del.count === 0 aborts BEFORE
+    // inserting any transcript row so a cancelled message never persists or
+    // runs. If a subsequent create throws, Postgres rolls back the delete too.
+    const del = await tx.pendingChatMessage.deleteMany({ where: { id: { in: pendingIds } } });
+    if (typeof del?.count === 'number' && del.count === 0) return [];
     const created: Array<{ id: string; createdAt: Date }> = [];
     for (const data of messages) created.push(await tx.crossModelMessage.create({ data: safeData(data) }));
-    // Same transaction as the persist: the queue row and its content commit
-    // together or not at all.
-    await tx.pendingChatMessage.deleteMany({ where: { id: { in: pendingIds } } });
     return created;
   });
+  if (rows.length === 0) return [];
   // The origin stash is Redis-only (best-effort by design) — cleared AFTER the
   // durable consume, so a Redis hiccup leaves a stale stash (harmless) rather
   // than dropping provenance for a message that is still queued.
@@ -736,15 +741,15 @@ export async function __clearDrainAttemptsForTests(ids: string[]): Promise<void>
 }
 
 /**
- * Release the enqueue's TTL pin after a SUCCESSFUL drain (ac65d51e, review
- * M2): the started run already owns the resolved content in memory, so the
- * 24h-stretched blobs are pure memory pressure from here. Best-effort — a
- * Redis hiccup just leaves the (harmless) TTL to lapse.
+ * Shorten the enqueue's 24h TTL pin back to the normal 15-min upload TTL after
+ * a SUCCESSFUL drain (Wave 9A P1 #7): immediate DEL broke Turn 2 tools like
+ * `fill_pdf_form` that still read staged upload binaries by uploadId during
+ * execution, while EX 900 keeps Redis memory bounded without starving tools.
  */
 export async function consumePendingUploads(uploadIds: string[]): Promise<void> {
   if (!uploadIds.length) return;
   const { attachmentKey } = await import('../upload.controller');
-  await Promise.all(uploadIds.map((id) => redisClient.del(attachmentKey(id)).catch(() => 0)));
+  await Promise.all(uploadIds.map((id) => redisClient.expire(attachmentKey(id), 900).catch(() => 0)));
 }
 
 /**

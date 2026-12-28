@@ -34,7 +34,7 @@ import { markPreemptedInflight } from '../platform/supervisor-state.service';
 // WI-C (2026-09-25): type-only — the outcome label itself is a dynamic import at finalize.
 import { type DecisionStash } from '../platform/decision-gate';
 import type { ChatAgentRunArgs } from './chat-agent-run-args';
-import { startDetachedChatRun, chatRunKey } from './chat-agent.service';
+import { startDetachedChatRun, chatRunKey, consumeCancelledPreDrainChat } from './chat-agent.service';
 
 /** Modes a queued message may carry into a fresh run (anything else → L1). */
 const QUEUED_RUN_MODES = new Set(['single_thinking', 'thinking', 'deep_research', 'deep_research_all']);
@@ -123,7 +123,7 @@ async function ackOnlyReportUpDrain(input: {
   }
 }
 
-export async function drainChatQueue(chatId: string, userId: string): Promise<boolean> {
+export async function drainChatQueue(chatId: string, userId: string, _repeekDepth = 0): Promise<boolean> {
   try {
     if (await isChatBusy(chatId)) return false; // a run owns the chat — ITS finally drains
     // SUP-2: a paused / stopped named agent's queue is HELD (untouched, no
@@ -451,14 +451,17 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
       ? (pending.uploadIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)
       : [];
     if (queuedUploadIds.length) {
-      const { loadAttachment, combineAttachments } = await import('../upload.controller');
+      const uploadMod = await import('../upload.controller');
+      const { loadAttachment, combineAttachments } = uploadMod;
       const { mapAttachmentForAgent } = await import('./chat-gate');
       const loaded = await Promise.all(queuedUploadIds.map(async (id) => {
         let a = await loadAttachment(id);
         if (!a && typeof prisma.chatFile?.findFirst === 'function') {
           // Redis staging blob evicted/expired — recover durably from ChatFile
-          // (persisted when the message was enqueued) so queued images/files
-          // are never silently dropped on long queues or retries.
+          // (persisted when the message was enqueued) and re-extract text for
+          // PDF/DOCX/XLSX/PPTX/ZIP/text so queued docs are never silently dropped
+          // (Wave 9A P1 #7). If extraction yields empty/fails on a non-image doc,
+          // leave `a = null` so it is honestly counted in `expired`.
           const cf = await prisma.chatFile.findFirst({
             where: { chatId, uploadId: id },
             select: { filename: true, mimeType: true, data: true },
@@ -466,21 +469,78 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
           if (cf && cf.data) {
             const buf = Buffer.from(cf.data);
             if (buf.length > 0) {
-              const mime = String(cf.mimeType || 'application/octet-stream');
-              const isImage = mime.startsWith('image/');
-              const isPdf = mime === 'application/pdf';
-              const isAudio = mime.startsWith('audio/');
-              const isText = mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml';
-              a = {
-                type: isImage ? 'image' : isPdf ? 'pdf' : isAudio ? 'audio' : 'document',
-                filename: cf.filename,
-                mimeType: mime,
-                ...(isImage || isPdf || isAudio
-                  ? { base64: buf.toString('base64') }
-                  : isText
-                    ? { extractedText: buf.toString('utf8') }
-                    : { base64: buf.toString('base64') }),
-              };
+              const rawMime = String(cf.mimeType || 'application/octet-stream');
+              const mime = typeof uploadMod.resolveUploadMime === 'function'
+                ? uploadMod.resolveUploadMime(cf.filename, rawMime, buf)
+                : rawMime.split(';')[0].trim().toLowerCase();
+              const ext = String(cf.filename || '').split('.').pop()?.toLowerCase() || '';
+              if (mime.startsWith('image/')) {
+                a = { type: 'image', filename: cf.filename, mimeType: mime, base64: buf.toString('base64') };
+              } else if (mime.startsWith('audio/')) {
+                a = { type: 'audio', filename: cf.filename, mimeType: mime, base64: buf.toString('base64') };
+              } else if (mime === 'application/pdf' || ext === 'pdf') {
+                const { extractPdfUploadText } = await import('../text-extract');
+                const extractedText = (await extractPdfUploadText(buf, cf.filename)).slice(0, 50_000).trim();
+                if (extractedText) {
+                  a = { type: 'pdf', filename: cf.filename, mimeType: 'application/pdf', base64: buf.toString('base64'), extractedText, uploadId: id };
+                }
+              } else if (
+                mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                || ext === 'docx'
+              ) {
+                const { extractDocxText } = await import('../text-extract');
+                const extractedText = (await extractDocxText(buf)).slice(0, 50_000).trim();
+                if (extractedText && !extractedText.startsWith('[DOCX text extraction failed]')) {
+                  a = { type: 'document', filename: cf.filename, mimeType: mime, base64: buf.toString('base64'), extractedText };
+                }
+              } else if (
+                mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+                || ext === 'pptx'
+              ) {
+                const { extractPptxText } = await import('../text-extract');
+                const extractedText = (await extractPptxText(buf)).slice(0, 50_000).trim();
+                if (extractedText && !extractedText.startsWith('[PPTX text extraction failed]')) {
+                  a = { type: 'document', filename: cf.filename, mimeType: mime, base64: buf.toString('base64'), extractedText };
+                }
+              } else if (
+                mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                || mime === 'application/vnd.ms-excel'
+                || ext === 'xlsx'
+                || ext === 'xls'
+              ) {
+                const { extractXlsxText } = await import('../text-extract');
+                const extractedText = (await extractXlsxText(buf)).slice(0, 20_000).trim();
+                if (extractedText && !extractedText.startsWith('[XLSX:')) {
+                  a = { type: 'document', filename: cf.filename, mimeType: mime, base64: buf.toString('base64'), extractedText };
+                }
+              } else if (
+                mime === 'application/zip'
+                || mime === 'application/x-zip-compressed'
+                || mime === 'multipart/x-zip'
+                || ext === 'zip'
+              ) {
+                try {
+                  const { validateAndSanitizeZipArchiveAsync, ARCHIVE_MIME } = await import('../archive-upload.service');
+                  const validated = await validateAndSanitizeZipArchiveAsync(buf, cf.filename);
+                  if (validated.contextText && validated.contextText.trim()) {
+                    a = {
+                      type: 'document',
+                      filename: validated.filename,
+                      mimeType: ARCHIVE_MIME,
+                      base64: validated.cleanZip.toString('base64'),
+                      extractedText: validated.contextText,
+                    };
+                  }
+                } catch {
+                  a = null;
+                }
+              } else if (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml') {
+                const { extractPlainText } = await import('../text-extract');
+                const extractedText = extractPlainText(buf).slice(0, 50_000).trim();
+                if (extractedText) {
+                  a = { type: 'document', filename: cf.filename, mimeType: mime, base64: buf.toString('base64'), extractedText };
+                }
+              }
             }
           }
         }
@@ -509,7 +569,11 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
         // resolves it against the durable ChatFile row at read time so the
         // transcript can render image chips INLINE (fileId → authed byte route).
         attachmentMeta = resolvedPairs.map((l) => ({ filename: l.a.filename, type: l.a.type, uploadId: l.id }));
-        const mapped = mapAttachmentForAgent(combineAttachments(resolved));
+        const combined = combineAttachments(resolved);
+        if (combined && resolvedPairs.length === 1 && !combined.uploadId) {
+          combined.uploadId = resolvedPairs[0].id;
+        }
+        const mapped = mapAttachmentForAgent(combined);
         if (mapped.userImages?.length) userImages = mapped.userImages;
         if (mapped.documentText) documentText = mapped.documentText;
       }
@@ -606,6 +670,12 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
       ...(queuedUploadIds.length ? { queuedUploadIdsToConsume: queuedUploadIds } : {}),
     });
     if (!key) {
+      // Wave 9A P0 #2: if startDetachedChatRun aborted cleanly because the
+      // peeked pending row was cancelled/consumed concurrently, immediately
+      // re-peek the next live row (bounded) instead of stranding Q2.
+      if (consumeCancelledPreDrainChat(chatId) && _repeekDepth < 5) {
+        return drainChatQueue(chatId, userId, _repeekDepth + 1);
+      }
       // lost the start race — the winner's finally retries this row (and re-asks); close this ask unlabelled so it still pairs.
       // NOTE (2026-11-05): a lost start race deliberately KEEPS its attempt.
       // Refunding it was tried and reverted — a refund makes the bound

@@ -12,10 +12,58 @@ import redisClient from '../../config/redis';
 import type { AskUserOptionDetail, AskUserQuestionItem } from './coding/ask-user-options';
 
 const KEY = (chatId: string) => `confirm:pending:${chatId}`;
-/** Matches the question-registry window (60 min) + answer grace (2 min) + margin. */
+const CLAIM_KEY = (questionId: string) => `coding:question:claimed:${questionId}`;
+/** Matches the question-registry window (60 min) + answer grace (2 min) + margin
+ *  — a key must never expire while the run is still legitimately awaiting. */
 const CONFIRM_PENDING_TTL_SEC = 3960;
 /** Approvals wait up to 15 min + margin — keep stale approval badges bounded. */
 const CONFIRM_APPROVAL_TTL_SEC = 960;
+/** One-shot claim TTL for ask_user resolution arbitration (1 hour). */
+const QUESTION_CLAIM_TTL_SEC = 3600;
+const LOCAL_CLAIMED_MAX = 4096;
+const localClaimedQuestions = new Map<string, number>();
+
+function claimQuestionLocally(questionId: string): boolean {
+  const now = Date.now();
+  for (const [id, exp] of localClaimedQuestions) {
+    if (exp <= now) localClaimedQuestions.delete(id);
+  }
+  if (localClaimedQuestions.has(questionId)) return false;
+  localClaimedQuestions.set(questionId, now + QUESTION_CLAIM_TTL_SEC * 1000);
+  while (localClaimedQuestions.size > LOCAL_CLAIMED_MAX) {
+    const oldest = localClaimedQuestions.keys().next().value;
+    if (oldest === undefined) break;
+    localClaimedQuestions.delete(oldest);
+  }
+  return true;
+}
+
+/** Test seam: clear in-memory fallback question claims between cases. */
+export function resetLocalQuestionClaimsForTests(): void {
+  localClaimedQuestions.clear();
+}
+
+/**
+ * Atomic one-shot claim for resolving an `ask_user` question across both
+ * surfaces (UI card `POST /chats/:id/questions/:questionId` and chat-message
+ * `resolveParkedQuestionWithOwnerText`). Uses Redis `SET NX EX 3600` when
+ * available so cross-box races resolve cleanly to a single winner; falls back
+ * to a bounded in-process Map when Redis is unavailable or unit-mocked.
+ */
+export async function claimQuestionResolution(questionId: string): Promise<boolean> {
+  const id = String(questionId ?? '').trim();
+  if (!id) return false;
+  if (!isRedisUnavailable() && typeof (redisClient as any)?.set === 'function') {
+    try {
+      const r = await redisClient.set(CLAIM_KEY(id), '1', { NX: true, EX: QUESTION_CLAIM_TTL_SEC });
+      if (r === 'OK') return true;
+      if (r === null) return false;
+    } catch {
+      /* fall through to in-memory fallback */
+    }
+  }
+  return claimQuestionLocally(id);
+}
 
 const isRedisUnavailable = (): boolean => {
   const c = redisClient as unknown as { isReady?: boolean; isOpen?: boolean };

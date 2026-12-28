@@ -61,9 +61,20 @@ export async function resolveParkedQuestionWithOwnerText(input: {
     // The confirm-pending presence key is the cross-surface truth for "this
     // chat is parked on a human decision" (written by whichever tier runs the
     // agent — WEB for chat runs, WORKER for coding runs).
-    const { readConfirmPendingForChats } = await import('./confirm-pending');
+    const { readConfirmPendingForChats, claimQuestionResolution, clearConfirmPending } = await import('./confirm-pending');
     const entry = (await readConfirmPendingForChats([input.chatId])).get(input.chatId);
     if (!entry || entry.kind !== 'question') return none;
+
+    // Atomic one-shot claim (Wave 9A P0 #3): if the UI card click or another
+    // message already claimed this questionId across boxes, return { resolved: false }
+    // so this follow-up queues cleanly instead of vanishing or overwriting.
+    if (typeof claimQuestionResolution === 'function') {
+      const claimed = await claimQuestionResolution(entry.id);
+      if (!claimed) return none;
+    }
+    if (typeof clearConfirmPending === 'function') {
+      await clearConfirmPending(input.chatId, entry.id);
+    }
 
     // 1. Durable FIRST (first-writer-wins): the record must read 'answered'
     //    with the owner's text BEFORE any cancel/stop path can write

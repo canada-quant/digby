@@ -54,6 +54,16 @@ export interface ChatListNotice {
   sourceTitle?: string;
 }
 
+/** Lightweight browser event dispatched when a `chat.message` push arrives for
+ *  the currently open chat so CodeSessionView reconciles transcript + queue
+ *  without forcing a full page.tsx re-render (Wave 9C — Bug 3.2). */
+export const CHAT_MESSAGE_RESYNC_EVENT = 'digby:chat-message-resync';
+
+export function dispatchChatMessageResync(chatId: string): void {
+  if (typeof window === 'undefined' || !chatId) return;
+  window.dispatchEvent(new CustomEvent(CHAT_MESSAGE_RESYNC_EVENT, { detail: { chatId } }));
+}
+
 /** The SSE URL (EventSource can't set headers — the access token rides ?token=,
  *  the same fallback the run-attach stream uses). Exported for tests. */
 export function chatEventsUrl(apiBase: string, token: string): string {

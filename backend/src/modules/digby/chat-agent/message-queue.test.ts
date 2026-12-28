@@ -162,8 +162,10 @@ const mockPrisma: any = {
       },
       pendingChatMessage: {
         deleteMany: jest.fn(async ({ where }: any) => {
-          consumedIds = where?.id?.in ?? (where?.id ? [where.id] : []);
-          return { count: consumedIds.length };
+          const ids: string[] = where?.id?.in ?? (where?.id ? [where.id] : []);
+          const existing = ids.filter((id) => pendingRows.some((r) => r.id === id));
+          consumedIds = existing;
+          return { count: existing.length };
         }),
       },
     };
@@ -269,6 +271,7 @@ jest.mock('./chat-gate', () => ({ mapAttachmentForAgent: (a: any) => mockMapAtta
 import {
   enqueueChatMessage, peekOldest, deletePending, countPending, countPendingUser, readPendingOrigin, MAX_QUEUE_DEPTH,
   SUPERSEDED_STEER_NOTE_PREFIX, oldestPendingHead, COALESCED_FOLLOW_UP_PREFIX, QUEUE_COALESCE_MAX_CHARS,
+  __resetDrainAttemptLedgerForTests,
 } from './message-queue.service';
 import { drainChatQueue, nudgeQueueDrainSoon, startDetachedChatRun } from './chat-agent.service';
 import { runCodingAgent } from '../coding/agent';
@@ -299,6 +302,7 @@ beforeEach(() => {
   pendingSeq = 0;
   transcriptRows.length = 0;
   redisStore.clear(); // a leaked liveness key must not fail a later claim
+  __resetDrainAttemptLedgerForTests();
 });
 
 describe('enqueueChatMessage', () => {
@@ -1008,15 +1012,16 @@ describe('Unified queue handover, user-source position, ChatFile fallback & SSE 
         { mediaType: 'image/jpeg', data: Buffer.from('jpeg-binary-bytes').toString('base64'), name: 'sample-photo.jpg' },
       ]);
       await waitFor(() => !isRunActive(`chat:${CID}`));
-      // Redis blob cleanup runs after durable commit
-      expect(mockRedis.del).toHaveBeenCalledWith('cm:upload:up-cf-1');
+      // Wave 9A P1 #7: shortens TTL to 15 min (EX 900) instead of premature DEL so Turn 2 tools (fill_pdf_form) work
+      expect(mockRedis.expire).toHaveBeenCalledWith('cm:upload:up-cf-1', 900);
+      expect(mockRedis.del).not.toHaveBeenCalledWith('cm:upload:up-cf-1');
     } finally {
       if (prevMoonshotKey === undefined) delete process.env.MOONSHOT_API_KEY;
       else process.env.MOONSHOT_API_KEY = prevMoonshotKey;
     }
   });
 
-  it('safe upload cleanup: does NOT delete Redis upload blobs if atomic persist fails', async () => {
+  it('safe upload cleanup: does NOT shorten or delete Redis upload blobs if atomic persist fails', async () => {
     const CID = 'chat-upload-safe';
     mockLoadAttachment.mockResolvedValue({
       type: 'document',
@@ -1029,15 +1034,51 @@ describe('Unified queue handover, user-source position, ChatFile fallback & SSE 
     const origTxImpl = mockPrisma.$transaction.getMockImplementation();
     mockPrisma.$transaction.mockRejectedValue(new Error('db write failed'));
     mockRedis.del.mockClear();
+    mockRedis.expire.mockClear();
     try {
       await expect(drainChatQueue(CID, 'u1')).resolves.toBe(true);
       await waitFor(() => !isRunActive(`chat:${CID}`));
-      // Pending row survived AND Redis upload blob was NOT prematurely deleted
+      await new Promise((r) => setTimeout(r, 120));
+      await waitFor(() => !isRunActive(`chat:${CID}`));
+      // Pending row survived AND Redis upload blob was NOT prematurely deleted or shortened
       expect(await countPending(CID)).toBe(1);
       expect(mockRedis.del).not.toHaveBeenCalledWith('cm:upload:up-keep-1');
+      expect(mockRedis.expire).not.toHaveBeenCalledWith('cm:upload:up-keep-1', 900);
     } finally {
       mockPrisma.$transaction.mockImplementation(origTxImpl);
       mockLoadAttachment.mockReset().mockResolvedValue(null);
+    }
+  });
+
+  it('Wave 9A P0 #2: cancelled Q1 (deleteMany returns 0) inserts ZERO CrossModelMessage, aborts slot cleanly, and re-peeks Q2', async () => {
+    const CID = 'chat-cancel-race';
+    const q1 = await enqueueChatMessage({ chatId: CID, userId: 'u1', content: 'cancelled Q1', mode: 'single_thinking', source: 'user' });
+    const q2 = await enqueueChatMessage({ chatId: CID, userId: 'u1', content: 'live Q2', mode: 'single_thinking', source: 'user' });
+    expect(q1.id).toBeTruthy();
+    expect(q2.id).toBeTruthy();
+
+    const origTxImpl = mockPrisma.$transaction.getMockImplementation();
+    let intercepted = false;
+    mockPrisma.$transaction.mockImplementation(async (fn: any) => {
+      if (!intercepted) {
+        intercepted = true;
+        const idx = pendingRows.findIndex((r) => r.id === q1.id);
+        if (idx >= 0) pendingRows.splice(idx, 1);
+      }
+      return origTxImpl!(fn);
+    });
+    mockRunCodingAgent.mockClear();
+    mockPrisma.crossModelMessage.create.mockClear();
+    try {
+      await expect(drainChatQueue(CID, 'u1')).resolves.toBe(true);
+      await waitFor(() => mockRunCodingAgent.mock.calls.some((c) => String(c[0]?.userMessage).includes('live Q2')));
+      await waitFor(() => !isRunActive(`chat:${CID}`));
+      expect(mockRunCodingAgent.mock.calls.some((c) => String(c[0]?.userMessage).includes('cancelled Q1'))).toBe(false);
+      expect(transcriptRows.some((r) => r.chatId === CID && r.content.includes('cancelled Q1'))).toBe(false);
+      expect(transcriptRows.some((r) => r.chatId === CID && r.content.includes('live Q2'))).toBe(true);
+      expect(await countPending(CID)).toBe(0);
+    } finally {
+      mockPrisma.$transaction.mockImplementation(origTxImpl);
     }
   });
 });

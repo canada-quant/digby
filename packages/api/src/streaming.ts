@@ -62,7 +62,19 @@ export interface SseCompleteEvent {
   };
 }
 /** Terminal failure. */
-export interface SseErrorEvent { type: 'error'; data: { message: string; status?: number; code?: string } }
+export interface SseErrorEvent {
+  type: 'error';
+  data: {
+    message: string;
+    /** True when the client transport (network drop / read-idle timeout) synthesized this event. */
+    transport?: boolean;
+    /** HTTP status when the initial SSE GET returned a non-2xx status. */
+    status?: number;
+    code?: string;
+    /** Machine-readable transport failure cause (e.g. `'stream_idle_timeout'`). */
+    reason?: string;
+  };
+}
 /** Coding-run init (mode/engine metadata). */
 export interface SseInitEvent { type: 'init'; data: { mode?: string; engine?: string; webSearch?: boolean } }
 /** Replay backlog marker (coding attach). */
@@ -121,6 +133,8 @@ export interface ParsedFrame {
   event: SseEvent;
   /** The `id:` line, when present (coding resume cursor `<runId>:<seq>`). */
   id?: string;
+  /** Alias of `id` for callers reading the parsed SSE frame identifier. */
+  frameId?: string;
 }
 
 /**
@@ -173,7 +187,7 @@ export class SseParser {
     } catch {
       event = { type: 'raw', raw: data };
     }
-    return { event, id };
+    return id !== undefined ? { event, id, frameId: id } : { event, id };
   }
 }
 
@@ -203,26 +217,109 @@ function byteFallback(v: Uint8Array): string {
   return s;
 }
 
+/** Default read-idle watchdog timeout for SSE connections (server sends `: hb` every 20s). */
+export const DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS = 45_000;
+/** Default bounded timeout for register / upload JSON POSTs. */
+export const DEFAULT_STREAM_POST_TIMEOUT_MS = 30_000;
+
+interface TimerGlobals {
+  AbortController?: new () => { signal: unknown; abort(): void };
+  setTimeout?: (cb: () => void, ms: number) => unknown;
+  clearTimeout?: (id: unknown) => void;
+}
+
+/**
+ * Bounded-timeout JSON POST with single-flight 401 token refresh + one retry.
+ * Used by `/stream/register` and `/upload` so stalled cellular sockets fail
+ * cleanly with ApiError(408) and expired Bearer tokens recover seamlessly.
+ */
+async function postJsonWithTimeoutAndRetry(
+  client: DigbyApiClient,
+  path: string,
+  serializedBody: string,
+  timeoutMs: number = DEFAULT_STREAM_POST_TIMEOUT_MS
+): Promise<FetchResponse> {
+  const { baseUrl, doFetch } = client.transport;
+  const g = globalThis as unknown as TimerGlobals;
+
+  const postOnce = async (tok: string | undefined): Promise<FetchResponse> => {
+    const needsTimer = typeof timeoutMs === 'number' && timeoutMs > 0;
+    const ac = needsTimer && g.AbortController ? new g.AbortController() : undefined;
+    let timedOut = false;
+    let timer: unknown;
+
+    const fetchPromise = doFetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+      },
+      body: serializedBody,
+      ...(ac ? { signal: ac.signal } : {}),
+    });
+
+    let racePromise: Promise<FetchResponse> = fetchPromise;
+    if (needsTimer && g.setTimeout) {
+      fetchPromise.catch(() => {});
+      racePromise = Promise.race([
+        fetchPromise,
+        new Promise<FetchResponse>((_, reject) => {
+          timer = g.setTimeout!(() => {
+            timedOut = true;
+            try { ac?.abort(); } catch { /* ignore */ }
+            reject(new ApiError(408, 'Request timed out', path));
+          }, timeoutMs);
+        }),
+      ]);
+    }
+
+    try {
+      return await racePromise;
+    } catch (err) {
+      if (timedOut) {
+        if (err instanceof ApiError && err.status === 408) throw err;
+        throw new ApiError(408, 'Request timed out', path);
+      }
+      throw err;
+    } finally {
+      if (timer !== undefined) g.clearTimeout?.(timer);
+    }
+  };
+
+  let token = await client.freshAccessToken();
+  let res = await postOnce(token);
+  if (res.status === 401) {
+    try {
+      token = await client.refresh();
+      res = await postOnce(token);
+    } catch {
+      // keep original 401 response
+    }
+  }
+  return res;
+}
+
 /**
  * Open a Bearer-authenticated SSE connection and pump events to `handlers`.
  * Works with any FetchLike whose responses expose `body.getReader()`
- * (expo/fetch, native fetch, undici). Non-2xx → ApiError (no retry loop —
- * a stream that 401s mid-conversation is surfaced to the caller, who can
- * refresh + reopen).
+ * (expo/fetch, native fetch, undici). Passes an AbortSignal so `dispose()`
+ * cancels the underlying transport task, retries once after `client.refresh()`
+ * on an initial HTTP 401, and guards against half-open TCP stalls with a
+ * configurable `readIdleTimeoutMs` watchdog (default 45_000 ms, reset on every
+ * non-empty chunk including `: hb` / `: keepalive` comments).
  */
 export async function openStream(
   client: DigbyApiClient,
   path: string,
   handlers: StreamHandlers,
-  opts?: { headers?: Record<string, string> }
+  opts?: { headers?: Record<string, string>; readIdleTimeoutMs?: number }
 ): Promise<StreamHandle> {
   const { baseUrl, doFetch } = client.transport;
-  const token = await client.freshAccessToken();
-  const headers: Record<string, string> = {
+  const makeHeaders = (tok: string | undefined): Record<string, string> => ({
     Accept: 'text/event-stream',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
     ...opts?.headers,
-  };
+  });
 
   // ONE decoder per CONNECTION with {stream:true}: a multi-byte UTF-8 char
   // split across two reads stays pending in the decoder until its tail bytes
@@ -232,20 +329,89 @@ export async function openStream(
   }).TextDecoder;
   const decoder = TD ? new TD('utf-8') : undefined;
 
+  const g = globalThis as unknown as TimerGlobals;
+  const abortController = g.AbortController ? new g.AbortController() : undefined;
+
+  const rawIdleMs = opts?.readIdleTimeoutMs;
+  const idleMs = rawIdleMs === undefined ? DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS : rawIdleMs;
+  let idleTimedOut = false;
+  let idleTimer: unknown;
+  let rejectIdle: ((err: Error) => void) | null = null;
+
+  const clearIdleTimer = (): void => {
+    if (idleTimer !== undefined) {
+      g.clearTimeout?.(idleTimer);
+      idleTimer = undefined;
+    }
+  };
+
   let disposed = false;
   let reader: StreamReader | undefined;
 
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    clearIdleTimer();
+    try { abortController?.abort(); } catch { /* already aborted */ }
+    try { reader?.cancel?.(); } catch { /* already closed */ }
+  };
+
+  const armIdleTimer = (): void => {
+    clearIdleTimer();
+    if (!(idleMs > 0) || !g.setTimeout || disposed) return;
+    idleTimer = g.setTimeout(() => {
+      idleTimer = undefined;
+      if (disposed) return;
+      idleTimedOut = true;
+      try { abortController?.abort(); } catch { /* already aborted */ }
+      try { void reader?.cancel?.(); } catch { /* already closed */ }
+      rejectIdle?.(new Error(`Stream idle timeout after ${idleMs}ms`));
+    }, idleMs);
+  };
+
+  if (handlers.signal?.aborted) {
+    dispose();
+  } else {
+    handlers.signal?.addEventListener?.('abort', dispose);
+  }
+
   const done = (async () => {
+    if (disposed) return;
+    let token = await client.freshAccessToken();
+    const fetchOnce = (tok: string | undefined) =>
+      doFetch(`${baseUrl}${path}`, {
+        headers: makeHeaders(tok),
+        ...(abortController ? { signal: abortController.signal } : {}),
+      });
     let res: FetchResponse;
     try {
-      res = await doFetch(`${baseUrl}${path}`, { headers });
+      res = await fetchOnce(token);
+      if (res.status === 401 && !disposed) {
+        try {
+          token = await client.refresh();
+          res = await fetchOnce(token);
+        } catch {
+          // keep original 401 response
+        }
+      }
     } catch (err) {
-      if (!disposed) handlers.onEvent({ type: 'error', data: { message: err instanceof Error ? err.message : String(err) } });
+      if (!disposed) {
+        handlers.onEvent({
+          type: 'error',
+          data: { message: err instanceof Error ? err.message : String(err), transport: true },
+        });
+      }
       return;
     }
+    if (disposed) return;
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      if (!disposed) handlers.onEvent({ type: 'error', data: { message: text || `Stream failed with status ${res.status}` } });
+      if (!disposed) {
+        handlers.onEvent({
+          type: 'error',
+          data: { message: text || `Stream failed with status ${res.status}`, status: res.status },
+        });
+      }
       return;
     }
     if (!res.body?.getReader) {
@@ -254,10 +420,24 @@ export async function openStream(
     }
     const parser = new SseParser();
     reader = res.body.getReader();
+    const idlePromise =
+      idleMs > 0 && g.setTimeout
+        ? new Promise<never>((_, rej) => {
+            rejectIdle = rej;
+          })
+        : null;
+    idlePromise?.catch(() => {});
     try {
+      armIdleTimer();
       for (;;) {
-        const { done: rdDone, value } = await reader.read();
+        const readStep = reader.read();
+        if (idlePromise) readStep.catch(() => {});
+        const { done: rdDone, value } = idlePromise
+          ? await Promise.race([readStep, idlePromise])
+          : await readStep;
         if (rdDone || disposed || value == null) break;
+        const nonEmpty = typeof value === 'string' ? value.length > 0 : value.byteLength > 0;
+        if (nonEmpty) armIdleTimer();
         const text =
           typeof value === 'string'
             ? value
@@ -275,21 +455,33 @@ export async function openStream(
         if (tail) for (const f of parser.push(tail)) handlers.onEvent(f.event, f.id);
       }
     } catch (err) {
-      // A dropped connection ends the stream; the RUN survives server-side
-      // (detached runs) — the caller re-attaches via chatStream().
-      if (!disposed) handlers.onEvent({ type: 'error', data: { message: err instanceof Error ? err.message : String(err) } });
+      // A dropped connection or half-open stall ends the stream; the RUN
+      // survives server-side (detached runs) — the caller re-attaches via
+      // attachChatStream().
+      if (!disposed) {
+        if (idleTimedOut) {
+          handlers.onEvent({
+            type: 'error',
+            data: {
+              message: `Stream idle timeout after ${idleMs}ms`,
+              transport: true,
+              reason: 'stream_idle_timeout',
+            },
+          });
+        } else {
+          handlers.onEvent({
+            type: 'error',
+            data: { message: err instanceof Error ? err.message : String(err), transport: true },
+          });
+        }
+      }
     } finally {
+      clearIdleTimer();
       try { await reader.cancel?.(); } catch { /* already closed */ }
     }
   })();
 
-  return {
-    done,
-    dispose(): void {
-      disposed = true;
-      try { reader?.cancel?.(); } catch { /* already closed */ }
-    },
-  };
+  return { done, dispose };
 }
 
 // ── Typed streaming endpoints ───────────────────────────────────────────────
@@ -303,6 +495,10 @@ export interface SendMessageParams {
   browserClientId?: string;
   clientSurface?: string;
   clientDeviceName?: string;
+  /** Optional bounded timeout in ms for `/stream/register` (default 30_000). */
+  timeoutMs?: number;
+  /** Optional read-idle watchdog timeout in ms for the opened SSE stream (default 45_000). */
+  readIdleTimeoutMs?: number;
 }
 
 export interface SendMessageResult {
@@ -320,25 +516,23 @@ export interface SendMessageResult {
 export async function sendMessageStream(
   client: DigbyApiClient,
   params: SendMessageParams,
-  onEvent: (ev: SseEvent) => void
+  onEvent: (ev: SseEvent, frameId?: string) => void
 ): Promise<SendMessageResult> {
-  // 1. Register (Bearer) — the register response carries NO auth-refresh loop;
-  //    a 401 here means the caller should refresh+retry.
-  const { baseUrl, doFetch } = client.transport;
-  const token = await client.freshAccessToken();
-  const regHeaders: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
+  // 1. Register (Bearer) — bounded timeout + retry once after single-flight refresh on 401.
   const body: Record<string, unknown> = { message: params.message, mode: params.mode ?? 'single_thinking' };
   if (params.chatId) body.chatId = params.chatId;
   if (params.uploadIds?.length) body.uploadId = params.uploadIds;
+  if (params.webSearch !== undefined) body.webSearch = params.webSearch;
+  if (params.browserClientId) body.browserClientId = params.browserClientId;
+  if (params.clientSurface) body.clientSurface = params.clientSurface;
+  if (params.clientDeviceName) body.clientDeviceName = params.clientDeviceName;
 
-  const regRes = await doFetch(`${baseUrl}/api/digby/stream/register`, {
-    method: 'POST',
-    headers: regHeaders,
-    body: JSON.stringify(body),
-  });
+  const regRes = await postJsonWithTimeoutAndRetry(
+    client,
+    '/api/digby/stream/register',
+    JSON.stringify(body),
+    params.timeoutMs ?? DEFAULT_STREAM_POST_TIMEOUT_MS
+  );
   if (!regRes.ok) {
     const text = await regRes.text().catch(() => '');
     throw new ApiError(regRes.status, text || `Register failed with status ${regRes.status}`, '/api/digby/stream/register');
@@ -361,9 +555,10 @@ export async function sendMessageStream(
           chatIdResolved = true;
           resolveChatId?.((ev as SseChatTitleEvent).data.chatId);
         }
-        onEvent(ev);
+        onEvent(ev, frameId);
       },
-    }
+    },
+    params.readIdleTimeoutMs !== undefined ? { readIdleTimeoutMs: params.readIdleTimeoutMs } : undefined
   );
   void stream.done.then(() => { if (!chatIdResolved) resolveChatId?.(undefined); });
   return { stream, chatId };
@@ -414,8 +609,6 @@ export async function queueMessageBehindLive(
   client: DigbyApiClient,
   params: SendMessageParams & { chatId: string; timeoutMs?: number }
 ): Promise<QueueMessageResult> {
-  const { baseUrl, doFetch } = client.transport;
-  let token = await client.freshAccessToken();
   const body: Record<string, unknown> = {
     message: params.message,
     mode: params.mode ?? 'auto',
@@ -427,26 +620,14 @@ export async function queueMessageBehindLive(
   if (params.clientSurface) body.clientSurface = params.clientSurface;
   if (params.clientDeviceName) body.clientDeviceName = params.clientDeviceName;
   const serializedBody = JSON.stringify(body);
+  const timeoutMs = params.timeoutMs ?? 20_000;
 
-  const postRegister = (tok: string | undefined) =>
-    doFetch(`${baseUrl}/api/digby/stream/register`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
-      },
-      body: serializedBody,
-    });
-
-  let regRes = await postRegister(token);
-  if (regRes.status === 401) {
-    try {
-      token = await client.refresh();
-      regRes = await postRegister(token);
-    } catch {
-      // keep original 401 response
-    }
-  }
+  const regRes = await postJsonWithTimeoutAndRetry(
+    client,
+    '/api/digby/stream/register',
+    serializedBody,
+    timeoutMs
+  );
   if (!regRes.ok) {
     const text = await regRes.text().catch(() => '');
     throw new ApiError(
@@ -460,11 +641,7 @@ export async function queueMessageBehindLive(
     throw new ApiError(500, 'Queue register response missing streamToken', '/api/digby/stream/register');
   }
 
-  const g = globalThis as unknown as {
-    setTimeout?: (cb: () => void, ms: number) => unknown;
-    clearTimeout?: (id: unknown) => void;
-  };
-  const timeoutMs = params.timeoutMs ?? 20_000;
+  const g = globalThis as unknown as TimerGlobals;
 
   return new Promise<QueueMessageResult>((resolve, reject) => {
     let settled = false;
@@ -553,6 +730,20 @@ export async function queueMessageBehindLive(
   });
 }
 
+export interface AttachChatStreamOptions {
+  /** Resume cursor (`<runId>:<seq>` from a prior SSE frame's `id:` line). */
+  afterSeq?: string;
+  /** Optional read-idle watchdog timeout in ms (defaults to 45_000). */
+  readIdleTimeoutMs?: number;
+  /** Optional caller AbortSignal. */
+  signal?: StreamHandlers['signal'];
+}
+
+export interface UploadAttachmentOptions {
+  /** Bounded upload timeout in ms (defaults to 30_000). */
+  timeoutMs?: number;
+}
+
 /**
  * Attach to a chat's ACTIVE run (viewer — a disconnect never cancels the run).
  * The mobile app uses this on app foreground / screen focus to resume a live
@@ -561,33 +752,72 @@ export async function queueMessageBehindLive(
 export function attachChatStream(
   client: DigbyApiClient,
   chatId: string,
-  onEvent: (ev: SseEvent) => void
+  onEvent: (ev: SseEvent, frameId?: string) => void,
+  opts?: AttachChatStreamOptions
 ): Promise<StreamHandle> {
-  return openStream(client, `/api/digby/chats/${encodeURIComponent(chatId)}/stream`, { onEvent });
+  const base = `/api/digby/chats/${encodeURIComponent(chatId)}/stream`;
+  const path = opts?.afterSeq
+    ? `${base}${base.includes('?') ? '&' : '?'}after_seq=${encodeURIComponent(opts.afterSeq)}`
+    : base;
+  return openStream(
+    client,
+    path,
+    { onEvent, signal: opts?.signal },
+    opts?.readIdleTimeoutMs !== undefined ? { readIdleTimeoutMs: opts.readIdleTimeoutMs } : undefined
+  );
 }
 
 /**
- * Upload an image (base64 JSON — the browser path's exact body shape) through
- * the existing open /upload endpoint. Returns the uploadId the stream
- * registration accepts as `uploadId: [ … ]`.
+ * Open an SSE stream for a pre-registered `streamToken` (used by escalation /
+ * Dig deeper & rerun handshakes where the caller registered its own token).
  */
-export async function uploadImage(
+export function openStreamWithToken(
   client: DigbyApiClient,
-  image: { filename: string; mimeType: string; base64: string }
+  streamToken: string,
+  onEvent: (ev: SseEvent, frameId?: string) => void,
+  opts?: { readIdleTimeoutMs?: number; signal?: StreamHandlers['signal'] }
+): Promise<StreamHandle> {
+  return openStream(
+    client,
+    `/api/digby/stream?streamToken=${encodeURIComponent(streamToken)}`,
+    { onEvent, signal: opts?.signal },
+    opts?.readIdleTimeoutMs !== undefined ? { readIdleTimeoutMs: opts.readIdleTimeoutMs } : undefined
+  );
+}
+
+/**
+ * Upload a file attachment (image, PDF, or supported document as base64 JSON —
+ * the browser path's exact body shape) through the /upload endpoint. Returns
+ * the uploadId the stream registration accepts as `uploadId: [ … ]`.
+ * Bounded by `timeoutMs` (default 30_000 ms) and retries once on HTTP 401 via
+ * single-flight token refresh.
+ */
+export async function uploadAttachment(
+  client: DigbyApiClient,
+  file: { filename: string; mimeType: string; base64: string },
+  opts?: UploadAttachmentOptions
 ): Promise<{ uploadId: string; type: string; filename: string; preview?: string; documentId?: string }> {
-  const { baseUrl, doFetch } = client.transport;
-  const token = await client.freshAccessToken();
-  const res = await doFetch(`${baseUrl}/api/digby/upload`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: JSON.stringify(image),
-  });
+  const res = await postJsonWithTimeoutAndRetry(
+    client,
+    '/api/digby/upload',
+    JSON.stringify(file),
+    opts?.timeoutMs ?? DEFAULT_STREAM_POST_TIMEOUT_MS
+  );
   if (!res.ok) {
     const text = await res.text().catch(() => '');
     throw new ApiError(res.status, text || `Upload failed with status ${res.status}`, '/api/digby/upload');
   }
   return (await res.json()) as { uploadId: string; type: string; filename: string; preview?: string; documentId?: string };
+}
+
+/**
+ * Upload an image (base64 JSON — the browser path's exact body shape) through
+ * the existing open /upload endpoint. Alias of `uploadAttachment`.
+ */
+export async function uploadImage(
+  client: DigbyApiClient,
+  image: { filename: string; mimeType: string; base64: string },
+  opts?: UploadAttachmentOptions
+): Promise<{ uploadId: string; type: string; filename: string; preview?: string; documentId?: string }> {
+  return uploadAttachment(client, image, opts);
 }

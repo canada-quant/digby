@@ -59,29 +59,49 @@ export async function acquireSessionRunLock(sessionId: string, ownerToken?: stri
   return r === 'OK';
 }
 
+const REFRESH_LOCK_LUA =
+  "local cur = redis.call('GET', KEYS[1]); if not cur then redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2])); return {'reacquired'} end; if cur == ARGV[1] then redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2])); return {'refreshed'} end; return {'mismatch', cur}";
+
+const RELEASE_LOCK_LUA =
+  "local cur = redis.call('GET', KEYS[1]); if not cur then return {'missing'} end; if cur == ARGV[1] then redis.call('DEL', KEYS[1]); return {'released'} end; return {'mismatch', cur}";
+
+const TAKE_CANCEL_LUA =
+  "local v = redis.call('GET', KEYS[1]); if not v then return nil end; redis.call('DEL', KEYS[1]); return v";
+
 /**
- * Extend the lock — HOLDER-ONLY (audit #8): the stored token must match the
- * caller's or the refresh is refused with a warn. GET-compare (the module's
- * plain-command best-effort style; the race window between GET and SET is a
- * heartbeat against a 6-min TTL). A MISSING key also refuses — the lock was
- * lost (expired mid-run); silently re-creating it here would let a paused
- * zombie steal the session back from whoever legitimately acquired it next.
- * TTL semantics unchanged (EX LOCK_TTL_SEC on the owner's refresh).
+ * Extend the lock — HOLDER-ONLY (audit #8 + Wave 9B atomic Lua):
+ * Uses an atomic Lua compare-and-expire / compare-and-reacquire script on real
+ * Redis so there is zero TOCTOU window between GET and SET/EXPIRE (falling back
+ * to the plain-command sequence only on minimal mocks lacking `eval`).
  */
 export async function refreshSessionRunLock(sessionId: string, ownerToken?: string): Promise<void> {
   const token = ownerToken ?? defaultOwnerToken();
-  const holder = await redisClient.get(KEY(sessionId)).catch(() => undefined);
-  if (holder === undefined) return; // Redis hiccup — best-effort, same as before
+  const key = KEY(sessionId);
+  const evalFn = (redisClient as any).eval;
+  if (typeof evalFn === 'function') {
+    const res = await evalFn.call(redisClient, REFRESH_LOCK_LUA, {
+      keys: [key],
+      arguments: [token, String(LOCK_TTL_SEC)],
+    }).catch(() => undefined);
+    if (!Array.isArray(res)) return;
+    const outcome = res[0];
+    if (outcome === 'refreshed') return;
+    if (outcome === 'reacquired') {
+      await warnLock(`session-run-lock: lock for session ${sessionId} was MISSING (evicted or Redis restarted) — re-acquired by its live owner ${token}`);
+      void import('../platform/loop-metrics.service')
+        .then((m) => m.recordLoopMetric({ kind: m.LOOP_METRIC_KINDS.RUN_LOCK_REACQUIRED, sessionId, meta: { owner: token.slice(0, 60) } }))
+        .catch(() => {});
+      return;
+    }
+    if (outcome === 'mismatch') {
+      await warnLock(`session-run-lock: refresh refused for session ${sessionId} — held by another owner (${String(res[1] ?? '')}); caller ${token} no-ops`);
+    }
+    return;
+  }
+  const holder = await redisClient.get(key).catch(() => undefined);
+  if (holder === undefined) return;
   if (holder === null) {
-    // MISSING key (autonomy loop #14, 2026-09-21): the lock was lost while the
-    // run is still live — an allkeys-lru EVICTION (Redis at its 256 MB cap
-    // evicted run locks; session 82656032 then ran THREE runs at once on one
-    // worktree, 21:28–22:30Z) or a Redis restart (the 21:43Z box-A outage
-    // flushed every lock). Re-acquire with NX: nobody holds it, so this is the
-    // live owner re-establishing its own mutex — not a zombie steal (a zombie
-    // whose session was legitimately re-acquired sees NX fail below and is
-    // refused exactly as before).
-    const r = await redisClient.set(KEY(sessionId), token, { NX: true, EX: LOCK_TTL_SEC }).catch(() => null);
+    const r = await redisClient.set(key, token, { NX: true, EX: LOCK_TTL_SEC }).catch(() => null);
     if (r === 'OK') {
       await warnLock(`session-run-lock: lock for session ${sessionId} was MISSING (evicted or Redis restarted) — re-acquired by its live owner ${token}`);
       void import('../platform/loop-metrics.service')
@@ -96,24 +116,37 @@ export async function refreshSessionRunLock(sessionId: string, ownerToken?: stri
     await warnLock(`session-run-lock: refresh refused for session ${sessionId} — held by another owner (${holder}); caller ${token} no-ops`);
     return;
   }
-  await redisClient.set(KEY(sessionId), token, { EX: LOCK_TTL_SEC }).catch(() => {});
+  await redisClient.set(key, token, { EX: LOCK_TTL_SEC }).catch(() => {});
 }
 
 /**
- * Release the lock when the run ends — HOLDER-ONLY (audit #8): a non-owner
- * release warns and no-ops (deleting another worker's live lock re-opened the
- * two-runs-one-worktree hole this lock exists to close). Releasing an
- * already-expired lock (key gone) is a silent no-op — idempotent, nothing held.
+ * Release the lock when the run ends — HOLDER-ONLY (audit #8 + Wave 9B atomic Lua):
+ * Atomically checks owner token and DELs in one Lua script so a stale worker can
+ * never delete a new owner's lock between GET and DEL (mock-safe fallback when
+ * Redis lacks `eval`).
  */
 export async function releaseSessionRunLock(sessionId: string, ownerToken?: string): Promise<void> {
   const token = ownerToken ?? defaultOwnerToken();
-  const holder = await redisClient.get(KEY(sessionId)).catch(() => undefined);
-  if (holder === undefined || holder === null) return; // hiccup or already expired
+  const key = KEY(sessionId);
+  const evalFn = (redisClient as any).eval;
+  if (typeof evalFn === 'function') {
+    const res = await evalFn.call(redisClient, RELEASE_LOCK_LUA, {
+      keys: [key],
+      arguments: [token],
+    }).catch(() => undefined);
+    if (!Array.isArray(res)) return;
+    if (res[0] === 'mismatch') {
+      await warnLock(`session-run-lock: release refused for session ${sessionId} — held by another owner (${String(res[1] ?? '')}); caller ${token} no-ops`);
+    }
+    return;
+  }
+  const holder = await redisClient.get(key).catch(() => undefined);
+  if (holder === undefined || holder === null) return;
   if (holder !== token) {
     await warnLock(`session-run-lock: release refused for session ${sessionId} — held by another owner (${holder}); caller ${token} no-ops`);
     return;
   }
-  await redisClient.del(KEY(sessionId)).catch(() => {});
+  await redisClient.del(key).catch(() => {});
 }
 
 /** True if SOME instance currently holds this session's run lock (liveness check). */
@@ -143,11 +176,12 @@ export async function isSessionRunLockedStrict(sessionId: string): Promise<boole
  * degrades to "cancel/steer missed this beat", never a thrown 500).
  * ==================================================================== */
 
-import { ChatImage, MAX_IMAGES } from './chat-images';
+import { ChatImage, MAX_IMAGES, MAX_TOTAL_BYTES } from './chat-images';
 import { SessionFilePayload, MAX_FILES } from './chat-files';
 import { CANCEL_ACTOR_KEY, CANCEL_ACTOR_TTL_SEC, hookAlarmCauseAwareDisabled } from '../platform/alarm-cause';
 
 const CANCEL_KEY = (sessionId: string) => `coding:session:cancel:${sessionId}`;
+const RUN_CANCEL_KEY = (runId: string) => `coding:run:cancel:${runId}`;
 const STEER_KEY = (sessionId: string) => `coding:session:steer:${sessionId}`;
 /** Matches the in-memory steer bound in live-runs.ts. */
 const STEER_CAP = 20;
@@ -155,18 +189,20 @@ const STEER_CAP = 20;
 /**
  * Ask the worker to cancel this session's active run (worker polls the key).
  *
- * ALARM-CAUSE-AWARE (supervisor SOTA 2026-10-20, platform/alarm-cause.ts):
- * when a CHAT requests the stop (stop_run — `actorChatId` + the run it
- * targets), the requester is written to `cancel-actor:<runId>` (TTL 1 h); the
- * run finalize reads it back so the run_failed it emits names `cancelledBy`
- * and is not an alarm, and the requester itself is the hook actor (never woken
- * by its own stop). The owner's Stop button passes nothing — that stop stays
- * an alarm. Kill switch HOOK_ALARM_CAUSE_AWARE_DISABLED=1 writes no actor.
+ * Wave 9B Class 2.2: when `runId` is known, scope the cancel key to
+ * `coding:run:cancel:<runId>` so a stale Stop against an already-finishing run
+ * can NEVER poison and self-kill the next run on the same session. Callers
+ * without a runId keep the legacy session-scoped key as fallback.
  */
-export async function requestRunCancel(sessionId: string, opts?: { runId?: string | null; actorChatId?: string | null }): Promise<void> {
-  await redisClient.set(CANCEL_KEY(sessionId), '1', { EX: 600 }).catch(() => {});
+export async function requestRunCancel(
+  sessionId: string,
+  optsOrRunId?: { runId?: string | null; actorChatId?: string | null } | string,
+): Promise<void> {
+  const opts = typeof optsOrRunId === 'string' ? { runId: optsOrRunId } : optsOrRunId;
   const runId = typeof opts?.runId === 'string' ? opts.runId.trim() : '';
   const actor = typeof opts?.actorChatId === 'string' ? opts.actorChatId.trim() : '';
+  const cancelKey = runId ? RUN_CANCEL_KEY(runId) : CANCEL_KEY(sessionId);
+  await redisClient.set(cancelKey, '1', { EX: 600 }).catch(() => {});
   if (runId && actor && !hookAlarmCauseAwareDisabled()) {
     await redisClient.set(CANCEL_ACTOR_KEY(runId), actor, { EX: CANCEL_ACTOR_TTL_SEC }).catch(() => {});
   }
@@ -179,46 +215,110 @@ export async function readRunCancelActor(runId: string): Promise<string | null> 
   return typeof v === 'string' && v.trim() ? v.trim() : null;
 }
 
-/**
- * Worker-side cancel poll: true if a cancel was requested since the last poll.
- * Takes (GET then DEL) so one request cancels exactly one run.
- */
-export async function takeRunCancelRequest(sessionId: string): Promise<boolean> {
-  const key = CANCEL_KEY(sessionId);
+async function takeCancelKey(key: string): Promise<boolean> {
+  const evalFn = (redisClient as any).eval;
+  if (typeof evalFn === 'function') {
+    const v = await evalFn.call(redisClient, TAKE_CANCEL_LUA, { keys: [key], arguments: [] }).catch(() => null);
+    return v != null;
+  }
   const v = await redisClient.get(key).catch(() => null);
   if (v == null) return false;
   await redisClient.del(key).catch(() => {});
   return true;
 }
 
-/** Queue a steer message for the session's active run (newest 20 kept).
- * `messageIds` (ticket fc7b2ca7): id(s) of user transcript row(s) that ALREADY
- * carry this payload's content — the controller persists a steer eagerly (so it
- * survives a reload) and pre-generates the row id so it can ride the mailbox.
- * The stranded-steer recovery forwards them as RunInput.existingUserMessageIds
- * so the recovered run's input persist ADOPTS that row instead of inserting a
- * second, byte-identical user row.
- * `origin` / `sourceChatId` (audit 2026-10-08 W2-9): WHO sent the steer — a
- * peer agent, a schedule firing, a result hook, a webhook; absent = the owner
- * typed it. The worker frames the injected text by it (steer-framing.ts)
- * instead of calling every steer "The user sent this". */
+/**
+ * Worker-side cancel poll: true if a cancel was requested since the last poll.
+ * Checks run-scoped `coding:run:cancel:<runId>` first when `runId` is given,
+ * then falls back to legacy session-scoped `coding:session:cancel:<sessionId>`.
+ */
+export async function takeRunCancelRequest(sessionId: string, runId?: string | null): Promise<boolean> {
+  const rid = typeof runId === 'string' ? runId.trim() : '';
+  if (rid && await takeCancelKey(RUN_CANCEL_KEY(rid))) return true;
+  return takeCancelKey(CANCEL_KEY(sessionId));
+}
+
+/**
+ * Clear any unconsumed cancel key once a run finalizes so stale stop requests
+ * cannot linger in Redis. Clears `coding:run:cancel:<runId>` when `runId` is
+ * given, or the legacy session key when omitted.
+ */
+export async function clearRunCancel(sessionId: string, runId?: string | null): Promise<void> {
+  const rid = typeof runId === 'string' ? runId.trim() : '';
+  const key = rid ? RUN_CANCEL_KEY(rid) : CANCEL_KEY(sessionId);
+  await redisClient.del(key).catch(() => {});
+}
+
 export type SteerOrigin = 'user' | 'schedule' | 'hook' | 'agent' | 'webhook';
-export async function pushSteerMessage(sessionId: string, payload: { text: string; images?: ChatImage[]; files?: SessionFilePayload[]; messageIds?: string[]; origin?: SteerOrigin; sourceChatId?: string }): Promise<void> {
+
+/** Exact per-entry steer mailbox payload (preserved across drain/restore). */
+export interface SteerMailboxEntry {
+  text: string;
+  images?: ChatImage[];
+  files?: SessionFilePayload[];
+  messageIds?: string[];
+  origin?: SteerOrigin;
+  sourceChatId?: string;
+  harnessAppended?: string;
+}
+
+/** Queue a steer message for the session's active run (newest 20 kept). */
+export async function pushSteerMessage(sessionId: string, payload: SteerMailboxEntry): Promise<void> {
   const key = STEER_KEY(sessionId);
   await redisClient.rPush(key, JSON.stringify(payload)).catch(() => {});
   await redisClient.lTrim(key, -STEER_CAP, -1).catch(() => {});
 }
 
 /**
- * Worker-side steer drain (called once per top-level step, wired as the run's
- * injectSystem). Bounded LPOP loop (≤ STEER_CAP) with the SAME merge semantics
- * as live-runs.ts drainSteer: texts join '\n\n'; images concatenate, capped at
- * MAX_IMAGES with a drop note appended to the text; files (7f546b03)
- * concatenate the same way, capped at MAX_FILES. Empty → null.
+ * Restore drained steer entries to the HEAD of the mailbox in exact original
+ * FIFO order (LPUSH in reverse order) so restoring on SessionBusyError neither
+ * reorders older steers behind newly-arrived ones nor merges/launders mixed
+ * sender origins (Wave 9B Class 2.3).
  */
-export async function drainSteerMessages(sessionId: string): Promise<{ text: string; images: ChatImage[]; files: SessionFilePayload[]; messageIds: string[]; entries: Array<{ text: string; origin?: SteerOrigin; sourceChatId?: string }> } | null> {
+export async function restoreSteerEntries(
+  sessionId: string,
+  entries: ReadonlyArray<SteerMailboxEntry>,
+): Promise<void> {
+  if (!entries.length) return;
   const key = STEER_KEY(sessionId);
-  const batch: Array<{ text?: string; images?: ChatImage[]; files?: SessionFilePayload[]; messageIds?: string[]; origin?: SteerOrigin; sourceChatId?: string }> = [];
+  const lPushFn = (redisClient as any).lPush;
+  if (typeof lPushFn === 'function') {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      await lPushFn.call(redisClient, key, JSON.stringify(entries[i])).catch(() => {});
+    }
+    await redisClient.lTrim(key, -STEER_CAP, -1).catch(() => {});
+    return;
+  }
+  for (const entry of entries) {
+    await redisClient.rPush(key, JSON.stringify(entry)).catch(() => {});
+  }
+  await redisClient.lTrim(key, -STEER_CAP, -1).catch(() => {});
+}
+
+function steerImageDecodedBytes(img: ChatImage): number {
+  const b64 = typeof img?.data === 'string' ? img.data : '';
+  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((b64.length * 3) / 4) - pad);
+}
+
+/**
+ * Worker-side steer drain (called once per top-level step, wired as the run's
+ * injectSystem). Bounded LPOP loop (≤ STEER_CAP) with merge semantics: texts
+ * join '\n\n'; images concatenate, capped at MAX_IMAGES AND MAX_TOTAL_BYTES
+ * decoded with drop notes appended; files concatenate capped at MAX_FILES.
+ * Also returns `rawEntries` (the exact unmerged per-entry payloads in FIFO
+ * order) so stranded-steer restore preserves per-entry origins and ordering.
+ */
+export async function drainSteerMessages(sessionId: string): Promise<{
+  text: string;
+  images: ChatImage[];
+  files: SessionFilePayload[];
+  messageIds: string[];
+  entries: Array<{ text: string; origin?: SteerOrigin; sourceChatId?: string }>;
+  rawEntries: SteerMailboxEntry[];
+} | null> {
+  const key = STEER_KEY(sessionId);
+  const batch: Array<{ text?: string; images?: ChatImage[]; files?: SessionFilePayload[]; messageIds?: string[]; origin?: SteerOrigin; sourceChatId?: string; harnessAppended?: string }> = [];
   for (let i = 0; i < STEER_CAP; i++) {
     const raw = await redisClient.lPop(key).catch(() => null);
     if (raw == null) break;
@@ -229,15 +329,19 @@ export async function drainSteerMessages(sessionId: string): Promise<{ text: str
     }
   }
   if (!batch.length) return null;
+  const rawEntries: SteerMailboxEntry[] = batch.map((b) => ({
+    text: typeof b.text === 'string' ? b.text : '',
+    ...(Array.isArray(b.images) && b.images.length ? { images: b.images } : {}),
+    ...(Array.isArray(b.files) && b.files.length ? { files: b.files } : {}),
+    ...(Array.isArray(b.messageIds) && b.messageIds.length ? { messageIds: b.messageIds } : {}),
+    ...(isSteerOrigin(b.origin) ? { origin: b.origin } : {}),
+    ...(typeof b.sourceChatId === 'string' && b.sourceChatId ? { sourceChatId: b.sourceChatId } : {}),
+    ...(typeof b.harnessAppended === 'string' && b.harnessAppended ? { harnessAppended: b.harnessAppended } : {}),
+  }));
   const images = batch.flatMap(b => b.images ?? []);
   const files = batch.flatMap(b => b.files ?? []);
-  // fc7b2ca7: concatenate the already-persisted user-row ids the same way —
-  // the recovery forwards them so the follow-up run adopts those rows.
   const messageIds = batch.flatMap(b => Array.isArray(b.messageIds) ? b.messageIds : []);
   let text = batch.map(b => b.text ?? '').filter(Boolean).join('\n\n');
-  // audit 2026-10-08 W2-9: the same texts, one entry per queued steer, with
-  // the sender's origin — the worker frames each by who sent it. The cap
-  // notes below ride the LAST entry (the merged `text` keeps them as before).
   const entries: Array<{ text: string; origin?: SteerOrigin; sourceChatId?: string }> = batch
     .filter(b => typeof b.text === 'string' && b.text)
     .map(b => ({
@@ -252,6 +356,24 @@ export async function drainSteerMessages(sessionId: string): Promise<{ text: str
     capNotes.push(`[${dropped} attached image(s) dropped — a steer carries at most ${MAX_IMAGES}]`);
     text = `${text}${text ? '\n\n' : ''}[${dropped} attached image(s) dropped — a steer carries at most ${MAX_IMAGES}]`;
   }
+  // Wave 9B Class 3.1: enforce MAX_TOTAL_BYTES decoded across merged steer
+  // images too (individually valid steers can exceed 12 MB combined).
+  let totalImageBytes = 0;
+  let keptByBytes = 0;
+  for (let i = 0; i < images.length; i++) {
+    const b = steerImageDecodedBytes(images[i]);
+    if (totalImageBytes + b > MAX_TOTAL_BYTES) break;
+    totalImageBytes += b;
+    keptByBytes = i + 1;
+  }
+  if (keptByBytes < images.length) {
+    const dropped = images.length - keptByBytes;
+    images.splice(keptByBytes);
+    const maxMb = Math.round(MAX_TOTAL_BYTES / (1024 * 1024));
+    const byteNote = `[${dropped} attached image(s) dropped — combined steer images exceed ${maxMb} MB decoded]`;
+    capNotes.push(byteNote);
+    text = `${text}${text ? '\n\n' : ''}${byteNote}`;
+  }
   if (files.length > MAX_FILES) {
     const dropped = files.length - MAX_FILES;
     files.splice(MAX_FILES);
@@ -263,7 +385,7 @@ export async function drainSteerMessages(sessionId: string): Promise<{ text: str
     if (entries.length) entries[entries.length - 1] = { ...entries[entries.length - 1], text: `${entries[entries.length - 1].text}\n\n${note}` };
     else entries.push({ text: note });
   }
-  return { text, images, files, messageIds, entries };
+  return { text, images, files, messageIds, entries, rawEntries };
 }
 
 const STEER_ORIGINS: ReadonlySet<string> = new Set(['user', 'schedule', 'hook', 'agent', 'webhook']);

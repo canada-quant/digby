@@ -26,7 +26,7 @@ import { Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
-import { readConfirmPendingForChats } from './confirm-pending';
+import { readConfirmPendingForChats, claimQuestionResolution, clearConfirmPending } from './confirm-pending';
 import { extractReceipt, ToolReceipt, WEB_PROBE_RECEIPT_TOOLS_SET } from './coding/run-receipts';
 import { recordRunReceiptAsync } from './coding/run-receipts.service';
 import { buildApprovalPreview, extractExternalReceipt, type ApprovalPreview, type ExternalReceipt } from './action-rules/approval-preview';
@@ -454,6 +454,12 @@ class ConfirmationsController {
       // dynamic-import pattern digby.controller/digby.routes use).
       const { questionSession, resolveAnswer } = await import('./coding/question-registry');
       if (questionSession(questionId) === chatId) {
+        if (typeof claimQuestionResolution === 'function' && !(await claimQuestionResolution(questionId))) {
+          return res.json({ success: false, error: 'unknown_or_expired' });
+        }
+        if (typeof clearConfirmPending === 'function') {
+          await clearConfirmPending(chatId, questionId);
+        }
         if (!resolveAnswer(questionId, answer.slice(0, 8000))) {
           return res.json({ success: false, error: 'unknown_or_expired' });
         }
@@ -479,6 +485,12 @@ class ConfirmationsController {
         if (rec.status !== 'pending') {
           return res.json({ success: false, error: 'unknown_or_expired' });
         }
+        if (typeof claimQuestionResolution === 'function' && !(await claimQuestionResolution(questionId))) {
+          return res.json({ success: false, error: 'unknown_or_expired' });
+        }
+        if (typeof clearConfirmPending === 'function') {
+          await clearConfirmPending(chatId, questionId);
+        }
         await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000));
         const currentId = rec.fingerprint
           ? await currentIdForFingerprint('question', rec.sessionId, rec.fingerprint).catch(() => null)
@@ -487,6 +499,12 @@ class ConfirmationsController {
         await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
         await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, answers: structuredAnswers, questions: pendingQuestions, origin: 'chat-card' });
         return res.json({ success: true });
+      }
+      if (typeof claimQuestionResolution === 'function' && !(await claimQuestionResolution(questionId))) {
+        return res.json({ success: false, error: 'unknown_or_expired' });
+      }
+      if (typeof clearConfirmPending === 'function') {
+        await clearConfirmPending(chatId, questionId);
       }
       await publishQuestionResolution(chatId, questionId, answer.slice(0, 8000));
       await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000)).catch(() => {});
