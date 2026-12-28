@@ -19,16 +19,26 @@
  */
 
 import logger from '../../../utils/logger';
+import { PROXY_DISPLAY_NAME } from '../proxy-brand';
 import { isOnline } from '../imessage/imessage.service';
 import { advertisesCapabilities, hasCapability } from '../imessage/agent-capabilities';
-import { computerAgentStatus, computerUseAvailable } from '../computer-agent/availability';
+import { computerAgentStatus, computerUseAvailable, noPairedAgentStatus, type DesktopPlatformHint } from '../computer-agent/availability';
 import { visionConfigured } from '../computer-agent/vision-client';
 import { CloudBrowserDriver } from './cloud-driver';
 import { LocalBrowserDriver } from './local-driver';
 import { HostedBrowserDriver } from './hosted-driver';
+import { DesktopSidebarDriver } from './desktop-sidebar-driver';
+import {
+  clientBrowserDisplayName,
+  DesktopSidebarPresence,
+  getActiveClientContext,
+  getBrowserRoutingPreference,
+  isClientBrowserPlatformMobile,
+  selectDesktopSidebarClient,
+} from './desktop-sidebar-relay';
 import { BROWSER_SERVICE_ENABLED, sessionBrowserAvailable } from './session-browser-client';
 import { glmChat, glmConfigured, stripThink } from './glm-client';
-import { BrowserDriver } from './types';
+import { BrowserDriver, BrowserTarget } from './types';
 import { decide, decisionMode, decisionThreshold, recordDecisionOutcome } from '../platform/decision-gate';
 import type { DecideResult } from '../platform/decision-gate';
 
@@ -46,10 +56,10 @@ function versionAtLeast(version: string | null | undefined, min: number[]): bool
   return true; // equal
 }
 
-/** A browser driver was chosen (cloud or the Mac's Digby browser profile). */
+/** A browser driver was chosen (cloud, hosted, desktop sidebar, or the Mac's Digby browser profile). */
 export interface BrowserDriverSelection {
   driver: BrowserDriver;
-  kind: 'cloud' | 'local' | 'hosted';
+  kind: 'cloud' | 'local' | 'hosted' | 'desktop';
   reason: string;
   /** Human-readable local (paired-Mac) browser availability at selection time —
    *  surfaced to the UI/tool caller (feedback 2027d98d). */
@@ -116,9 +126,9 @@ export function localBrowserStatus(agent: {
   lastSeenAt?: Date | null;
   platform?: string | null;
   capabilities?: readonly string[] | null;
-} | null): string {
+} | null, platformHint?: DesktopPlatformHint): string {
   if (!agent) {
-    return 'not connected — no Digby Mac agent is paired (pair the Mac app to let Digby drive your own logged-in browser)';
+    return noPairedAgentStatus(platformHint, 'let Digby drive your own logged-in browser');
   }
   const isWindows = agent.platform === 'windows';
   if (!isOnline(agent.lastSeenAt)) {
@@ -148,8 +158,9 @@ export function localBrowserStatus(agent: {
  */
 export function localBrowserStatusMulti(
   agents: { id: string; label?: string | null; deviceName?: string | null; agentVersion?: string | null; lastSeenAt?: Date | null; platform?: string | null; capabilities?: readonly string[] | null }[] | null | undefined,
+  platformHint?: DesktopPlatformHint,
 ): string {
-  if (!agents || agents.length === 0) return localBrowserStatus(null);
+  if (!agents || agents.length === 0) return localBrowserStatus(null, platformHint);
   if (agents.length === 1) return localBrowserStatus(agents[0]);
   const name = (a: typeof agents[0]) => a.label || a.deviceName || 'Mac';
   // W1 (2026-09-25): capability-aware per-device parts — an advertising agent
@@ -195,7 +206,7 @@ export async function freshLocalBrowserStatus(agentId: string, fallback: string)
 }
 
 const CLOUD_DESC =
-  'CLOUD browser (BrightData): a hosted browser in the cloud with residential proxies and ' +
+  'CLOUD browser (' + PROXY_DISPLAY_NAME + '): a hosted browser in the cloud with residential proxies and ' +
   'anti-bot handling. Best for PUBLIC websites, research, scraping, sites that block datacenter ' +
   'traffic, or anything that does NOT require the user to be logged in. It has no access to the ' +
   "user's personal accounts, cookies, or private sessions.";
@@ -264,13 +275,13 @@ const LOCAL_DESC =
   'It only works while their Mac is online.';
 
 const COMPUTER_DESC =
-  "COMPUTER (the user's real desktop): Digby sees the user's actual Mac screen and clicks/types " +
-  'like a person — in THEIR everyday browser (Chrome/Safari with all their existing logins, ' +
-  'extensions, open tabs) and in any installed app (Mail, Calendar, Finder, Slack, Xcode, System ' +
-  'Settings…). Choose it when the task must run in the user\'s EXISTING browser session or an app, ' +
-  "when the user names their browser or an app or their screen (\"in Chrome\", \"in my Mail\", " +
-  "\"what's on my screen\", \"on my Mac\"), or when success depends on logins only their real " +
-  'browser has. It is slower per step than the browsers — do not use it for plain public-web reading.';
+  "COMPUTER (the user's real desktop): Digby sees the user's actual Mac/PC screen and clicks/types " +
+  'like a person — in native installed apps (Mail, Calendar, Finder, Slack, Xcode, System Settings…) ' +
+  'or in their separate everyday Chrome/Safari window. Choose COMPUTER ONLY when the task requires a ' +
+  'native desktop app, reading/acting on their screen, or when the user EXPLICITLY names their ' +
+  'separate browser/app/screen ("in my Chrome", "in Safari", "in my Mail", "what\'s on my screen", ' +
+  '"on my Mac"). Do NOT choose COMPUTER for ordinary websites, web forms, onboarding portals, or ' +
+  'web logins — DESKTOP or HOSTED handles those directly inside Digby without hijacking the user\'s screen.';
 
 /** Ticket 8fe9429c — the observe-only COMPUTER description: a read-only
  *  worker's session cannot act on the desktop, so the router must not pick
@@ -293,35 +304,68 @@ const CLOUD_GATE_SUMMARY =
 const LOCAL_GATE_SUMMARY =
   "Digby's own Chromium on the user's Mac (persistent Digby profile, signed in wherever the user logged in through Digby): clicks, types, scrolls; not their everyday browser.";
 const COMPUTER_GATE_SUMMARY =
-  "The user's real desktop seen and driven like a person: their everyday browser with existing logins plus any installed app; slowest per step, choose only when the task needs their real session or a desktop app.";
+  "The user's real desktop seen and driven like a person: ONLY for native desktop apps, reading their screen, or when they explicitly name their separate Chrome/Safari/app/screen — never hijack for plain web forms.";
 
 /** Ticket ea3ad8a8 — the HOSTED hardened browser: Digby's own pinned-Chromium
  *  container, ONE persistent context per session (own cookies/cache, saved
  *  across runs). The destination for users with NO paired desktop agent. */
 const HOSTED_DESC =
-  'HOSTED browser (Digby\u2019s own hardened browser in the cloud, one persistent ' +
-  'session per chat): a real Chromium with its OWN cookies/localStorage that SURVIVE ' +
-  'between tasks — sign in once (in a task where you do the login) and later tasks in ' +
-  'the same chat resume signed in. It can click, type, scroll and screenshot. It is ' +
-  'isolated per session (never the user\u2019s everyday browser, never shared with other ' +
-  'users) and needs no paired device. Good for interactive web tasks and staying logged ' +
-  'in when there is no Mac/Windows agent; it does NOT have the user\u2019s pre-existing ' +
-  'personal logins (those need computer/local).';
+  'HOSTED browser (Digby\u2019s own persistent In-App Cloud Browser in Digby\u2019s cloud, cookies/localStorage ' +
+  'saved across tasks + ' + PROXY_DISPLAY_NAME + ' residential auto-escalation + 1-click live takeover & private credential form): ' +
+  'a real interactive Chromium that can click, type, select dropdowns, scroll, switch tabs, and fill multi-step ' +
+  'forms directly inside Digby\u2019s Browser panel without taking over the user\u2019s desktop. Prefer HOSTED ' +
+  'for interactive web tasks, forms, onboarding portals, and sites needing a login whenever DESKTOP is not open.';
 
 const HOSTED_GATE_SUMMARY =
-  "Digby's own cloud-hosted Chromium with a persistent per-session profile (cookies survive between tasks in the same chat): fully interactive, no paired device needed; not the user's existing logins.";
+  "Digby's persistent In-App Cloud Browser (real Chromium, saved cookies, live takeover & credential form): best choice for interactive web tasks, forms, and portals when desktop sidebar is not open.";
+
+function desktopLabelFor(client: DesktopSidebarPresence | null): string {
+  if (!client) return 'Digby In-App Browser';
+  return clientBrowserDisplayName(client.platform, client.deviceName);
+}
+
+function desktopDescFor(client: DesktopSidebarPresence | null): string {
+  const plat = client?.platform || 'mac';
+  const label = desktopLabelFor(client);
+  if (isClientBrowserPlatformMobile(plat)) {
+    return (
+      `DESKTOP / IN-APP browser (${label}, the native browser embedded right inside the user's active Digby mobile app): ` +
+      'runs natively on their phone/tablet with their real local IP, persistent local cookies, and instant 1-tap touch takeover ' +
+      '(automatically hands off to Cloud Browser if they lock their phone mid-run). It can click, type, select dropdowns, fill forms, ' +
+      'press keys, scroll, and snapshot pages. Choose DESKTOP by default for web browsing, forms, anti-bot pages, and logins when the user is on their phone/tablet.'
+    );
+  }
+  return (
+    `DESKTOP sidebar browser (${label} — the real native multi-tab Safari/WebKit browser embedded right inside the user's open Digby macOS app): ` +
+    "runs natively on the user's Mac with their real residential IP, real Safari TLS/WebKit fingerprint, persistent local cookies, " +
+    'and instant 1-click native takeover right beside the chat (zero proxy cost, zero streaming lag, bypasses datacenter anti-bot blocks). ' +
+    'It can click, type, select dropdowns, fill forms, press keys, scroll, switch tabs, and snapshot pages. Choose DESKTOP by default for ' +
+    'ALL web browsing, form filling, onboarding portals, anti-bot pages, and web logins — unless the user explicitly asks for another native ' +
+    'desktop app or their separate Chrome/Safari window (choose COMPUTER) or explicit Chrome CDP-attach (choose LOCAL).'
+  );
+}
+
+function desktopGateSummaryFor(client: DesktopSidebarPresence | null): string {
+  const plat = client?.platform || 'mac';
+  if (isClientBrowserPlatformMobile(plat)) {
+    return `Native ${desktopLabelFor(client)} embedded in the user's active Digby mobile app: real local IP, persistent cookies, instant touch takeover; #1 default for interactive web tasks on mobile.`;
+  }
+  return "Native Safari/WebKit In-App Browser embedded in the user's open Digby macOS app sidebar: real IP, native cookies, forms/dropdowns, instant live takeover; #1 default for all web browsing & forms on Mac.";
+}
 
 const DRIVER_GATE_INSTRUCTIONS =
-  'Which destination should run this browser/computer task? Choose cloud for public web tasks needing no login; ' +
-  'local for interactive web tasks, anti-bot pages, or accounts connected through Digby; computer when the task needs ' +
-  "the user's existing everyday browser session, a desktop app, or their screen, or when they name their browser/app/screen/Mac; " +
-  'hosted when the task should keep a persistent login in Digby\u2019s own browser for this session and no paired device is involved.';
+  'Which destination should run this browser/computer task? ' +
+  'Choose desktop first whenever the user\u2019s native Digby In-App Browser (Mac sidebar or active iOS/Android app) is available for web browsing, forms, portals, logins, or anti-bot pages; ' +
+  'choose hosted (Digby\u2019s persistent In-App Cloud Browser) when desktop is unavailable for interactive web tasks, forms, portals, or logins without hijacking the user\u2019s Mac screen; ' +
+  'choose cloud for public read-only web tasks needing no login; ' +
+  'choose local for paired-computer Playwright tasks or explicit Chrome CDP-attach; ' +
+  'choose computer ONLY when the task requires a native desktop app, reading/acting on their screen, or when they explicitly name their separate Chrome/Safari/app/screen/Mac.';
 
 /**
  * Reason about which driver fits. Returns the chosen driver, its kind, and a short
  * human-readable reason (surfaced to the UI). Falls back to cloud on any error.
  */
-export async function selectBrowserDriver(userId: string, message: string, opts: { attach?: boolean; device?: string; computerInputMode?: 'full' | 'observe'; sessionKey?: string } = {}): Promise<DriverSelection> {
+export async function selectBrowserDriver(userId: string, message: string, opts: { attach?: boolean; device?: string; target?: BrowserTarget; computerInputMode?: 'full' | 'observe'; sessionKey?: string; machineTriggered?: boolean; preferredClientId?: string; chatId?: string | null; platformHint?: DesktopPlatformHint } = {}): Promise<DriverSelection> {
   // ── Availability ──────────────────────────────────────────────────────────
   let localAgentId: string | null = null;
   let localAgentVersion: string | null = null;
@@ -356,10 +400,10 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
     // wording, pinned by tests); a targeting failure (offline/unknown device)
     // → the selection's own error, which names the devices.
     localStatus = !agent && selection.note === 'no paired Mac'
-      ? localBrowserStatus(null)
+      ? localBrowserStatus(null, opts.platformHint)
       : selection.agent
         ? localBrowserStatus(selection.agent) + (selection.note && selection.note !== 'the paired Mac' ? ` [${selection.note}]` : '')
-        : (selection.error || localBrowserStatus(null));
+        : (selection.error || localBrowserStatus(null, opts.platformHint));
     if (agent && localBrowserAvailable(agent)) {
       localAgentId = agent.id;
       localAgentVersion = agent.agentVersion ?? null;
@@ -390,20 +434,86 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
   });
 
   // ── Hosted hardened browser (ticket ea3ad8a8) ────────────────────────────
-  // Staged rollout: BROWSER_SERVICE_ENABLED must be set AND the service must
-  // answer /health AND the caller must name its session key (the persistent
-  // context's scope — chat:<chatId> / session:<id>). No key → no hosted
-  // destination (a persistent profile cannot exist without a scope).
+  // Probe hosted availability BEFORE finalizing desktopClient so an active
+  // plain-web user (`surface === 'web'`) in Auto mode can stay in their active
+  // browser tab via Cloud Browser instead of invisibly driving an unattended
+  // phone or Mac elsewhere.
   let hostedOk = false;
   try {
     if (BROWSER_SERVICE_ENABLED() && opts.sessionKey) {
       hostedOk = await sessionBrowserAvailable(opts.sessionKey);
     }
   } catch { /* probe failure = unavailable, fall through to the other drivers */ }
+
+  // ── Native In-App Client Browser (macOS Digby.app / iOS WKWebView / Android WebView) ──
+  // Only offered for user-interactive runs (never hijack a visible device
+  // browser during a background cron/machine wake) and when not explicitly
+  // targeting a different paired computer or Chrome CDP-attach.
+  let desktopClient: DesktopSidebarPresence | null = null;
+  let userRoutingPref: { mode: 'auto' | 'cloud' | 'client'; clientId?: string } = { mode: 'auto' };
+  let activeWebPrefersHosted = false;
+  try {
+    if (!opts.machineTriggered && !opts.attach && (!opts.device || opts.target === 'in_app')) {
+      const [pref, activeCtx] = await Promise.all([
+        getBrowserRoutingPreference(userId),
+        getActiveClientContext(userId, opts.chatId),
+      ]);
+      userRoutingPref = pref;
+      const explicitTarget = opts.target && opts.target !== 'auto' ? opts.target : null;
+      if (pref.mode === 'cloud' && !explicitTarget && !opts.preferredClientId) {
+        // User explicitly pinned Cloud Browser in routing settings.
+        desktopClient = null;
+      } else if (pref.mode === 'client' && pref.clientId && !explicitTarget) {
+        desktopClient = await selectDesktopSidebarClient(userId, {
+          preferredClientId: pref.clientId,
+          chatId: opts.chatId,
+        });
+      } else if (
+        pref.mode === 'auto' &&
+        !explicitTarget &&
+        !opts.preferredClientId &&
+        activeCtx?.surface === 'web' &&
+        hostedOk
+      ) {
+        // User is messaging from a plain Web tab (not inside Digby.app or
+        // mobile) and Cloud Browser is ready right inside their tab — keep the
+        // live browser in front of them instead of driving an unattended device.
+        activeWebPrefersHosted = true;
+        desktopClient = null;
+      } else {
+        desktopClient = await selectDesktopSidebarClient(userId, {
+          preferredClientId: opts.preferredClientId || activeCtx?.browserClientId,
+          chatId: opts.chatId,
+        });
+      }
+    }
+  } catch { /* presence check failed — fall through cleanly */ }
+  const desktopOk = desktopClient !== null;
+  const desktop = (reason?: string): BrowserDriverSelection => {
+    const plat = desktopClient?.platform || 'mac';
+    const isMobile = isClientBrowserPlatformMobile(plat);
+    const label = desktopLabelFor(desktopClient);
+    const defaultReason = isMobile
+      ? `Using your native ${label} (real local IP & cookies, instant touch takeover).`
+      : `Using your native ${label} (real Safari/WebKit, your local IP & cookies, instant native takeover).`;
+    return {
+      driver: new DesktopSidebarDriver(userId, {
+        ...(desktopClient?.clientId ? { targetClientId: desktopClient.clientId } : {}),
+        platform: plat,
+      }),
+      kind: 'desktop',
+      reason: reason || defaultReason,
+      localStatus,
+    };
+  };
   const hosted = (): BrowserDriverSelection => ({
     driver: new HostedBrowserDriver(opts.sessionKey!),
     kind: 'hosted',
-    reason: 'Using Digby\u2019s own hosted browser — a persistent, isolated session for this chat (sign in once, stay signed in).',
+    reason: activeWebPrefersHosted
+      ? 'Using Digby\u2019s persistent In-App Cloud Browser right in your active web tab (sign in once, stay signed in).'
+      : userRoutingPref.mode === 'cloud'
+        ? 'Using Digby\u2019s persistent In-App Cloud Browser (your preferred browser setting).'
+        : 'Using Digby\u2019s own hosted browser — a persistent, isolated session for this chat (sign in once, stay signed in).',
     localStatus,
   });
   const local = (reason: string): BrowserDriverSelection => ({
@@ -416,20 +526,48 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
     driver: null, kind: 'computer', reason, localStatus, computerStatus,
   });
 
-  // Only cloud available → done, no reasoning needed. The hosted hardened
-  // browser (ea3ad8a8) counts as an available destination: an app-less user
-  // (no paired Mac, no computer use) with the hosted service up + a session
-  // key is EXACTLY the user this destination exists for — route them to it
-  // directly rather than falling through to the read-only cloud scrape.
+  // ── Explicit target override (caller/user asked for a specific surface) ──
+  // Deterministic: skips GLM / decision-gate guesswork and guarantees `in_app`
+  // or `cloud` NEVER hijack the user's Mac screen via computer_task.
+  const target = opts.target && opts.target !== 'auto' ? opts.target : null;
+  if (target === 'in_app') {
+    if (desktopOk) return desktop(`Using your native ${desktopLabelFor(desktopClient)} (requested in-app target).`);
+    if (hostedOk) return { ...hosted(), reason: 'Using Digby\u2019s persistent In-App Cloud Browser (native Digby app browser not open; requested in-app target).' };
+    if (localAgentId) return local('Using Digby\u2019s paired browser profile (in-app browser and hosted cloud browser unavailable).');
+    return cloud();
+  }
+  if (target === 'cloud') {
+    if (hostedOk) return { ...hosted(), reason: 'Using Digby\u2019s persistent In-App Cloud Browser (requested cloud target).' };
+    return cloud();
+  }
+  if (target === 'local') {
+    if (localAgentId) return local('Using Digby\u2019s paired computer browser (requested local target).');
+    if (desktopOk) return desktop(`Paired local Playwright browser unavailable — using your native ${desktopLabelFor(desktopClient)}.`);
+    if (hostedOk) return { ...hosted(), reason: 'Paired local browser unavailable — using Digby\u2019s persistent In-App Cloud Browser.' };
+    return cloud();
+  }
+  if (target === 'computer') {
+    if (computerOk) return computer('Using your computer directly (requested computer target).');
+    if (desktopOk) return desktop(`Computer use unavailable — using your native ${desktopLabelFor(desktopClient)} instead.`);
+    if (hostedOk) return { ...hosted(), reason: 'Computer use unavailable — using Digby\u2019s persistent In-App Cloud Browser instead.' };
+    if (localAgentId) return local('Computer use unavailable — using Digby\u2019s paired browser instead.');
+    return cloud();
+  }
+
+  // Only cloud/hosted/desktop available (no paired LaunchAgent Mac) → prefer
+  // the live native macOS sidebar browser first, then hosted, then cloud.
   if (!localAgentId && !computerOk) {
+    if (desktopOk) return desktop();
     if (hostedOk) return hosted();
     return cloud();
   }
 
-  // A Mac is paired → reason. If GLM is unavailable, default to the Mac (the
-  // user explicitly connected it, so honor it for ambiguous cases): the Digby
-  // browser when it runs there, else the computer agent.
+  // A Mac is paired → reason. If GLM is unavailable, prefer Digby's in-app
+  // browser (native desktop sidebar when open, else hosted Cloud Browser when
+  // available, else the paired Mac browser, else computer use).
   if (!(await glmConfigured())) {
+    if (desktopOk) return desktop();
+    if (hostedOk) return hosted();
     return localAgentId
       ? local('Your Mac browser is connected, so using it.')
       : computer('Your Mac is connected (computer use), so using it.');
@@ -445,11 +583,12 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
   // read-only driver (and, when interaction IS enabled, the interactive
   // capability is visible to the choice).
   const ceiling = cloudCeiling();
+  if (desktopOk) options.push(desktopDescFor(desktopClient));
   if (localAgentId) options.push(LOCAL_DESC);
   options.push(CLOUD_DESC + ceiling.desc);
   if (hostedOk) options.push(HOSTED_DESC);
   if (computerOk) options.push(computerDesc);
-  const allowed = [localAgentId ? '"local"' : null, '"cloud"', hostedOk ? '"hosted"' : null, computerOk ? '"computer"' : null].filter(Boolean).join('|');
+  const allowed = [desktopOk ? '"desktop"' : null, localAgentId ? '"local"' : null, '"cloud"', hostedOk ? '"hosted"' : null, computerOk ? '"computer"' : null].filter(Boolean).join('|');
 
   // Decision gate (2026-09-24, purpose 'browser_driver'): a typed CHOICE over
   // the SAME available destinations before the 30 s GLM reasoning call.
@@ -475,13 +614,20 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
     const mode = decisionMode('browser_driver');
     if (mode !== 'off') {
       const criteria: Record<string, string> = {
+        ...(desktopOk ? { desktop: desktopGateSummaryFor(desktopClient) } : {}),
         cloud: CLOUD_GATE_SUMMARY + ceiling.gate,
         ...(localAgentId ? { local: LOCAL_GATE_SUMMARY } : {}),
         ...(hostedOk ? { hosted: HOSTED_GATE_SUMMARY } : {}),
         ...(computerOk ? { computer: COMPUTER_GATE_SUMMARY } : {}),
       };
       const ask = decide(
-        { task: message.slice(0, 2000), mac_browser_available: !!localAgentId, computer_use_available: computerOk },
+        {
+          task: message.slice(0, 2000),
+          mac_browser_available: !!localAgentId,
+          computer_use_available: computerOk,
+          ...(desktopOk ? { desktop_sidebar_available: true } : {}),
+          ...(hostedOk ? { hosted_browser_available: true } : {}),
+        },
         { driver: { type: 'choice', instructions: DRIVER_GATE_INSTRUCTIONS, criteria } },
         { purpose: 'browser_driver', timeoutMs: 2000 },
       );
@@ -491,10 +637,11 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
       // E2 (2026-09-25): the RESULT's mode gates acting (an uncalibrated backend answers as 'shadow').
       if (gate?.mode === 'act' && pick && pick.type === 'choice' && pick.confidence >= decisionThreshold('browser_driver', 0.7)) {
         const choice = pick.choice;
-        const available = choice === 'cloud' || (choice === 'local' && !!localAgentId) || (choice === 'hosted' && hostedOk) || (choice === 'computer' && computerOk);
+        const available = (choice === 'desktop' && desktopOk) || choice === 'cloud' || (choice === 'local' && !!localAgentId) || (choice === 'hosted' && hostedOk) || (choice === 'computer' && computerOk);
         if (available) {
           recordDecisionOutcome(gate, 'browser_driver', { question: 'driver', actual: null, acted: true });
           logger.info(`browser router: decision gate chose ${choice} (confidence ${pick.confidence.toFixed(2)}) — skipping GLM reasoning`);
+          if (choice === 'desktop') return desktop(`Using your native ${desktopLabelFor(desktopClient)} for this task (decision gate).`);
           if (choice === 'local') return local('Using your Mac browser for this task (decision gate).');
           if (choice === 'hosted') return hosted();
           if (choice === 'computer') return computer('Using your Mac directly (computer use) for this task (decision gate).');
@@ -516,7 +663,9 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
             'You route a task to the best available way of using a browser or computer for the user. ' +
             'Reason about the task; do NOT rely on specific keywords. Available destinations:\n\n' +
             options.map((d, i) => `${i + 1}. ${d}`).join('\n\n') + '\n\n' +
-            'Choose CLOUD for public web tasks where no login is needed. ' +
+            (desktopOk ? `Prefer DESKTOP (your native ${desktopLabelFor(desktopClient)}) by default for ALL web browsing, form filling, onboarding portals, anti-bot pages, and web logins (user can watch live or take over in 1 tap/click). ` : '') +
+            (hostedOk ? `${desktopOk ? 'When DESKTOP is not suitable, ' : 'Prefer '}HOSTED (Digby\u2019s persistent In-App Cloud Browser with saved logins, dropdown/form support, ${PROXY_DISPLAY_NAME} auto-escalation, and 1-click live takeover) for interactive web tasks, forms, onboarding portals, and web logins without taking over the user\u2019s desktop. ` : '') +
+            'Choose CLOUD for public read-only web tasks where no login or form interaction is needed. ' +
             (ceiling.desc === CLOUD_DESC_INTERACTIVE
               // 5f69fdc4: interaction is enabled on cloud here, so an
               // interactive PUBLIC-site task has a second viable destination.
@@ -524,8 +673,8 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
               // to LOCAL (or ground through a refusal first).
               ? 'Choose CLOUD also for interactive tasks on public sites that need no login — it can click, type and scroll. '
               : '') +
-            (localAgentId ? 'Choose LOCAL for interactive web tasks, anti-bot pages, or accounts the user has connected through Digby. ' : '') +
-            (computerOk ? "Choose COMPUTER when the task needs the user's EXISTING everyday browser session (their own Chrome/Safari logins), a desktop app, or their screen — or when they name their browser/app/screen/Mac. " : '') +
+            (localAgentId ? 'Choose LOCAL for paired-computer Playwright tasks, explicit Chrome CDP-attach, or sites previously signed in through Digby\u2019s local profile. ' : '') +
+            (computerOk ? 'Choose COMPUTER ONLY when the task requires a native desktop app (Mail, Finder, Xcode, Settings…), reading/acting on their screen, or when the user EXPLICITLY names their separate Chrome/Safari/app/screen/Mac — NEVER choose COMPUTER for ordinary websites, forms, or web portals that DESKTOP or HOSTED can handle inside Digby. ' : '') +
             `Respond with ONLY compact JSON: {"driver":${allowed},"reason":"<one short sentence>"}.`,
         },
         { role: 'user', content: `TASK:\n${message.slice(0, 2000)}` },
@@ -538,26 +687,38 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
     const raw = stripThink(res.content);
     const slice = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1);
     const parsed = JSON.parse(slice);
-    let chosen: 'local' | 'cloud' | 'computer' | 'hosted' =
-      parsed.driver === 'local' ? 'local' : parsed.driver === 'computer' ? 'computer' : parsed.driver === 'hosted' ? 'hosted' : 'cloud';
+    const rawDriver = String(parsed.driver || '').trim().toLowerCase();
+    let chosen: 'desktop' | 'local' | 'cloud' | 'computer' | 'hosted' =
+      rawDriver === 'desktop' ? 'desktop'
+        : rawDriver === 'local' ? 'local'
+          : rawDriver === 'computer' ? 'computer'
+            : rawDriver === 'hosted' ? 'hosted'
+              : 'cloud';
     // Never route to a destination that isn't actually available (model drift).
-    if (chosen === 'local' && !localAgentId) chosen = computerOk ? 'computer' : 'cloud';
-    if (chosen === 'computer' && !computerOk) chosen = localAgentId ? 'local' : 'cloud';
-    if (chosen === 'hosted' && !hostedOk) chosen = 'cloud';
+    if (chosen === 'desktop' && !desktopOk) chosen = localAgentId ? 'local' : hostedOk ? 'hosted' : 'cloud';
+    if (chosen === 'local' && !localAgentId) chosen = desktopOk ? 'desktop' : computerOk ? 'computer' : 'cloud';
+    if (chosen === 'computer' && !computerOk) chosen = desktopOk ? 'desktop' : localAgentId ? 'local' : 'cloud';
+    if (chosen === 'hosted' && !hostedOk) chosen = desktopOk ? 'desktop' : 'cloud';
     const reason = String(parsed.reason || '').trim() ||
-      (chosen === 'local' ? 'Using your Mac browser for this task.'
-        : chosen === 'computer' ? 'Using your Mac directly (computer use) for this task.'
-        : chosen === 'hosted' ? 'Using Digby\u2019s own hosted browser for this task.'
-        : 'Using the cloud browser for this task.');
+      (chosen === 'desktop' ? `Using your native ${desktopLabelFor(desktopClient)} for this task.`
+        : chosen === 'local' ? 'Using your Mac browser for this task.'
+          : chosen === 'computer' ? 'Using your Mac directly (computer use) for this task.'
+            : chosen === 'hosted' ? 'Using Digby\u2019s own hosted browser for this task.'
+              : 'Using the cloud browser for this task.');
     logger.info(`browser router: chose ${chosen} — ${reason}`);
     // E6: the shadow gate settles here — after GLM — so it never delays the pick.
     recordDecisionOutcome(await settleGate(), 'browser_driver', { question: 'driver', actual: chosen, acted: false });
+    if (chosen === 'desktop') return desktop(reason);
     if (chosen === 'local') return local(reason);
     if (chosen === 'hosted') return hosted();
     if (chosen === 'computer') return computer(reason);
     return { driver: new CloudBrowserDriver(), kind: 'cloud', reason, localStatus };
   } catch (e: any) {
     logger.warn(`browser router: reasoning failed, defaulting to the paired Mac: ${e?.message || e}`);
+    if (desktopOk) {
+      recordDecisionOutcome(await settleGate(), 'browser_driver', { question: 'driver', actual: 'desktop', acted: false, note: 'GLM reasoning failed — defaulted to the live Digby macOS sidebar browser' });
+      return desktop();
+    }
     const defaulted: 'local' | 'computer' = localAgentId ? 'local' : 'computer';
     recordDecisionOutcome(await settleGate(), 'browser_driver', { question: 'driver', actual: defaulted, acted: false, note: 'GLM reasoning failed — defaulted to the paired Mac' });
     return defaulted === 'local'
@@ -574,8 +735,39 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
  * null when no usable local agent exists, so the session just carries on
  * read-only.
  */
-export async function selectLocalFallbackDriver(userId: string, opts: { attach?: boolean; device?: string } = {}): Promise<BrowserDriverSelection | null> {
+export async function selectLocalFallbackDriver(userId: string, opts: { attach?: boolean; device?: string; sessionKey?: string | null; preferredClientId?: string; chatId?: string | null } = {}): Promise<BrowserDriverSelection | null> {
   try {
+    // Prefer the user's live native Digby client browser (macOS sidebar / iOS / Android)
+    // when open and no explicit device/Chrome-attach override was requested.
+    if (!opts.attach && !opts.device) {
+      const client = await selectDesktopSidebarClient(userId, {
+        preferredClientId: opts.preferredClientId,
+        chatId: opts.chatId,
+      }).catch(() => null);
+      if (client) {
+        const isMobile = isClientBrowserPlatformMobile(client.platform);
+        return {
+          driver: new DesktopSidebarDriver(userId, { targetClientId: client.clientId, platform: client.platform }),
+          kind: 'desktop',
+          reason: isMobile
+            ? `Switching to your live ${clientBrowserDisplayName(client.platform)} (real local network & touch takeover).`
+            : 'Switching to your live Digby macOS sidebar browser (real Safari/WebKit on your Mac).',
+          localStatus: isMobile
+            ? `connected (${clientBrowserDisplayName(client.platform)})`
+            : 'connected (Digby macOS native sidebar browser)',
+        };
+      }
+    }
+    // If no native sidebar is open and no explicit device/attach was asked,
+    // prefer Digby's persistent hosted Cloud Browser when enabled and healthy.
+    if (!opts.attach && !opts.device && opts.sessionKey && BROWSER_SERVICE_ENABLED() && (await sessionBrowserAvailable(opts.sessionKey).catch(() => false))) {
+      return {
+        driver: new HostedBrowserDriver(opts.sessionKey),
+        kind: 'hosted',
+        reason: 'Switching to Digby\u2019s persistent In-App Cloud Browser (fully interactive with saved logins & live takeover).',
+        localStatus: 'hosted (Digby persistent In-App Cloud Browser)',
+      };
+    }
     // Multi-Mac: same device-aware selection as the primary route — INCLUDING
     // the capability gate, so mid-loop re-routing also finds the capable
     // sibling when the default Mac is online but too old.

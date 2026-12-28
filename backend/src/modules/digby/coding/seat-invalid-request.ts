@@ -93,6 +93,21 @@ export function classifyInvalidRequest(turn: { errorStatus?: number; providerErr
   return null;
 }
 
+/**
+ * Wave 9B Class 3.1: An HTTP 413 (or context_too_long) on an image-bearing
+ * request means THIS payload's base64 images exceeded the wire size limit —
+ * never that the vision seat itself is broken for other runs. Skip the 30-min
+ * per-seat latch so the loop downgrades oldest images and retries on the same
+ * healthy vision seat. Pure.
+ */
+export function shouldSkipSeatLatchForImagePayload(
+  cls: InvalidRequestClass | null | undefined,
+  hasImages: boolean,
+): boolean {
+  if (!cls || !hasImages) return false;
+  return cls.status === 413 || cls.kind === 'context_too_long';
+}
+
 // ── Provider CONTENT FILTER (audit 2026-10-08 W2-4) ──────────────────────────
 // Alibaba's moderation 400 — `InternalError.Algo.DataInspectionFailed: Input
 // text data may contain inappropriate content` (qwen3.8-max via LiteLLM, the

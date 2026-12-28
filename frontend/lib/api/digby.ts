@@ -544,12 +544,35 @@ export const digbyApi = {
     return response.data.data?.queue || [];
   },
 
-  /** Make it the NEXT turn when the live run finishes. Deliberately does not
-   *  stop the run — the caller pairs it with a Stop when the person chose
-   *  "run now" (interrupt). */
-  promoteChatQueueItem: async (chatId: string, pendingId: string): Promise<QueuedItem[]> => {
-    const response = await apiClient.post(`/digby/chats/${chatId}/queue/${pendingId}/promote`);
-    return response.data.data?.queue || [];
+  /** Make it the NEXT turn when the live run finishes (and optionally ask the
+   *  server to atomically interrupt the live run so Turn 2 drains immediately).
+   *  Returns both the refreshed queue and whether the server performed the
+   *  interrupt (older servers ignore the body and return interrupted=false). */
+  promoteChatQueueItemDetailed: async (
+    chatId: string,
+    pendingId: string,
+    opts?: { interrupt?: boolean },
+  ): Promise<{ queue: QueuedItem[]; interrupted: boolean }> => {
+    const response = await apiClient.post(
+      `/digby/chats/${chatId}/queue/${pendingId}/promote`,
+      opts?.interrupt ? { interrupt: true } : undefined,
+    );
+    const data = response.data?.data;
+    return {
+      queue: Array.isArray(data?.queue) ? data.queue : [],
+      interrupted: Boolean(data?.interrupted || data?.stopping),
+    };
+  },
+
+  /** Make it the NEXT turn when the live run finishes. Optionally sends
+   *  `{ interrupt: true }` for atomic server-side promote-and-stop. */
+  promoteChatQueueItem: async (
+    chatId: string,
+    pendingId: string,
+    opts?: { interrupt?: boolean },
+  ): Promise<QueuedItem[]> => {
+    const res = await digbyApi.promoteChatQueueItemDetailed(chatId, pendingId, opts);
+    return res.queue;
   },
 
   /** Reorder one of MY queued messages by one slot (ea04454c). */
