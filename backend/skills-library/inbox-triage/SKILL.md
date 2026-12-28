@@ -9,15 +9,15 @@ Use this when the owner asks to clear their inbox, review what is waiting on the
 
 ## Steps
 
-1. **Pull open commitments first:** Call `list_waiting_items` to see every open deadline, decision, open loop, and pending approval before doing broad mail searches.
+1. **Pull open commitments first:** Check `list_memory` and `query_knowledge_graph` for active deadlines, open loops, and pending commitments before running broad mail searches.
 2. **Inspect only what matters:** For any high-priority thread where numbers, dates, shipping/pricing terms, or exact wording are missing, read the full email with `gmail_get_message` (or search via `gmail_search`).
 3. **Filter noise ruthlessly:** Skip newsletters, automated notifications, and unsolicited cold sales pitches. Group what truly needs the owner into three crisp buckets:
    - **Act today** (deadlines within 48 hours or blocking decisions)
    - **Reply / follow up** (threads awaiting the owner's response or unanswered sent asks)
    - **FYI / defer** (non-urgent items to snooze or dismiss)
 4. **Draft, never auto-send:** For items needing a reply, write concise drafts in the owner's natural voice. If the owner wants a draft saved in Gmail, call `gmail_create_draft` — never send an email unless the owner explicitly approves the exact recipient and wording.
-5. **Close the loop:** Whenever the owner confirms an item is finished, skipped, or deferred, call `resolve_waiting_item` (`done`, `dismiss`, or `snooze`) right away so their Waiting-on-You feed stays clean.
-6. **Persist durable relationships:** When a key vendor, contact, price quote, or recurring commitment emerges, save it cleanly with `record_knowledge_fact` so future chats already know it.
+5. **Close the loop:** Whenever the owner confirms an item is finished, skipped, or superseded, retire stale reminders via `forget_fact` or record the new deadline/status via `remember_fact` so follow-ups stay accurate.
+6. **Persist durable relationships:** When a key vendor, contact, price quote, or recurring commitment emerges, save it cleanly with `remember_fact` so future chats already know it.
 
 ## Quality bar
 

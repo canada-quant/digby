@@ -11,7 +11,7 @@ Use this before an upcoming call, appointment, or review meeting — or right af
 
 1. **Anchor on the event:** Check the exact time, attendees, and location from the conversation or `calendar_list_events`.
 2. **Pull cross-channel context in parallel:**
-   - Look up attendees, organizations, and active commitments via `query_knowledge_graph` and `list_waiting_items`.
+   - Look up attendees, organizations, and active commitments via `query_knowledge_graph` and `list_memory`.
    - Check recent discussions via `recall_past_chats` and recent email threads via `gmail_search`.
 3. **Deliver a scannable 60-second brief:**
    - **Who & context** (1 line per key attendee or counterparty, last touchpoint, open commitments)
@@ -20,7 +20,7 @@ Use this before an upcoming call, appointment, or review meeting — or right af
    - **Watch-outs** (deadlines, pricing constraints, or unresolved loops)
 4. **Post-meeting capture (when debriefing):**
    - Extract concrete owners, dates, and decisions.
-   - Save durable entity/commitment updates with `record_knowledge_fact` (and retire stale ones with `expire_knowledge_fact`).
+   - Save durable entity/commitment updates with `remember_fact` (and retire stale ones with `forget_fact`).
    - Draft a crisp follow-up recap email via `gmail_create_draft` only if requested; never send without explicit approval.
 
 ## Quality bar
