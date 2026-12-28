@@ -33,6 +33,7 @@ import {
   parseObsidianMarkdown,
   renderObsidianNote,
   slugifyObsidianFilename,
+  stampDigbyFrontmatter,
   stripNul,
 } from './obsidian-markdown';
 
@@ -383,10 +384,38 @@ export async function syncObsidianVault(
 
     const liveNoteById = new Map(liveNotes.map((n) => [n.id, n]));
 
-    // Mark tombstones for previously synced notes that were archived/deleted in Digby
+    // Determine liveness for previously synced notes from an UNBOUNDED id-only
+    // lookup (accounts may hold up to 2,000 notes while exports cap at 500 per
+    // sync). Also clear stale tombstones when a previously archived note is
+    // restored in Digby.
+    const trackedIds = Object.keys(nextEntries);
+    const trackedLiveRows: Array<{
+      id: string;
+      title: string;
+      body: string;
+      folder: string | null;
+      tags: string[];
+      pinned: boolean;
+      updatedAt: Date;
+    }> = trackedIds.length > 0 && (prisma as any).note?.findMany
+      ? await (prisma as any).note.findMany({
+          where: { userId, id: { in: trackedIds }, archivedAt: null },
+          select: { id: true, title: true, body: true, folder: true, tags: true, pinned: true, updatedAt: true },
+        })
+      : [];
+    const liveByIdForReconcile = new Map(liveNoteById);
+    for (const row of trackedLiveRows) {
+      if (!liveByIdForReconcile.has(row.id)) liveByIdForReconcile.set(row.id, row);
+    }
+
     for (const [id, entry] of Object.entries(nextEntries)) {
-      if (!entry.tombstoned && !liveNoteById.has(id)) {
+      const isLive = liveByIdForReconcile.has(id);
+      if (!entry.tombstoned && !isLive) {
         nextEntries[id] = { ...entry, tombstoned: true, syncedAt: nowIso };
+        stateDirty = true;
+      } else if (entry.tombstoned && isLive) {
+        const { tombstoned: _cleared, ...rest } = entry;
+        nextEntries[id] = { ...rest, syncedAt: nowIso };
         stateDirty = true;
       }
     }
@@ -398,8 +427,9 @@ export async function syncObsidianVault(
       if (entry.relPath) prevByRelPath.set(entry.relPath, entry);
     }
 
-    // Build map of existing vault files
+    // Build map of existing vault files (keep raw markdown for lossless frontmatter stamping)
     const vaultFiles = walkVaultMarkdownFiles(vaultRealRoot);
+    const rawVaultByRel = new Map<string, string>();
     const parsedVaultByRel = new Map<string, ReturnType<typeof parseObsidianMarkdown>>();
     const vaultRelByDigbyId = new Map<string, string>();
     for (const abs of vaultFiles) {
@@ -408,6 +438,7 @@ export async function syncObsidianVault(
         const raw = fs.readFileSync(abs, 'utf8');
         const fallbackTitle = path.basename(abs, path.extname(abs));
         const parsed = parseObsidianMarkdown(raw, fallbackTitle);
+        rawVaultByRel.set(rel, raw);
         parsedVaultByRel.set(rel, parsed);
         summary.wikilinksIndexed += parsed.wikilinks.length;
         if (parsed.digbyId) vaultRelByDigbyId.set(parsed.digbyId, rel);
@@ -428,7 +459,7 @@ export async function syncObsidianVault(
         summary.skippedTombstoned += 1;
         return;
       }
-      const live = liveNoteById.get(noteId);
+      const live = liveByIdForReconcile.get(noteId);
       if (!live) {
         summary.skippedTombstoned += 1;
         return;
@@ -513,20 +544,27 @@ export async function syncObsidianVault(
     };
 
     // ── 1. IMPORT (Obsidian → Digby) ───────────────────────────────────────────
+    const exportNotesPrefix = `${cfg.exportSubdir}/Notes/`;
+    const inferFolderFromRel = (relPath: string): string | null => {
+      if (relPath.startsWith(exportNotesPrefix)) {
+        const inside = path.posix.dirname(relPath.slice(exportNotesPrefix.length));
+        return inside && inside !== '.' ? inside.slice(0, 120) : null;
+      }
+      const dir = path.posix.dirname(relPath);
+      return dir && dir !== '.' ? dir.slice(0, 120) : null;
+    };
+
     if (cfg.direction === 'bidirectional' || cfg.direction === 'import_only') {
       for (const [rel, doc] of parsedVaultByRel.entries()) {
         // Never re-import Digby's generated Memory mirror as a Note
         if (doc.digbyKind === 'memory') continue;
 
+        const inferredFolder = doc.folder || inferFolderFromRel(rel);
+
         if (doc.digbyId) {
-          await reconcileLinkedVaultDoc(doc.digbyId, rel, doc, doc.folder, nextEntries[doc.digbyId]);
+          await reconcileLinkedVaultDoc(doc.digbyId, rel, doc, inferredFolder, nextEntries[doc.digbyId]);
           continue;
         }
-
-        const inferredFolder = doc.folder || (() => {
-          const dir = path.posix.dirname(rel);
-          return dir && dir !== '.' ? dir.slice(0, 120) : null;
-        })();
 
         // Unstamped vault file: check prior sync state by relPath so import_only (or a prior
         // failed frontmatter stamp) never creates duplicate notes on subsequent syncs.
@@ -575,22 +613,20 @@ export async function syncObsidianVault(
             updatedAt: created.updatedAt ?? new Date(),
           });
           summary.importedNotes += 1;
-          // Stamp digby_id back into frontmatter in bidirectional mode so future edits link cleanly
+          // Stamp digby_id back into frontmatter in bidirectional mode by splicing
+          // only the four digby_* lines into the original frontmatter so block
+          // scalars, nested maps, comments, and formatting survive byte-for-byte.
           if (cfg.direction === 'bidirectional') {
             const absTarget = resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, rel));
             if (absTarget) {
-              const rendered = renderObsidianNote({
+              const stamped = stampDigbyFrontmatter(rawVaultByRel.get(rel) ?? '', {
                 id: created.id,
-                title: doc.title,
-                body: doc.body,
-                folder: inferredFolder,
-                tags: doc.tags,
-                pinned: doc.pinned,
+                kind: 'note',
                 updatedAt: created.updatedAt ?? nowIso,
-                extraFrontmatter: doc.frontmatter,
+                hash: importedHash,
               });
               try {
-                fs.writeFileSync(absTarget, rendered.markdown, 'utf8');
+                fs.writeFileSync(absTarget, stamped, 'utf8');
               } catch (err: any) {
                 logger.warn(`obsidian: failed to stamp frontmatter for note ${created.id.slice(0, 8)}: ${err?.message ?? err}`);
               }

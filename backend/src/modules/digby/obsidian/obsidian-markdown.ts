@@ -133,24 +133,26 @@ function formatYamlScalar(value: unknown): string {
   return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
+const FORBIDDEN_YAML_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** Parse simple YAML frontmatter (scalars + flat string lists) without external deps. Pure. */
 export function splitFrontmatter(markdown: string): { frontmatter: Record<string, unknown>; body: string } {
   const normalized = stripNul(markdown).replace(/\r\n/g, '\n');
   if (!normalized.startsWith('---\n')) {
-    return { frontmatter: {}, body: normalized };
+    return { frontmatter: Object.create(null), body: normalized };
   }
   const endIdx = normalized.indexOf('\n---', 4);
   if (endIdx < 0) {
-    return { frontmatter: {}, body: normalized };
+    return { frontmatter: Object.create(null), body: normalized };
   }
   const afterClose = normalized.slice(endIdx + 4);
   if (afterClose.length > 0 && !afterClose.startsWith('\n')) {
-    return { frontmatter: {}, body: normalized };
+    return { frontmatter: Object.create(null), body: normalized };
   }
 
   const yamlBlock = normalized.slice(4, endIdx);
   const body = afterClose.startsWith('\n') ? afterClose.slice(1).replace(/^\n+/, '') : '';
-  const fm: Record<string, unknown> = {};
+  const fm: Record<string, unknown> = Object.create(null);
   const lines = yamlBlock.split('\n');
   let activeListKey: string | null = null;
 
@@ -167,6 +169,7 @@ export function splitFrontmatter(markdown: string): { frontmatter: Record<string
     const kv = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(line);
     if (!kv) continue;
     const key = kv[1];
+    if (FORBIDDEN_YAML_KEYS.has(key.toLowerCase())) continue;
     const val = kv[2].trim();
     if (!val) {
       fm[key] = [];
@@ -282,4 +285,56 @@ export function renderObsidianNote(input: RenderObsidianNoteInput): { markdown: 
   lines.push(cleanBody, '');
 
   return { markdown: lines.join('\n'), hash };
+}
+
+const DIGBY_STAMP_KEY_RE = /^(?:digby_id|digby_kind|digby_updated_at|digby_hash):/;
+
+/**
+ * Splice Digby sync stamp fields (`digby_id`, `digby_kind`, `digby_updated_at`,
+ * `digby_hash`) into an existing Markdown file's raw YAML frontmatter WITHOUT
+ * re-rendering or destroying block scalars, nested maps, comments, custom key
+ * syntax, or body formatting. Pure.
+ */
+export function stampDigbyFrontmatter(
+  rawMarkdown: string,
+  fields: {
+    id: string;
+    kind?: 'note' | 'memory';
+    updatedAt?: Date | string;
+    hash: string;
+  },
+): string {
+  const eol = rawMarkdown.includes('\r\n') ? '\r\n' : '\n';
+  const updatedIso = fields.updatedAt instanceof Date
+    ? fields.updatedAt.toISOString()
+    : typeof fields.updatedAt === 'string' && fields.updatedAt
+      ? fields.updatedAt
+      : new Date().toISOString();
+  const stampLines = [
+    `digby_id: ${formatYamlScalar(fields.id)}`,
+    `digby_kind: ${fields.kind ?? 'note'}`,
+    `digby_updated_at: ${formatYamlScalar(updatedIso)}`,
+    `digby_hash: ${fields.hash}`,
+  ];
+
+  const normalized = stripNul(rawMarkdown).replace(/\r\n/g, '\n');
+  if (normalized.startsWith('---\n')) {
+    const endIdx = normalized.indexOf('\n---', 4);
+    if (endIdx >= 0) {
+      const afterClose = normalized.slice(endIdx + 4);
+      if (afterClose.length === 0 || afterClose.startsWith('\n')) {
+        const yamlBlock = normalized.slice(4, endIdx);
+        const preservedLines = yamlBlock
+          .split('\n')
+          .filter((line) => !DIGBY_STAMP_KEY_RE.test(line));
+        const nextYaml = [...preservedLines, ...stampLines].join('\n');
+        const rebuilt = `---\n${nextYaml}\n---${afterClose}`;
+        return eol === '\r\n' ? rebuilt.replace(/\n/g, '\r\n') : rebuilt;
+      }
+    }
+  }
+
+  const prefix = `---\n${stampLines.join('\n')}\n---\n\n`;
+  const rebuilt = `${prefix}${normalized}`;
+  return eol === '\r\n' ? rebuilt.replace(/\n/g, '\r\n') : rebuilt;
 }

@@ -27,10 +27,17 @@ jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: {
     note: {
-      findMany: jest.fn(async ({ where }: any) => {
-        return [...mockNotes.values()]
-          .filter((n) => n.userId === where.userId && (where.archivedAt === null ? n.archivedAt === null : true))
+      findMany: jest.fn(async ({ where, take }: any) => {
+        const idSet = Array.isArray(where?.id?.in) ? new Set<string>(where.id.in) : null;
+        const rows = [...mockNotes.values()]
+          .filter((n) => {
+            if (n.userId !== where.userId) return false;
+            if (where.archivedAt === null && n.archivedAt !== null) return false;
+            if (idSet && !idSet.has(n.id)) return false;
+            return true;
+          })
           .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+        return typeof take === 'number' ? rows.slice(0, take) : rows;
       }),
       create: jest.fn(async ({ data }: any) => {
         const id = `note-${nextNoteId++}`;
@@ -420,6 +427,156 @@ describe('obsidian-vault-sync service', () => {
     await expect(syncObsidianVault(colUser, { dryRun: true })).rejects.toMatchObject({ statusCode: 409 });
     release();
     await p1;
+  });
+
+  it('clears tombstones when an archived note is restored and produces zero false tombstones with 501 live notes (MAJOR 1)', async () => {
+    const restoreUser = 'user-archive-restore';
+    const restoreVault = makeTempVault();
+    try {
+      const mdPath = path.join(restoreVault, 'Restorable.md');
+      fs.writeFileSync(mdPath, '# Restorable\n\nInitial content.\n', 'utf8');
+      await saveObsidianVaultConfig(restoreUser, {
+        enabled: true,
+        vaultPath: restoreVault,
+        direction: 'bidirectional',
+        includeMemory: false,
+      });
+
+      const first = await syncObsidianVault(restoreUser);
+      expect(first.importedNotes).toBe(1);
+      const note = [...mockNotes.values()].find((n) => n.userId === restoreUser)!;
+      expect(note).toBeDefined();
+
+      // Archive in Digby -> sync marks tombstone
+      note.archivedAt = new Date();
+      await syncObsidianVault(restoreUser);
+      const stateAfterArchive = mockStore.get(`obsidian-vault-plugin/user/${restoreUser}::sync-state`) as any;
+      expect(stateAfterArchive.entries[note.id].tombstoned).toBe(true);
+
+      // Restore in Digby -> edit vault file -> sync clears tombstone and updates note cleanly
+      note.archivedAt = null;
+      const stampedContent = fs.readFileSync(mdPath, 'utf8');
+      fs.writeFileSync(mdPath, stampedContent.replace('Initial content.', 'Edited after restore.'), 'utf8');
+      const afterRestore = await syncObsidianVault(restoreUser);
+      expect(afterRestore.skippedTombstoned).toBe(0);
+      expect(afterRestore.updatedNotes).toBe(1);
+      expect(note.body).toContain('Edited after restore.');
+      const stateAfterRestore = mockStore.get(`obsidian-vault-plugin/user/${restoreUser}::sync-state`) as any;
+      expect(stateAfterRestore.entries[note.id].tombstoned).toBeUndefined();
+    } finally {
+      fs.rmSync(restoreVault, { recursive: true, force: true });
+    }
+
+    // 501 live notes: note #501 (oldest, outside take: 500 export page) must NOT be falsely tombstoned
+    const manyUser = 'user-501-notes';
+    const manyVault = makeTempVault();
+    try {
+      const oldestPath = path.join(manyVault, 'Oldest.md');
+      fs.writeFileSync(oldestPath, '# Oldest\n\nOriginal oldest body.\n', 'utf8');
+      await saveObsidianVaultConfig(manyUser, {
+        enabled: true,
+        vaultPath: manyVault,
+        direction: 'bidirectional',
+        includeMemory: false,
+      });
+
+      const init = await syncObsidianVault(manyUser);
+      expect(init.importedNotes).toBe(1);
+      const oldestNote = [...mockNotes.values()].find((n) => n.userId === manyUser)!;
+      oldestNote.updatedAt = new Date('2025-01-01T00:00:00Z');
+
+      // Add 500 newer live notes so oldestNote falls outside the top-500 export query
+      const baseMs = Date.parse('2026-06-01T00:00:00Z');
+      for (let i = 0; i < OBSIDIAN_LIMITS.maxFilesPerSync; i += 1) {
+        const id = `newer-${i}`;
+        mockNotes.set(id, {
+          id,
+          userId: manyUser,
+          title: `Newer ${i}`,
+          body: `Body ${i}`,
+          folder: null,
+          tags: [],
+          pinned: false,
+          version: 1,
+          archivedAt: null,
+          updatedAt: new Date(baseMs + i * 1000),
+        });
+      }
+
+      // Edit oldest note in vault and sync (import_only so we don't write 500 files on disk)
+      await saveObsidianVaultConfig(manyUser, {
+        enabled: true,
+        vaultPath: manyVault,
+        direction: 'import_only',
+        includeMemory: false,
+      });
+      const prevRaw = fs.readFileSync(oldestPath, 'utf8');
+      fs.writeFileSync(oldestPath, prevRaw.replace('Original oldest body.', 'Updated oldest body.'), 'utf8');
+      const res501 = await syncObsidianVault(manyUser);
+      expect(res501.skippedTombstoned).toBe(0);
+      expect(res501.updatedNotes).toBe(1);
+      expect(oldestNote.body).toContain('Updated oldest body.');
+      const st501 = mockStore.get(`obsidian-vault-plugin/user/${manyUser}::sync-state`) as any;
+      expect(st501.entries[oldestNote.id].tombstoned).toBeUndefined();
+    } finally {
+      fs.rmSync(manyVault, { recursive: true, force: true });
+    }
+  });
+
+  it('bidirectional first sync preserves block scalars, nested YAML maps, and comments byte-for-byte (MAJOR 2)', async () => {
+    const richUser = 'user-rich-yaml';
+    const richVault = makeTempVault();
+    try {
+      const richMd = [
+        '---',
+        '# Personal frontmatter comment',
+        'title: Rich YAML Note',
+        'summary: |',
+        '  First line of multi-line block scalar',
+        '  Second line preserved verbatim',
+        'author:',
+        '  name: Ada Lovelace',
+        '  role: Systems Architect',
+        '"custom.key/v1": keep-me',
+        'tags:',
+        '  - research',
+        '---',
+        '',
+        '# Rich YAML Note',
+        '',
+        'Body paragraph with [[Wikilink]].',
+        '',
+      ].join('\n');
+      const richPath = path.join(richVault, 'Rich.md');
+      fs.writeFileSync(richPath, richMd, 'utf8');
+
+      await saveObsidianVaultConfig(richUser, {
+        enabled: true,
+        vaultPath: richVault,
+        direction: 'bidirectional',
+        includeMemory: false,
+      });
+
+      const r1 = await syncObsidianVault(richUser);
+      expect(r1.importedNotes).toBe(1);
+      const afterStamp = fs.readFileSync(richPath, 'utf8');
+      expect(afterStamp).toContain('digby_id: note-');
+      expect(afterStamp).toContain('digby_hash:');
+      // Every complex YAML construct survived byte-for-byte
+      expect(afterStamp).toContain('# Personal frontmatter comment');
+      expect(afterStamp).toContain('summary: |\n  First line of multi-line block scalar\n  Second line preserved verbatim');
+      expect(afterStamp).toContain('author:\n  name: Ada Lovelace\n  role: Systems Architect');
+      expect(afterStamp).toContain('"custom.key/v1": keep-me');
+      expect(afterStamp).toContain('Body paragraph with [[Wikilink]].');
+
+      // Re-syncing immediately is a clean no-op
+      const r2 = await syncObsidianVault(richUser);
+      expect(r2.importedNotes).toBe(0);
+      expect(r2.updatedNotes).toBe(0);
+      expect(r2.skippedUnchanged).toBeGreaterThanOrEqual(1);
+    } finally {
+      fs.rmSync(richVault, { recursive: true, force: true });
+    }
   });
 });
 
