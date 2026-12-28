@@ -130,6 +130,7 @@ import {
 import { COORD_TOOL_SCHEMA, executeCoordTool, isCoordTool } from './coord-tools';
 import { HOUSEKEEPING_TOOL_SCHEMA, executeHousekeepingTool, isHousekeepingTool } from './housekeeping-tools';
 import { MEMORY_TOOL_SCHEMA, executeMemoryTool, isMemoryTool } from './memory-tools';
+import { LOCAL_FILES_TOOL_SCHEMA, executeLocalFileTool, isLocalFileTool, stageLocalWriteFile } from './local-files-tools';
 import { FLEET_OPS_TOOL_SCHEMA, executeFleetOpsTool, isFleetOpsTool } from './fleet-ops-tools';
 import { SELF_SERVICE_TOOL_SCHEMA, executeSelfServiceTool, isSelfServiceTool } from './self-service-tools';
 import { platformModeWithAutoEnum } from './platform.validation';
@@ -1856,7 +1857,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
 ];
 
 /** Every platform tool the agents see: core + the 18 account tools (one registry, one dispatch). */
-export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...MEMORY_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
+export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...MEMORY_TOOL_SCHEMA, ...LOCAL_FILES_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
 
 // ── Consequential-tool confirmation gate (user-turn anchored) ─────────────────
 // These tools change the user's account/world in ways that are NOT
@@ -1900,6 +1901,7 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
   // pre-grant); approve_request additionally refuses ask-only tools in
   // machine runs at execution (control-tools.ts).
   ...CONTROL_TOOL_NAMES,
+  'local_write_file',
 ]);
 
 /**
@@ -1931,7 +1933,7 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
  *     'machine_delegated'; kill switch AUTONOMY_DELEGATION_DISABLED=1).
  * Everything else about set_chat_autonomy still stages.
  */
-const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */]);
+const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */, 'local_write_file' /* G19 Cowork Mode: writing to a user's paired desktop always requires explicit live-turn approval */]);
 
 /**
  * EXPLICIT-GRANT-ONLY tools (owner ruling oq_d45410a4, ticket d53eed71).
@@ -2814,6 +2816,12 @@ export function summarizeConsequentialCall(name: string, args: any): string {
       return `Make project ${args?.projectId ?? '?'} repo-backed (${args?.provider ?? (args?.repoUrl ? 'github' : 'local')}${args?.repoUrl ? `: ${clip(args.repoUrl, 120)}` : ''}${args?.githubLabel ? `, GitHub account "${clip(args.githubLabel, 40)}"` : ''}) and provision its mirror with the user's credential.`;
     case 'import_repo':
       return `Import ${clip(args?.repoUrl, 120)} as a new coding project${args?.name ? ` "${clip(args.name, 60)}"` : ''}${args?.parentId ? ` under folder ${args.parentId}` : ''}${args?.githubLabel ? ` (GitHub account "${clip(args.githubLabel, 40)}")` : ''}.`;
+    case 'local_write_file': {
+      const targetPath = clip(args?.path, 160);
+      const bytes = typeof args?.content === 'string' ? Buffer.byteLength(args.content, 'utf8') : 0;
+      const dev = typeof args?.device === 'string' && args.device.trim() ? ` on "${clip(args.device, 40)}"` : '';
+      return `Write ${bytes} bytes to local file "${targetPath}"${dev} (content preview: "${clip(args?.content, 120)}").`;
+    }
     default:
       return `${name}(${clip(JSON.stringify(args), 100)})`;
   }
@@ -3114,6 +3122,12 @@ async function gateConsequentialPlatformTool(
       if (creds.DENIED_ENV_KEYS.has(envKey)) {
         return { denied: JSON.stringify({ ok: false, tool: name, reason: 'reserved_env_key', message: `"${envKey}" is reserved (a shell / platform variable) — pick another name, e.g. ${envKey}_WEBHOOK. Nothing was staged.` }) };
       }
+    }
+  }
+  if (name === 'local_write_file' && !confirmationId) {
+    const check = await stageLocalWriteFile(ctx, args);
+    if (!check.ok) {
+      return { denied: JSON.stringify({ ok: false, tool: name, reason: 'local_write_refused', error: check.error }) };
     }
   }
   if (!confirmationId) {
@@ -4085,6 +4099,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
   // Account housekeeping (T4a, 2026-09-24) — housekeeping-tools.ts.
   if (isHousekeepingTool(name)) return executeHousekeepingTool(ctx as any, name, args, { platform });
   if (isMemoryTool(name)) return executeMemoryTool(ctx as any, name, args, { platform });
+  if (isLocalFileTool(name)) return executeLocalFileTool(ctx as any, name, args);
   // Fleet / ops (T4b, 2026-09-24) — fleet-ops-tools.ts.
   if (isFleetOpsTool(name)) return executeFleetOpsTool(ctx as any, name, args, { platform, isAdmin: (u: string) => feedback.isAdminUser(u) });
   // Self-service (T5, 2026-09-24) — self-service-tools.ts.

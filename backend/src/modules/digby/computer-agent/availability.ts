@@ -97,8 +97,11 @@ export function noPairedAgentStatus(platformHint: DesktopPlatformHint, purpose: 
 /** Human-readable computer-use availability for the paired Mac.
  *  W0: Windows rows get Windows-app copy; legacy/advertised Mac rows keep the
  *  exact historical strings (pinned by tests and surfaced in the product). */
-export function computerAgentStatus(agent: AgentLike | null | undefined): string {
+export function computerAgentStatus(agent: AgentLike | null | undefined, platformHint?: DesktopPlatformHint): string {
   if (!agent) {
+    if (platformHint !== undefined) {
+      return noPairedAgentStatus(platformHint, 'let Digby see and drive your computer');
+    }
     return 'not connected — no Digby Mac agent is paired (pair the Mac app to let Digby see and drive your computer)';
   }
   const isWindows = platformNoun(agent) === 'Windows PC';
