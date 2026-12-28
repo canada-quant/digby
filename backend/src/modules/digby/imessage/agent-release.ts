@@ -58,10 +58,10 @@ export interface AgentReleaseManifest {
  * artifact, which the sha256 pin then turns into a silent never-update.
  */
 export const AGENT_RELEASE: AgentReleaseManifest = {
-  version: '0.9.25',
+  version: '0.9.47',
   url: 'https://digby.ai/digby-imessage-agent.tar.gz',
-  sha256: '57dd11ce3580991cede2e26fe06c0c94fc0926bde8c47340e1dc3f906b330d1d',
-  notes: "ticket 58394975 (0.9.25): a Mac granted Calendars Full Access no longer keeps reporting the grant as missing. The zero-calendar guard runs AFTER the EventKit auth gate, so reaching it proves a readable tier \u2014 that result now HEALS a stale 'Calendars missing' permission advert instead of feeding nothing (only a successful read used to clear it, which a Mac with no calendars can never produce, so the Integrations card showed a red Calendars row beside a green switch for the whole process lifetime). The zero-calendar copy also stops asserting 'not signed in to an Apple account' \u2014 EventKit reports an empty store just as readily on an iCloud Mac with Calendars toggled off \u2014 and now names the Mac plus both account-side fixes.",
+  sha256: 'c9b797000901b78185c9c24eed69782c9914676dafb154e9364c2dd824b25d7f',
+  notes: "doctor CLI, EventKit calendar bridge, multi-display capture & TCC hardening",
   minUpdaterVersion: '0.8.2',
 };
 /** Kill switch (agent-side twin: DIGBY_SELF_UPDATE=0) — stops advertising to everyone. */
