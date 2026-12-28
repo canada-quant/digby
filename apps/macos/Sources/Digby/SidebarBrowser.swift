@@ -2325,36 +2325,29 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
     /// The backend mints the GeneratedFile row from `downloadBase64`.
     private func agentDownload(_ action: [String: Any], completion: @escaping ([String: Any]) -> Void) {
         let rawURL = ((action["url"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = validateHttpURL(rawURL), let host = url.host?.lowercased() else {
+        guard let url = validateHttpURL(rawURL), url.host != nil else {
             completion(["ok": false, "error": "download requires an http(s) url"])
             return
         }
         let maxBytes = 25 * 1024 * 1024
-        let isHttps = url.scheme?.lowercased() == "https"
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
-            let matching = cookies.filter { cookie in
-                if cookie.isSecure && !isHttps { return false }
-                let d = cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
-                if d.isEmpty { return false }
-                return host == d || host.hasSuffix("." + d)
-            }
             var request = URLRequest(url: url)
             request.timeoutInterval = 45
             // Cookies come from the web view's own jar (WKWebsiteDataStore) via the
             // explicit header below; URLSession's separate cookie storage must not add
             // a second Cookie header (review N2).
             request.httpShouldHandleCookies = false
-            if !matching.isEmpty {
-                request.setValue(matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+            if let header = BoundedAgentDownloadDelegate.cookieHeader(for: url, cookies: cookies) {
+                request.setValue(header, forHTTPHeaderField: "Cookie")
             }
             request.setValue(
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
                 forHTTPHeaderField: "User-Agent"
             )
-            // Bounded streaming download: reject early on expectedContentLength > 25MB
-            // and abort the HTTP stream immediately if body bytes exceed the cap so a
-            // large file never spikes app memory.
-            let delegate = BoundedAgentDownloadDelegate(maxBytes: maxBytes) { data, http, error in
+            // Bounded streaming download: reject early on expectedContentLength > 25MB,
+            // abort immediately if body bytes overflow, and re-derive/strip Cookie on
+            // redirects so cross-host redirects never leak session cookies.
+            let delegate = BoundedAgentDownloadDelegate(maxBytes: maxBytes, cookies: cookies) { data, http, error in
                 DispatchQueue.main.async {
                     if let error = error {
                         completion(["ok": false, "error": error])
@@ -3126,7 +3119,11 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
         let fm = FileManager.default
         let downloads = (try? fm.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
             ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
-        let name = suggestedFilename.isEmpty ? (download.originalRequest?.url?.lastPathComponent ?? "Download") : suggestedFilename
+        let rawName = suggestedFilename.isEmpty ? (download.originalRequest?.url?.lastPathComponent ?? "Download") : suggestedFilename
+        let stripped = (rawName as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (stripped.isEmpty || stripped == "." || stripped == ".." || stripped.contains("/") || stripped.contains("\\") || stripped.contains("\0"))
+            ? "Download"
+            : stripped
         var dest = downloads.appendingPathComponent(name)
         let ext = dest.pathExtension
         let base = dest.deletingPathExtension().lastPathComponent
@@ -3154,15 +3151,44 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
 /// streamed body overflows maxBytes, preventing unbounded RAM spikes.
 private final class BoundedAgentDownloadDelegate: NSObject, URLSessionDataDelegate {
     private let maxBytes: Int
+    private let cookies: [HTTPCookie]
     private var completion: ((Data?, HTTPURLResponse?, String?) -> Void)?
     private var buffer = Data()
     private var httpResponse: HTTPURLResponse?
     private var overflowError: String?
     private weak var session: URLSession?
 
-    init(maxBytes: Int, completion: @escaping (Data?, HTTPURLResponse?, String?) -> Void) {
+    init(maxBytes: Int, cookies: [HTTPCookie], completion: @escaping (Data?, HTTPURLResponse?, String?) -> Void) {
         self.maxBytes = maxBytes
+        self.cookies = cookies
         self.completion = completion
+    }
+
+    /// RFC 6265-aware cookie matcher: enforces Secure on HTTPS-only, distinguishes
+    /// host-only vs leading-dot domain cookies, and checks path-prefix boundaries.
+    static func cookieHeader(for targetURL: URL, cookies: [HTTPCookie]) -> String? {
+        guard let host = targetURL.host?.lowercased(), !host.isEmpty else { return nil }
+        let isHttps = targetURL.scheme?.lowercased() == "https"
+        let reqPath = targetURL.path.isEmpty ? "/" : targetURL.path
+        let matching = cookies.filter { cookie in
+            if cookie.isSecure && !isHttps { return false }
+            let rawDomain = cookie.domain.lowercased()
+            let domain = rawDomain.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            if domain.isEmpty { return false }
+            let hostMatch = rawDomain.hasPrefix(".")
+                ? (host == domain || host.hasSuffix("." + domain))
+                : (host == domain)
+            if !hostMatch { return false }
+            let cp = cookie.path.isEmpty ? "/" : cookie.path
+            if cp == "/" || reqPath == cp { return true }
+            if reqPath.hasPrefix(cp) {
+                if cp.hasSuffix("/") { return true }
+                return reqPath.dropFirst(cp.count).first == "/"
+            }
+            return false
+        }
+        guard !matching.isEmpty else { return nil }
+        return matching.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
     func attach(session: URLSession) {
@@ -3174,6 +3200,26 @@ private final class BoundedAgentDownloadDelegate: NSObject, URLSessionDataDelega
         completion = nil
         session?.finishTasksAndInvalidate()
         cb(data, response, error)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let targetURL = request.url,
+              let scheme = targetURL.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            completionHandler(nil)
+            return
+        }
+        var next = request
+        next.httpShouldHandleCookies = false
+        if let header = Self.cookieHeader(for: targetURL, cookies: cookies) {
+            next.setValue(header, forHTTPHeaderField: "Cookie")
+        } else {
+            next.setValue(nil, forHTTPHeaderField: "Cookie")
+        }
+        completionHandler(next)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
