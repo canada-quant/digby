@@ -1,0 +1,61 @@
+{
+  "agentVersion": "0.9.47",
+  "generatedAt": "2026-12-10T00:00:00.000Z",
+  "source": "daemon",
+  "daemon": {
+    "pid": 4242,
+    "entry": "/Users/sam/Library/Application Support/Digby/agent/dist/index.js"
+  },
+  "binary": {
+    "path": "/Users/sam/Library/Application Support/Digby/bin/DigbyAgent",
+    "tccName": "DigbyAgent"
+  },
+  "macosVersion": 26,
+  "permissions": {
+    "accessibility": {
+      "granted": true,
+      "probe": "AXIsProcessTrusted preflight (non-requesting)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Accessibility",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    },
+    "screen-recording": {
+      "granted": true,
+      "probe": "CGPreflightScreenCaptureAccess + capture-truth latch (non-requesting, never probes on poll)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Screen & System Audio Recording",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    },
+    "full-disk-access": {
+      "granted": false,
+      "probe": "chat.db open inside the daemon process",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Full Disk Access",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+    },
+    "input-monitoring": {
+      "granted": null,
+      "probe": "CGPreflightListenEventAccess (non-requesting)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Input Monitoring",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+    },
+    "calendars": {
+      "granted": true,
+      "probe": "calendar read latch — real EventKit read outcomes (never probed)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Calendars",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
+    },
+    "automation": {
+      "granted": null,
+      "probe": "observed automation attempts (never freshly probed — a probe would fire a TCC prompt)",
+      "fixableByHumanOnly": true,
+      "paneTitle": "Automation",
+      "paneUrl": "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+    }
+  },
+  "tccRows": null,
+  "consentEpisode": null,
+  "warnings": []
+}
