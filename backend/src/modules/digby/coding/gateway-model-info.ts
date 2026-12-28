@@ -38,6 +38,7 @@
 
 import axios from 'axios';
 import { createHash } from 'crypto';
+import { providerAuthHeaders } from './provider-key-pool';
 
 const onFlag = (v: unknown): boolean => {
   const s = String(v ?? '').trim().toLowerCase();
@@ -124,10 +125,11 @@ function cacheKey(baseUrl: string, apiKey?: string | null): string {
 }
 
 async function fetchEntry(baseUrl: string, apiKey?: string | null): Promise<Entry> {
+  const headers = providerAuthHeaders(apiKey, baseUrl);
   for (const url of litellmModelInfoUrls(baseUrl)) {
     try {
       const resp = await axios.get(url, {
-        headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+        headers,
         timeout: MODEL_INFO_FETCH_TIMEOUT_MS,
       });
       if (!Array.isArray(resp?.data?.data)) continue;
@@ -140,7 +142,7 @@ async function fetchEntry(baseUrl: string, apiKey?: string | null): Promise<Entr
   try {
     const url = `${String(baseUrl ?? '').replace(/\/+$/, '')}/models`;
     const resp = await axios.get(url, {
-      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      headers,
       timeout: MODEL_INFO_FETCH_TIMEOUT_MS,
     });
     const windows = modelsListWindowsByModel(resp?.data);

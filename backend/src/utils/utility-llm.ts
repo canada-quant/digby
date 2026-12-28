@@ -31,6 +31,7 @@ import axios from 'axios';
 import logger from '../utils/logger';
 import { telemetryActive, traceModelCall, type ModelCallMeta } from './telemetry/telemetry';
 import { assertSovereignUrlAllowed, sovereignStrictMode } from '../modules/digby/platform/sovereign-strict';
+import { providerAuthHeaders } from '../modules/digby/coding/provider-key-pool';
 
 // ── Primary: DeepSeek V4.1 Flash (direct API) ────────────────────────────────
 
@@ -248,7 +249,7 @@ export async function probeDeepSeekBalance(): Promise<string> {
   let res;
   try {
     res = await axios.get(DEEPSEEK_BALANCE_URL, {
-      headers: { Authorization: `Bearer ${dsKey}` },
+      headers: providerAuthHeaders(dsKey, 'utility-deepseek'),
       timeout: 10_000,
       validateStatus: () => true, // status handled explicitly below
     });
@@ -594,10 +595,7 @@ export async function utilityLLM(
       // caller opted in and this leg has not latched it off.
       ...(rf ?? {}),
     }, {
-      headers: {
-        Authorization: `Bearer ${dsKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers: providerAuthHeaders(dsKey, 'utility-deepseek', { 'Content-Type': 'application/json' }),
       timeout,
     });
   } catch (err: any) {
@@ -613,7 +611,7 @@ export async function utilityLLM(
           model, messages, max_tokens: maxTokens, temperature, stream: false,
           thinking: { type: options?.thinking ? 'enabled' : 'disabled' },
           ...(options?.thinking && utilityThinkingEffort() ? { reasoning_effort: utilityThinkingEffort() } : {}),
-        }, { headers: { Authorization: `Bearer ${dsKey}`, 'Content-Type': 'application/json' }, timeout });
+        }, { headers: providerAuthHeaders(dsKey, 'utility-deepseek', { 'Content-Type': 'application/json' }), timeout });
       } catch (err2: any) {
         throw new Error(`DeepSeek ${model} HTTP ${err2.response?.status || 'N/A'}: ${err2.response?.data?.error?.message || err2.response?.data?.message || err2.message}`);
       }
@@ -1021,7 +1019,7 @@ async function utilityChatUntraced(
           // thinking on DashScope is stream-only; see the option doc).
           enable_thinking: false,
         }, {
-          headers: { Authorization: `Bearer ${dqKeyNow}`, 'Content-Type': 'application/json' },
+          headers: providerAuthHeaders(dqKeyNow, 'utility-dashscope', { 'Content-Type': 'application/json' }),
           timeout: (options?.timeout || 15000),
         });
         const fbMsg = fbResult.data?.choices?.[0]?.message ?? {};

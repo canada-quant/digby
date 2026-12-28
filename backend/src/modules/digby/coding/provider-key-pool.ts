@@ -8,11 +8,17 @@
  * automatically with zero extra env vars:
  *
  *   - Round-robin selection across healthy (non-cooled) keys;
- *   - Automatic cooldown on HTTP 429 (rate limit, honoring `Retry-After`),
- *     HTTP 402 (quota/billing), and HTTP 401/403 (auth failure);
- *   - Immediate intra-turn failover to the next healthy key in the pool;
- *   - Secret-safe telemetry (`providerKeyFingerprint`: 8-char SHA-256 prefix —
- *     raw keys are never logged or serialized).
+ *   - Automatic cooldown on HTTP 429 (rate limit, honoring `Retry-After` with
+ *     strike escalation), HTTP 402 (quota/billing), and HTTP 401/403 (auth);
+ *   - Immediate intra-turn failover to the next healthy key in the pool,
+ *     draining failed stream handles and surfacing the most informative status
+ *     when the whole pool is exhausted;
+ *   - Single-key extraction (`pickProviderKey` / `providerAuthHeaders`) for
+ *     non-pooled auth sites so a multi-key value never leaks as `"KEY1,KEY2"`;
+ *   - Secret-safe telemetry (`providerKeyFingerprint`: 8-char SHA-256 prefix)
+ *     and full-pool redaction (`redactProviderKeys`).
+ *
+ * Note: cooldown and round-robin state is process-local (in-memory per worker).
  */
 
 import { createHash } from 'crypto';
@@ -33,11 +39,19 @@ export interface ProviderKeyHealthEntry {
   lastStatus: number | null;
 }
 
+export interface ProviderKeyFailoverInfo {
+  fingerprint: string;
+  status: number;
+  attempt: number;
+  poolSize: number;
+}
+
 const MAX_KEYS_PER_POOL = 16;
 const RATE_LIMIT_BASE_MS = 30_000;
-const RATE_LIMIT_MAX_MS = 5 * 60_000;
+export const RATE_LIMIT_MAX_MS = 5 * 60_000;
 const BILLING_COOLDOWN_MS = 30 * 60_000;
 const AUTH_COOLDOWN_MS = 60 * 60_000;
+const POOL_FAILOVER_STATUSES = new Set([401, 402, 403, 429]);
 
 const keyStates = new Map<string, ProviderKeyState>();
 const roundRobinCursor = new Map<string, number>();
@@ -71,10 +85,12 @@ export function parseProviderKeyPool(raw: string | readonly string[] | null | un
   return out;
 }
 
-/** Parse HTTP `Retry-After` (delta seconds or HTTP date) into bounded milliseconds. Pure. */
+/** Parse HTTP `Retry-After` (delta seconds, array, or HTTP date) into bounded milliseconds. Pure. */
 export function parseRetryAfterHeaderMs(raw: unknown, now: number = Date.now()): number | undefined {
   if (raw === undefined || raw === null) return undefined;
-  const s = String(raw).trim();
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (first === undefined || first === null) return undefined;
+  const s = String(first).trim();
   if (!s) return undefined;
   if (/^\d+(?:\.\d+)?$/.test(s)) {
     const ms = Math.round(Number(s) * 1000);
@@ -135,7 +151,64 @@ export function selectProviderKey(
   return bestKey;
 }
 
-/** Record a rate-limit / billing / auth failure for one key in a pool. */
+/**
+ * Pick one healthy key from a raw single-key or multi-key pool string.
+ * Ensures non-streamed auth sites never send a raw `"KEY1,KEY2"` header.
+ */
+export function pickProviderKey(
+  rawKeys: string | readonly string[] | null | undefined,
+  poolId: string = 'default',
+  opts?: { now?: number },
+): string | undefined {
+  const keys = parseProviderKeyPool(rawKeys);
+  if (keys.length === 0) return undefined;
+  if (keys.length === 1) return keys[0];
+  return selectProviderKey(poolId, keys, opts) ?? keys[0];
+}
+
+/**
+ * Build `Authorization: Bearer <singleKey>` plus optional extra headers from a
+ * single key or multi-key pool. Keyless inputs omit Authorization cleanly.
+ */
+export function providerAuthHeaders(
+  rawKeys: string | readonly string[] | null | undefined,
+  poolId: string = 'default',
+  extra?: Record<string, string>,
+): Record<string, string> {
+  const key = pickProviderKey(rawKeys, poolId);
+  return {
+    ...(key ? { Authorization: `Bearer ${key}` } : {}),
+    ...(extra ?? {}),
+  };
+}
+
+/**
+ * Redact every key in a raw single-key or multi-key pool string (plus the raw
+ * combined value and JSON-escaped variants) from diagnostic or error text. Pure.
+ */
+export function redactProviderKeys(
+  text: string,
+  rawKeys: string | null | undefined,
+  replacement: string = '•••',
+): string {
+  if (!text || !rawKeys) return text;
+  let out = text;
+  const candidates = new Set<string>([rawKeys, ...parseProviderKeyPool(rawKeys)]);
+  for (const key of candidates) {
+    if (!key) continue;
+    out = out.split(key).join(replacement);
+    const escaped = JSON.stringify(key).slice(1, -1);
+    if (escaped !== key) out = out.split(escaped).join(replacement);
+  }
+  return out;
+}
+
+/**
+ * Record a rate-limit / billing / auth failure for one key in a pool.
+ * On HTTP 429, respects `Retry-After` on strike 1 and escalates by strike
+ * backoff (`Math.max(retryAfterMs, backoff)`) on repeat strikes so flapping
+ * keys with tiny Retry-After headers still back off cleanly.
+ */
 export function noteProviderKeyFailure(
   poolId: string,
   key: string,
@@ -153,9 +226,13 @@ export function noteProviderKeyFailure(
   } else if (status === 402) {
     cooldownMs = BILLING_COOLDOWN_MS;
   } else {
-    // 429 or transient quota: respect Retry-After if supplied, else escalate 30s -> 60s -> 120s -> 240s (capped 5m)
     const backoff = Math.min(RATE_LIMIT_MAX_MS, RATE_LIMIT_BASE_MS * Math.pow(2, Math.min(strikes - 1, 4)));
-    cooldownMs = retryAfterMs !== undefined ? Math.max(retryAfterMs, 1_000) : backoff;
+    if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+      const clamped = Math.min(retryAfterMs, RATE_LIMIT_MAX_MS);
+      cooldownMs = strikes > 1 ? Math.max(clamped, backoff) : Math.max(clamped, 1_000);
+    } else {
+      cooldownMs = backoff;
+    }
   }
 
   const next: ProviderKeyState = {
@@ -177,6 +254,102 @@ export function noteProviderKeySuccess(poolId: string, key: string, now: number 
     lastStatus: 200,
     lastUsedAt: now,
   });
+}
+
+/**
+ * Pick the most informative HTTP error when an entire key pool fails:
+ * prefers HTTP 429 (largest Retry-After), then 402 (billing), then 5xx,
+ * then 401/403, then the last error. Pure.
+ */
+export function selectBestPoolError(errors: readonly any[]): any {
+  if (errors.length <= 1) return errors[0];
+  const rank = (err: any): [number, number] => {
+    const st = Number(err?.response?.status ?? 0);
+    const ra = parseRetryAfterHeaderMs(err?.response?.headers?.['retry-after']) ?? 0;
+    if (st === 429) return [4, ra];
+    if (st === 402) return [3, ra];
+    if (st >= 500 && st < 600) return [2, ra];
+    if (st === 401 || st === 403) return [1, ra];
+    return [0, ra];
+  };
+  let best = errors[0];
+  let bestRank = rank(best);
+  for (let i = 1; i < errors.length; i += 1) {
+    const r = rank(errors[i]);
+    if (r[0] > bestRank[0] || (r[0] === bestRank[0] && r[1] > bestRank[1])) {
+      best = errors[i];
+      bestRank = r;
+    }
+  }
+  return best;
+}
+
+function drainFailedResponseStream(err: any): void {
+  const data = err?.response?.data;
+  if (!data || typeof data !== 'object') return;
+  try {
+    if (typeof data.destroy === 'function') data.destroy();
+    else if (typeof data.resume === 'function') data.resume();
+  } catch {
+    // best-effort cleanup of failed stream handle
+  }
+}
+
+/**
+ * Execute an HTTP call with intra-turn multi-key rotation and failover on
+ * HTTP 401 / 402 / 403 / 429. For single-key or keyless providers, invokes
+ * `runAttempt` once with the single key (or `undefined`) with zero pool overhead.
+ */
+export async function executeWithProviderKeyPool<T>(
+  opts: {
+    poolId: string;
+    rawKeys: string | readonly string[] | null | undefined;
+    parseRetryAfter?: (err: any) => number | undefined;
+    onFailover?: (info: ProviderKeyFailoverInfo) => void;
+    now?: () => number;
+  },
+  runAttempt: (apiKey: string | undefined) => Promise<T>,
+): Promise<T> {
+  const keys = parseProviderKeyPool(opts.rawKeys);
+  if (keys.length <= 1) {
+    return runAttempt(keys[0]);
+  }
+  const tried = new Set<string>();
+  const poolErrors: any[] = [];
+  const nowFn = opts.now ?? Date.now;
+
+  for (let attempt = 0; attempt < keys.length; attempt += 1) {
+    const picked = selectProviderKey(opts.poolId, keys, { exclude: tried, now: nowFn() });
+    if (!picked) break;
+    tried.add(picked);
+    try {
+      const result = await runAttempt(picked);
+      noteProviderKeySuccess(opts.poolId, picked, nowFn());
+      return result;
+    } catch (err: any) {
+      const status = Number(err?.response?.status ?? 0);
+      if (POOL_FAILOVER_STATUSES.has(status)) {
+        poolErrors.push(err);
+        const retryAfterMs = opts.parseRetryAfter
+          ? opts.parseRetryAfter(err)
+          : parseRetryAfterHeaderMs(err?.response?.headers?.['retry-after'], nowFn());
+        noteProviderKeyFailure(opts.poolId, picked, status, retryAfterMs, nowFn());
+        if (attempt + 1 < keys.length) {
+          drainFailedResponseStream(err);
+          opts.onFailover?.({
+            fingerprint: providerKeyFingerprint(picked),
+            status,
+            attempt: attempt + 1,
+            poolSize: keys.length,
+          });
+          continue;
+        }
+        throw selectBestPoolError(poolErrors);
+      }
+      throw err;
+    }
+  }
+  throw selectBestPoolError(poolErrors);
 }
 
 /** Secret-safe health snapshot for diagnostics / admin status. */
