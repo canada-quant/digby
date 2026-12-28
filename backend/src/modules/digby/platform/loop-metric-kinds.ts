@@ -817,6 +817,13 @@ export const LOOP_METRIC_KINDS = {
    *  extending the drain and dying at teardown (2026-09-18 deploy-replay tax):
    *  meta = { origin } */
   MACHINE_START_DEFERRED_RETIRING: 'machine_start_deferred_retiring',
+  /** the queue drain's startDetachedChatRun was REFUSED by a durable gate
+   *  (spend_cap / org_quota / email_unverified / agent_paused / supervisor_off
+   *  …) — one row per refused drain attempt so a stalled queued row (e.g. a
+   *  continuation round) leaves a queryable reason instead of only an
+   *  in-memory stamp + a logger.info line (ticket e9790727): meta = { chatId,
+   *  reason, pendingId, source, origin, continuation?, taskId?, round? } */
+  MACHINE_START_REFUSED: 'machine_start_refused',
   /** the product watch (fleet/product-watch.service.ts) raised a [PRODUCT ALERT]
    *  wake to the admin's Fleet Supervisor — a measured product regression from
    *  telemetry (e.g. user-turn answers without follow-up chips): meta { kind, mode, n, zero } */
