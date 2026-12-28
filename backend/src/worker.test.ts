@@ -521,6 +521,8 @@ describe('durable cron wiring (Phase 3)', () => {
     ['inbound-email-imap', 60],
     // Real-time event watch auto-renewal (Gmail Pub/Sub + Google Calendar watches).
     ['event-watch-renew', 900],
+    // Account-level ambient mail, calendar & personal context watch.
+    ['ambient-watch', 600],
   ];
 
   it('registers all sixteen jobs at boot and starts the cron loop with their handlers', async () => {

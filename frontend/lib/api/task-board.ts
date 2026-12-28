@@ -65,6 +65,7 @@ export interface TaskBoardFindingItem {
   agentName?: string;
   agentEmoji?: string | null;
   chatId?: string | null;
+  threadChatId?: string | null;
   kind: TaskBoardFindingKind;
   source: string;
   title: string;
@@ -72,6 +73,27 @@ export interface TaskBoardFindingItem {
   dueAt: string | null;
   createdAt: string;
   action: TaskBoardFindingAction | null;
+}
+
+export interface OpenFindingChatResult {
+  chatId: string;
+  created: boolean;
+  findingId: string;
+  title: string;
+  status: string;
+  hydrated: boolean;
+}
+
+export interface FindingChatStatusDto {
+  id: string;
+  status: string;
+  kind: TaskBoardFindingKind;
+  source: string;
+  title: string;
+  dueAt: string | null;
+  link: string | null;
+  isDraft: boolean;
+  threadChatId: string | null;
 }
 
 export type TaskBoardWaitingItem = TaskBoardConfirmationItem | TaskBoardFindingItem;
@@ -151,6 +173,20 @@ export const taskBoardApi = {
     const res = await apiClient.post(
       `/digby/task-board/findings/${encodeURIComponent(findingId)}/action`,
       body,
+    );
+    return res.data.data;
+  },
+
+  openFindingChat: async (findingId: string): Promise<OpenFindingChatResult> => {
+    const res = await apiClient.post(
+      `/digby/task-board/findings/${encodeURIComponent(findingId)}/open-chat`,
+    );
+    return res.data.data;
+  },
+
+  getFindingStatus: async (findingId: string): Promise<FindingChatStatusDto> => {
+    const res = await apiClient.get(
+      `/digby/task-board/findings/${encodeURIComponent(findingId)}`,
     );
     return res.data.data;
   },

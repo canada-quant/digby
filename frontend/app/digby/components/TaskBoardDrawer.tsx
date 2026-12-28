@@ -35,6 +35,7 @@ import type {
   TaskBoardData,
   TaskBoardDoneItem,
   TaskBoardFindingActionName,
+  TaskBoardFindingItem,
   TaskBoardRunningItem,
   TaskBoardScheduledItem,
 } from '@/lib/api/task-board';
@@ -76,6 +77,7 @@ export interface TaskBoardViewProps {
   onRefresh: () => void;
   onClose: () => void;
   onOpenChat: (chatId: string) => void;
+  onOpenFindingChat?: (item: TaskBoardFindingItem) => void;
   onConfirm: (item: TaskBoardConfirmationItem) => void;
   onReject: (item: TaskBoardConfirmationItem) => void;
   onFindingAction: (findingId: string, action: TaskBoardFindingActionName, snoozeHours?: number) => void;
@@ -95,6 +97,7 @@ export function TaskBoardView({
   onRefresh,
   onClose,
   onOpenChat,
+  onOpenFindingChat,
   onConfirm,
   onReject,
   onFindingAction,
@@ -274,6 +277,7 @@ export function TaskBoardView({
                   onReject={onReject}
                   onFindingAction={onFindingAction}
                   onOpenChat={onOpenChat}
+                  onOpenFindingChat={onOpenFindingChat}
                 />
               ))}
             </div>
@@ -457,6 +461,7 @@ export interface TaskBoardDrawerProps {
   busyId?: string | null;
   onRefresh: () => void;
   onOpenChat: (chatId: string) => void;
+  onOpenFindingChat?: (item: TaskBoardFindingItem) => void;
   onConfirm: (item: TaskBoardConfirmationItem) => void;
   onReject: (item: TaskBoardConfirmationItem) => void;
   onFindingAction: (findingId: string, action: TaskBoardFindingActionName, snoozeHours?: number) => void;
@@ -475,6 +480,7 @@ export default function TaskBoardDrawer({
   busyId = null,
   onRefresh,
   onOpenChat,
+  onOpenFindingChat,
   onConfirm,
   onReject,
   onFindingAction,
@@ -536,6 +542,10 @@ export default function TaskBoardDrawer({
             onOpenChange(false);
             onOpenChat(chatId);
           }}
+          onOpenFindingChat={onOpenFindingChat ? (item) => {
+            onOpenChange(false);
+            onOpenFindingChat(item);
+          } : undefined}
           onConfirm={onConfirm}
           onReject={onReject}
           onFindingAction={onFindingAction}
