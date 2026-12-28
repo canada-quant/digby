@@ -125,6 +125,34 @@ enum CrossAppWorkflowRunner {
         return !DesktopActuator.shared.isCancelled
     }
 
+    /// True when `frontmost` names the expected app (tolerant of `.app` suffix,
+    /// case/punctuation, and the DesktopActuator alias table).
+    private static func appMatches(_ expected: String, _ frontmost: String) -> Bool {
+        let want = DesktopActuator.normalizedAppKey(expected)
+        let got = DesktopActuator.normalizedAppKey(frontmost)
+        if want.isEmpty || got.isEmpty { return false }
+        if want == got { return true }
+        return DesktopActuator.appMatchScore(queryKey: want, candidateKey: got) > 0
+            || DesktopActuator.appMatchScore(queryKey: got, candidateKey: want) > 0
+    }
+
+    /// Bounded, cancel-aware wait until `app` is the frontmost application, so a
+    /// replay step never clicks or types into whatever app happened to be in front.
+    private static func waitForFrontmost(app: String, timeout: TimeInterval = 2.0) -> Bool {
+        let want = DesktopActuator.normalizedAppKey(app)
+        guard !want.isEmpty else { return true }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        while true {
+            if DesktopActuator.shared.isCancelled { return false }
+            if let front = NSWorkspace.shared.frontmostApplication?.localizedName,
+               appMatches(app, front) {
+                return true
+            }
+            if ProcessInfo.processInfo.systemUptime >= deadline { return false }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+    }
+
     /// Execute a compiled workflow natively on macOS, skipping any step targeting
     /// a sensitive app and respecting DesktopActuator cancel/Esc×2 interrupts.
     static func replay(
@@ -155,10 +183,12 @@ enum CrossAppWorkflowRunner {
                 switch step.verb {
                 case "open":
                     let outcome = DesktopActuator.shared.openTarget(step.target, mode: .drive)
-                    if !outcome.ok && DesktopActuator.shared.isCancelled {
-                        DispatchQueue.main.async {
-                            completion?(false, "Cancelled '\(workflow.name)' at step \(idx + 1)/\(resolved.count)")
-                        }
+                    if !outcome.ok {
+                        let cancelled = DesktopActuator.shared.isCancelled
+                        let detail = cancelled
+                            ? "Cancelled '\(workflow.name)' at step \(idx + 1)/\(resolved.count)"
+                            : "Failed opening '\(step.target)' for '\(workflow.name)' at step \(idx + 1)/\(resolved.count): \(outcome.error ?? outcome.note ?? "open failed")"
+                        DispatchQueue.main.async { completion?(false, detail) }
                         return
                     }
                     if !sleepUnlessCancelled(0.45) {
@@ -175,7 +205,21 @@ enum CrossAppWorkflowRunner {
                         return
                     }
                 case "click":
-                    _ = InstantCommandRouter.shared.tryExecute("click \(step.target)")
+                    if !waitForFrontmost(app: step.app) {
+                        let cancelled = DesktopActuator.shared.isCancelled
+                        let detail = cancelled
+                            ? "Cancelled '\(workflow.name)' at step \(idx + 1)/\(resolved.count)"
+                            : "Blocked '\(workflow.name)' at step \(idx + 1)/\(resolved.count): '\(step.app)' did not become the frontmost app"
+                        DispatchQueue.main.async { completion?(false, detail) }
+                        return
+                    }
+                    let clicked = InstantCommandRouter.shared.tryExecute("click \(step.target)")
+                    if !clicked {
+                        DispatchQueue.main.async {
+                            completion?(false, "Failed '\(workflow.name)' at step \(idx + 1)/\(resolved.count): click '\(step.target)' was not handled")
+                        }
+                        return
+                    }
                     if let hint = step.parameterHint, !hint.isEmpty, !hint.contains("{{") {
                         if !sleepUnlessCancelled(0.15) {
                             DispatchQueue.main.async {
@@ -198,6 +242,14 @@ enum CrossAppWorkflowRunner {
                         return
                     }
                 case "key":
+                    if !waitForFrontmost(app: step.app) {
+                        let cancelled = DesktopActuator.shared.isCancelled
+                        let detail = cancelled
+                            ? "Cancelled '\(workflow.name)' at step \(idx + 1)/\(resolved.count)"
+                            : "Blocked '\(workflow.name)' at step \(idx + 1)/\(resolved.count): '\(step.app)' did not become the frontmost app"
+                        DispatchQueue.main.async { completion?(false, detail) }
+                        return
+                    }
                     let parts = step.target.lowercased().split(separator: "+").map(String.init)
                     if let last = parts.last {
                         let mods = Array(parts.dropLast())
