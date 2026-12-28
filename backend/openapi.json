@@ -7142,6 +7142,56 @@
         "description": "True = that seat runs on a self-hosted endpoint, so POST /transcribe (asr) or /tts and /tts/stream (tts) accept a ghost chat's speech."
       }
     },
+    "/api/digby/speech/status": {
+      "get": {
+        "summary": "Voice status",
+        "tags": [
+          "digby"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "GET /api/digby/speech/status (ticket d6660cd9)\nRead-aloud state for this user's browser: { ttsAvailable, ttsSelfHosted, client, likelyProblem }.\nBooleans + the user's own browser report only — never a seat, model or key."
+      }
+    },
+    "/api/digby/speech/client-status": {
+      "post": {
+        "summary": "status (ticket d6660cd9) The chat UI reports its browser speech capability (speechSynthesis, voice counts, user gesture, AudioContext state) so get_instance_setup / get_account_overview can explain a silent read-aloud.",
+        "tags": [
+          "digby"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Body: { speechSynthesis?, voiceCount?, localVoiceCount?, englishVoiceCount?, userActivation?, audioContextState? }"
+      }
+    },
     "/api/digby/speech/capabilities": {
       "get": {
         "summary": "What POST /transcribe with diarize: true would do here (CHAT-13): { diarization, reason, maxSpeakers }.",

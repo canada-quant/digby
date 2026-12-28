@@ -32,7 +32,8 @@ import { GHOST_READ_ALOUD_TOOLTIP } from '@/lib/ghost-mode';
 import { googleApi, voiceApi, feedbackApi, filesApi, type GoogleAccount, type FeedbackReason, type ChatBranchSlotSummary } from '@/lib/api/digby';
 import {
   unlockSpeechAudio, createAudioClip, playbackFailureKey, ttsStreamErrorKey, withoutDeviceVoiceOffer,
-  speakWithBrowserTts, cancelBrowserTts, browserTtsAvailable, type SpeechClipHandle,
+  speakWithBrowserTts, cancelBrowserTts, browserTtsAvailable, browserTtsSpeakable,
+  collectVoiceClientCapability, readAloudSilenceReason, type SpeechClipHandle,
 } from '@/lib/speech-audio';
 import type { TextSizeClasses } from '@/lib/preferences';
 import { Button } from '@/components/ui/button';
@@ -2430,6 +2431,9 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
   const [copied, setCopied] = useState(false);
   const [ttsLoading, setTtsLoading] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  // Ticket d6660cd9: the short inline reason read-aloud produced no sound —
+  // rendered under the action row so a silent failure is never a silent mystery.
+  const [readAloudNotice, setReadAloudNotice] = useState<string | null>(null);
   const [fbOpen, setFbOpen] = useState(false);
   const [fbReason, setFbReason] = useState<FeedbackReason | ''>('');
   const [fbComment, setFbComment] = useState('');
@@ -2481,6 +2485,13 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
    * playing just waits in the map. Clicking again stops everything (the
    * module-level stop hook, same contract as before).
    */
+  // Ticket d6660cd9: report this browser's speech capability once per page
+  // session (voiceApi dedupes by content signature) so get_instance_setup /
+  // get_account_overview can answer "why can't you read out loud" factually.
+  useEffect(() => {
+    void voiceApi.reportClientStatus(collectVoiceClientCapability() as unknown as Record<string, unknown>);
+  }, []);
+
   const handleReadAloudProgressive = async () => {
     if (speaking) { stopPlainReadAloud?.(); return; }
     // Ghost mode: the aria-disabled button's guard — explain, send nothing
@@ -2488,6 +2499,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
     if (readAloudBlocked) { toast.info(GHOST_READ_ALOUD_TOOLTIP); return; }
     const ghostRead = !!ghost;
     readStartedGhostRef.current = ghostRead;
+    setReadAloudNotice(null);
     stopPlainReadAloud?.();
     // A device voice left from a previous attempt must never overlap the new
     // one — the browser synth is the one audio source outside the clip queue.
@@ -2498,11 +2510,18 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
     // DOM <audio> element — does not lock dictation out of the hardware
     // audio session while it plays.
     const audioUnlocked = unlockSpeechAudio();
+    // Ticket d6660cd9: the gesture just changed userActivation / the shared
+    // AudioContext state — report the fresh capability too (deduped).
+    void voiceApi.reportClientStatus(collectVoiceClientCapability() as unknown as Record<string, unknown>);
+    const noteSilence = (opts: { serverTtsFailed?: boolean; playbackErrorName?: string } = {}) => {
+      setReadAloudNotice(readAloudSilenceReason(collectVoiceClientCapability(), opts));
+    };
     setTtsLoading(true);
     if (!audioUnlocked && typeof Audio === 'undefined' && !browserTtsAvailable()) {
       // Nothing in this browser can make sound (no Web Audio, no <audio>, no
       // speechSynthesis): say so now, not after the whole answer synthesizes.
       setTtsLoading(false);
+      noteSilence();
       toast.error(t('audioUnsupported'));
       return;
     }
@@ -2587,6 +2606,9 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         const degrade = !playedFirst && !ghostRead && browserTtsAvailable();
         if (degrade) claimReadAloudForDeviceVoice();
         stopAll();
+        // Ticket d6660cd9: inline reason under the answer (also when we degrade
+        // — the reason explains the blocked play until the fallback starts).
+        noteSilence({ playbackErrorName: (err as { name?: string } | null | undefined)?.name });
         toast.error(t(playbackFailureKey(err)), { action: retryReadAloudAction() });
         if (degrade) {
           setSpeaking(true);
@@ -2596,7 +2618,11 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           chainDeviceVoiceEnd();
           const armedStop = stopPlainReadAloud;
           // Awaited: the device voice may wait (≤ 1 s) for the voice list to load.
-          if (await speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang)) readAloudPlaying(deviceVoiceToken);
+          if (await speakWithBrowserTts(cleanText, deviceVoiceDone, deviceVoiceLang)) {
+            const capAfter = collectVoiceClientCapability();
+            setReadAloudNotice(browserTtsSpeakable() ? null : readAloudSilenceReason(capAfter));
+            readAloudPlaying(deviceVoiceToken);
+          }
           // Stopped (the button) or superseded (a Retry, another row's read)
           // during that wait: the stop already ended this read, and a Retry's
           // new read must not have its speaking state turned off here.
@@ -2618,7 +2644,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
             if (current === chunk.index) { nextToPlay = current + 1; playNext(); }
             else checkNaturalCompletion();
           };
-          el.onerror = () => { stopAll(); toast.error(t(playbackFailureKey(null))); };
+          el.onerror = () => { stopAll(); noteSilence(); toast.error(t(playbackFailureKey(null))); };
           if (!playedFirst) {
             // First chunk in: start at once; the rest synthesize while it plays.
             playedFirst = true;
@@ -2647,10 +2673,12 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         stopAll();
         if ('code' in outcome && outcome.code === 'GHOST_SPEECH_REFUSED') {
           if (degrade) readAloudEnded(deviceVoiceToken);
+          setReadAloudNotice(GHOST_READ_ALOUD_TOOLTIP);
           toast.error(GHOST_READ_ALOUD_TOOLTIP);
           return;
         }
         if (played) {
+          setReadAloudNotice(String(t('ttsStoppedEarly')));
           toast.error(t('ttsStoppedEarly'), { action: retryReadAloudAction() });
           return;
         }
@@ -2679,10 +2707,15 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           }
         }
         if (deviceVoiceStarted) {
+          const capAfter = collectVoiceClientCapability();
+          setReadAloudNotice(browserTtsSpeakable() ? null : readAloudSilenceReason(capAfter));
           readAloudPlaying(deviceVoiceToken);
           toast.info(t('ttsUsingDeviceVoice', { reason: specific }), { action: retryReadAloudAction() });
         } else {
           if (degrade) readAloudEnded(deviceVoiceToken); // the device voice could not start — no audio at all
+          // Ticket d6660cd9: inline reason — no voices installed / no
+          // built-in speech / muted output — instead of a silent failure.
+          noteSilence({ serverTtsFailed: true });
           // No device voice reads this (no on-device voice, a ghost read): name
           // the cause WITHOUT offering the device voice a second tap won't get.
           toast.error(t(withoutDeviceVoiceOffer(ttsStreamErrorKey(outcome.error))), { action: retryReadAloudAction() });
@@ -2707,6 +2740,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       // error — the stop was intentional, not a failure.
       if (stopped) return;
       stopAll();
+      noteSilence({ serverTtsFailed: true });
       toast.error(t('ttsFailed'));
     } finally {
       setTtsLoading(false);
@@ -2769,7 +2803,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
   // pinned open while a state is worth seeing (copied / speaking / form).
   // Labels stay in the DOM as sr-only text + title, so screen readers and
   // the render pins (plain-message-actions.test.tsx) read the same words.
-  const pinned = copied || speaking || ttsLoading || fbOpen || !!alwaysVisible || (!!branchSlot && branchSlot.total >= 2);
+  const pinned = copied || speaking || ttsLoading || fbOpen || !!alwaysVisible || !!readAloudNotice || (!!branchSlot && branchSlot.total >= 2);
   // Digby Frontier action row: 30px radius-8 icon buttons in ink-3, 15px
   // icons at stroke 1.75 — Copy (→ Check for 1.4s), ThumbsUp, ThumbsDown
   // (Report issue), Volume2 (read aloud), RotateCcw (retry), then a 1×16px
@@ -2907,6 +2941,11 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         )}
         {timeLabel && <span data-msg-time className="ml-2 text-[11px] text-ink-3 whitespace-nowrap tabular-nums select-none">{timeLabel}</span>}
       </div>
+      {readAloudNotice && (
+        <p role="status" data-read-aloud-notice className="mt-1 text-[11px] leading-snug text-ink-3">
+          {readAloudNotice}
+        </p>
+      )}
       {!isKid && !!chatId && fbOpen && !fbSubmitted && (
         <div className="dg-pop mt-2 mb-3 rounded-[14px] border border-line bg-bg-2 px-3.5 pt-3 pb-3.5 font-sans">
           <p className="text-[11px] font-medium text-foreground/80 mb-2">{t('feedbackQuestion')}</p>

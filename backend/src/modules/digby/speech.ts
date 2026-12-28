@@ -150,6 +150,36 @@ export async function ghostSpeechPosture(kind: SpeechKind): Promise<SpeechSeatPo
   return ttsSeatPosture(await resolveNonChatRole('tts', '/audio/speech'), dashscopeKey);
 }
 
+/**
+ * Instance-side read-aloud availability (ticket d6660cd9): can this instance
+ * synthesize speech at all right now? Same first-leg truth ghostSpeechPosture
+ * uses (model-role override, else the built-in DashScope key), minus the
+ * internal seat spec — safe for a non-admin setup view. Never throws.
+ */
+export interface TtsAvailability {
+  available: boolean;
+  leg: SpeechLeg;
+  selfHosted: boolean;
+}
+
+export async function ttsAvailability(): Promise<TtsAvailability> {
+  // Without a booted env (unit tests / bare tooling) the model-role store is
+  // not loaded at all — importing it pulls config/env (which exits on a
+  // missing DATABASE_URL), so answer from the env-only built-in leg instead.
+  const envBooted = Boolean(process.env.DATABASE_URL && process.env.JWT_SECRET);
+  if (process.env.JEST_WORKER_ID && !envBooted) {
+    const key = (externalProviderEnvKey('DASHSCOPE_API_KEY') || '').trim();
+    return { available: Boolean(key), leg: key ? 'dashscope' : 'none', selfHosted: false };
+  }
+  try {
+    const posture = await ghostSpeechPosture('tts');
+    return { available: posture.leg !== 'none', leg: posture.leg, selfHosted: posture.selfHosted };
+  } catch (err: any) {
+    logger.warn(`speech: tts availability probe failed (${err?.message || err}) — reporting unavailable`);
+    return { available: false, leg: 'none', selfHosted: false };
+  }
+}
+
 export const GHOST_SPEECH_REFUSED_CODE = 'GHOST_SPEECH_REFUSED';
 
 /** A ghost request whose seat is not a self-hosted endpoint (or has no leg at all). Maps to 409. */

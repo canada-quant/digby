@@ -2007,6 +2007,36 @@ export const voiceApi = {
   },
 
   /**
+   * Ticket d6660cd9: report THIS browser's speech capability so
+   * get_instance_setup / get_account_overview can explain a silent read-aloud.
+   * Best-effort: deduped per page session by content signature so the chat UI
+   * sends ONE request per distinct capability state, and never throws into
+   * the caller (telemetry must not disturb the chat).
+   */
+  reportClientStatus: async (report: Record<string, unknown>): Promise<void> => {
+    if (typeof window === 'undefined') return;
+    try {
+      const sig = JSON.stringify(report);
+      const KEY = 'digby:voice-client-capability';
+      if (sessionStorage.getItem(KEY) === sig) return;
+      await apiClient.post('/digby/speech/client-status', report);
+      sessionStorage.setItem(KEY, sig); // dedupe only after a successful send (a failed report retries)
+    } catch { /* best-effort telemetry */ }
+  },
+
+  /** Ticket d6660cd9: instance-side read-aloud readiness + this browser's last report. */
+  speechStatus: async (): Promise<{ ttsAvailable: boolean; ttsSelfHosted: boolean; client: unknown; likelyProblem: string | null }> => {
+    const response = await apiClient.get('/digby/speech/status');
+    const d = response.data?.data;
+    return {
+      ttsAvailable: d?.ttsAvailable === true,
+      ttsSelfHosted: d?.ttsSelfHosted === true,
+      client: d?.client ?? null,
+      likelyProblem: typeof d?.likelyProblem === 'string' ? d.likelyProblem : null,
+    };
+  },
+
+  /**
    * Convert text to speech using OpenAI TTS-1.
    * @param text  text to speak (will be truncated to 4096 chars server-side)
    * @param voice  optional voice name (default: 'nova')
