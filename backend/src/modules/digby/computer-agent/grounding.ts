@@ -67,9 +67,25 @@ export function parseGroundingAnswer(
       args = {};
     }
   } else {
-    // Prose fallback: a bare "[12]" / "id 12" naming a listed element.
-    const m = /\[(\d{1,5})\]|\bid\s*[:=]?\s*"?(\d{1,5})/i.exec(result.text || '');
-    if (m) args = { id: m[1] || m[2] };
+    // Prose / raw-JSON fallback (supports local vision grounding workers that emit
+    // `{"not_found": true}` or `{"x":..., "y":...}` directly in text when tool-calling
+    // is unavailable).
+    const raw = (result.text || '').trim();
+    const jsonMatch = /\{[\s\S]*\}/.exec(raw);
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          args = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // fall through to bare id regex
+      }
+    }
+    if (Object.keys(args).length === 0) {
+      const m = /\[(\d{1,5})\]|\bid\s*[:=]?\s*"?(\d{1,5})/i.exec(raw);
+      if (m) args = { id: m[1] || m[2] };
+    }
   }
   const reason = typeof args.reason === 'string' ? args.reason.slice(0, 200) : undefined;
   if (args.not_found === true) {

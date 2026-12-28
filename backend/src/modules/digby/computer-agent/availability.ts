@@ -38,10 +38,55 @@ export const UIA_DISPATCH_MIN_AGENT_VERSION = '0.9.0';
  *  Windows-ONLY, and version-gated exactly like the UIA pair: the tool is
  *  OFFERED only to agents that can claim it, and DISPATCHED under the same
  *  floor — an older agent would requeue the command and burn the 45 s broker
- *  timeout on a misleading "did not respond" error (review B1, PR #1064).
+ *  timeout on a misleading "did not respond" error (review B1, the main-line change).
  *  Lives in this PURE leaf so the driver (dispatch gate) and the loop
  *  (tool/instruction offer gate) share ONE constant. */
 export const PASTE_DISPATCH_MIN_AGENT_VERSION = '0.9.2';
+
+/** AGT-6 (public 2bc1ee4 / #111, ported 2026-11-20): the macOS agent's
+ *  accessibility element list (screenshot frames carrying `elements`, read by
+ *  the bundled digby-ax helper) and the `computer_ax_action` command ship
+ *  TOGETHER in the first Mac agent release built from that code — 0.9.26
+ *  (0.9.25 is the last published agent, and the DMG-bundled 0.6.3 predates it;
+ *  neither sends elements). The loop accepts a Mac frame's elements only from
+ *  an agent this new, and the driver dispatches computer_ax_action under the
+ *  same floor, so a multi-Mac account's older clone never claims it and a
+ *  build that forgot the version bump stays screenshot-only rather than
+ *  half-enabled. Release steps: docs/IMESSAGE_AGENT.md (AGT-6). Windows
+ *  element actions ride computer_uia_invoke under UIA_DISPATCH_MIN_AGENT_VERSION. */
+export const AX_ACTION_DISPATCH_MIN_AGENT_VERSION = '0.9.26';
+
+/** 6e72d4f4 (2026-12-01): the macOS agent's per-call capture-target param
+ *  (computer_screenshot `captureDisplay`) and the full display list on the
+ *  screenshot observation (`displays`, `frontmostWindowFrame`,
+ *  `captureWarning`, `captureTarget`) ship TOGETHER in Mac agent 0.9.31. The
+ *  loop threads a requested target to every screenshot dispatch and renders
+ *  the display list only for agents this new; an older clone silently ignores
+ *  the param (its `computer_screenshot` handler took no params), so the loop
+ *  ALSO warns the model when a target was requested but the agent is too old
+ *  — a silent no-op would read as "the capture target feature does not
+ *  work". Windows never gets it (its capture path is display-less). */
+export const CAPTURE_TARGET_DISPATCH_MIN_AGENT_VERSION = '0.9.31';
+
+/** 6e72d4f4: may this device honor a per-call capture target / carry the full
+ *  display list? Pure — Windows never. */
+export function captureTargetSupported(
+  platform: string | null | undefined,
+  agentVersion: string | null | undefined,
+): boolean {
+  if (platform === 'windows') return false;
+  return versionAtLeast(agentVersion, CAPTURE_TARGET_DISPATCH_MIN_AGENT_VERSION.split('.').map((n) => parseInt(n, 10) || 0));
+}
+
+/** AGT-6: may a session on this device use macOS accessibility elements?
+ *  Pure — Windows never (its labelled list comes from uia_tree, not frames). */
+export function axElementsSupported(
+  platform: string | null | undefined,
+  agentVersion: string | null | undefined,
+): boolean {
+  if (platform === 'windows') return false;
+  return versionAtLeast(agentVersion, AX_ACTION_DISPATCH_MIN_AGENT_VERSION.split('.').map((n) => parseInt(n, 10) || 0));
+}
 
 export function versionAtLeast(version: string | null | undefined, min: number[]): boolean {
   if (!version) return false;
@@ -80,7 +125,11 @@ function lastSeenAgo(lastSeenAt: Date | null | undefined): string {
   return `last seen ${Math.round(hours / 24)} d ago`;
 }
 
-export type DesktopPlatformHint = 'macos' | 'windows' | 'unknown' | null | undefined;
+/** Platform hint for the "nothing paired" status copy (ticket c416dbb5): an
+ *  allowed-folder style or a device row can say which desktop OS the user is
+ *  on even when no agent is paired. Unknown ⇒ neutral copy naming BOTH the
+ *  Mac and Windows apps — a Windows user must never be told to pair "the Mac app". */
+export type DesktopPlatformHint = 'macos' | 'windows' | null | undefined;
 
 /** The ONE "no desktop agent is paired" line, shared by computer use and the
  *  local browser so both name the actual next step on the right OS. */
@@ -99,10 +148,7 @@ export function noPairedAgentStatus(platformHint: DesktopPlatformHint, purpose: 
  *  exact historical strings (pinned by tests and surfaced in the product). */
 export function computerAgentStatus(agent: AgentLike | null | undefined, platformHint?: DesktopPlatformHint): string {
   if (!agent) {
-    if (platformHint !== undefined) {
-      return noPairedAgentStatus(platformHint, 'let Digby see and drive your computer');
-    }
-    return 'not connected — no Digby Mac agent is paired (pair the Mac app to let Digby see and drive your computer)';
+    return noPairedAgentStatus(platformHint, 'let Digby see and drive your computer');
   }
   const isWindows = platformNoun(agent) === 'Windows PC';
   if (!isOnline(agent.lastSeenAt)) {

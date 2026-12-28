@@ -412,3 +412,36 @@ describe("Windows parity — element ids over the existing UIA list", () => {
     expect(toolNames(0)).not.toContain("click_element");
   });
 });
+
+// Production port (2026-11-20): the Mac agents in the field today (the
+// DMG-bundled 0.6.3, the self-updated 0.9.25) ship no digby-ax helper. The
+// backend feature-detects by agentVersion (availability.ts
+// AX_ACTION_DISPATCH_MIN_AGENT_VERSION): an element list from an older agent
+// is IGNORED (byte-identical screenshot-only session), and the AX command is
+// dispatched under the same floor so an older clone never claims it.
+describe("macOS — agent version gate (AX_ACTION_DISPATCH_MIN_AGENT_VERSION)", () => {
+  it.each(["0.6.3", "0.9.25"])("agent %s: elements on the frame are ignored — historical tools, input and no status line", async (agentVersion) => {
+    mockListAgents.mockResolvedValue([macRow({ agentVersion })]);
+    mockDispatch.mockResolvedValueOnce(axShot());
+    mockVisionChat.mockResolvedValueOnce(done());
+    const input = baseInput();
+    await runComputerAgentSession(input);
+    expect(toolNames(0)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "run_steps", "wait"]);
+    expect(mockSnaps[0].input[0].content.map((c: any) => c.type)).toEqual(["input_text", "input_image"]);
+    expect(mockSnaps[0].instructions).not.toContain("LABELLED ELEMENTS");
+    expect((input.sendEvent as jest.Mock).mock.calls.some((c) => /accessibility tree/.test(String(c[1]?.message)))).toBe(false);
+  });
+
+  it("computer_ax_action is dispatched under the 0.9.26 floor", async () => {
+    mockDispatch
+      .mockResolvedValueOnce(axShot())
+      .mockResolvedValueOnce({ ok: true, axPerformed: "AXPress" })
+      .mockResolvedValueOnce(axShot());
+    mockVisionChat
+      .mockResolvedValueOnce({ functionCalls: [fnCall("click_element", { id: "1" })], text: "" })
+      .mockResolvedValueOnce(done());
+    await runComputerAgentSession(baseInput());
+    expect(mockDispatch.mock.calls[1][1]).toBe("computer_ax_action");
+    expect(mockDispatch.mock.calls[1][4]).toEqual({ minAgentVersion: "0.9.26", capability: "computer" });
+  });
+});

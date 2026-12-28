@@ -3,7 +3,7 @@
  * provider chain and NO per-attempt bound, so ONE hung seat ended the session.
  *
  * THE INCIDENT. Camera-only, read-only probes on a HEALTHY paired Mac
- * (examplelabtenant-mbp1) died at step 1 with
+ * (lab-work-mbp1) died at step 1 with
  *
  *   "the vision model call failed (timeout of 90000ms exceeded)"
  *
@@ -13,7 +13,7 @@
  * degenerateFrames=0). Every screen observation on every device was blocked.
  *
  * THE CAUSE, measured live at 04:1xZ on the production seat:
- *   - the `computer_vision` seat served `llm-exampleorg:tt-qwen3.8-flash-next`, which
+ *   - the `computer_vision` seat served `llm-cql:tt-qwen3.8-flash-next`, which
  *     produced NO first token in 55 s (test_model_role computer_vision);
  *   - the seat's own built-in default `deepseek-flash` answered the identical
  *     call shape in 683 ms, and `glm-5.3-flash` in 2.6 s.
@@ -52,18 +52,18 @@ jest.mock('../model-endpoints/model-roles.service', () => ({
   resolveRoleFallback: (...a: any[]) => mockResolveRoleFallback(...(a as [string])),
 }));
 
-/** The hung seat model exactly as production carried it (llm-exampleorg gateway). */
-const HUNG_SPEC = 'llm-exampleorg:tt-qwen3.8-flash-next';
-const HUNG_URL = 'http://llm.example.test/v1/chat/completions';
+/** The hung seat model exactly as production carried it (llm-cql gateway). */
+const HUNG_SPEC = 'llm-cql:tt-qwen3.8-flash-next';
+const HUNG_URL = 'http://llm.cql.ca/v1/chat/completions';
 
 jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
-  resolveRegistryModel: async (spec: string) => (spec === 'llm-exampleorg:tt-qwen3.8-flash-next' ? {
-    url: 'http://llm.example.test/v1/chat/completions',
-    baseUrl: 'http://llm.example.test/v1',
-    apiKey: 'sk-exampleorg',
+  resolveRegistryModel: async (spec: string) => (spec === 'llm-cql:tt-qwen3.8-flash-next' ? {
+    url: 'http://llm.cql.ca/v1/chat/completions',
+    baseUrl: 'http://llm.cql.ca/v1',
+    apiKey: 'sk-cql',
     model: 'tt-qwen3.8-flash-next',
-    label: 'llm-exampleorg',
+    label: 'llm-cql',
     supportsVision: true,
     chatCapable: true,
     coding: true,
@@ -126,7 +126,7 @@ describe('ticket c4fa5417 — the prior true positive', () => {
     expect(isVisionTimeout({ code: 'ETIMEDOUT' })).toBe(true);
     // A provider that REJECTED the request is a different failure — never latched off.
     expect(isVisionTimeout({ response: { status: 400 }, message: 'Request failed with status code 400' })).toBe(false);
-    expect(isVisionTimeout(new Error('getaddrinfo ENOTFOUND llm.example.test'))).toBe(false);
+    expect(isVisionTimeout(new Error('getaddrinfo ENOTFOUND llm.cql.ca'))).toBe(false);
   });
 
   it('REPLAY: before the fix this hop had a 90s envelope — pinned so the total budget can never silently grow', () => {
