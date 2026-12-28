@@ -1530,6 +1530,21 @@
         ]
       }
     },
+    "/api/digby/coding/cli/install.sh": {
+      "get": {
+        "summary": "Sh",
+        "tags": [
+          "coding"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Self-hosted CLI one-line installer script (open, read-only, rate-limited)."
+      }
+    },
     "/api/digby/generated-files/{id}/download": {
       "get": {
         "summary": "Download generated file",
@@ -5311,6 +5326,60 @@
             }
           }
         ]
+      }
+    },
+    "/api/digby/platform/code/skills": {
+      "get": {
+        "summary": "list the caller's saved skills + pending suggestion count",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      },
+      "post": {
+        "summary": "create a user skill (governed by scanSkill + cap)",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
       }
     },
     "/api/digby/platform/chats": {

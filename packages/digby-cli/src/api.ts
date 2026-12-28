@@ -44,6 +44,11 @@ export interface StatusInfo {
   serverTime: string;
 }
 
+export interface LocalWorkspaceHints {
+  guideFiles?: string[];
+  skillRoots?: string[];
+}
+
 export interface ClientBinding {
   v: 1;
   clientId: string;
@@ -53,6 +58,7 @@ export interface ClientBinding {
   shell?: string;
   permissionAck: PermissionMode;
   opTimeoutMs: number;
+  localHints?: LocalWorkspaceHints;
 }
 
 export interface CreateSessionBody {
@@ -128,6 +134,17 @@ export class DigbyApi {
   }
   releaseClient(sessionId: string, clientId: string): Promise<unknown> {
     return this.request('DELETE', `/sessions/${encodeURIComponent(sessionId)}/client?clientId=${encodeURIComponent(clientId)}`);
+  }
+
+  listSkills(): Promise<{
+    skills: Array<{ id: string; name: string; description: string; updatedAt?: string }>;
+    pendingSuggestions?: number | null;
+  }> {
+    return this.request('GET', '/skills');
+  }
+
+  createSkill(input: { name: string; description: string; body: string }): Promise<{ id: string; name: string; description: string }> {
+    return this.request('POST', '/skills', input);
   }
 
   /**

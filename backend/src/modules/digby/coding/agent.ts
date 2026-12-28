@@ -1451,6 +1451,72 @@ export async function buildAgentGuide(worktree: string, opts: { nudge?: boolean 
   return blocks.join('\n\n');
 }
 
+/**
+ * Local-checkout equivalent of `buildAgentGuide` for `digby code --local` & `digby acp`.
+ * Reads `AGENTS.override.md` / `AGENTS.md` (falling back to `CLAUDE.md`),
+ * `.digby/notes/learnings.md`, and `.digby/rules/*.md` over `clientWorkspace` ops
+ * with identical bounded truncation honesty. Never throws.
+ */
+export async function buildClientAgentGuide(
+  reader: {
+    listDir(p: string): Promise<Array<{ name: string; type: string }>>;
+    readFile(p: string): Promise<{ content: string; bytes: number }>;
+  },
+  guideFiles?: readonly string[],
+): Promise<string> {
+  const allowed = guideFiles ? new Set(guideFiles) : null;
+  const blocks: string[] = [];
+  for (const candidate of ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md']) {
+    if (allowed && !allowed.has(candidate)) continue;
+    try {
+      const read = await reader.readFile(candidate);
+      const agents = read.content;
+      if (agents && agents.trim()) {
+        const truncMarker = agents.length > AGENTS_MD_INJECT_CHARS
+          ? `\n[GUIDE TRUNCATED: showing ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} of ${agents.length.toLocaleString('en-US')} chars — put must-see doctrine in .digby/rules/]`
+          : '';
+        blocks.push(`=== ${candidate} (project agent guide — follow it) ===\n${agents.slice(0, AGENTS_MD_INJECT_CHARS)}${truncMarker}`);
+        if (agents.length > AGENTS_MD_NOTICE_CHARS) {
+          blocks.push(`[GUIDE NOTICE] ${candidate} is ${agents.length.toLocaleString('en-US')} chars but only its first ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} are injected — files in .digby/rules/*.md are the reliable always-injected channel for doctrine every run must see.`);
+        }
+        break;
+      }
+    } catch { /* absent */ }
+  }
+  if (!allowed || allowed.has('.digby/notes/learnings.md')) {
+    try {
+      const learnings = (await reader.readFile('.digby/notes/learnings.md')).content;
+      if (learnings.replace(/<!--[\s\S]*?-->/g, '').split('\n').some(l => l.trim().startsWith('- '))) {
+        blocks.push(`=== .digby/notes/learnings.md (durable learned conventions) ===\n${sliceLearningsForInjection(learnings, 4000)}`);
+      }
+    } catch { /* none */ }
+  }
+  if (!allowed || allowed.has('.digby/rules')) {
+    try {
+      const entries = await reader.listDir('.digby/rules');
+      const files = entries
+        .filter(e => e.type === 'file' && e.name.endsWith('.md') && !e.name.startsWith('.'))
+        .map(e => e.name)
+        .sort();
+      const loaded: Array<{ file: string; body: string }> = [];
+      const omitted: string[] = [];
+      let unreadable: string | null = null;
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (unreadable !== null || i >= RULES_FILES_MAX) { omitted.push(f); continue; }
+        try {
+          loaded.push({ file: f, body: (await reader.readFile(`.digby/rules/${f}`)).content });
+        } catch {
+          unreadable = f;
+          omitted.push(f);
+        }
+      }
+      blocks.push(...sliceRulesFilesForInjection(loaded, { omitted: { files: omitted, totalFiles: files.length, unreadable } }));
+    } catch { /* none */ }
+  }
+  return blocks.join('\n\n');
+}
+
 /** Exported for tests/benches (the system-prompt clip bench composes the REAL prompt). */
 export function systemPrompt(input: AgentRunInput, repoContext: string, memoryBlock: string, agentGuide: string, dateTimeBlock: string): string {
   const modeNote = input.permissionMode === 'plan'
@@ -2379,7 +2445,11 @@ async function agentLoopBody(
   const [repoContextBase, agentGuide, [userMem, projectMem, sessionMem], journalEntries, learningsBlock, codeMatchesBlock, memoryInventory, divergenceNotice] = profile.workspaceTools
     ? await Promise.all([
         buildRepoContext(input.worktree),
-        buildAgentGuide(input.worktree, { nudge: !!opts.allowSubagents }),
+        input.clientWorkspace
+          ? (input.clientWorkspace.binding.localHints?.guideFiles?.length
+            ? buildClientAgentGuide(input.clientWorkspace, input.clientWorkspace.binding.localHints.guideFiles)
+            : Promise.resolve(''))
+          : buildAgentGuide(input.worktree, { nudge: !!opts.allowSubagents }),
         Promise.all([getUserCodingMemory(input.userId), getProjectMemory(input.projectId), getSessionMemory(input.sessionId)]),
         // Cross-run memory (run journal): what earlier runs in THIS chat did,
         // decided, and learned. Workers inherit it — they re-run THIS assembly
@@ -2630,7 +2700,11 @@ async function agentLoopBody(
       ? import('../skills/run-skills')
         .then(({ loadRunSkills }) => loadRunSkills({
           userId: input.userId,
-          worktree: profile.workspaceTools ? input.worktree : null,
+          worktree: profile.workspaceTools && !input.clientWorkspace ? input.worktree : null,
+          clientWorkspace: profile.workspaceTools && input.clientWorkspace?.binding.localHints?.skillRoots?.length
+            ? input.clientWorkspace
+            : null,
+          clientSkillRoots: input.clientWorkspace?.binding.localHints?.skillRoots ?? null,
           proposal: !opts.peerResearch && input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
             ? {
               sessionId: input.sessionId,

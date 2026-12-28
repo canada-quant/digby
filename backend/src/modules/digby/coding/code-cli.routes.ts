@@ -62,5 +62,9 @@ router.delete('/sessions/:id/client', controller.releaseClient.bind(controller))
 router.post('/approvals/:approvalId', streamController.postApproval.bind(streamController));
 // POST /questions/:questionId {answer} — answer an ask_user question inline
 router.post('/questions/:questionId', streamController.postQuestion.bind(streamController));
+// GET /skills — list the caller's saved skills + pending suggestion count
+router.get('/skills', controller.listSkills.bind(controller));
+// POST /skills {name, description, body} — create a user skill (governed by scanSkill + cap)
+router.post('/skills', controller.createSkill.bind(controller));
 
 export default router;

@@ -13,6 +13,9 @@ export type { SandboxMode };
 export type PermissionMode = 'auto' | 'plan' | 'ask';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'plan', 'ask'];
 
+export type ImportSource = 'auto' | 'hermes' | 'claude-code' | 'cursor' | 'codex' | 'openclaw';
+export const IMPORT_SOURCES: readonly ImportSource[] = ['auto', 'hermes', 'claude-code', 'cursor', 'codex', 'openclaw'];
+
 export class UsageError extends Error {
   constructor(message: string) {
     super(message);
@@ -60,6 +63,7 @@ export type Command =
   | ({ kind: 'doctor'; fix: boolean } & GlobalFlags)
   | ({ kind: 'sessions'; limit: number; localOnly: boolean } & GlobalFlags)
   | ({ kind: 'code' } & CodeOptions)
+  | ({ kind: 'import'; source: ImportSource; targetPath?: string; apply: boolean } & GlobalFlags)
   | ({ kind: 'acp'; mode?: PermissionMode; yes: boolean; allow: string[]; deny: string[]; noDefaultDeny: boolean; opTimeoutSec?: number; sandbox?: SandboxMode; trustProjectHooks?: boolean } & GlobalFlags);
 
 const GLOBAL_OPTIONS = {
@@ -260,6 +264,26 @@ export function parseCommandLine(argv: string[]): Command {
     }
     case 'code':
       return parseCode(rest);
+    case 'import': {
+      const { values: v, positionals } = parse(rest, {
+        ...GLOBAL_OPTIONS,
+        source: { type: 'string' },
+        apply: { type: 'boolean' },
+      });
+      if (v.help) return { kind: 'help', topic: 'import', ...globals(v) };
+      if (positionals.length > 1) throw new UsageError(`unexpected argument: ${positionals[1]}`);
+      const rawSrc = typeof v.source === 'string' ? v.source.trim().toLowerCase() : 'auto';
+      if (!(IMPORT_SOURCES as readonly string[]).includes(rawSrc)) {
+        throw new UsageError(`--source must be one of ${IMPORT_SOURCES.join(', ')}`);
+      }
+      return {
+        kind: 'import',
+        ...globals(v),
+        source: rawSrc as ImportSource,
+        ...(positionals[0] ? { targetPath: positionals[0] } : {}),
+        apply: v.apply === true,
+      };
+    }
     case 'acp': {
       // The Agent Client Protocol adapter: an editor spawns `digby acp` and
       // speaks JSON-RPC on stdio; its cwd becomes a local-checkout session.
@@ -307,6 +331,7 @@ Usage:
   digby code --local [path] [prompt]                               work on a LOCAL checkout (tools run on this machine)
   digby sessions [--local] [--limit N] [--json]                    list your coding sessions
   digby sessions resume <id> [--local [path]]                      continue a session
+  digby import [path] [--source auto|hermes|...] [--apply]         preview or import skills from Hermes/Claude/Cursor/Codex/OpenClaw
   digby acp [--mode ask|plan|auto]                                 Agent Client Protocol on stdio (Zed, JetBrains)
 
 Global flags: --profile <name>, --json (NDJSON events on stdout), --no-color, -v/--verbose, -h/--help
@@ -364,4 +389,9 @@ Zed settings.json:
 digby sessions resume <id> [--local [path]] [prompt]
 
 Lists your coding sessions, newest first. Sessions on a local checkout carry a "client" badge.`,
+  import: `digby import [path] [--source auto|hermes|claude-code|cursor|codex|openclaw] [--apply] [--json]
+
+Scans a local agent configuration directory (defaults to ~/.hermes when --source hermes is set,
+otherwise the current directory), scrubs all secrets locally, and prints a dry-run preview.
+Pass --apply to upload discovered SKILL.md files to your Digby account (requires account:write scope).`,
 };

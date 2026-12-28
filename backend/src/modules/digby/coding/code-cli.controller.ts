@@ -66,6 +66,12 @@ const opReplySchema = z.object({
   code: z.string().max(40).optional(),
 });
 
+const createSkillSchema = z.object({
+  name: z.string().trim().min(1).max(64).refine((s) => !s.includes('\u0000'), 'invalid character'),
+  description: z.string().trim().min(1).max(1024).refine((s) => !s.includes('\u0000'), 'invalid character'),
+  body: z.string().trim().min(1).max(64 * 1024).refine((s) => !s.includes('\u0000'), 'invalid character'),
+}).strict();
+
 const uid = (req: PlatformRequest): string | null => req.user?.id ?? null;
 
 function bad(res: Response, err: z.ZodError): Response {
@@ -417,6 +423,39 @@ class CodeCliController {
     if (!s) return res.status(404).json({ error: 'Session not found' });
     await releaseClientPresence(s.id, clientId, 0);
     return res.status(204).end();
+  }
+
+  /** GET /code/skills — list the caller's user skills and pending suggestion count. */
+  async listSkills(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const [{ listUserSkills }, { countPendingSuggestions }] = await Promise.all([
+      import('../skills/user-skills.service'),
+      import('../skills/skill-suggestions.service'),
+    ]);
+    return res.json({
+      skills: await listUserSkills(userId),
+      pendingSuggestions: await countPendingSuggestions(userId).catch(() => null),
+    });
+  }
+
+  /** POST /code/skills — create a user skill (governed by createUserSkill: scanSkill + 50-skill cap). */
+  async createSkill(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const parsed = createSkillSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return bad(res, parsed.error);
+    try {
+      const { createUserSkill } = await import('../skills/user-skills.service');
+      const created = await createUserSkill(userId, parsed.data);
+      await audit(userId, 'skill.create', { skillId: created.id, name: created.name, via: 'cli' });
+      return res.status(201).json(created);
+    } catch (err: any) {
+      if (typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) {
+        return res.status(err.statusCode).json({ error: err.message, ...(err?.scan ? { scan: err.scan } : {}) });
+      }
+      throw err;
+    }
   }
 }
 

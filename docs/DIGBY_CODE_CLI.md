@@ -9,6 +9,14 @@ The agent itself (the model, the plan, the memory, the guards) always runs on yo
 
 ## Install
 
+Every Digby instance serves a one-line POSIX installer script pre-configured with its own URL:
+
+```bash
+curl -fsSL https://your-digby.example.com/api/digby/coding/cli/install.sh | sh
+```
+
+Once published to npm, you can also install globally:
+
 ```bash
 npm install -g @digby/cli
 digby --version
@@ -82,6 +90,18 @@ Start in ask mode? [y/N]
 Local sessions default to **Ask** mode. `--mode plan` is read-only, and `--mode auto` lets Digby edit and run commands without asking. `--yes` confirms the prompt above for scripts; it does not approve anything else.
 
 Each checkout gets its own folder in Digby (named "`<dir>` (local)"), so project memory stays per repository. In the browser, these sessions carry a **client** badge.
+
+### Local repo skills & instructions
+
+Local sessions automatically discover repository-level `AGENTS.override.md` / `AGENTS.md` (falling back to `CLAUDE.md`), `.digby/notes/learnings.md`, `.digby/rules/*.md`, and repository `SKILL.md` skills under `.digby/skills/` and `.claude/skills/` directly from your checkout (symlinks and secret paths are refused), alongside your Account → Skills.
+
+### Importing configs from Hermes, Claude Code, Cursor, Codex, or OpenClaw
+
+```bash
+digby import ~/.hermes --source hermes            # dry-run preview (all secrets scrubbed locally)
+digby import ~/.hermes --source hermes --apply    # upload discovered skills to your Digby account
+digby import .                                    # auto-detect .claude / .cursor / .codex / .openclaw / .hermes
+```
 
 ### What is not available locally
 

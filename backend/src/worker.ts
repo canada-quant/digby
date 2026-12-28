@@ -742,13 +742,31 @@ export function configuredConcurrency(): number {
   return Number.isFinite(rawConc) && rawConc >= 0 ? rawConc : 2;
 }
 
-export function startWorker(opts?: { tickMs?: number; concurrency?: number; cronTickMs?: number }): WorkerHandle {
+/**
+ * Digby Lite in-process client-workspace coding slots (`digby code --local` / `digby acp`).
+ * Bounded to 0..8 (default 2). Only client-workspace runs are claimed — server Docker
+ * sandboxes are never claimed in Lite mode.
+ */
+export function configuredLiteClientConcurrency(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env.LITE_CLIENT_CODING_CONCURRENCY ?? '').trim();
+  if (!raw) return 2;
+  const n = parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 0) return 2;
+  return Math.min(8, n);
+}
+
+export function startWorker(opts?: { tickMs?: number; concurrency?: number; cronTickMs?: number; clientWorkspaceOnly?: boolean }): WorkerHandle {
   const tickMs = opts?.tickMs ?? 2_000;
   // 0 is a VALID setting (2026-08-26 coding-box split): a 0-slot worker runs
   // the durable cron tier (watchdog/digests/drain — Postgres-leased, no
   // duplication) but never claims runs — box A's role after sessions moved to
   // the dedicated coding box C. Absent/invalid env keeps the old default.
-  const concurrency = opts?.concurrency ?? configuredConcurrency();
+  // In Digby Lite (DIGBY_LITE=1), an in-process worker started with concurrency: 0
+  // automatically opens bounded client-workspace-only slots so `digby code --local`
+  // and `digby acp` work out of the box without requiring a Docker sandbox.
+  const liteAutoClient = process.env.DIGBY_LITE === '1' && opts?.concurrency === 0 && opts?.clientWorkspaceOnly === undefined;
+  const concurrency = liteAutoClient ? configuredLiteClientConcurrency() : (opts?.concurrency ?? configuredConcurrency());
+  const clientWorkspaceOnly = opts?.clientWorkspaceOnly ?? liteAutoClient;
   const workerId = `worker-${os.hostname()}-${process.pid}`;
   const active = new Map<string, string>(); // runId → sessionId
   let stopped = false;
@@ -882,7 +900,10 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
       if (!claimGuard.allowsClaims()) return;
       let claim: ClaimedRun | null = null;
       try {
-        claim = await claimNextRun(workerId, { interactiveOnly: lastSlot });
+        claim = await claimNextRun(workerId, {
+          interactiveOnly: lastSlot,
+          ...(clientWorkspaceOnly ? { clientWorkspaceOnly: true } : {}),
+        });
       } catch (err: any) {
         logger.error(`coding worker ${workerId}: claim failed (retrying next tick): ${err.message}`);
         return;

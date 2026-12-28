@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-22T19:53:22.823Z",
+  "generatedAt": "2026-12-28T00:27:36.467Z",
   "docs": [
     {
       "slug": "self-host",
@@ -923,6 +923,16 @@
           "depth": 2,
           "text": "Local checkout mode",
           "id": "local-checkout-mode"
+        },
+        {
+          "depth": 3,
+          "text": "Local repo skills & instructions",
+          "id": "local-repo-skills--instructions"
+        },
+        {
+          "depth": 3,
+          "text": "Importing configs from Hermes, Claude Code, Cursor, Codex, or OpenClaw",
+          "id": "importing-configs-from-hermes-claude-code-cursor-codex-or-openclaw"
         },
         {
           "depth": 3,
