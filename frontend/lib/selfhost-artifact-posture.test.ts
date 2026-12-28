@@ -37,8 +37,9 @@
  *
  * WHAT THIS TREE DOES **NOT** CONTAIN (and the test therefore does not assert)
  *   The signed desktop apps (`Digby.dmg`, `Digby-Setup.exe`, `DigbyAgent.pkg`)
- *   are absent from this repository — only the two update feeds and the Mac
- *   agent tarball are tracked here. The prune block still NAMES all six (so a
+ *   are absent from this repository — only the two update feeds are prunable here
+ *   (the MIT Mac agent tarball survives in both frontend/Dockerfile and
+ *   docker/images/lite/Dockerfile). Both prune blocks still NAME all five Cloud-only artifacts (so a
  *   Cloud tree that does carry them behaves identically), and the behavioural
  *   test drives whichever are actually on disk rather than assuming six.
  *   `docker-compose.app.yml` (the hosted compose) is likewise not in this tree,
@@ -64,23 +65,30 @@ const readRepo = (p: string) => readFileSync(path.join(REPO_ROOT, p), 'utf8');
 
 const DOCKERFILE = read(path.join(FRONTEND_ROOT, 'Dockerfile'));
 
-/** Every artifact the release audit names for removal on a self-host. */
-const ALL_SIX_ARTIFACTS = [
+/** Every Digby Cloud-only production artifact removed on a self-host.
+ *  `digby-imessage-agent.tar.gz` is intentionally NOT here — it is a pure MIT
+ *  source tarball built from `agents/macos/` that self-hosted installs serve
+ *  from their own origin for Connect Device (iMessage / Browser / Computer Use). */
+const CLOUD_ONLY_ARTIFACTS = [
   'Digby.dmg',
   'Digby-Setup.exe',
   'DigbyAgent.pkg',
-  'digby-imessage-agent.tar.gz',
   'desktop-latest.json',
   'windows-latest.json',
 ] as const;
 
 /** Only the artifacts this repository actually tracks (see the header note). */
-const ARTIFACTS_IN_THIS_TREE = ALL_SIX_ARTIFACTS.filter((f) =>
+const ARTIFACTS_IN_THIS_TREE = CLOUD_ONLY_ARTIFACTS.filter((f) =>
   existsSync(path.join(FRONTEND_ROOT, 'public', f)),
 );
 
-/** Public files that must SURVIVE the prune (the site needs them). */
-const SURVIVORS = ['manifest.json', 'favicon-32x32.png', 'install-digby-agent.sh'] as const;
+/** Public files that must SURVIVE the prune (the site and self-host Connect Device need them). */
+const SURVIVORS = [
+  'manifest.json',
+  'favicon-32x32.png',
+  'install-digby-agent.sh',
+  'digby-imessage-agent.tar.gz',
+] as const;
 
 /**
  * Pull the prune's shell body out of the Dockerfile: the `RUN if [ … DIGBY_
@@ -176,11 +184,36 @@ describe('Self-Hosted image prunes production artifacts from BOTH copies (L2/R1)
     expect(pruneScript()).toMatch(/\.next\/standalone/);
   });
 
-  it('names every artifact the release audit requires', () => {
+  it('docker/images/lite/Dockerfile prunes all 5 Cloud-only artifacts and preserves digby-imessage-agent.tar.gz', () => {
+    const liteDockerfile = readRepo('docker/images/lite/Dockerfile');
+    const rmMatch = liteDockerfile.match(/^[ \t]*(rm -f public\/Digby\.dmg[^\n]*)/m);
+    const standaloneMatch = liteDockerfile.match(/^[ \t]*(rm -rf \.next\/standalone\/public[^\n]*)/m);
+    expect(rmMatch, 'lite Dockerfile missing Cloud-only artifact rm -f line').not.toBeNull();
+    expect(standaloneMatch, 'lite Dockerfile missing .next/standalone public cleanup').not.toBeNull();
+    const liteScript = `${rmMatch![1].replace(/;\s*\\\s*$/, '')}; ${standaloneMatch![1].replace(/;\s*\\\s*$/, '')}`;
+    for (const artifact of CLOUD_ONLY_ARTIFACTS) {
+      expect(liteScript, `lite Dockerfile does not prune ${artifact}`).toContain(artifact);
+    }
+    expect(liteScript, 'lite Dockerfile must preserve digby-imessage-agent.tar.gz').not.toContain(
+      'digby-imessage-agent.tar.gz',
+    );
+    const dir = scratch();
+    scaffold(dir);
+    execFileSync('sh', ['-c', liteScript], { cwd: dir, stdio: 'pipe' });
+    for (const tree of ['public', '.next/standalone/frontend/public', '.next/standalone/public']) {
+      expect(artifacts(dir, tree), `lite artifacts survived in ${tree}`).toEqual([]);
+    }
+    expect(survivors(dir, 'public')).toEqual([...SURVIVORS]);
+  });
+
+  it('names every Cloud-only artifact for pruning and preserves digby-imessage-agent.tar.gz', () => {
     const script = pruneScript();
-    for (const artifact of ALL_SIX_ARTIFACTS) {
+    for (const artifact of CLOUD_ONLY_ARTIFACTS) {
       expect(script, `${artifact} is not pruned`).toContain(artifact);
     }
+    expect(script, 'digby-imessage-agent.tar.gz must survive self-host builds').not.toContain(
+      'digby-imessage-agent.tar.gz',
+    );
   });
 
   it('next.config.ts excludes public/** from the output-file trace', () => {
