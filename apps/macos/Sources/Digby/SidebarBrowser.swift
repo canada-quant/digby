@@ -335,7 +335,7 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
     private var lastRecordedNavURL: String = ""
     private let maxRecordedDemoSteps = 100
 
-    private var pendingDownloadDest: URL?
+    private var pendingDownloadDests: [ObjectIdentifier: URL] = [:]
     private weak var hostWindow: NSWindow?
 
     var onClose: (() -> Void)?
@@ -1457,6 +1457,18 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
     }
 
     private func waitForNextNavigation(on tab: SidebarTab, timeoutSec: TimeInterval, handler: @escaping (Error?) -> Void) {
+        // Resolve any earlier pending navigation before replacing it so a
+        // previous agent command is never left unanswered.
+        if tab.pendingNavCompletion != nil {
+            finishPendingNav(
+                on: tab,
+                error: NSError(
+                    domain: "DigbySidebarBrowser",
+                    code: -999,
+                    userInfo: [NSLocalizedDescriptionKey: "Navigation superseded by a newer request"]
+                )
+            )
+        }
         tab.pendingNavTimeout?.cancel()
         tab.pendingNavCompletion = handler
         let item = DispatchWorkItem { [weak self, weak tab] in
@@ -2335,13 +2347,15 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
                 forHTTPHeaderField: "User-Agent"
             )
-            URLSession.shared.dataTask(with: request) { data, response, error in
+            // Bounded streaming download: reject early on expectedContentLength > 25MB
+            // and abort the HTTP stream immediately if body bytes exceed the cap so a
+            // large file never spikes app memory.
+            let delegate = BoundedAgentDownloadDelegate(maxBytes: maxBytes) { data, http, error in
                 DispatchQueue.main.async {
                     if let error = error {
-                        completion(["ok": false, "error": "Download failed: \(error.localizedDescription)"])
+                        completion(["ok": false, "error": error])
                         return
                     }
-                    let http = response as? HTTPURLResponse
                     let status = http?.statusCode ?? 0
                     if status >= 400 {
                         completion(["ok": false, "error": "Download failed: HTTP \(status)"])
@@ -2349,10 +2363,6 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
                     }
                     guard let data = data, !data.isEmpty else {
                         completion(["ok": false, "error": "Download returned no bytes"])
-                        return
-                    }
-                    if data.count > maxBytes {
-                        completion(["ok": false, "error": "Download too large: \(data.count) bytes exceeds the 25MB cap"])
                         return
                     }
                     let mime = http?.value(forHTTPHeaderField: "Content-Type")?
@@ -2370,7 +2380,10 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
                         ], tab: self?.activeTab) ?? [:],
                     ])
                 }
-            }.resume()
+            }
+            let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+            delegate.attach(session: session)
+            session.dataTask(with: request).resume()
         }
     }
 
@@ -3055,11 +3068,19 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
         if navigationAction.shouldPerformDownload {
             decisionHandler(.download); return
         }
-        // Non-http(s) custom schemes (mailto:, tel:, zoommtg:, etc.) hand off to macOS.
+        // Only hand off strictly allowlisted external schemes (mailto:, tel:, sms:)
+        // on explicit user link activation in the main frame; refuse file: and
+        // arbitrary custom URL-handler schemes to prevent drive-by app launches.
         if let url = navigationAction.request.url,
            let scheme = url.scheme?.lowercased(),
            scheme != "http" && scheme != "https" && scheme != "about" && scheme != "blob" && scheme != "data" {
-            NSWorkspace.shared.open(url)
+            let allowedExternalSchemes: Set<String> = ["mailto", "tel", "sms"]
+            if scheme != "file",
+               allowedExternalSchemes.contains(scheme),
+               navigationAction.navigationType == .linkActivated,
+               navigationAction.targetFrame?.isMainFrame == true {
+                NSWorkspace.shared.open(url)
+            }
             decisionHandler(.cancel); return
         }
         decisionHandler(.allow)
@@ -3110,17 +3131,78 @@ final class SidebarBrowserController: NSObject, WKNavigationDelegate, WKUIDelega
             let candidate = ext.isEmpty ? "\(base) (\(i))" : "\(base) (\(i)).\(ext)"
             dest = downloads.appendingPathComponent(candidate); i += 1
         }
-        pendingDownloadDest = dest
+        pendingDownloadDests[ObjectIdentifier(download)] = dest
         completionHandler(dest)
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        guard let url = pendingDownloadDest else { return }
-        pendingDownloadDest = nil
+        guard let url = pendingDownloadDests.removeValue(forKey: ObjectIdentifier(download)) else { return }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        pendingDownloadDest = nil
+        pendingDownloadDests.removeValue(forKey: ObjectIdentifier(download))
+    }
+}
+
+/// Bounded streaming URLSessionDataDelegate for agent-initiated downloads.
+/// Rejects early on Content-Length > maxBytes and cancels immediately if the
+/// streamed body overflows maxBytes, preventing unbounded RAM spikes.
+private final class BoundedAgentDownloadDelegate: NSObject, URLSessionDataDelegate {
+    private let maxBytes: Int
+    private var completion: ((Data?, HTTPURLResponse?, String?) -> Void)?
+    private var buffer = Data()
+    private var httpResponse: HTTPURLResponse?
+    private var overflowError: String?
+    private weak var session: URLSession?
+
+    init(maxBytes: Int, completion: @escaping (Data?, HTTPURLResponse?, String?) -> Void) {
+        self.maxBytes = maxBytes
+        self.completion = completion
+    }
+
+    func attach(session: URLSession) {
+        self.session = session
+    }
+
+    private func finish(data: Data?, response: HTTPURLResponse?, error: String?) {
+        guard let cb = completion else { return }
+        completion = nil
+        session?.finishTasksAndInvalidate()
+        cb(data, response, error)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        self.httpResponse = response as? HTTPURLResponse
+        let expected = response.expectedContentLength
+        if expected > Int64(maxBytes) {
+            overflowError = "Download too large: \(expected) bytes exceeds the 25MB cap"
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if buffer.count + data.count > maxBytes {
+            overflowError = "Download too large: exceeds the 25MB cap"
+            dataTask.cancel()
+            return
+        }
+        buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let overflow = overflowError {
+            finish(data: nil, response: httpResponse, error: overflow)
+            return
+        }
+        if let error = error {
+            finish(data: nil, response: httpResponse, error: "Download failed: \(error.localizedDescription)")
+            return
+        }
+        finish(data: buffer, response: httpResponse, error: nil)
     }
 }
