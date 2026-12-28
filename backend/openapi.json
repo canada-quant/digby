@@ -16690,7 +16690,7 @@
     },
     "/api/digby/obsidian/status": {
       "get": {
-        "summary": "Read caller's Obsidian vault plugin configuration and last sync summary",
+        "summary": "Admin-only: read caller's Obsidian vault plugin configuration and last sync summary",
         "tags": [
           "obsidian"
         ],
@@ -16715,7 +16715,7 @@
     },
     "/api/digby/obsidian/config": {
       "put": {
-        "summary": "Save caller's Obsidian vault directory and sync preferences",
+        "summary": "Admin-only: save caller's Obsidian vault directory and sync preferences",
         "tags": [
           "obsidian"
         ],
@@ -16740,7 +16740,7 @@
     },
     "/api/digby/obsidian/sync": {
       "post": {
-        "summary": "Run a bounded 3-way Obsidian vault sync (supports dryRun)",
+        "summary": "Admin-only: run a bounded 3-way Obsidian vault sync (supports dryRun)",
         "tags": [
           "obsidian"
         ],

@@ -88,6 +88,13 @@ jest.mock('../../../middleware/auth', () => ({
 jest.mock('../../../config/env', () => ({
   env: { NODE_ENV: 'test' },
 }));
+jest.mock('../../../utils/logger', () => ({
+  __esModule: true,
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+jest.mock('../view/view-mode', () => ({
+  isAdminViewer: (u: any) => String(u?.role || '').toUpperCase() === 'ADMIN',
+}));
 
 import {
   extractInlineTags,
@@ -97,6 +104,8 @@ import {
 } from './obsidian-markdown';
 import {
   getObsidianVaultStatus,
+  isSensitiveMemoryFact,
+  OBSIDIAN_LIMITS,
   saveObsidianVaultConfig,
   syncObsidianVault,
   validateVaultPathLexical,
@@ -316,6 +325,102 @@ describe('obsidian-vault-sync service', () => {
     const notesDir = path.join(vaultDir, 'Digby', 'Notes');
     expect(fs.readdirSync(notesDir).sort()).toHaveLength(2);
   });
+
+  it('import_only is idempotent across repeated syncs, updates in place on vault edits, and respects tombstones without modifying disk', async () => {
+    const userId = 'user-import-only';
+    const filePath = path.join(vaultDir, 'Research.md');
+    const originalContent = '# Research\n\nFirst draft of research notes.\n';
+    fs.writeFileSync(filePath, originalContent, 'utf8');
+
+    await saveObsidianVaultConfig(userId, {
+      enabled: true,
+      vaultPath: vaultDir,
+      direction: 'import_only',
+      includeMemory: false,
+    });
+
+    // Sync 1 imports once without mutating the vault file
+    const r1 = await syncObsidianVault(userId);
+    expect(r1.importedNotes).toBe(1);
+    expect(r1.updatedNotes).toBe(0);
+    expect(mockNotes.size).toBe(1);
+    expect(fs.readFileSync(filePath, 'utf8')).toBe(originalContent);
+
+    // Sync 2 is 100% idempotent (zero duplicates!)
+    const r2 = await syncObsidianVault(userId);
+    expect(r2.importedNotes).toBe(0);
+    expect(r2.updatedNotes).toBe(0);
+    expect(r2.skippedUnchanged).toBe(1);
+    expect(mockNotes.size).toBe(1);
+
+    // Editing the vault file updates the existing Digby note in place
+    fs.writeFileSync(filePath, '# Research\n\nSecond draft with new insights.\n', 'utf8');
+    const r3 = await syncObsidianVault(userId);
+    expect(r3.importedNotes).toBe(0);
+    expect(r3.updatedNotes).toBe(1);
+    expect(mockNotes.size).toBe(1);
+    expect([...mockNotes.values()][0].body).toContain('Second draft');
+
+    // Deleting the note in Digby tombstones it so import_only never resurrects it
+    mockNotes.clear();
+    const r4 = await syncObsidianVault(userId);
+    expect(r4.importedNotes).toBe(0);
+    expect(r4.skippedTombstoned).toBe(1);
+    expect(mockNotes.size).toBe(0);
+  });
+
+  it('filters broadened secret keys and credential-shaped values, skips >256KB files, preserves claimedRels across deleted files, and rejects concurrent syncs (409)', async () => {
+    // 1. Broadened secret key & value filter (synthetic dynamic placeholders to keep fixture clean)
+    const synthOpenAi = ['sk', 'a'.repeat(24)].join('-');
+    const synthGhp = ['ghp', 'b'.repeat(30)].join('_');
+    const synthAws = ['AKIA', 'A'.repeat(16)].join('');
+    expect(isSensitiveMemoryFact('openai_key', 'plain')).toBe(true);
+    expect(isSensitiveMemoryFact('stripe_key', 'plain')).toBe(true);
+    expect(isSensitiveMemoryFact('github_pat', 'plain')).toBe(true);
+    expect(isSensitiveMemoryFact('ssh_key', 'plain')).toBe(true);
+    expect(isSensitiveMemoryFact('user_credential', 'plain')).toBe(true);
+    expect(isSensitiveMemoryFact('notes', synthOpenAi)).toBe(true);
+    expect(isSensitiveMemoryFact('notes', synthGhp)).toBe(true);
+    expect(isSensitiveMemoryFact('notes', synthAws)).toBe(true);
+    expect(isSensitiveMemoryFact('timezone', 'America/Vancouver')).toBe(false);
+
+    // 2. Oversized (>256 KB) markdown file is skipped cleanly
+    const userId = 'user-edges';
+    fs.writeFileSync(path.join(vaultDir, 'Huge.md'), 'x'.repeat(OBSIDIAN_LIMITS.maxFileBytes + 1024), 'utf8');
+    fs.writeFileSync(path.join(vaultDir, 'Small.md'), '# Small\n\nOk.\n', 'utf8');
+    await saveObsidianVaultConfig(userId, { enabled: true, vaultPath: vaultDir, direction: 'import_only', includeMemory: false });
+    const sizeRes = await syncObsidianVault(userId);
+    expect(sizeRes.importedNotes).toBe(1);
+
+    // 3. claimedRels seeds from prev.relPath so deleting note A's file never lets same-title note B overwrite A's path
+    const colUser = 'user-deleted-rel';
+    mockNotes.set('note-orig-1111', {
+      id: 'note-orig-1111', userId: colUser, title: 'Roadmap', body: 'Original', folder: null,
+      tags: [], pinned: false, version: 1, archivedAt: null, updatedAt: new Date(),
+    });
+    await saveObsidianVaultConfig(colUser, { enabled: true, vaultPath: vaultDir, direction: 'export_only', includeMemory: false });
+    await syncObsidianVault(colUser);
+    const origFile = path.join(vaultDir, 'Digby', 'Notes', 'Roadmap.md');
+    expect(fs.existsSync(origFile)).toBe(true);
+    fs.unlinkSync(origFile); // deleted from disk while still live in Digby
+    mockNotes.set('note-next-2222', {
+      id: 'note-next-2222', userId: colUser, title: 'Roadmap', body: 'Brand new', folder: null,
+      tags: [], pinned: false, version: 1, archivedAt: null, updatedAt: new Date(),
+    });
+    await syncObsidianVault(colUser);
+    const exportedFiles = fs.readdirSync(path.join(vaultDir, 'Digby', 'Notes')).sort();
+    expect(exportedFiles).toEqual(['Roadmap-note-nex.md', 'Roadmap.md']);
+
+    // 4. Concurrent sync for the same user is rejected with 409
+    const prismaMod = (await import('../../../config/database')).default as any;
+    let release!: () => void;
+    prismaMod.note.findMany.mockImplementationOnce(() => new Promise((r) => { release = () => r([]); }));
+    const p1 = syncObsidianVault(colUser, { dryRun: true });
+    await new Promise((r) => setImmediate(r));
+    await expect(syncObsidianVault(colUser, { dryRun: true })).rejects.toMatchObject({ statusCode: 409 });
+    release();
+    await p1;
+  });
 });
 
 describe('obsidian-vault HTTP routes', () => {
@@ -375,8 +480,28 @@ describe('obsidian-vault HTTP routes', () => {
     });
   });
 
-  it('configures vault, checks status, and triggers sync end-to-end', async () => {
-    const app = buildApp();
+  it('rejects non-admin users on all routes (403) so regular users cannot configure or scan host directories', async () => {
+    const app = buildApp('USER', false);
+    await withServer(app, async (base) => {
+      const r1 = await fetch(`${base}/api/digby/obsidian/status`);
+      expect(r1.status).toBe(403);
+      const r2 = await fetch(`${base}/api/digby/obsidian/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true, vaultPath: vaultDir }),
+      });
+      expect(r2.status).toBe(403);
+      const r3 = await fetch(`${base}/api/digby/obsidian/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true }),
+      });
+      expect(r3.status).toBe(403);
+    });
+  });
+
+  it('allows admin to configure vault, check status, and trigger sync end-to-end', async () => {
+    const app = buildApp('ADMIN', false);
     await withServer(app, async (base) => {
       const put = await fetch(`${base}/api/digby/obsidian/config`, {
         method: 'PUT',

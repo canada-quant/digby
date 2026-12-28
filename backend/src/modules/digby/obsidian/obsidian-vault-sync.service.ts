@@ -9,21 +9,24 @@
  *     and Memory Facts to `<vault>/Digby/Memory/Digby Memory.md` using clean
  *     YAML frontmatter (`digby_id`, `digby_hash`, `tags`, `folder`, `pinned`)
  *     while preserving user-authored custom YAML properties.
- *   - Import (Obsidian → Digby): indexes `.md` files (with YAML frontmatter,
- *     `[[wikilinks]]`, and `#tags`) into Digby Notes with 3-way hash conflict
- *     detection and deletion tombstones (forgotten/archived notes never silently
+ *   - Import (Obsidian → Digby): imports `.md` files (with YAML frontmatter,
+ *     `#tags`, and counted `[[wikilinks]]`) into Digby Notes with 3-way hash
+ *     conflict detection, `relPath`-based idempotency for `import_only` mode,
+ *     and deletion tombstones (forgotten/archived notes never silently
  *     resurrect from an older vault file).
- *   - Security: owner-scoped (`userId`), disabled by default, fail-closed path
- *     validation (`fs.realpathSync` symlink containment, blocks roots/system
- *     dirs/`.obsidian`/`.git`/`.ssh`/`.env*`/private keys), 256 KB/file and
- *     500-file sync caps. Zero Prisma schema changes (config & 3-way sync state
- *     live in `context-store.ts`).
+ *   - Security: admin-only HTTP surface + owner-scoped (`userId`), disabled by
+ *     default, fail-closed path validation (`fs.realpathSync` symlink
+ *     containment, blocks roots/system dirs/`.obsidian`/`.git`/`.ssh`/`.env*`/
+ *     private keys), per-user sync lock, 256 KB/file and 500-file sync caps.
+ *     Zero Prisma schema changes (config & 3-way sync state live in
+ *     `context-store.ts`).
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
 import prisma from '../../../config/database';
 import { AppError } from '../../../middleware/app-error';
+import logger from '../../../utils/logger';
 import { storeGet, storePut } from '../memory/context-store';
 import {
   computeObsidianContentHash,
@@ -100,6 +103,30 @@ const IGNORED_VAULT_DIRS = new Set([
 ]);
 
 const SENSITIVE_FILE_RE = /^(?:\.env(?:\..+)?|id_rsa|id_ed25519|authorized_keys|known_hosts)$|\.(?:pem|key|p12|pfx|kdbx)$/i;
+
+const SECRET_KEY_RE =
+  /(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|ssh[_-]?key|openai[_-]?key|stripe[_-]?key|github[_-]?pat|\bpat\b|credential|oauth|bearer|access[_-]?key|auth[_-]?key|session[_-]?id|cookie)/i;
+
+const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
+  /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b/,
+  /\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{12,}\b/,
+  /\bgh[pous]_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /\bBearer\s+[A-Za-z0-9._\-]{16,}\b/i,
+];
+
+/** Filter out secret memory keys and credential-shaped values before exporting to Markdown. Pure. */
+export function isSensitiveMemoryFact(key: string, value: unknown): boolean {
+  if (SECRET_KEY_RE.test(String(key ?? ''))) return true;
+  const serialized = typeof value === 'string' ? value : JSON.stringify(value ?? '');
+  return SECRET_VALUE_PATTERNS.some((re) => re.test(serialized));
+}
+
+const activeSyncs = new Set<string>();
 
 export function obsidianConfigNamespace(userId: string): string[] {
   return ['obsidian-vault-plugin', 'user', userId];
@@ -295,183 +322,226 @@ export async function syncObsidianVault(
   userId: string,
   opts: { dryRun?: boolean } = {},
 ): Promise<ObsidianSyncSummary> {
-  const cfg = await getObsidianVaultConfig(userId);
-  if (!cfg || !cfg.enabled) {
-    throw new AppError(400, 'Obsidian vault sync is not enabled. Configure a vault directory first.');
+  if (activeSyncs.has(userId)) {
+    throw new AppError(409, 'An Obsidian vault sync is already running for this account.');
   }
-  const checked = validateVaultPathLexical(cfg.vaultPath);
-  if (!checked.ok) throw new AppError(400, checked.error);
-
-  if (!fs.existsSync(checked.normalizedPath) || !fs.statSync(checked.normalizedPath).isDirectory()) {
-    throw new AppError(400, `Obsidian vault directory does not exist or is not accessible: "${checked.normalizedPath}".`);
-  }
-  const vaultRealRoot = fs.realpathSync(checked.normalizedPath);
+  activeSyncs.add(userId);
   const dryRun = opts.dryRun === true;
   const nowIso = new Date().toISOString();
+  let syncState: ObsidianSyncState | null = null;
+  let nextEntries: Record<string, ObsidianSyncEntryState> = {};
+  let stateDirty = false;
+  let completedSummary: ObsidianSyncSummary | null = null;
 
-  const syncState = await getObsidianSyncState(userId);
-  const nextEntries: Record<string, ObsidianSyncEntryState> = { ...syncState.entries };
-
-  const summary: ObsidianSyncSummary = {
-    dryRun,
-    direction: cfg.direction,
-    exportedNotes: 0,
-    exportedMemoryFacts: 0,
-    importedNotes: 0,
-    updatedNotes: 0,
-    skippedUnchanged: 0,
-    skippedTombstoned: 0,
-    conflicts: [],
-    wikilinksIndexed: 0,
-    syncedAt: nowIso,
-  };
-
-  // Load caller's live notes
-  const liveNotes: Array<{
-    id: string;
-    title: string;
-    body: string;
-    folder: string | null;
-    tags: string[];
-    pinned: boolean;
-    updatedAt: Date;
-  }> = (prisma as any).note?.findMany
-    ? await (prisma as any).note.findMany({
-        where: { userId, archivedAt: null },
-        orderBy: { updatedAt: 'desc' },
-        take: OBSIDIAN_LIMITS.maxFilesPerSync,
-        select: { id: true, title: true, body: true, folder: true, tags: true, pinned: true, updatedAt: true },
-      })
-    : [];
-
-  const liveNoteById = new Map(liveNotes.map((n) => [n.id, n]));
-
-  // Mark tombstones for previously synced notes that were archived/deleted in Digby
-  for (const [id, entry] of Object.entries(nextEntries)) {
-    if (!entry.tombstoned && !liveNoteById.has(id)) {
-      nextEntries[id] = { ...entry, tombstoned: true, syncedAt: nowIso };
+  try {
+    const cfg = await getObsidianVaultConfig(userId);
+    if (!cfg || !cfg.enabled) {
+      throw new AppError(400, 'Obsidian vault sync is not enabled. Configure a vault directory first.');
     }
-  }
+    const checked = validateVaultPathLexical(cfg.vaultPath);
+    if (!checked.ok) throw new AppError(400, checked.error);
 
-  // Build map of existing vault files
-  const vaultFiles = walkVaultMarkdownFiles(vaultRealRoot);
-  const parsedVaultByRel = new Map<string, ReturnType<typeof parseObsidianMarkdown>>();
-  const vaultRelByDigbyId = new Map<string, string>();
-  for (const abs of vaultFiles) {
-    const rel = path.relative(vaultRealRoot, abs).split(path.sep).join('/');
-    try {
-      const raw = fs.readFileSync(abs, 'utf8');
-      const fallbackTitle = path.basename(abs, path.extname(abs));
-      const parsed = parseObsidianMarkdown(raw, fallbackTitle);
-      parsedVaultByRel.set(rel, parsed);
-      summary.wikilinksIndexed += parsed.wikilinks.length;
-      if (parsed.digbyId) vaultRelByDigbyId.set(parsed.digbyId, rel);
-    } catch {
-      // skip unreadable file
+    if (!fs.existsSync(checked.normalizedPath) || !fs.statSync(checked.normalizedPath).isDirectory()) {
+      throw new AppError(400, `Obsidian vault directory does not exist or is not accessible: "${checked.normalizedPath}".`);
     }
-  }
+    const vaultRealRoot = fs.realpathSync(checked.normalizedPath);
 
-  // ── 1. IMPORT (Obsidian → Digby) ───────────────────────────────────────────
-  if (cfg.direction === 'bidirectional' || cfg.direction === 'import_only') {
-    for (const [rel, doc] of parsedVaultByRel.entries()) {
-      // Never re-import Digby's generated Memory mirror as a Note
-      if (doc.digbyKind === 'memory') continue;
+    syncState = await getObsidianSyncState(userId);
+    nextEntries = { ...syncState.entries };
 
+    const summary: ObsidianSyncSummary = {
+      dryRun,
+      direction: cfg.direction,
+      exportedNotes: 0,
+      exportedMemoryFacts: 0,
+      importedNotes: 0,
+      updatedNotes: 0,
+      skippedUnchanged: 0,
+      skippedTombstoned: 0,
+      conflicts: [],
+      wikilinksIndexed: 0,
+      syncedAt: nowIso,
+    };
+
+    // Load caller's live notes
+    const liveNotes: Array<{
+      id: string;
+      title: string;
+      body: string;
+      folder: string | null;
+      tags: string[];
+      pinned: boolean;
+      updatedAt: Date;
+    }> = (prisma as any).note?.findMany
+      ? await (prisma as any).note.findMany({
+          where: { userId, archivedAt: null },
+          orderBy: { updatedAt: 'desc' },
+          take: OBSIDIAN_LIMITS.maxFilesPerSync,
+          select: { id: true, title: true, body: true, folder: true, tags: true, pinned: true, updatedAt: true },
+        })
+      : [];
+
+    const liveNoteById = new Map(liveNotes.map((n) => [n.id, n]));
+
+    // Mark tombstones for previously synced notes that were archived/deleted in Digby
+    for (const [id, entry] of Object.entries(nextEntries)) {
+      if (!entry.tombstoned && !liveNoteById.has(id)) {
+        nextEntries[id] = { ...entry, tombstoned: true, syncedAt: nowIso };
+        stateDirty = true;
+      }
+    }
+
+    // Index prior entries by relPath so import_only (which does not stamp digby_id onto disk)
+    // remains idempotent across runs and honors deletion tombstones cleanly.
+    const prevByRelPath = new Map<string, ObsidianSyncEntryState>();
+    for (const entry of Object.values(nextEntries)) {
+      if (entry.relPath) prevByRelPath.set(entry.relPath, entry);
+    }
+
+    // Build map of existing vault files
+    const vaultFiles = walkVaultMarkdownFiles(vaultRealRoot);
+    const parsedVaultByRel = new Map<string, ReturnType<typeof parseObsidianMarkdown>>();
+    const vaultRelByDigbyId = new Map<string, string>();
+    for (const abs of vaultFiles) {
+      const rel = path.relative(vaultRealRoot, abs).split(path.sep).join('/');
+      try {
+        const raw = fs.readFileSync(abs, 'utf8');
+        const fallbackTitle = path.basename(abs, path.extname(abs));
+        const parsed = parseObsidianMarkdown(raw, fallbackTitle);
+        parsedVaultByRel.set(rel, parsed);
+        summary.wikilinksIndexed += parsed.wikilinks.length;
+        if (parsed.digbyId) vaultRelByDigbyId.set(parsed.digbyId, rel);
+      } catch {
+        // skip unreadable file
+      }
+    }
+
+    // Helper: apply 3-way import/update for an already-linked note (matched by digby_id or relPath)
+    const reconcileLinkedVaultDoc = async (
+      noteId: string,
+      rel: string,
+      doc: ReturnType<typeof parseObsidianMarkdown>,
+      effectiveFolder: string | null,
+      prev: ObsidianSyncEntryState | undefined,
+    ): Promise<void> => {
+      if (prev?.tombstoned) {
+        summary.skippedTombstoned += 1;
+        return;
+      }
+      const live = liveNoteById.get(noteId);
+      if (!live) {
+        summary.skippedTombstoned += 1;
+        return;
+      }
       const vaultHash = computeObsidianContentHash({
         title: doc.title,
         body: doc.body,
-        folder: doc.folder,
+        folder: effectiveFolder,
         tags: doc.tags,
         pinned: doc.pinned,
       });
+      const digbyHash = computeObsidianContentHash({
+        title: live.title,
+        body: live.body,
+        folder: live.folder,
+        tags: live.tags,
+        pinned: live.pinned,
+      });
+      const baseHash = prev?.baseHash ?? doc.digbyHash ?? digbyHash;
+      const vaultChanged = vaultHash !== baseHash;
+      const digbyChanged = digbyHash !== baseHash;
 
-      if (doc.digbyId) {
-        const prev = nextEntries[doc.digbyId];
-        if (prev?.tombstoned) {
-          summary.skippedTombstoned += 1;
-          continue;
-        }
-        const live = liveNoteById.get(doc.digbyId);
-        if (!live) {
-          // Previously unknown or deleted note ID: do not resurrect if tombstoned; treat as skipped
-          summary.skippedTombstoned += 1;
-          continue;
-        }
-        const digbyHash = computeObsidianContentHash({
-          title: live.title,
-          body: live.body,
-          folder: live.folder,
-          tags: live.tags,
-          pinned: live.pinned,
-        });
-        const baseHash = prev?.baseHash ?? doc.digbyHash ?? digbyHash;
-        const vaultChanged = vaultHash !== baseHash;
-        const digbyChanged = digbyHash !== baseHash;
-
-        if (!vaultChanged) {
-          summary.skippedUnchanged += 1;
-          continue;
-        }
-        if (vaultChanged && digbyChanged && vaultHash !== digbyHash) {
-          // 3-way conflict: preserve BOTH sides without silently clobbering user prose
-          let conflictFilePath: string | undefined;
-          if (!dryRun) {
-            const absTarget = resolveContainedPath(
-              vaultRealRoot,
-              path.join(vaultRealRoot, rel.replace(/\.md$/i, '.digby-conflict.md')),
-            );
-            if (absTarget) {
-              const rendered = renderObsidianNote({
-                id: live.id,
-                title: live.title,
-                body: live.body,
-                folder: live.folder,
-                tags: live.tags,
-                pinned: live.pinned,
-                updatedAt: live.updatedAt,
-              });
-              fs.writeFileSync(absTarget, rendered.markdown, 'utf8');
-              conflictFilePath = path.relative(vaultRealRoot, absTarget).split(path.sep).join('/');
-            }
+      if (!vaultChanged) {
+        summary.skippedUnchanged += 1;
+        return;
+      }
+      if (vaultChanged && digbyChanged && vaultHash !== digbyHash) {
+        // 3-way conflict: preserve BOTH sides without silently clobbering user prose
+        let conflictFilePath: string | undefined;
+        if (!dryRun && cfg.direction === 'bidirectional') {
+          const absTarget = resolveContainedPath(
+            vaultRealRoot,
+            path.join(vaultRealRoot, rel.replace(/\.md$/i, '.digby-conflict.md')),
+          );
+          if (absTarget) {
+            const rendered = renderObsidianNote({
+              id: live.id,
+              title: live.title,
+              body: live.body,
+              folder: live.folder,
+              tags: live.tags,
+              pinned: live.pinned,
+              updatedAt: live.updatedAt,
+            });
+            fs.writeFileSync(absTarget, rendered.markdown, 'utf8');
+            conflictFilePath = path.relative(vaultRealRoot, absTarget).split(path.sep).join('/');
           }
-          summary.conflicts.push({
-            noteId: live.id,
-            relPath: rel,
-            title: live.title,
-            reason: 'both_modified',
-            ...(conflictFilePath ? { conflictFilePath } : {}),
-          });
+        }
+        summary.conflicts.push({
+          noteId: live.id,
+          relPath: rel,
+          title: live.title,
+          reason: 'both_modified',
+          ...(conflictFilePath ? { conflictFilePath } : {}),
+        });
+        return;
+      }
+
+      // Only vault changed -> update Digby Note cleanly
+      if (!dryRun && (prisma as any).note?.updateMany) {
+        await (prisma as any).note.updateMany({
+          where: { id: live.id, userId },
+          data: {
+            title: stripNul(doc.title).slice(0, 200),
+            body: stripNul(doc.body),
+            folder: effectiveFolder,
+            tags: doc.tags,
+            pinned: doc.pinned,
+            version: { increment: 1 },
+          },
+        });
+      }
+      live.title = doc.title;
+      live.body = doc.body;
+      live.folder = effectiveFolder;
+      live.tags = doc.tags;
+      live.pinned = doc.pinned;
+      nextEntries[live.id] = { noteId: live.id, relPath: rel, baseHash: vaultHash, syncedAt: nowIso };
+      prevByRelPath.set(rel, nextEntries[live.id]);
+      stateDirty = true;
+      summary.updatedNotes += 1;
+    };
+
+    // ── 1. IMPORT (Obsidian → Digby) ───────────────────────────────────────────
+    if (cfg.direction === 'bidirectional' || cfg.direction === 'import_only') {
+      for (const [rel, doc] of parsedVaultByRel.entries()) {
+        // Never re-import Digby's generated Memory mirror as a Note
+        if (doc.digbyKind === 'memory') continue;
+
+        if (doc.digbyId) {
+          await reconcileLinkedVaultDoc(doc.digbyId, rel, doc, doc.folder, nextEntries[doc.digbyId]);
           continue;
         }
 
-        // Only vault changed -> update Digby Note cleanly
-        if (!dryRun && (prisma as any).note?.updateMany) {
-          await (prisma as any).note.updateMany({
-            where: { id: live.id, userId },
-            data: {
-              title: stripNul(doc.title).slice(0, 200),
-              body: stripNul(doc.body),
-              folder: doc.folder,
-              tags: doc.tags,
-              pinned: doc.pinned,
-              version: { increment: 1 },
-            },
-          });
-        }
-        live.title = doc.title;
-        live.body = doc.body;
-        live.folder = doc.folder;
-        live.tags = doc.tags;
-        live.pinned = doc.pinned;
-        nextEntries[live.id] = { noteId: live.id, relPath: rel, baseHash: vaultHash, syncedAt: nowIso };
-        summary.updatedNotes += 1;
-      } else {
-        // Brand-new Obsidian note -> import into Digby Notes
         const inferredFolder = doc.folder || (() => {
           const dir = path.posix.dirname(rel);
           return dir && dir !== '.' ? dir.slice(0, 120) : null;
         })();
-        if (!dryRun && (prisma as any).note?.create) {
+
+        // Unstamped vault file: check prior sync state by relPath so import_only (or a prior
+        // failed frontmatter stamp) never creates duplicate notes on subsequent syncs.
+        const prevByRel = prevByRelPath.get(rel);
+        if (prevByRel) {
+          await reconcileLinkedVaultDoc(prevByRel.noteId, rel, doc, inferredFolder, prevByRel);
+          continue;
+        }
+
+        // Brand-new Obsidian note -> import into Digby Notes
+        if (dryRun) {
+          summary.importedNotes += 1;
+          continue;
+        }
+        if ((prisma as any).note?.create) {
           const created = await (prisma as any).note.create({
             data: {
               userId,
@@ -492,6 +562,8 @@ export async function syncObsidianVault(
             pinned: doc.pinned,
           });
           nextEntries[created.id] = { noteId: created.id, relPath: rel, baseHash: importedHash, syncedAt: nowIso };
+          prevByRelPath.set(rel, nextEntries[created.id]);
+          stateDirty = true;
           vaultRelByDigbyId.set(created.id, rel);
           liveNoteById.set(created.id, {
             id: created.id,
@@ -502,6 +574,7 @@ export async function syncObsidianVault(
             pinned: doc.pinned,
             updatedAt: created.updatedAt ?? new Date(),
           });
+          summary.importedNotes += 1;
           // Stamp digby_id back into frontmatter in bidirectional mode so future edits link cleanly
           if (cfg.direction === 'bidirectional') {
             const absTarget = resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, rel));
@@ -516,119 +589,131 @@ export async function syncObsidianVault(
                 updatedAt: created.updatedAt ?? nowIso,
                 extraFrontmatter: doc.frontmatter,
               });
-              fs.writeFileSync(absTarget, rendered.markdown, 'utf8');
+              try {
+                fs.writeFileSync(absTarget, rendered.markdown, 'utf8');
+              } catch (err: any) {
+                logger.warn(`obsidian: failed to stamp frontmatter for note ${created.id.slice(0, 8)}: ${err?.message ?? err}`);
+              }
             }
           }
         }
-        summary.importedNotes += 1;
       }
     }
-  }
 
-  // ── 2. EXPORT (Digby → Obsidian) ───────────────────────────────────────────
-  if (cfg.direction === 'bidirectional' || cfg.direction === 'export_only') {
-    const conflictIds = new Set(summary.conflicts.map((c) => c.noteId));
-    const claimedRels = new Set<string>(vaultRelByDigbyId.values());
-    for (const note of liveNoteById.values()) {
-      if (conflictIds.has(note.id)) continue;
-      const digbyHash = computeObsidianContentHash({
-        title: note.title,
-        body: note.body,
-        folder: note.folder,
-        tags: note.tags,
-        pinned: note.pinned,
-      });
-      const prev = nextEntries[note.id];
-      const existingRel = vaultRelByDigbyId.get(note.id) ?? prev?.relPath;
-      if (prev && prev.baseHash === digbyHash && existingRel && parsedVaultByRel.has(existingRel)) {
-        summary.skippedUnchanged += 1;
-        continue;
+    // ── 2. EXPORT (Digby → Obsidian) ───────────────────────────────────────────
+    if (cfg.direction === 'bidirectional' || cfg.direction === 'export_only') {
+      const conflictIds = new Set(summary.conflicts.map((c) => c.noteId));
+      const claimedRels = new Set<string>(vaultRelByDigbyId.values());
+      for (const entry of Object.values(nextEntries)) {
+        if (!entry.tombstoned && entry.relPath) claimedRels.add(entry.relPath);
       }
 
-      const folderParts = note.folder
-        ? note.folder.split('/').map((s) => slugifyObsidianFilename(s)).filter(Boolean).slice(0, 3)
-        : [];
-      const baseName = slugifyObsidianFilename(note.title);
-      let defaultRel = [cfg.exportSubdir, 'Notes', ...folderParts, `${baseName}.md`].join('/');
-      if (!existingRel && claimedRels.has(defaultRel)) {
-        defaultRel = [cfg.exportSubdir, 'Notes', ...folderParts, `${baseName}-${note.id.slice(0, 8)}.md`].join('/');
+      for (const note of liveNoteById.values()) {
+        if (conflictIds.has(note.id)) continue;
+        const digbyHash = computeObsidianContentHash({
+          title: note.title,
+          body: note.body,
+          folder: note.folder,
+          tags: note.tags,
+          pinned: note.pinned,
+        });
+        const prev = nextEntries[note.id];
+        const existingRel = vaultRelByDigbyId.get(note.id) ?? prev?.relPath;
+        if (prev && prev.baseHash === digbyHash && existingRel && parsedVaultByRel.has(existingRel)) {
+          summary.skippedUnchanged += 1;
+          continue;
+        }
+
+        const folderParts = note.folder
+          ? note.folder.split('/').map((s) => slugifyObsidianFilename(s)).filter(Boolean).slice(0, 3)
+          : [];
+        const baseName = slugifyObsidianFilename(note.title);
+        let defaultRel = [cfg.exportSubdir, 'Notes', ...folderParts, `${baseName}.md`].join('/');
+        if (!existingRel && claimedRels.has(defaultRel)) {
+          defaultRel = [cfg.exportSubdir, 'Notes', ...folderParts, `${baseName}-${note.id.slice(0, 8)}.md`].join('/');
+        }
+        const relPath = existingRel || defaultRel;
+        claimedRels.add(relPath);
+        const absTarget = resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, relPath));
+        if (!absTarget) continue;
+
+        const existingParsed = parsedVaultByRel.get(relPath);
+        const rendered = renderObsidianNote({
+          id: note.id,
+          title: note.title,
+          body: note.body,
+          folder: note.folder,
+          tags: note.tags,
+          pinned: note.pinned,
+          updatedAt: note.updatedAt,
+          extraFrontmatter: existingParsed?.frontmatter,
+        });
+
+        if (!dryRun) {
+          fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+          fs.writeFileSync(absTarget, rendered.markdown, 'utf8');
+        }
+        nextEntries[note.id] = { noteId: note.id, relPath, baseHash: rendered.hash, syncedAt: nowIso };
+        stateDirty = true;
+        summary.exportedNotes += 1;
       }
-      const relPath = existingRel || defaultRel;
-      claimedRels.add(relPath);
-      const absTarget = resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, relPath));
-      if (!absTarget) continue;
 
-      const existingParsed = parsedVaultByRel.get(relPath);
-      const rendered = renderObsidianNote({
-        id: note.id,
-        title: note.title,
-        body: note.body,
-        folder: note.folder,
-        tags: note.tags,
-        pinned: note.pinned,
-        updatedAt: note.updatedAt,
-        extraFrontmatter: existingParsed?.frontmatter,
-      });
+      // Export non-secret UserMemory facts as a clean Obsidian Markdown reference note
+      if (cfg.includeMemory) {
+        const memRow = await prisma.userMemory.findUnique({ where: { userId }, select: { facts: true } });
+        const factsObj =
+          memRow?.facts && typeof memRow.facts === 'object' && !Array.isArray(memRow.facts)
+            ? (memRow.facts as Record<string, unknown>)
+            : {};
+        const factEntries = Object.entries(factsObj)
+          .filter(([k, v]) => !isSensitiveMemoryFact(k, v))
+          .sort(([a], [b]) => a.localeCompare(b));
 
-      if (!dryRun) {
-        fs.mkdirSync(path.dirname(absTarget), { recursive: true });
-        fs.writeFileSync(absTarget, rendered.markdown, 'utf8');
-      }
-      nextEntries[note.id] = { noteId: note.id, relPath, baseHash: rendered.hash, syncedAt: nowIso };
-      summary.exportedNotes += 1;
-    }
-
-    // Export non-secret UserMemory facts as a clean Obsidian Markdown reference note
-    if (cfg.includeMemory) {
-      const memRow = await prisma.userMemory.findUnique({ where: { userId }, select: { facts: true } });
-      const factsObj =
-        memRow?.facts && typeof memRow.facts === 'object' && !Array.isArray(memRow.facts)
-          ? (memRow.facts as Record<string, unknown>)
-          : {};
-      const factEntries = Object.entries(factsObj)
-        .filter(([k]) => !/(password|secret|token|api[_-]?key|private[_-]?key)/i.test(k))
-        .sort(([a], [b]) => a.localeCompare(b));
-
-      if (factEntries.length > 0) {
-        const memLines = [
-          '# Digby Personal Memory',
-          '',
-          '_Read-only mirror generated by Digby. Edit or forget facts in Digby Memory Studio._',
-          '',
-          ...factEntries.map(([k, v]) => {
-            const val = typeof v === 'string' ? stripNul(v) : JSON.stringify(v);
-            return `- **${stripNul(k)}**: ${val}`;
-          }),
-        ];
-        const memRel = `${cfg.exportSubdir}/Memory/Digby Memory.md`;
-        const absMem = resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, memRel));
-        if (absMem) {
-          const rendered = renderObsidianNote({
-            id: `memory:${userId}`,
-            kind: 'memory',
-            title: 'Digby Personal Memory',
-            body: memLines.join('\n'),
-            folder: `${cfg.exportSubdir}/Memory`,
-            tags: ['digby-memory'],
-            updatedAt: nowIso,
-          });
-          if (!dryRun) {
-            fs.mkdirSync(path.dirname(absMem), { recursive: true });
-            fs.writeFileSync(absMem, rendered.markdown, 'utf8');
+        if (factEntries.length > 0) {
+          const memLines = [
+            '# Digby Personal Memory',
+            '',
+            '_Read-only mirror generated by Digby. Edit or forget facts in Digby Memory Studio._',
+            '',
+            ...factEntries.map(([k, v]) => {
+              const val = typeof v === 'string' ? stripNul(v) : JSON.stringify(v);
+              return `- **${stripNul(k)}**: ${val}`;
+            }),
+          ];
+          const memRel = `${cfg.exportSubdir}/Memory/Digby Memory.md`;
+          const absMem = resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, memRel));
+          if (absMem) {
+            const rendered = renderObsidianNote({
+              id: `memory:${userId}`,
+              kind: 'memory',
+              title: 'Digby Personal Memory',
+              body: memLines.join('\n'),
+              folder: `${cfg.exportSubdir}/Memory`,
+              tags: ['digby-memory'],
+              updatedAt: nowIso,
+            });
+            if (!dryRun) {
+              fs.mkdirSync(path.dirname(absMem), { recursive: true });
+              fs.writeFileSync(absMem, rendered.markdown, 'utf8');
+            }
+            summary.exportedMemoryFacts = factEntries.length;
           }
-          summary.exportedMemoryFacts = factEntries.length;
         }
       }
     }
-  }
 
-  if (!dryRun) {
-    await storePut(obsidianConfigNamespace(userId), 'sync-state', {
-      entries: nextEntries,
-      lastSyncAt: nowIso,
-      lastSummary: summary,
-    } as unknown as Record<string, unknown>);
+    completedSummary = summary;
+    return summary;
+  } finally {
+    activeSyncs.delete(userId);
+    // Persist sync state on normal completion OR partial progress before a mid-run fs throw
+    // so already-created notes are never duplicated on the next sync.
+    if (!dryRun && syncState && (completedSummary || stateDirty)) {
+      await storePut(obsidianConfigNamespace(userId), 'sync-state', {
+        entries: nextEntries,
+        lastSyncAt: completedSummary ? nowIso : syncState.lastSyncAt,
+        lastSummary: completedSummary ?? syncState.lastSummary,
+      } as unknown as Record<string, unknown>).catch(() => undefined);
+    }
   }
-
-  return summary;
 }

@@ -1,5 +1,5 @@
 /**
- * Opt-in Obsidian Vault Sync Plugin HTTP routes.
+ * Opt-in Obsidian Vault Sync Plugin HTTP routes (admin-only: accesses host vault path).
  *
  *   GET  /api/digby/obsidian/status — current vault config, accessibility & last sync summary
  *   PUT  /api/digby/obsidian/config — configure vault directory, direction & memory mirror
@@ -8,13 +8,21 @@
 
 import { Router, NextFunction, Response } from 'express';
 import { z } from 'zod';
+import { AppError } from '../../../middleware/app-error';
 import { AuthRequest, rejectChild } from '../../../middleware/auth';
 import { validate } from '../../../middleware/validate';
+import { isAdminViewer } from '../view/view-mode';
 import {
   getObsidianVaultStatus,
   saveObsidianVaultConfig,
   syncObsidianVault,
 } from './obsidian-vault-sync.service';
+
+function assertObsidianAdmin(req: AuthRequest): void {
+  if (!isAdminViewer(req.user as any)) {
+    throw new AppError(403, 'Admin access is required to configure or sync a local Obsidian vault.');
+  }
+}
 
 export const obsidianConfigSchema = z.object({
   body: z.object({
@@ -34,9 +42,10 @@ export const obsidianSyncSchema = z.object({
 
 const router = Router();
 
-// GET /obsidian/status — Read caller's Obsidian vault plugin configuration and last sync summary
+// GET /obsidian/status — Admin-only: read caller's Obsidian vault plugin configuration and last sync summary
 router.get('/obsidian/status', rejectChild, async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
+    assertObsidianAdmin(req);
     const data = await getObsidianVaultStatus(req.user!.id);
     res.json({ success: true, data });
   } catch (err) {
@@ -44,9 +53,10 @@ router.get('/obsidian/status', rejectChild, async (req: AuthRequest, res: Respon
   }
 });
 
-// PUT /obsidian/config — Save caller's Obsidian vault directory and sync preferences
+// PUT /obsidian/config — Admin-only: save caller's Obsidian vault directory and sync preferences
 router.put('/obsidian/config', rejectChild, validate(obsidianConfigSchema), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
+    assertObsidianAdmin(req);
     const config = await saveObsidianVaultConfig(req.user!.id, req.body);
     res.json({ success: true, data: { config } });
   } catch (err) {
@@ -54,9 +64,10 @@ router.put('/obsidian/config', rejectChild, validate(obsidianConfigSchema), asyn
   }
 });
 
-// POST /obsidian/sync — Run a bounded 3-way Obsidian vault sync (supports dryRun)
+// POST /obsidian/sync — Admin-only: run a bounded 3-way Obsidian vault sync (supports dryRun)
 router.post('/obsidian/sync', rejectChild, validate(obsidianSyncSchema), async (req: AuthRequest, res: Response, next: NextFunction) => {
   try {
+    assertObsidianAdmin(req);
     const dryRun = req.body?.dryRun === true;
     const summary = await syncObsidianVault(req.user!.id, { dryRun });
     res.json({ success: true, data: summary });
