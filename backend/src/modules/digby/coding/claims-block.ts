@@ -404,10 +404,15 @@ function anyIdsValueMatches(ref: string, ids: Record<string, unknown>): boolean 
  */
 export function refNamesPrFile(ref: string, files: readonly string[]): boolean {
   const norm = (p: string) => p.trim().toLowerCase().replace(/^[./]+/, '').replace(/\/+/g, '/');
+  const strippedMount = ref.trim().replace(/^(?:\.\/|\/)?\.repos\/[^/]+\//i, '');
   const r = norm(ref);
+  const rMount = norm(strippedMount);
   if (!r) return false;
-  if (files.some((f) => norm(f) === r)) return true;
-  const base = r.split('/').pop()!;
+  if (files.some((f) => {
+    const nf = norm(f);
+    return nf === r || (rMount !== r && nf === rMount);
+  })) return true;
+  const base = (rMount || r).split('/').pop()!;
   const hits = files.filter((f) => (norm(f).split('/').pop() ?? '') === base);
   return hits.length === 1;
 }
