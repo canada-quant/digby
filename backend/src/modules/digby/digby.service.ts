@@ -1050,7 +1050,9 @@ export class DigbyService {
    * other people's chats.
    */
   async deleteChat(chatId: string, userId: string) {
-    const ownerView = await this.getChatById(chatId, userId, 'owner');
+    // Owner auth + scalar metadata only — avoid loading the full transcript
+    // inside a 5s RepeatableRead $transaction right before deleting the chat.
+    const ownerView = await this.getChatById(chatId, userId, 'owner', { messageLimit: 0 });
 
     // CHAT-10: the chat's code-interpreter sandbox goes with it (its /work held
     // copies of the chat's files). Best-effort; a no-op when the chat never ran

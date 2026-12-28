@@ -37,13 +37,14 @@ export interface TelDb {
   telephonyMessage: Row[];
   telephonyThread: Row[];
   telephonySettings: Row[];
+  systemSetting: Row[];
 }
 
 export function emptyTelDb(): TelDb {
   return {
     user: [], namedAgent: [], namedAgentMemory: [], crossModelChat: [], crossModelMessage: [], membership: [], activity: [],
     telephonyNumber: [], telephonyLineSettings: [], telephonyVerifiedPhone: [], telephonyPhoneVerification: [], telephonyOptOut: [],
-    telephonyCall: [], telephonyTranscriptLine: [], telephonyMessage: [], telephonyThread: [], telephonySettings: [],
+    telephonyCall: [], telephonyTranscriptLine: [], telephonyMessage: [], telephonyThread: [], telephonySettings: [], systemSetting: [],
   };
 }
 
@@ -58,10 +59,11 @@ const UNIQUE: Partial<Record<keyof TelDb, string[][]>> = {
   telephonyThread: [['lineKey', 'remoteE164', 'kind']],
   telephonySettings: [['id']],
   telephonyTranscriptLine: [['callId', 'seq']],
+  systemSetting: [['key']],
 };
 
 const PK: Partial<Record<keyof TelDb, string>> = {
-  telephonyLineSettings: 'lineKey', telephonyVerifiedPhone: 'userId', telephonyPhoneVerification: 'userId', telephonyOptOut: 'e164', telephonySettings: 'id',
+  telephonyLineSettings: 'lineKey', telephonyVerifiedPhone: 'userId', telephonyPhoneVerification: 'userId', telephonyOptOut: 'e164', telephonySettings: 'id', systemSetting: 'key',
 };
 
 const DEFAULTS: Partial<Record<keyof TelDb, () => Row>> = {
