@@ -384,7 +384,7 @@ describe('followUpsInstruction', () => {
 
 describe('budgets (per-turn prompt cost)', () => {
   it('playbook ≤ PLAYBOOK_CHAR_BUDGET chars at worst-case inputs (uuid ids, long title, supervisor)', () => {
-    expect(PLAYBOOK_CHAR_BUDGET).toBe(15_835); // Memory Phases 2-3 + anti-tombstone forget row; measured worst case 15,222 — budget = actual +4%
+    expect(PLAYBOOK_CHAR_BUDGET).toBe(16_200); // +authorized local folders row
     const worst = platformPlaybookBlock({ chatId: CHAT_ID, chatTitle: LONG_TITLE, projectId: PROJECT_ID, isSupervisor: true, hasUser: true });
     expect(worst.length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
     expect(platformPlaybookBlock({ chatId: 'anon-x', chatTitle: null, projectId: null, isSupervisor: false, hasUser: false }).length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);

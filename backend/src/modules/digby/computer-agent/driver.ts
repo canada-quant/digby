@@ -27,6 +27,7 @@ import {
   MIN_COMPUTER_VERSION,
   UIA_DISPATCH_MIN_AGENT_VERSION,
   PASTE_DISPATCH_MIN_AGENT_VERSION,
+  type DesktopPlatformHint,
 } from "./availability";
 
 // The availability gate + status line moved to ./availability.ts (2026-09-09)
@@ -577,6 +578,7 @@ export async function selectComputerDriver(
   userId: string,
   target?: string | null,
   taskText?: string | null,
+  opts?: { chatId?: string | null; platformHint?: DesktopPlatformHint },
 ): Promise<ComputerDriverSelection> {
   try {
     // Multi-Mac: reason over ALL paired Macs. An explicit target names one; the
@@ -584,7 +586,7 @@ export async function selectComputerDriver(
     // itself — another capable Mac keeps computer use available.
     const all: IMessageAgentRow[] = await listAgents(userId);
     if (all.length === 0) {
-      return { driver: null, agentId: null, status: computerAgentStatus(null), device: null, platform: null, agentVersion: null };
+      return { driver: null, agentId: null, status: computerAgentStatus(null, opts?.platformHint), device: null, platform: null, agentVersion: null };
     }
     const nameOf = (a: IMessageAgentRow) => agentDisplayName(a);
     const capable = all.filter((a) => computerUseAvailable(a));
