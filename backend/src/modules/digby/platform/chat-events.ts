@@ -41,6 +41,7 @@
 
 import { randomUUID } from 'crypto';
 import logger from '../../../utils/logger';
+import { EpisodeLogGate } from '../../../utils/episode-log-gate';
 
 /** The Redis channel every box's web backend shares (cross-box fan-out). */
 export const CHAT_EVENTS_CHANNEL = 'digby:chat-events';
@@ -162,7 +163,13 @@ function startRedisBridge(): Promise<void> {
     const client = await appRedis();
     if (!client) throw new Error('redis client unavailable');
     const sub = client.duplicate();
-    sub.on?.('error', (err: any) => logger.warn(`chat-events: bridge subscriber error — ${err?.message ?? err}`));
+    const subErrorGate = new EpisodeLogGate();
+    sub.on?.('error', (err: any) => {
+      if (subErrorGate.shouldEmit(String(err?.message ?? err))) {
+        logger.warn(`chat-events: bridge subscriber error — ${err?.message ?? err}`);
+      }
+    });
+    sub.on?.('ready', () => subErrorGate.rearm());
     await sub.connect();
     await sub.subscribe(CHAT_EVENTS_CHANNEL, (message: string) => {
       let env: ChatEventEnvelope | null = null;

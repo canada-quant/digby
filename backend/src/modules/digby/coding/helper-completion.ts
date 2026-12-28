@@ -22,6 +22,8 @@
 
 import axios from 'axios';
 import logger from '../../../utils/logger';
+import { isResponseFormatRejectionError } from '../../../utils/response-format';
+import { isContentSafetyVerdict } from '../../../utils/content-safety-verdict';
 import { logHandled } from '../../../utils/log-level';
 import {
   ProviderConfig, THINKING_OFF_EXTRA, DEEPSEEK_THINKING_OFF_EXTRA, DASHSCOPE_THINKING_OFF_EXTRA,
@@ -200,6 +202,16 @@ export async function postNonStreamingCompletion(
       return await postWithEffortLadder(p, { ...payload, ...THINKING_OFF_EXTRA }, headers, opts.timeout);
     } catch (err: any) {
       const status = err?.response?.status;
+      const rawErrBody = typeof err?.response?.data === 'string'
+        ? err.response.data
+        : (err?.response?.data ? JSON.stringify(err.response.data) : '');
+      if (isContentSafetyVerdict(providerErrorDetail(err), rawErrBody)) {
+        logger.info(`helper-completion: ${p.model} (${p.label}) answered HTTP ${status} WITH the thinking-off directive — a content-safety verdict on the request's content, not a directive verdict; not latching and not retrying`, { source: 'helper-completion' });
+        throw err;
+      }
+      if ('response_format' in payload && isResponseFormatRejectionError(err)) {
+        throw err;
+      }
       // 2026-11-16 (title-outage root cause): ONLY a directive VERDICT latches.
       // A 429 (rate limit) rejects the REQUEST, not the param — latching on it
       // permanently re-enabled thinking for a model whose directive works fine.
@@ -291,6 +303,10 @@ async function postWithEffortLadder(
       if (err?.response?.status !== 400 || fixes >= 2) throw err;
       const detail = providerErrorDetail(err);
       if (!detail) throw err;
+      const rawVerdictBody = typeof err?.response?.data === 'string'
+        ? err.response.data
+        : (err?.response?.data ? JSON.stringify(err.response.data) : '');
+      if (isContentSafetyVerdict(detail, rawVerdictBody)) throw err;
       const sent = body.reasoning_effort as string | undefined;
       const next = nextReasoningEffortAfterRejection(sent, detail);
       if (!next) throw err;

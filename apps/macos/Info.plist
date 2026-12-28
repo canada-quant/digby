@@ -35,6 +35,10 @@
   <string>Digby uses the microphone for push-to-talk voice messages.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Digby uses speech recognition to turn your push-to-talk voice messages into text.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Digby reads your Mac Calendar events when you ask about your schedule.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>Digby reads your Mac Calendar events when you ask about your schedule.</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
