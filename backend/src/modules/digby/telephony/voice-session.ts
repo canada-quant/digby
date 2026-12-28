@@ -4,7 +4,7 @@
  *   caller audio (8 kHz μ-law frames)
  *     → VAD + turn detection (vad.ts)
  *     → speech-to-text on the ASR seat (self-hosted first, the seat chain)
- *     → a short agent turn (voice-agent.ts — no tools)
+ *     → a short agent turn (voice-agent.ts — tool-less by default; opt-in bounded calendar/notes lookup for owner lines)
  *     → text-to-speech on the TTS seat, transcoded to 8 kHz μ-law (mulaw.ts)
  *     → streamed back, paced a little ahead of real time.
  *
@@ -73,6 +73,12 @@ export interface VoiceSessionOptions {
   bargeInMs?: number;
   /** Most owner requests one call may raise. */
   maxOwnerRequests?: number;
+  /** Hard outer timeout for one deps.turn() call (default HARD_TIMEOUT_MS.model; longer for opt-in tool turns). */
+  turnTimeoutMs?: number;
+  /** Target model latency budget for turn_latency overBudget warnings (default LATENCY_BUDGET_MS.model). */
+  modelBudgetMs?: number;
+  /** Target total latency budget for turn_latency overBudget warnings (default LATENCY_BUDGET_MS.total). */
+  totalBudgetMs?: number;
 }
 
 type State = 'idle' | 'speaking' | 'listening' | 'thinking' | 'ending' | 'ended';
@@ -256,7 +262,10 @@ export class VoiceSession {
     this.turns += 1;
     let result: VoiceTurnResult;
     try {
-      result = await this.withTimeout(this.deps.turn([...this.transcript]), HARD_TIMEOUT_MS.model);
+      result = await this.withTimeout(
+        this.deps.turn([...this.transcript]),
+        this.opts.turnTimeoutMs ?? HARD_TIMEOUT_MS.model,
+      );
     } catch {
       return void this.fallback('model_failed');
     }
@@ -279,7 +288,9 @@ export class VoiceSession {
     if (this.state !== 'thinking') return;
     const tFirst = this.deps.now();
     const lat = { endpointing: VAD.endSilenceMs, stt: tStt - t0, model: tModel - tStt, tts: tFirst - tModel, total: tFirst - t0 + VAD.endSilenceMs };
-    const over = lat.stt > LATENCY_BUDGET_MS.stt || lat.model > LATENCY_BUDGET_MS.model || lat.tts > LATENCY_BUDGET_MS.ttsFirstAudio || lat.total > LATENCY_BUDGET_MS.total;
+    const modelBudget = this.opts.modelBudgetMs ?? LATENCY_BUDGET_MS.model;
+    const totalBudget = this.opts.totalBudgetMs ?? LATENCY_BUDGET_MS.total;
+    const over = lat.stt > LATENCY_BUDGET_MS.stt || lat.model > modelBudget || lat.tts > LATENCY_BUDGET_MS.ttsFirstAudio || lat.total > totalBudget;
     this.deps.log('turn_latency', { turn: this.turns, ...lat, overBudget: over });
     this.play(audioOut, { interruptible: true, ...(endAfter ? { endAfter } : {}) });
   }
