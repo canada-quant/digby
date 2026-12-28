@@ -134,8 +134,7 @@ export function mapAttachmentForAgent(attachment: Attachment | undefined): Agent
 
   // ── Images ──
   const imageFiles = [attachment, ...(attachment.additionalFiles ?? [])]
-    .filter(f => f.type === 'image' && f.base64)
-    .slice(0, MAX_IMAGES * 2); // hard bound before per-image validation
+    .filter(f => f.type === 'image' && f.base64);
   const userImages: ChatImage[] = [];
   const droppedImages: string[] = [];
   for (const f of imageFiles) {

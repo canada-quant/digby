@@ -130,6 +130,7 @@ import {
 import { COORD_TOOL_SCHEMA, executeCoordTool, isCoordTool } from './coord-tools';
 import { HOUSEKEEPING_TOOL_SCHEMA, executeHousekeepingTool, isHousekeepingTool } from './housekeeping-tools';
 import { MEMORY_TOOL_SCHEMA, executeMemoryTool, isMemoryTool } from './memory-tools';
+import { LOCAL_FILES_TOOL_SCHEMA, executeLocalFileTool, isLocalFileTool, stageLocalWriteFile } from './local-files-tools';
 import { FLEET_OPS_TOOL_SCHEMA, executeFleetOpsTool, isFleetOpsTool } from './fleet-ops-tools';
 import { SELF_SERVICE_TOOL_SCHEMA, executeSelfServiceTool, isSelfServiceTool } from './self-service-tools';
 import { platformModeWithAutoEnum } from './platform.validation';
@@ -1804,6 +1805,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
           bucket: { type: 'string', enum: ['hour', 'day'], description: "view 'metrics': series granularity (default hour)." },
           chatId: { type: 'string', description: "view 'metrics': only rows stamped with this chat/session id." },
           limit: { type: 'number', description: "view 'metrics': how many latest rows (default 20, ceiling 50). `latest` is ALWAYS a newest-N SAMPLE, never a count — the answer's `latestSample` block says how many of the window's rows it covers (`complete`), and any count/rate must come from `outcomes`." },
+          metaChars: { type: 'number', description: "view 'metrics': characters of each latest[].meta to return — default 240, floor 240, ceiling 2000. Raise it when the field you need sits past the default cut (e.g. the pre-token split); pair it with a small limit." },
         },
         required: ['view'],
       },
@@ -1856,7 +1858,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
 ];
 
 /** Every platform tool the agents see: core + the 18 account tools (one registry, one dispatch). */
-export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...MEMORY_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
+export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...MEMORY_TOOL_SCHEMA, ...LOCAL_FILES_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
 
 // ── Consequential-tool confirmation gate (user-turn anchored) ─────────────────
 // These tools change the user's account/world in ways that are NOT
@@ -1900,6 +1902,7 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
   // pre-grant); approve_request additionally refuses ask-only tools in
   // machine runs at execution (control-tools.ts).
   ...CONTROL_TOOL_NAMES,
+  'local_write_file',
 ]);
 
 /**
@@ -1931,7 +1934,7 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
  *     'machine_delegated'; kill switch AUTONOMY_DELEGATION_DISABLED=1).
  * Everything else about set_chat_autonomy still stages.
  */
-const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */]);
+const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */, 'local_write_file' /* G19 Cowork Mode: writing to a user's paired desktop always requires explicit live-turn approval */]);
 
 /**
  * EXPLICIT-GRANT-ONLY tools (owner ruling oq_d45410a4, ticket d53eed71).
@@ -2814,6 +2817,12 @@ export function summarizeConsequentialCall(name: string, args: any): string {
       return `Make project ${args?.projectId ?? '?'} repo-backed (${args?.provider ?? (args?.repoUrl ? 'github' : 'local')}${args?.repoUrl ? `: ${clip(args.repoUrl, 120)}` : ''}${args?.githubLabel ? `, GitHub account "${clip(args.githubLabel, 40)}"` : ''}) and provision its mirror with the user's credential.`;
     case 'import_repo':
       return `Import ${clip(args?.repoUrl, 120)} as a new coding project${args?.name ? ` "${clip(args.name, 60)}"` : ''}${args?.parentId ? ` under folder ${args.parentId}` : ''}${args?.githubLabel ? ` (GitHub account "${clip(args.githubLabel, 40)}")` : ''}.`;
+    case 'local_write_file': {
+      const targetPath = clip(args?.path, 160);
+      const bytes = typeof args?.content === 'string' ? Buffer.byteLength(args.content, 'utf8') : 0;
+      const dev = typeof args?.device === 'string' && args.device.trim() ? ` on "${clip(args.device, 40)}"` : '';
+      return `Write ${bytes} bytes to local file "${targetPath}"${dev} (content preview: "${clip(args?.content, 120)}").`;
+    }
     default:
       return `${name}(${clip(JSON.stringify(args), 100)})`;
   }
@@ -3114,6 +3123,12 @@ async function gateConsequentialPlatformTool(
       if (creds.DENIED_ENV_KEYS.has(envKey)) {
         return { denied: JSON.stringify({ ok: false, tool: name, reason: 'reserved_env_key', message: `"${envKey}" is reserved (a shell / platform variable) — pick another name, e.g. ${envKey}_WEBHOOK. Nothing was staged.` }) };
       }
+    }
+  }
+  if (name === 'local_write_file' && !confirmationId) {
+    const check = await stageLocalWriteFile(ctx, args);
+    if (!check.ok) {
+      return { denied: JSON.stringify({ ok: false, tool: name, reason: 'local_write_refused', error: check.error }) };
     }
   }
   if (!confirmationId) {
@@ -4085,6 +4100,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
   // Account housekeeping (T4a, 2026-09-24) — housekeeping-tools.ts.
   if (isHousekeepingTool(name)) return executeHousekeepingTool(ctx as any, name, args, { platform });
   if (isMemoryTool(name)) return executeMemoryTool(ctx as any, name, args, { platform });
+  if (isLocalFileTool(name)) return executeLocalFileTool(ctx as any, name, args);
   // Fleet / ops (T4b, 2026-09-24) — fleet-ops-tools.ts.
   if (isFleetOpsTool(name)) return executeFleetOpsTool(ctx as any, name, args, { platform, isAdmin: (u: string) => feedback.isAdminUser(u) });
   // Self-service (T5, 2026-09-24) — self-service-tools.ts.
@@ -7091,7 +7107,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
                     // r === 'reply_recorded' leg only (computed below).
                     ? 'REPLY DELIVERED, NOT A RULING (todo 0dd7d3f2): the text went to the asking chat as conversation' + (answeredBy === 'owner' ? ' and the asking lane WAS WOKEN to answer it (ticket c1714329 — the wake fires on a fresh owner reply even when the typed gate bounces it)' : ' — you answered as the supervisor, so no wake fires (the wake is scoped to a fresh OWNER reply, ticket c1714329)') + ', but the card resolves only on the answer shape it declared — a typed-option pick / an affirmative-negative ruling for a choice or yes_no card, the stored key for a credential card — so the row stays open.' + (replyRecordedOptions ? ` The card's declared options are:\n${replyRecordedOptions}\nRe-answer with the option id/label/number (or an affirmative-negative ruling for yes_no).` : ' If you are answering a choice card on the owner\'s behalf, pick the option that matches their words (or their standing directive) and re-answer with it; a credential card\'s key can only come from the owner (the card\'s key field, store_secret or the Account UI).')
                     : r === 'owner_only_class'
-                      ? 'REFUSED — owner-only class (audit 96fb2f25): this question falls in a class only the OWNER answers (another-account security, cross-project scope, credentials, irreversible, external send, or physically-human). Nothing was answered, flipped, or woken. Do NOT re-answer it and do NOT dismiss it — the row stays open on the owner\'s card. A generic standing directive (e.g. "clear gates always on my behalf") does NOT cover an owner-only class: continue with everything the question does not block, and say in your report that it waits on the owner.'
+                      ? 'REFUSED — owner-only class (audit 96fb2f25 / F3): this question falls in a class only the human OWNER answers (F3 held-ticket escalations, another-account security, cross-project scope, credentials, irreversible, external send, or physically-human). Nothing was answered, flipped, or woken. Do NOT answer held-ticket or owner-only cards, do NOT re-answer it, and do NOT dismiss it — leave the row open on the owner\'s card for the human owner to decide. A generic standing directive (e.g. "clear gates always on my behalf") does NOT cover an owner-only class: continue with everything the question does not block, and say in your report that it waits on the owner.'
                     : 'That question is no longer open (already answered or dismissed on another surface) — probe it with list_owner_questions and act on the recorded answer.',
         });
       }

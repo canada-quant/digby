@@ -21,6 +21,7 @@
  * shows what the session history holds, never a phantom spinner).
  */
 
+import { randomBytes } from 'crypto';
 import redisClient from '../../../config/redis';
 import { isRunActive } from '../coding/live-runs';
 import logger from '../../../utils/logger';
@@ -37,19 +38,74 @@ export const GUEST_RUN_TTL_SEC = 60;
 
 export const guestSessionRunMarkerKey = (sessionId: string): string => `${MARKER_PREFIX}${sessionId}`;
 
+const isRedisUnavailable = (): boolean => {
+  const c = redisClient as unknown as { isReady?: boolean; isOpen?: boolean };
+  return c.isReady === false || c.isOpen === false;
+};
+
+const isValidGuestSessionId = (sessionId: string): boolean =>
+  typeof sessionId === 'string' && sessionId.length > 0 && sessionId.length <= 128 && !/[\s\u0000]/.test(sessionId);
+
+const OWNED_GUEST_CLAIMS_MAX = 4096;
+const ownedGuestClaims = new Map<string, string>();
+function rememberGuestClaim(sessionId: string, token: string): void {
+  if (ownedGuestClaims.has(sessionId)) ownedGuestClaims.delete(sessionId);
+  ownedGuestClaims.set(sessionId, token);
+  while (ownedGuestClaims.size > OWNED_GUEST_CLAIMS_MAX) {
+    const oldest = ownedGuestClaims.keys().next().value;
+    if (oldest === undefined) break;
+    ownedGuestClaims.delete(oldest);
+  }
+}
+
+const RELEASE_GUEST_IF_OWNER_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+/** Atomic cross-process claim for a guest session run (SET NX, fail-open on Redis outage). */
+export async function claimGuestSessionRunLive(sessionId: string): Promise<boolean> {
+  if (!isValidGuestSessionId(sessionId)) return false;
+  if (isRedisUnavailable()) return true;
+  try {
+    const token = `${process.pid}:${randomBytes(8).toString('hex')}`;
+    const r = await redisClient.set(guestSessionRunMarkerKey(sessionId), token, { NX: true, EX: GUEST_RUN_TTL_SEC });
+    if (r !== 'OK') return false;
+    rememberGuestClaim(sessionId, token);
+    return true;
+  } catch (err: any) {
+    logger.warn(`guest-session-run: claim degraded to local-only for ${sessionId.slice(0, 8)}: ${err?.message ?? err}`);
+    return true;
+  }
+}
+
 /** Write (or refresh) the cross-process liveness marker. Best-effort. */
 export async function markGuestSessionRunLive(sessionId: string): Promise<void> {
+  if (!isValidGuestSessionId(sessionId) || isRedisUnavailable()) return;
   try {
-    await redisClient.set(guestSessionRunMarkerKey(sessionId), String(Date.now()), { EX: GUEST_RUN_TTL_SEC });
+    const token = ownedGuestClaims.get(sessionId) ?? `${process.pid}:${randomBytes(8).toString('hex')}`;
+    await redisClient.set(guestSessionRunMarkerKey(sessionId), token, { EX: GUEST_RUN_TTL_SEC });
+    rememberGuestClaim(sessionId, token);
   } catch (err: any) {
     logger.warn(`guest-session-run: marker write failed for ${sessionId.slice(0, 8)}: ${err?.message ?? err}`);
   }
 }
 
-/** Drop the marker at run end (the TTL is the backstop for a lost finally). */
+/** Drop the marker at run end (fenced by ownership token when available; TTL is the backstop). */
 export async function clearGuestSessionRunLive(sessionId: string): Promise<void> {
+  const token = ownedGuestClaims.get(sessionId);
+  ownedGuestClaims.delete(sessionId);
+  if (!isValidGuestSessionId(sessionId) || isRedisUnavailable()) return;
   try {
-    await redisClient.del(guestSessionRunMarkerKey(sessionId));
+    const key = guestSessionRunMarkerKey(sessionId);
+    const evalFn = (redisClient as any).eval;
+    if (token && typeof evalFn === 'function') {
+      await evalFn.call(redisClient, RELEASE_GUEST_IF_OWNER_LUA, { keys: [key], arguments: [token] });
+      return;
+    }
+    if (token && typeof (redisClient as any).get === 'function') {
+      const cur = await redisClient.get(key);
+      if (cur != null && cur !== token) return;
+    }
+    await redisClient.del(key);
   } catch { /* the key expires on its own within GUEST_RUN_TTL_SEC */ }
 }
 
@@ -58,7 +114,9 @@ export async function clearGuestSessionRunLive(sessionId: string): Promise<void>
  * any process (marker). A Redis error degrades to the local answer only.
  */
 export async function isGuestSessionRunActive(sessionId: string): Promise<boolean> {
+  if (!isValidGuestSessionId(sessionId)) return false;
   if (isRunActive(chatSessionRunKey(sessionId))) return true;
+  if (isRedisUnavailable()) return false;
   try {
     const n = await redisClient.exists(guestSessionRunMarkerKey(sessionId));
     return Number(n) > 0;

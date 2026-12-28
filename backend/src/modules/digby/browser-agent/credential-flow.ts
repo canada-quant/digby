@@ -46,6 +46,7 @@ import {
 } from './run-control';
 import { scrubCredentialText } from './credential-scrub';
 import { canonicalOrigin, originHost } from './saved-logins.service';
+import { reduceErrorText, reduceObsUrl, reduceObsUrls } from './report-guard';
 
 export const REQUEST_CREDENTIALS_TOOL = {
   type: 'function',
@@ -643,27 +644,27 @@ async function fillCredentials(
   submitSelector: string | undefined,
 ): Promise<{ ok: boolean; url?: string; message: string }> {
   const host = originHost(origin);
-  const scrub = (s: string | undefined) => scrubCredentialText(String(s ?? ''), ctx.knownValues);
+  const scrub = (s: string | undefined) => scrubCredentialText(reduceErrorText(s), ctx.knownValues);
   const tabPin = {
     ...(ctx.pinnedTabId ? { tabId: ctx.pinnedTabId } : {}),
     ...(typeof ctx.pinnedTabIndex === 'number' ? { tabIndex: ctx.pinnedTabIndex } : {}),
   };
-  const here = await ctx.driver.execute({ name: 'get_content', format: 'text', ...tabPin });
+  const here = reduceObsUrls(await ctx.driver.execute({ name: 'get_content', format: 'text', ...tabPin }));
   const hereOrigin = canonicalOrigin(here.url || ctx.currentUrl());
   if (hereOrigin !== origin) {
     return {
       ok: false,
-      url: here.url,
+      url: reduceObsUrl(here.url),
       message: `Nothing was typed: the page is no longer on ${host} (now ${hereOrigin ? originHost(hereOrigin) : 'an unknown page'}). Open the sign-in page again and call request_credentials again.`,
     };
   }
-  let url = here.url;
+  let url = reduceObsUrl(here.url);
   for (const f of fields) {
     const text = valueForField(f.kind, values);
     if (!text) return { ok: false, url, message: `No ${FIELD_LABEL[f.kind]} was provided for ${host}, so nothing more was typed.` };
     const selector = f.selector || AUTO_FALLBACK_SELECTOR[f.kind];
     const action: BrowserAction = { name: 'type', selector, text, ...tabPin };
-    const obs = await ctx.driver.execute(action);
+    const obs = reduceObsUrls(await ctx.driver.execute(action));
     if (!obs.ok) {
       return { ok: false, url: obs.url || url, message: `Could not enter the ${FIELD_LABEL[f.kind]} for ${host}: ${scrub(obs.error) || 'the field was not found'}.` };
     }
@@ -679,21 +680,21 @@ async function fillCredentials(
   }
   let submitted = false;
   if (submitSelector) {
-    const obs = await ctx.driver.execute({ name: 'click', selector: submitSelector, ...tabPin });
+    const obs = reduceObsUrls(await ctx.driver.execute({ name: 'click', selector: submitSelector, ...tabPin }));
     if (!obs.ok) {
       return { ok: true, url: obs.url || url, message: `Credentials entered for ${host}, but the sign-in button could not be clicked: ${scrub(obs.error) || 'not found'}.` };
     }
     submitted = true;
     url = obs.url || url;
   }
-  return { ok: true, url, message: `Credentials entered for ${host}${submitted ? ' and the sign-in button was clicked' : ''}.` };
+  return { ok: true, url: reduceObsUrl(url), message: `Credentials entered for ${host}${submitted ? ' and the sign-in button was clicked' : ''}.` };
 }
 
 function emitEntered(ctx: CredentialRunContext, origin: string, r: { ok: boolean; url?: string }): void {
   ctx.sendEvent('browser-observation', {
     action: 'credentials_entered',
     ok: r.ok,
-    url: r.url ? scrubCredentialText(r.url, ctx.knownValues) : undefined,
+    url: r.url ? scrubCredentialText(reduceObsUrl(r.url) ?? r.url, ctx.knownValues) : undefined,
     driver: ctx.driverKind,
     runId: ctx.runId,
     preview: r.ok ? `Entered your sign-in details for ${originHost(origin)}` : `Could not finish entering your sign-in details for ${originHost(origin)}`,

@@ -22,7 +22,7 @@ jest.mock('./coding-retrieval.service', () => ({
   storeFindings: jest.fn(async () => 1),
 }));
 
-import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, TOOL_RESULT_SHRINK_FLOOR, KEEP_RECENT_MSGS, PER_MSG_CHAR_CAP, SYSTEM_MSG_CHAR_CAP, FIRST_USER_MSG_CHAR_CAP, modelErrorTerminalNote, isSyntheticHarnessMessage } from './compaction';
+import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, TOOL_RESULT_SHRINK_FLOOR, KEEP_RECENT_MSGS, PER_MSG_CHAR_CAP, SYSTEM_MSG_CHAR_CAP, FIRST_USER_MSG_CHAR_CAP, modelErrorTerminalNote, isSyntheticHarnessMessage, estimateImageWireBytes, downgradeOldestImages, OMITTED_IMAGE_PLACEHOLDER } from './compaction';
 import { utilityChat } from '../../../utils/utility-llm';
 import { isHarnessErrorNote } from './harness-error-notes';
 
@@ -704,6 +704,29 @@ describe('Wave 3B — disk spillover pointer preservation & lastRealPromptTokens
     expect(recap).toContain('Archived tool output (inspect with read_file):');
     expect(recap).toContain('/tmp/spills/tool_0-abcdef123456.txt');
     expect(recap).toContain('/tmp/spills/tool_5-abcdef123456.txt');
+  });
+
+  test('Wave 9B Class 3.1: estimateImageWireBytes sums actual data-URL sizes & downgradeOldestImages omits oldest turns while keeping latest user turn intact', () => {
+    const imgPart = (size: number) => ({
+      type: 'image_url',
+      image_url: { url: `data:image/png;base64,${'A'.repeat(size)}` },
+    });
+    const turn1 = { role: 'user', content: [{ type: 'text', text: 'old 1' }, imgPart(5_000)] };
+    const turn2 = { role: 'user', content: [{ type: 'text', text: 'old 2' }, imgPart(5_000)] };
+    const latest = { role: 'user', content: [{ type: 'text', text: 'latest' }, imgPart(6_000)] };
+    const msgs = [sys, turn1, asstText('ok 1'), turn2, asstText('ok 2'), latest];
+
+    const totalBefore = estimateImageWireBytes(msgs);
+    expect(totalBefore).toBe((22 + 5_000) * 2 + (22 + 6_000));
+
+    const res = downgradeOldestImages(msgs, 8_000);
+    expect(res.downgraded).toBe(2);
+    expect(res.afterBytes).toBe(22 + 6_000);
+    expect(res.messages[1].content[1]).toEqual({ type: 'text', text: OMITTED_IMAGE_PLACEHOLDER });
+    expect(res.messages[3].content[1]).toEqual({ type: 'text', text: OMITTED_IMAGE_PLACEHOLDER });
+    expect(res.messages[5].content[1]).toEqual(latest.content[1]);
+
+    expect(turn1.content[1].type).toBe('image_url');
   });
 
 });
