@@ -969,9 +969,9 @@ export async function selectComputerDriver(
           // TypeScript and runtime degrade cleanly when desktop-sidebar-relay is not yet installed.
           const relayModPath = '../browser-agent/' + 'desktop-sidebar-relay';
           const relayMod = (await import(relayModPath)) as {
-            getActiveClientContext?: (u: string, c?: string) => Promise<{ surface?: string; deviceName?: string } | null>;
+            getActiveClientContext?: (u: string, c?: string | null) => Promise<{ surface?: string; deviceName?: string } | null>;
           };
-          const activeCtx = await relayMod.getActiveClientContext?.(userId, opts?.chatId);
+          const activeCtx = await relayMod.getActiveClientContext?.(userId, opts?.chatId ?? undefined);
           if (activeCtx?.surface === 'mac_app' && activeCtx.deviceName) {
             const m = matchDeviceTarget(capable, activeCtx.deviceName);
             if (m.kind === 'match' && !m.note) {
