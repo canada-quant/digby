@@ -29,7 +29,7 @@ import {
   type ReceiptLike, type FinishClaim,
 } from './finish-run';
 import { NON_EVIDENCE_TOOLS, isEvidenceToolName } from './evidence-tools';
-import { RECEIPT_TOOLS } from './run-receipts';
+import { extractReceipt, RECEIPT_TOOLS } from './run-receipts';
 import { looksLikeToolFailure } from './learnings-index.service';
 import { LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 
@@ -577,5 +577,54 @@ describe('FR-4..8 — notify_user, observation reads, shell git, schedule_self, 
     s.onCall({ status: 'done', summary: 's', claims: [{ type: 'message_sent', ref: '@codoublez' }] }, 0, 1);
     s.observeToolResult('notify_user', { message: 'x' }, notifyOk, true);
     expect((await s.finalize({ receipts: [], nudge: { outcome: 'not_needed' }, finalText: 'f' })).valid).toBe(false);
+  });
+
+  it('verifies pr_opened / pr_merged from extractShellPrReceipt run_command receipts while rejecting plain run_command receipts', async () => {
+    const opened = r(U(910), 'run_command', { prAction: 'open', prNumber: 171, repo: 'example-org/app', url: 'https://github.com/example-org/app/pull/171' });
+    const merged = r(U(911), 'run_command', { prAction: 'merge', prNumber: 161, repo: 'example-org/app', url: 'https://github.com/example-org/app/pull/161' });
+    const plain = r(U(912), 'run_command', { commandHash: 'abcdef0123456789' });
+
+    expect(await verify1(claim('pr_opened', '171'), { thisRun: [opened] })).toMatchObject({ outcome: 'verified', receiptId: U(910) });
+    expect(await verify1(claim('pr_opened', 'https://github.com/example-org/app/pull/171'), { thisRun: [opened] })).toMatchObject({ outcome: 'verified', receiptId: U(910) });
+    expect(await verify1(claim('pr_merged', '171'), { thisRun: [opened] })).toMatchObject({ outcome: 'unverified', reason: 'downgrade', suggestType: 'pr_opened' });
+
+    expect(await verify1(claim('pr_merged', '#161'), { thisRun: [merged] })).toMatchObject({ outcome: 'verified', receiptId: U(911) });
+    expect(await verify1(claim('pr_merged', 'https://github.com/example-org/app/pull/161'), { thisRun: [merged] })).toMatchObject({ outcome: 'verified', receiptId: U(911) });
+    expect(await verify1(claim('pr_opened', '161'), { thisRun: [merged] })).toMatchObject({ outcome: 'verified', receiptId: U(911) });
+
+    // Anti-forgery: a plain run_command never vouches pr_opened/pr_merged (even by its own UUID) and never appears in nearest
+    const plainPrByUuid = await verify1(claim('pr_opened', U(912)), { thisRun: [plain] });
+    expect(plainPrByUuid).toMatchObject({ outcome: 'unverified', reason: 'wrong_type' });
+    expect(plainPrByUuid.nearest).toBeUndefined();
+    const plainPrByNum = await verify1(claim('pr_opened', '171'), { thisRun: [plain] });
+    expect(plainPrByNum).toMatchObject({ outcome: 'unverified', reason: 'no_receipt' });
+    expect(plainPrByNum.nearest).toBeUndefined();
+    const plainMerge = await verify1(claim('pr_merged', '161'), { thisRun: [plain] });
+    expect(plainMerge).toMatchObject({ outcome: 'unverified', reason: 'no_receipt' });
+    expect(plainMerge.nearest).toBeUndefined();
+
+    // autoFinishClaims emits pr_opened / pr_merged for shell PR receipts and ignores plain run_command
+    expect(autoFinishClaims([opened, merged, plain])).toEqual([
+      { type: 'pr_opened', ref: '171' },
+      { type: 'pr_merged', ref: '161' },
+    ]);
+
+    // Producer -> consumer end-to-end: extractReceipt('run_command', ...) feeds verifyFinishClaims directly,
+    // while `echo submit` never mints a PR receipt that could verify pr_opened.
+    const now = new Date('2026-12-28T12:00:00Z');
+    const extractedOpen = extractReceipt(
+      'run_command',
+      { command: 'bash tools/cli.sh submit item-3' },
+      '[command OK]\nhttps://github.com/example-org/app/pull/414\n[exit: 0]',
+      now,
+    )!;
+    const extractedEcho = extractReceipt(
+      'run_command',
+      { command: 'echo submit; echo https://github.com/example-org/app/pull/999' },
+      '[command OK]\nsubmit\nhttps://github.com/example-org/app/pull/999\n[exit: 0]',
+      now,
+    )!;
+    expect(await verify1(claim('pr_opened', '414'), { thisRun: [{ ...extractedOpen, id: U(913) }] })).toMatchObject({ outcome: 'verified', receiptId: U(913) });
+    expect(await verify1(claim('pr_opened', '999'), { thisRun: [{ ...extractedEcho, id: U(914) }] })).toMatchObject({ outcome: 'unverified', reason: 'no_receipt' });
   });
 });

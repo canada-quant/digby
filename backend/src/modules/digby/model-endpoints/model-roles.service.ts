@@ -39,6 +39,7 @@ import { isMaxCompletionTokensRejection } from './frontier-providers';
 import { truncateMatryoshka } from './matryoshka';
 import { externalProviderEnvKey, sovereignStrictMode, sovereignStrictRefusalMessage } from '../platform/sovereign-strict';
 import { runToolSchemasIfLoaded } from '../coding/run-tools-registry';
+import { providerAuthHeaders, redactProviderKeys } from '../coding/provider-key-pool';
 import { frontierSeatsAllowed, frontierSeatsRefuse } from './provider-class';
 import { sovereignRoleDefault } from './sovereign-plan';
 import { webSearchStatus } from '../platform/instance-setup';
@@ -1715,9 +1716,7 @@ export function scrubError(err: any, apiKey?: string | null, timeoutMs: number =
   const redact = (s: string): string => {
     let out = s.replace(/Bearer\s+[^\s"'\\)]+/gi, 'Bearer •••');
     if (apiKey) {
-      out = out.split(apiKey).join('•••');
-      const escaped = JSON.stringify(apiKey).slice(1, -1);
-      if (escaped !== apiKey) out = out.split(escaped).join('•••');
+      out = redactProviderKeys(out, apiKey);
     }
     return out;
   };
@@ -1762,7 +1761,7 @@ export function scrubError(err: any, apiKey?: string | null, timeoutMs: number =
 /** Bearer + JSON headers for the OpenAI-compatible probes. Exported for
  *  endpoint-verifier.ts (its streaming parse probe sends the same headers). */
 export function authHeaders(apiKey?: string | null): Record<string, string> {
-  return { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), 'Content-Type': 'application/json' };
+  return providerAuthHeaders(apiKey, 'model-roles', { 'Content-Type': 'application/json' });
 }
 
 /** Resolve a NON-CHAT override spec to { url suffix target, key } or the built-in mirror.
@@ -1960,7 +1959,7 @@ async function probeAsr(spec: string): Promise<ModelRoleTestResult> {
     form.append('model', model);
     form.append('response_format', 'text');
     const resp = await axios.post(url, form, {
-      headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...form.getHeaders() },
+      headers: providerAuthHeaders(key, url, form.getHeaders()),
       timeout: roleTestTimeoutMs(spec),
       maxContentLength: 10 * 1024 * 1024,
       maxBodyLength: 10 * 1024 * 1024,

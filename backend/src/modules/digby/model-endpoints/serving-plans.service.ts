@@ -87,6 +87,7 @@ import { recordLoopMetric } from '../platform/loop-metrics.service';
 import { LOOP_METRIC_KINDS } from '../platform/loop-metric-kinds';
 import { isProviderQuotaRejection, isProviderPlanWindowQuota, parseQuotaResetText, LEAD_BILLING_RE, quotaObservationHoldUntil, quotaResetEpochMs } from '../coding/provider-quota';
 import { registerServingPlansHooks, servingPlanRowDirectLatched, type ServingPlansHooks } from '../coding/serving-plans-hook';
+import { providerAuthHeaders, redactProviderKeys } from '../coding/provider-key-pool';
 
 /** decryptValue THROWS on undecryptable input (wrong key / garbage ciphertext)
  * — it does not return null. Every read here must be fail-open, so this
@@ -1581,7 +1582,7 @@ async function directCatalogIds(envKey: PlanProviderEnvKey, directKey: string): 
   const fetched = (async (): Promise<Set<string> | null> => {
     let ids: Set<string> | null = null;
     try {
-      const res = await fetch(providerModelsUrl(envKey), { headers: { Authorization: `Bearer ${directKey}` }, signal: AbortSignal.timeout(6_000) });
+      const res = await fetch(providerModelsUrl(envKey), { headers: providerAuthHeaders(directKey, envKey), signal: AbortSignal.timeout(6_000) });
       if (res.ok) {
         const j = await Promise.resolve().then(() => res.json()).catch(() => null) as { data?: Array<{ id?: unknown }> } | null;
         const list = Array.isArray(j?.data) ? j!.data!.map((m) => m?.id).filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
@@ -1809,7 +1810,7 @@ export async function reprobeBuiltInPlanLeg(
 
     const res = await fetch(url, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${planKey}`, 'Content-Type': 'application/json' },
+      headers: providerAuthHeaders(planKey, url, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }),
       signal: AbortSignal.timeout(30_000),
     });
@@ -1878,7 +1879,7 @@ export async function reprobePlanRow(envKey: PlanProviderEnvKey, spec: string): 
     if (!reg || !reg.apiKey || !reg.url) return 'unknown';
     const res = await fetch(reg.url, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${reg.apiKey}`, 'Content-Type': 'application/json' },
+      headers: providerAuthHeaders(reg.apiKey, reg.url, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ model: reg.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }),
       signal: AbortSignal.timeout(30_000),
     });
@@ -2261,7 +2262,7 @@ async function fetchPlanCatalogLive(key: PlanProviderEnvKey, pc?: ServingPlanPro
   const planBase = effectivePlanBaseUrl(key, pc);
   if (!planBase) return { models: null, error: 'no plan endpoint base URL' };
   const url = `${planBase}/models`;
-  const headers = { Authorization: `Bearer ${planKey}` };
+  const headers = providerAuthHeaders(planKey, planBase);
   try {
     let res = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
     let probed = url;
@@ -2432,7 +2433,7 @@ async function registerServingPlanEndpointInner(envKey: string, opts?: { models?
  * echoes the Authorization header or key back in an error body must not leak
  * it into the admin UI; review N1, ticket ec60ea61). */
 function safeBodySlice(body: string, apiKey: string): string {
-  return body.slice(0, 300).split(apiKey).join('•••');
+  return redactProviderKeys(body, apiKey).slice(0, 300);
 }
 
 /** ── admin: the leg test probe (POST /admin/serving-plans/:envKey/test) ─── */
@@ -2462,7 +2463,7 @@ export async function testServingPlanLeg(envKey: string, leg: 'plan' | 'direct')
   // prompted this fix).
   const planBase = leg === 'plan' ? effectivePlanBaseUrl(envKey as PlanProviderEnvKey, pc) : undefined;
   const url = planBase ? `${planBase}/models` : providerModelsUrl(envKey as PlanProviderEnvKey);
-  const headers = { Authorization: `Bearer ${key}` };
+  const headers = providerAuthHeaders(key, url);
   const started = Date.now();
   try {
     let res = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
@@ -2575,7 +2576,7 @@ async function probePlanQuota(
     const model = mapped ?? (listed?.length && !listed.includes(preferred) ? listed[0] : preferred);
     const res = await fetch(`${planBase}/chat/completions`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      headers: providerAuthHeaders(key, planBase, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1 }),
       signal: AbortSignal.timeout(20_000),
     });
@@ -2604,7 +2605,7 @@ async function planKeyAcceptedElsewhere(envKey: PlanProviderEnvKey, currentBase:
   for (const alt of PLAN_ALT_BASE_URLS[envKey] ?? []) {
     if (alt.url === currentBase) continue;
     try {
-      const res = await fetch(`${alt.url}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10_000) });
+      const res = await fetch(`${alt.url}/models`, { headers: providerAuthHeaders(key, alt.url), signal: AbortSignal.timeout(10_000) });
       if (res.ok) return alt;
     } catch { /* unreachable alternative — not a suggestion */ }
   }

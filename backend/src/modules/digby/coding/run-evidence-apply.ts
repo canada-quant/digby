@@ -7,7 +7,7 @@
 import logger from '../../../utils/logger';
 import type { MessagePart } from './agent';
 import { receiptMatchesClaim, isLocalReceiptTool, type ToolReceipt } from './run-receipts';
-import { PLATFORM_OBSERVE_TOOLS, INFRA_PROBE_SUBJECT_RE, isEvidenceToolName, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, deployObservationTierDisabled } from './evidence-tools';
+import { PLATFORM_OBSERVE_TOOLS, INFRA_PROBE_SUBJECT_RE, fleetTelemetryEvidencesInfraProbe, isEvidenceToolName, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, deployObservationTierDisabled } from './evidence-tools';
 import {
   EXTERNAL_ACTION_TOOL_RE, LOCAL_READ_TOOLS, WEB_READ_TOOLS, COMPUTER_USE_TOOLS, isOriginShaKind, exonShaMatches,
   extractCompletionClaims, claimHasEvidence, findUnprovenClaims, extractPrClaimKinds, MAX_VERIFY_PRS,
@@ -163,7 +163,8 @@ function citedToolEvidencesKind(kind: ClaimKind, tool: string, claimText?: strin
       // computer_task stays UNGUARDED (ticket 2ab33824): it drives the
       // owner's own Mac, where a box's terminal/dashboard may be on screen.
       return EXTERNAL_ACTION_TOOL_RE.test(tool) || LOCAL_READ_TOOLS.has(tool) || WEB_READ_TOOLS.has(tool) || COMPUTER_USE_TOOLS.has(tool)
-        || (!(claimText && INFRA_PROBE_SUBJECT_RE.test(claimText)) && PLATFORM_OBSERVE_TOOLS.has(tool));
+        || (!(claimText && INFRA_PROBE_SUBJECT_RE.test(claimText)) && PLATFORM_OBSERVE_TOOLS.has(tool))
+        || fleetTelemetryEvidencesInfraProbe(tool, claimText);
   }
 }
 
