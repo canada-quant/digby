@@ -19,7 +19,7 @@ export type {
   ApiEnvelope,
   DigbyApiOptions,
 } from './client';
-export { fetchAuth, fetchChats, fetchCrossModelChats, fetchJobs, steerCodingSession } from './endpoints';
+export { fetchAuth, fetchChats, fetchCrossModelChats, fetchDigbyChats, fetchJobs, steerCodingSession } from './endpoints';
 export type {
   ChatShareStatus,
   ChatQueuedAttachment,
@@ -242,6 +242,7 @@ export {
   SseParser,
   DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS,
   DEFAULT_STREAM_POST_TIMEOUT_MS,
+  DEFAULT_UPLOAD_TIMEOUT_MS,
   openStream,
   openStreamWithToken,
   sendMessageStream,

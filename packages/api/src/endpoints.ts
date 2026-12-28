@@ -522,6 +522,9 @@ export function fetchCrossModelChats(client: DigbyApiClient) {
   };
 }
 
+/** OSS canonical alias of `fetchCrossModelChats` for `/api/digby/chats`. */
+export const fetchDigbyChats = fetchCrossModelChats;
+
 export interface ChatShareStatus {
   hasShareLink: boolean;
   shareToken?: string;

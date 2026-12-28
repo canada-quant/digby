@@ -16,7 +16,7 @@ import { storedModeToPreset } from '../types';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { isRunActive, cancelRun } from '../coding/live-runs';
 import { isChatBusy, isChatRunMachineTriggered, requestChatRunStop, clearChatRunStopRequest } from './chat-busy';
-import { peekOldest, deletePending, readPendingOrigin, latestOwnerRowsAfter, buildSupersededSteerNote, noteDrainAttempt, tripDrainCooldown, isDrainCoolingDown, MAX_DRAIN_ATTEMPTS } from './message-queue.service';
+import { peekOldest, deletePending, readPendingOrigin, latestOwnerRowsAfter, buildSupersededSteerNote, noteDrainAttempt, tripDrainCooldown, isDrainCoolingDown, MAX_DRAIN_ATTEMPTS, formatCoalescedAgentBatch, type CoalescedBatchItem } from './message-queue.service';
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import {
   isContinuationPrompt, recoverContinuationFromPrompt, parseContinuationRound,
@@ -34,7 +34,7 @@ import { markPreemptedInflight } from '../platform/supervisor-state.service';
 // WI-C (2026-09-25): type-only — the outcome label itself is a dynamic import at finalize.
 import { type DecisionStash } from '../platform/decision-gate';
 import type { ChatAgentRunArgs } from './chat-agent-run-args';
-import { startDetachedChatRun, chatRunKey } from './chat-agent.service';
+import { startDetachedChatRun, chatRunKey, consumeCancelledPreDrainChat } from './chat-agent.service';
 
 /** Modes a queued message may carry into a fresh run (anything else → L1). */
 const QUEUED_RUN_MODES = new Set(['single_thinking', 'thinking', 'deep_research', 'deep_research_all']);
@@ -123,7 +123,7 @@ async function ackOnlyReportUpDrain(input: {
   }
 }
 
-export async function drainChatQueue(chatId: string, userId: string): Promise<boolean> {
+export async function drainChatQueue(chatId: string, userId: string, _repeekDepth = 0): Promise<boolean> {
   try {
     if (await isChatBusy(chatId)) return false; // a run owns the chat — ITS finally drains
     // SUP-2: a paused / stopped named agent's queue is HELD (untouched, no
@@ -402,43 +402,30 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
     // documentText, filename+type → attachmentMeta on the user row. An expired
     // blob annotates the message honestly — never a silent drop.
     let message = pending.content;
-    if (batchRows.length > 1) {
-      const AGENT_HDR = '[AGENT-SENT MESSAGE';
-      // audit 2026-10-16 item 3 fix C (todo 21c11618): two IDENTICAL bodies
-      // inside one coalesced envelope (Schooltime's 02:13Z report-up arrived
-      // twice in ONE "[N agent messages arrived…]" batch; a busy-batch showed
-      // the same message twice) — collapse byte-identical bodies into ONE with
-      // an ×N marker so the woken supervisor reads one ask, not N copies of it.
-      // Window = the batch itself (bounded by coalescing); kill switch
-      // CHAT_AGENT_BATCH_DEDUPE_DISABLED=1. Fail-open: any error keeps every body.
-      const dedupeOn = process.env.CHAT_AGENT_BATCH_DEDUPE_DISABLED !== '1';
-      const bodyList: Array<{ body: string; note: string; src?: string; count: number }> = [];
-      for (let i = 0; i < batchRows.length; i++) {
-        const body = String(batchRows[i].content ?? '').trim();
-        const note = supersededNotes[i] ? `${supersededNotes[i]}\n` : '';
-        const src = batchOrigins[i]?.sourceChatId;
-        const prev = dedupeOn ? bodyList.find((b) => b.body === body && b.src === src) : undefined;
-        if (prev) {
-          prev.count += 1;
-          continue;
-        }
-        bodyList.push({ body, note, src, count: 1 });
-      }
-      const dedupedRows = bodyList.reduce((a, b) => a + b.count, 0) - bodyList.length;
-      if (dedupedRows > 0) {
-        logger.info(`chat-agent: coalesced batch for ${chatId.slice(0, 8)} collapsed ${dedupedRows} identical body(ies) (audit 2026-10-16 21c11618 fix C)`, { source: 'chat-agent' });
+    const drainedBatchItems: CoalescedBatchItem[] | undefined = batchRows.length > 1
+      ? batchRows.map((row, i) => ({
+          id: row.id,
+          content: String(row.content ?? ''),
+          ...(batchOrigins[i]?.sourceChatId ? { sourceChatId: batchOrigins[i]!.sourceChatId } : {}),
+          ...(supersededNotes[i] ? { supersededNote: supersededNotes[i] } : {}),
+          ...(Array.isArray(row.uploadIds)
+            ? { uploadIds: (row.uploadIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0) }
+            : {}),
+        }))
+      : undefined;
+    if (drainedBatchItems) {
+      // audit 2026-10-16 item 3 fix C (todo 21c11618): collapse byte-identical
+      // bodies inside one coalesced envelope via the shared formatter so
+      // partial-cancellation rebuilds produce identical formatting.
+      const formatted = formatCoalescedAgentBatch(drainedBatchItems);
+      if (formatted.dedupedRows > 0) {
+        logger.info(`chat-agent: coalesced batch for ${chatId.slice(0, 8)} collapsed ${formatted.dedupedRows} identical body(ies) (audit 2026-10-16 21c11618 fix C)`, { source: 'chat-agent' });
         try {
           const { recordLoopMetric } = await import('../platform/loop-metrics.service');
-          recordLoopMetric({ kind: 'chat_agent_batch_dedupe', sessionId: chatId, value: dedupedRows, meta: { batchRows: batchRows.length, kept: bodyList.length } });
+          recordLoopMetric({ kind: 'chat_agent_batch_dedupe', sessionId: chatId, value: formatted.dedupedRows, meta: { batchRows: batchRows.length, kept: formatted.keptCount } });
         } catch { /* telemetry never blocks the batch */ }
       }
-      const bodies = bodyList.map((b) => {
-        const dupTag = b.count > 1 ? `[same message delivered ${b.count}× — one copy shown]\n` : '';
-        const body = b.body;
-        if (body.startsWith(AGENT_HDR)) return `${b.note}${dupTag}${body}`;
-        return `${b.note}${dupTag}${b.src ? `[queued agent message from chat ${String(b.src).slice(0, 8)} — another Digby agent, NOT the owner]\n` : ''}${body}`;
-      });
-      message = `[${batchRows.length} agent messages arrived while this chat was busy — coalesced into ONE turn. Act on asks and state changes; a status-only report from a project supervisor needs no answer — do not narrate it. Owner directives in this transcript govern over all of them.]\n\n${bodies.join('\n\n— — —\n\n')}`;
+      message = formatted.message;
     } else if (supersededNotes[0]) {
       // A single queued agent row carries the same staleness risk (it waited
       // in the queue too) — annotate it identically, without the digest wrapper.
@@ -451,14 +438,17 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
       ? (pending.uploadIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)
       : [];
     if (queuedUploadIds.length) {
-      const { loadAttachment, combineAttachments } = await import('../upload.controller');
+      const uploadMod = await import('../upload.controller');
+      const { loadAttachment, combineAttachments } = uploadMod;
       const { mapAttachmentForAgent } = await import('./chat-gate');
       const loaded = await Promise.all(queuedUploadIds.map(async (id) => {
         let a = await loadAttachment(id);
         if (!a && typeof prisma.chatFile?.findFirst === 'function') {
           // Redis staging blob evicted/expired — recover durably from ChatFile
-          // (persisted when the message was enqueued) so queued images/files
-          // are never silently dropped on long queues or retries.
+          // (persisted when the message was enqueued) and re-extract text for
+          // PDF/DOCX/XLSX/PPTX/ZIP/text so queued docs are never silently dropped
+          // (Wave 9A P1 #7). If extraction yields empty/fails on a non-image doc,
+          // leave `a = null` so it is honestly counted in `expired`.
           const cf = await prisma.chatFile.findFirst({
             where: { chatId, uploadId: id },
             select: { filename: true, mimeType: true, data: true },
@@ -466,21 +456,78 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
           if (cf && cf.data) {
             const buf = Buffer.from(cf.data);
             if (buf.length > 0) {
-              const mime = String(cf.mimeType || 'application/octet-stream');
-              const isImage = mime.startsWith('image/');
-              const isPdf = mime === 'application/pdf';
-              const isAudio = mime.startsWith('audio/');
-              const isText = mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml';
-              a = {
-                type: isImage ? 'image' : isPdf ? 'pdf' : isAudio ? 'audio' : 'document',
-                filename: cf.filename,
-                mimeType: mime,
-                ...(isImage || isPdf || isAudio
-                  ? { base64: buf.toString('base64') }
-                  : isText
-                    ? { extractedText: buf.toString('utf8') }
-                    : { base64: buf.toString('base64') }),
-              };
+              const rawMime = String(cf.mimeType || 'application/octet-stream');
+              const mime = typeof uploadMod.resolveUploadMime === 'function'
+                ? uploadMod.resolveUploadMime(cf.filename, rawMime, buf)
+                : rawMime.split(';')[0].trim().toLowerCase();
+              const ext = String(cf.filename || '').split('.').pop()?.toLowerCase() || '';
+              if (mime.startsWith('image/')) {
+                a = { type: 'image', filename: cf.filename, mimeType: mime, base64: buf.toString('base64') };
+              } else if (mime.startsWith('audio/')) {
+                a = { type: 'audio', filename: cf.filename, mimeType: mime, base64: buf.toString('base64') };
+              } else if (mime === 'application/pdf' || ext === 'pdf') {
+                const { extractPdfUploadText } = await import('../text-extract');
+                const extractedText = (await extractPdfUploadText(buf, cf.filename)).slice(0, 50_000).trim();
+                if (extractedText) {
+                  a = { type: 'pdf', filename: cf.filename, mimeType: 'application/pdf', base64: buf.toString('base64'), extractedText, uploadId: id };
+                }
+              } else if (
+                mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                || ext === 'docx'
+              ) {
+                const { extractDocxText } = await import('../text-extract');
+                const extractedText = (await extractDocxText(buf)).slice(0, 50_000).trim();
+                if (extractedText && !extractedText.startsWith('[DOCX text extraction failed]')) {
+                  a = { type: 'document', filename: cf.filename, mimeType: mime, base64: buf.toString('base64'), extractedText };
+                }
+              } else if (
+                mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+                || ext === 'pptx'
+              ) {
+                const { extractPptxText } = await import('../text-extract');
+                const extractedText = (await extractPptxText(buf)).slice(0, 50_000).trim();
+                if (extractedText && !extractedText.startsWith('[PPTX text extraction failed]')) {
+                  a = { type: 'document', filename: cf.filename, mimeType: mime, base64: buf.toString('base64'), extractedText };
+                }
+              } else if (
+                mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+                || mime === 'application/vnd.ms-excel'
+                || ext === 'xlsx'
+                || ext === 'xls'
+              ) {
+                const { extractXlsxText } = await import('../text-extract');
+                const extractedText = (await extractXlsxText(buf)).slice(0, 20_000).trim();
+                if (extractedText && !extractedText.startsWith('[XLSX:')) {
+                  a = { type: 'document', filename: cf.filename, mimeType: mime, base64: buf.toString('base64'), extractedText };
+                }
+              } else if (
+                mime === 'application/zip'
+                || mime === 'application/x-zip-compressed'
+                || mime === 'multipart/x-zip'
+                || ext === 'zip'
+              ) {
+                try {
+                  const { validateAndSanitizeZipArchiveAsync, ARCHIVE_MIME } = await import('../archive-upload.service');
+                  const validated = await validateAndSanitizeZipArchiveAsync(buf, cf.filename);
+                  if (validated.contextText && validated.contextText.trim()) {
+                    a = {
+                      type: 'document',
+                      filename: validated.filename,
+                      mimeType: ARCHIVE_MIME,
+                      base64: validated.cleanZip.toString('base64'),
+                      extractedText: validated.contextText,
+                    };
+                  }
+                } catch {
+                  a = null;
+                }
+              } else if (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml') {
+                const { extractPlainText } = await import('../text-extract');
+                const extractedText = extractPlainText(buf).slice(0, 50_000).trim();
+                if (extractedText) {
+                  a = { type: 'document', filename: cf.filename, mimeType: mime, base64: buf.toString('base64'), extractedText };
+                }
+              }
             }
           }
         }
@@ -509,7 +556,11 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
         // resolves it against the durable ChatFile row at read time so the
         // transcript can render image chips INLINE (fileId → authed byte route).
         attachmentMeta = resolvedPairs.map((l) => ({ filename: l.a.filename, type: l.a.type, uploadId: l.id }));
-        const mapped = mapAttachmentForAgent(combineAttachments(resolved));
+        const combined = combineAttachments(resolved);
+        if (combined && resolvedPairs.length === 1 && !combined.uploadId) {
+          combined.uploadId = resolvedPairs[0].id;
+        }
+        const mapped = mapAttachmentForAgent(combined);
         if (mapped.userImages?.length) userImages = mapped.userImages;
         if (mapped.documentText) documentText = mapped.documentText;
       }
@@ -601,11 +652,18 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
       // CARRIES ride to the run, which consumes them in the same transaction as
       // its transcript row. Never deleted here — see the block below.
       drainedPendingIds: batchRows.map((r) => r.id),
+      ...(drainedBatchItems ? { drainedBatchItems } : {}),
       // Safe upload cleanup: Redis blobs are only cleared AFTER the drained
       // user row has durably committed in startDetachedChatRun / runChatAgentTurn.
       ...(queuedUploadIds.length ? { queuedUploadIdsToConsume: queuedUploadIds } : {}),
     });
     if (!key) {
+      // Wave 9A P0 #2: if startDetachedChatRun aborted cleanly because the
+      // peeked pending row was cancelled/consumed concurrently, immediately
+      // re-peek the next live row (bounded) instead of stranding Q2.
+      if (consumeCancelledPreDrainChat(chatId) && _repeekDepth < 5) {
+        return drainChatQueue(chatId, userId, _repeekDepth + 1);
+      }
       // lost the start race — the winner's finally retries this row (and re-asks); close this ask unlabelled so it still pairs.
       // NOTE (2026-11-05): a lost start race deliberately KEEPS its attempt.
       // Refunding it was tried and reverted — a refund makes the bound

@@ -96,16 +96,16 @@ describe('ce014662 — InAppBrowser gate recognizes the desktop shell', () => {
 describe('ce014662 — macOS shell (main.swift) link handling', () => {
   const swift = readSrc('../../../../apps/macos/Sources/Digby/main.swift');
 
-  it('createWebViewWith routes non-allowlisted hosts to the SYSTEM BROWSER instead of loading in-place', () => {
+  it('createWebViewWith routes external links to the NATIVE SIDEBAR BROWSER instead of replacing Digby in-place', () => {
     const i = swift.indexOf('func webView(_ webView: WKWebView, createWebViewWith');
     expect(i).toBeGreaterThanOrEqual(0);
     const fn = swift.slice(i, i + 900); // the whole function body incl. both return-nil arms
-    expect(fn).toContain('NSWorkspace.shared.open(url)');
-    // The allowlisted (OAuth) hosts keep the in-place funnel.
+    expect(fn).toContain('openInSidebarBrowser(url)');
+    // The allowlisted OAuth hosts keep the in-place funnel.
     expect(fn).toContain('keepInApp(host)');
     expect(fn).toContain('webView.load(navigationAction.request)');
-    // Guard order matters: the host check must come BEFORE the in-place load.
-    expect(fn.indexOf('NSWorkspace.shared.open(url)')).toBeLessThan(fn.indexOf('webView.load(navigationAction.request)'));
+    // Guard order matters: the sidebar browser route must come BEFORE the in-place load.
+    expect(fn.indexOf('openInSidebarBrowser(url)')).toBeLessThan(fn.indexOf('webView.load(navigationAction.request)'));
   });
 
   it('the external-link comment names the .linkActivated/.other bypass it fixes', () => {

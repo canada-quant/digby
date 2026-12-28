@@ -72,7 +72,7 @@ export interface SseErrorEvent {
   type: 'error';
   data: {
     message: string;
-    /** True when emitted by client transport/network failure rather than a server SSE frame. */
+    /** True when the client transport (network drop / read-idle timeout) synthesized this event. */
     transport?: boolean;
     /** HTTP status when the initial SSE GET returned a non-2xx status. */
     status?: number;
@@ -363,8 +363,10 @@ function byteFallback(v: Uint8Array): string {
 
 /** Default read-idle watchdog timeout for SSE connections (server sends `: hb` every 20s). */
 export const DEFAULT_STREAM_READ_IDLE_TIMEOUT_MS = 45_000;
-/** Default bounded timeout for register / upload JSON POSTs. */
+/** Default bounded timeout for register JSON POSTs. */
 export const DEFAULT_STREAM_POST_TIMEOUT_MS = 30_000;
+/** Default generous timeout for file/image base64 uploads on slow cellular links. */
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
 
 interface TimerGlobals {
   AbortController?: new () => { signal: unknown; abort(): void };
@@ -447,9 +449,9 @@ async function postJsonWithTimeoutAndRetry(
  * Open a Bearer-authenticated SSE connection and pump events to `handlers`.
  * Works with any FetchLike whose responses expose `body.getReader()`
  * (expo/fetch, native fetch, undici). Passes an AbortSignal so `dispose()`
- * cancels the underlying native iOS/Android URLSession/OkHttp task instead of
- * only cancelling the JS reader, retries once after `client.refresh()` on an
- * initial HTTP 401, and guards against half-open TCP stalls with a configurable
+ * cancels the underlying native/fetch transport task instead of only cancelling
+ * the JS reader, retries once after `client.refresh()` on an initial HTTP 401,
+ * and guards against half-open TCP stalls with a configurable
  * `readIdleTimeoutMs` watchdog (default 45_000 ms, reset on every non-empty
  * chunk including `: hb` / `: keepalive` comments).
  */
@@ -465,7 +467,6 @@ export async function openStream(
     ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
     ...opts?.headers,
   });
-  let token = await client.freshAccessToken();
 
   // ONE decoder per CONNECTION with {stream:true}: a multi-byte UTF-8 char
   // split across two reads stays pending in the decoder until its tail bytes
@@ -523,19 +524,19 @@ export async function openStream(
 
   const done = (async () => {
     if (disposed) return;
-    const fetchWithToken = (tok: string | undefined) =>
+    let token = await client.freshAccessToken();
+    const fetchOnce = (tok: string | undefined) =>
       doFetch(`${baseUrl}${path}`, {
         headers: makeHeaders(tok),
         ...(abortController ? { signal: abortController.signal } : {}),
       });
-
     let res: FetchResponse;
     try {
-      res = await fetchWithToken(token);
+      res = await fetchOnce(token);
       if (res.status === 401 && !disposed) {
         try {
           token = await client.refresh();
-          if (!disposed) res = await fetchWithToken(token);
+          if (!disposed) res = await fetchOnce(token);
         } catch {
           // keep original 401 response
         }
@@ -642,10 +643,7 @@ export async function openStream(
     }
   })();
 
-  return {
-    done,
-    dispose,
-  };
+  return { done, dispose };
 }
 
 // ── Typed streaming endpoints ───────────────────────────────────────────────
@@ -696,12 +694,11 @@ export async function sendMessageStream(
   if (params.browserClientId) body.browserClientId = params.browserClientId;
   if (params.clientSurface) body.clientSurface = params.clientSurface;
   if (params.clientDeviceName) body.clientDeviceName = params.clientDeviceName;
-  const serializedBody = JSON.stringify(body);
 
   const regRes = await postJsonWithTimeoutAndRetry(
     client,
     '/api/digby/stream/register',
-    serializedBody,
+    JSON.stringify(body),
     params.timeoutMs ?? DEFAULT_STREAM_POST_TIMEOUT_MS
   );
   if (!regRes.ok) {
@@ -911,7 +908,7 @@ export interface AttachChatStreamOptions {
 }
 
 export interface UploadAttachmentOptions {
-  /** Bounded upload timeout in ms (defaults to 30_000). */
+  /** Bounded upload timeout in ms (defaults to DEFAULT_UPLOAD_TIMEOUT_MS = 120_000). */
   timeoutMs?: number;
 }
 
@@ -939,8 +936,8 @@ export function attachChatStream(
 }
 
 /**
- * Open a Bearer-authenticated stream directly from a pre-minted `streamToken`
- * (returned by `regenerate` or `editMessage`).
+ * Open a Bearer-authenticated SSE stream directly from a pre-minted `streamToken`
+ * (used by `regenerate`, `editMessage`, and escalation / Dig deeper handshakes).
  */
 export function openStreamWithToken(
   client: DigbyApiClient,
@@ -960,8 +957,8 @@ export function openStreamWithToken(
  * Upload a file attachment (image, PDF, or supported document as base64 JSON —
  * the browser path's exact body shape) through the /upload endpoint. Returns
  * the uploadId the stream registration accepts as `uploadId: [ … ]`.
- * Bounded by `timeoutMs` (default 30_000 ms) and retries once on HTTP 401 via
- * single-flight token refresh.
+ * Bounded by `timeoutMs` (default 120_000 ms for multi-MB cellular uploads)
+ * and retries once on HTTP 401 via single-flight token refresh.
  */
 export async function uploadAttachment(
   client: DigbyApiClient,
@@ -972,7 +969,7 @@ export async function uploadAttachment(
     client,
     '/api/digby/upload',
     JSON.stringify(file),
-    opts?.timeoutMs ?? DEFAULT_STREAM_POST_TIMEOUT_MS
+    opts?.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS
   );
   if (!res.ok) {
     const text = await res.text().catch(() => '');

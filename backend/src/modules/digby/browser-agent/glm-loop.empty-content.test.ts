@@ -151,6 +151,10 @@ describe('empty-content turns never surface the reasoning trace (fcc28eba)', () 
     const r = await runSession();
 
     expect(r.finalResponse).toContain('could not complete the task');
+    // 8ab14a2a: the no-report line must now carry the explicit no-retry steer
+    // (the old 'Try again, or narrow the task' tail invited the retry cascade
+    // the ticket filed on).
+    expect(r.finalResponse).toContain('Do NOT retry');
     expect(r.finalResponse).not.toContain('get_tabs');
   });
 

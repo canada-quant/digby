@@ -86,7 +86,33 @@ jest.mock('./rate-limit.service', () => ({
   invalidateLimitCache: jest.fn(),
 }));
 jest.mock('./coding/coding-data.service', () => ({ __esModule: true, getChatCapability: jest.fn() }));
-jest.mock('./chat-agent/chat-busy', () => ({ __esModule: true, isChatBusy: jest.fn(async () => false) }));
+const mockGetChatLiveRunToken: jest.Mock = jest.fn(async () => null);
+const mockRequestChatRunStop: jest.Mock = jest.fn(async () => true);
+const mockHasRemoteChatRun: jest.Mock = jest.fn(async () => false);
+jest.mock('./chat-agent/chat-busy', () => ({
+  __esModule: true,
+  isChatBusy: jest.fn(async () => false),
+  getChatLiveRunToken: (...a: any[]) => mockGetChatLiveRunToken(...a),
+  requestChatRunStop: (...a: any[]) => mockRequestChatRunStop(...a),
+  hasRemoteChatRun: (...a: any[]) => mockHasRemoteChatRun(...a),
+}));
+const mockIsRunActive: jest.Mock = jest.fn(() => false);
+const mockRunStartedAt: jest.Mock = jest.fn(() => null);
+const mockCancelRun: jest.Mock = jest.fn();
+jest.mock('./coding/live-runs', () => ({
+  __esModule: true,
+  isRunActive: (...a: any[]) => mockIsRunActive(...a),
+  runStartedAt: (...a: any[]) => mockRunStartedAt(...a),
+  cancelRun: (...a: any[]) => mockCancelRun(...a),
+}));
+jest.mock('./chat-agent/chat-agent.service', () => ({
+  __esModule: true,
+  chatRunKey: (id: string) => `chat:${id}`,
+}));
+jest.mock('./coding/question-registry', () => ({
+  __esModule: true,
+  resolvePendingForSession: jest.fn(),
+}));
 jest.mock('./chat-agent/run-event-mirror', () => ({
   __esModule: true,
   attachRemoteChatRun: jest.fn(),
@@ -159,6 +185,12 @@ describe('queue controls survive an unbound (Express) invocation — ffbf1315', 
     mockPromote.mockReset();
     mockMove.mockReset();
     mockList.mockReset();
+    mockGetChatLiveRunToken.mockReset().mockResolvedValue(null);
+    mockRequestChatRunStop.mockReset().mockResolvedValue(true);
+    mockHasRemoteChatRun.mockReset().mockResolvedValue(false);
+    mockIsRunActive.mockReset().mockReturnValue(false);
+    mockRunStartedAt.mockReset().mockReturnValue(null);
+    mockCancelRun.mockReset();
     mockGetChatAccess.mockResolvedValue({ access: 'owner', exists: true });
   });
 
@@ -237,6 +269,31 @@ describe('queue controls survive an unbound (Express) invocation — ffbf1315', 
     await callUnbound((controller as any).moveChatQueueItem, makeReq({ body: {} }), res);
     expect(res.statusCode).toBe(400);
     expect(mockMove).not.toHaveBeenCalled();
+  });
+
+  it('Wave 9A P1 #5: promote with { interrupt: true } atomically promotes AND requests token-fenced stop only if item is still pending', async () => {
+    mockGetChatLiveRunToken.mockResolvedValue('tok-turn-1');
+    mockPromote.mockResolvedValue({ ok: true, queue: QUEUE });
+    const res = makeRes();
+    await callUnbound((controller as any).promoteChatQueueItem, makeReq({ body: { interrupt: true } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toEqual({ success: true, data: { queue: QUEUE, stopping: true } });
+    expect(mockRequestChatRunStop).toHaveBeenCalledWith('c1', 'tok-turn-1');
+
+    mockRequestChatRunStop.mockClear();
+    mockPromote.mockResolvedValue({ ok: true, queue: [] });
+    const resDrained = makeRes();
+    await callUnbound((controller as any).promoteChatQueueItem, makeReq({ body: { interrupt: true } }), resDrained);
+    expect(resDrained.statusCode).toBe(200);
+    expect(resDrained.body).toEqual({ success: true, data: { queue: [], stopping: false } });
+    expect(mockRequestChatRunStop).not.toHaveBeenCalled();
+
+    mockPromote.mockResolvedValue({ ok: false, refusal: 'not_found', queue: [] });
+    const resGone = makeRes();
+    await callUnbound((controller as any).promoteChatQueueItem, makeReq({ body: { interrupt: true } }), resGone);
+    expect(resGone.statusCode).toBe(404);
+    expect(resGone.body.code).toBe('QUEUE_ITEM_GONE');
+    expect(mockRequestChatRunStop).not.toHaveBeenCalled();
   });
 
   /** Belt and braces on the route table: the three POST controls must be wired

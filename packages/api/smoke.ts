@@ -11,11 +11,14 @@ import {
   fetchAuth,
   fetchChats,
   fetchCrossModelChats,
+  fetchDigbyChats,
   SseParser,
   openStream,
   sendMessageStream,
   queueMessageBehindLive,
   attachChatStream,
+  DEFAULT_STREAM_POST_TIMEOUT_MS,
+  DEFAULT_UPLOAD_TIMEOUT_MS,
   uploadAttachment,
   uploadImage,
   steerCodingSession,
@@ -558,6 +561,53 @@ async function main() {
     }
     console.log('✓ uploadAttachment and sendMessageStream /stream/register enforce bounded timeoutMs (ApiError 408)');
 
+    // (c2) uploadAttachment and uploadImage use generous DEFAULT_UPLOAD_TIMEOUT_MS (120s), NOT 30s JSON POST timeout
+    if (DEFAULT_UPLOAD_TIMEOUT_MS !== 120_000 || DEFAULT_UPLOAD_TIMEOUT_MS <= DEFAULT_STREAM_POST_TIMEOUT_MS) {
+      throw new Error(`expected DEFAULT_UPLOAD_TIMEOUT_MS=120000 > ${DEFAULT_STREAM_POST_TIMEOUT_MS}, got ${DEFAULT_UPLOAD_TIMEOUT_MS}`);
+    }
+    {
+      const g = globalThis as any;
+      const origSetTimeout = g.setTimeout;
+      const seenDelays: number[] = [];
+      g.setTimeout = (cb: () => void, ms: number) => {
+        seenDelays.push(ms);
+        return origSetTimeout(cb, ms);
+      };
+      try {
+        const fastFetch = async (url: string) => {
+          if (url.endsWith('/api/digby/upload')) {
+            return { ok: true, status: 200, json: async () => ({ uploadId: 'up-big', type: 'document', filename: 'big.pdf' }), text: async () => '' };
+          }
+          if (url.endsWith('/api/digby/stream/register')) {
+            return { ok: true, status: 200, json: async () => ({ streamToken: 'st-big' }), text: async () => '' };
+          }
+          return {
+            ok: true, status: 200, json: async () => ({}), text: async () => '',
+            body: { getReader: () => ({ read: async () => ({ done: true, value: undefined }), cancel: async () => {} }) },
+          };
+        };
+        const tClient = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: fastFetch as any, accessToken: 'T-UP' });
+        await uploadAttachment(tClient, { filename: 'big.pdf', mimeType: 'application/pdf', base64: 'AAAA' });
+        await uploadImage(tClient, { filename: 'big.jpg', mimeType: 'image/jpeg', base64: 'BBBB' });
+        await uploadImage(tClient, { filename: 'custom.jpg', mimeType: 'image/jpeg', base64: 'CCCC' }, { timeoutMs: 45_000 });
+        const s = await sendMessageStream(tClient, { message: 'hi' }, () => {});
+        await s.stream.done;
+      } finally {
+        g.setTimeout = origSetTimeout;
+      }
+      // First two POSTs are uploadAttachment + uploadImage (default 120s), third is custom 45s, fourth is /stream/register (30s)
+      if (seenDelays[0] !== DEFAULT_UPLOAD_TIMEOUT_MS || seenDelays[1] !== DEFAULT_UPLOAD_TIMEOUT_MS) {
+        throw new Error(`uploads inherited wrong default timeout: ${JSON.stringify(seenDelays)}`);
+      }
+      if (seenDelays[2] !== 45_000) {
+        throw new Error(`uploadImage caller timeoutMs override ignored: ${JSON.stringify(seenDelays)}`);
+      }
+      if (seenDelays[3] !== DEFAULT_STREAM_POST_TIMEOUT_MS) {
+        throw new Error(`sendMessageStream register timeout changed unexpectedly: ${JSON.stringify(seenDelays)}`);
+      }
+      console.log('✓ uploadAttachment / uploadImage default to 120s upload timeout (not 30s POST timeout) and honor timeoutMs override');
+    }
+
     // (d) promoteQueueItem / promoteChatQueueItem forwards { interrupt: true } when requested
     const promoteBodies: unknown[] = [];
     const promoteFetch = async (url: string, init?: any) => {
@@ -573,9 +623,12 @@ async function main() {
       return { ok: false, status: 404, json: async () => ({}), text: async () => 'nope' };
     };
     const promoteClient = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: promoteFetch as any, accessToken: 'T-PROM' });
-    const crossChats = fetchCrossModelChats(promoteClient);
-    await crossChats.promoteQueueItem('c1', 'pq-7');
-    await crossChats.promoteChatQueueItem('c1', 'pq-7', { interrupt: true });
+    if (fetchDigbyChats !== fetchCrossModelChats) {
+      throw new Error('fetchDigbyChats alias must equal fetchCrossModelChats');
+    }
+    const digbyChats = fetchDigbyChats(promoteClient);
+    await digbyChats.promoteQueueItem('c1', 'pq-7');
+    await digbyChats.promoteChatQueueItem('c1', 'pq-7', { interrupt: true });
     if (JSON.stringify(promoteBodies) !== JSON.stringify([{}, { interrupt: true }])) {
       throw new Error(`unexpected promote bodies: ${JSON.stringify(promoteBodies)}`);
     }

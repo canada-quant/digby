@@ -391,3 +391,10 @@ export interface SkillRollbackResult {
   rolledBackRevId?: string;
   rollbackRevId: string;
 }
+
+// Backwards-compatible OSS canonical aliases for `/api/digby/chats` DTOs.
+export type DigbyChat = CrossModelChat;
+export type DigbyChatDetail = CrossModelChatDetail;
+export type DigbyMessage = CrossModelMessage;
+export type DigbyChatsPage = CrossModelChatsPage;
+export type ListDigbyChatsParams = ListCrossModelChatsParams;

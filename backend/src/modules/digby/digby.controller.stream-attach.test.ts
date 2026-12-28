@@ -22,7 +22,15 @@ jest.mock('../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 jest.mock('../../config/redis', () => ({ __esModule: true, default: {} }));
-jest.mock('../../config/database', () => ({ __esModule: true, default: {} }));
+const mockPendingChatMsgCount: jest.Mock = jest.fn(async () => 0);
+jest.mock('../../config/database', () => ({
+  __esModule: true,
+  default: {
+    pendingChatMessage: {
+      count: (...a: any[]) => mockPendingChatMsgCount(...a),
+    },
+  },
+}));
 
 const mockGetChatById = jest.fn();
 jest.mock('./digby.service', () => ({
@@ -117,6 +125,7 @@ beforeEach(() => {
   mockGetChatById.mockImplementation(async (id: string) => ({ id, title: 'T', mode: 'thinking', userId: 'u1', projectId: null }));
   mockGetChatCapability.mockResolvedValue(CAP_PLAIN);
   mockIsChatBusy.mockResolvedValue(false);
+  mockPendingChatMsgCount.mockResolvedValue(0);
 });
 
 describe('streamChatRun — attach precedence', () => {
@@ -194,6 +203,40 @@ describe('streamChatRun — attach precedence', () => {
     expect(mockAttachRemoteChatRun).not.toHaveBeenCalled();
     // The controller writes nothing itself — the replay owned the stream.
     expect(sseEvents(res)).toEqual([]);
+  });
+
+  it('6. Wave 9A P0 #1: a RETAINED finished Turn 1 on this box does NOT shadow a LIVE remote Turn 2 on another box', async () => {
+    startLiveRun('chat:c-shadow');
+    pushRunEvent('chat:c-shadow', 'chunk', { content: 'old turn 1' });
+    pushRunEvent('chat:c-shadow', 'complete', { totalTime: 1 });
+    endLiveRun('chat:c-shadow');
+    mockIsChatBusy.mockResolvedValueOnce(true);
+
+    const req = mkReq('c-shadow');
+    const res = mkRes();
+    await controller.streamChatRun(req, res);
+    expect(mockAttachRemoteChatRun).toHaveBeenCalledWith(expect.objectContaining({ req, res, chatId: 'c-shadow' }));
+    expect(sseEvents(res)).toEqual([]);
+
+    mockAttachRemoteChatRun.mockClear();
+    mockIsChatBusy.mockResolvedValueOnce(false);
+    const res2 = mkRes();
+    await controller.streamChatRun(mkReq('c-shadow'), res2);
+    expect(mockAttachRemoteChatRun).not.toHaveBeenCalled();
+    expect(sseEvents(res2).map((e: any) => e.type)).toEqual(['chunk', 'complete']);
+  });
+
+  it('7. Wave 9A P1 #8: Turn-1→Turn-2 drain gap — polls briefly when pending rows exist and attaches directly into Turn 2', async () => {
+    mockPendingChatMsgCount.mockResolvedValueOnce(1);
+    mockIsChatBusy
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    const req = mkReq('c-drain-gap');
+    const res = mkRes();
+    await controller.streamChatRun(req, res);
+    expect(mockAttachRemoteChatRun).toHaveBeenCalledWith(expect.objectContaining({ req, res, chatId: 'c-drain-gap' }));
+    expect(sseEvents(res).some((e: any) => e.data?.interrupted === true)).toBe(false);
   });
 });
 
