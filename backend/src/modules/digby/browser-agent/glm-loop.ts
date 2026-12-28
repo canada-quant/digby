@@ -1358,7 +1358,7 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
   let sidebarPreflightDone = false; // c8c54edb: one sidebar health check before the first action
   let botWallHandled = false; // AGT-4: one blocked-site fallback / takeover offer per session
   let confirmStopHits = 0; // G18: hard stop-at-confirm pre-flight hits
-  let lastConfirmBlock: { label: string; category: string } | null = null;
+  let lastConfirmBlock: ReturnType<typeof detectFinalConfirmAction> = null;
   let deadlineHit = false;
   let emptyContentBreak = false;
   let modelTimeoutBreak = false;
@@ -1782,9 +1782,9 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
           continue;
         }
         const detectedConfirm = detectFinalConfirmAction(action);
-        const confirmBlock: { label: string; category: string } | null = detectedConfirm
+        const confirmBlock: ReturnType<typeof detectFinalConfirmAction> = detectedConfirm
           ?? (confirmStopHits >= 1 && STATE_CHANGING_ACTIONS.has(action.name)
-            ? (lastConfirmBlock ?? { label: action.element || action.selector || action.name, category: 'final confirmation' })
+            ? (lastConfirmBlock ?? { blocked: true as const, label: action.element || action.selector || action.name, category: 'irreversible_account' as const })
             : null);
         if (confirmBlock) {
           confirmStopHits++;
