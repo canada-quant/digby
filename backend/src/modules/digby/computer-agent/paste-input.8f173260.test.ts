@@ -1,7 +1,7 @@
 /**
  * Ticket 8f173260 — computer_task long-text input: PASTE, don't type.
  *
- * THE MISHAP (2026-11-07/08, owner's Windows box lab-work-msi-win): a lane
+ * THE MISHAP (2026-11-07/08, owner's Windows box examplelabtenant-msi-win): a lane
  * needed to read a logged-in web session's own API JSON, so it drove Firefox's
  * DevTools console through computer_task and injected a ~1500-char JS
  * one-liner. The sub-agent TYPED it (there was no other verb) and the console
@@ -78,8 +78,8 @@ const mockAcquireLock = acquireComputerUseLock as jest.Mock;
 
 const agentRow = (over: Record<string, unknown> = {}) => ({
   id: "agent-win-1",
-  label: "lab-work-msi-win",
-  deviceName: "lab-work-msi-win",
+  label: "examplelabtenant-msi-win",
+  deviceName: "examplelabtenant-msi-win",
   platform: "windows",
   capabilities: ["browser", "computer"],
   isDefault: true,

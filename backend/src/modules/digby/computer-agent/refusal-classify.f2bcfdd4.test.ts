@@ -54,9 +54,9 @@ const observation = (steps: number, extra?: { harness?: boolean; frames?: boolea
     : ' · harness: refusedRepeats=0 noChangeStrikes=0 degenerateFrames=0 frame=1512x982 displays=1';
   const frames = extra?.frames === false
     ? ''
-    : ' · frames: 3 captured · from lab-work-msi-win · last capture 2026-11-07T19:06:12.000Z';
+    : ' · frames: 3 captured · from examplelabtenant-msi-win · last capture 2026-11-07T19:06:12.000Z';
   return (
-    `[Computer task result — steps: ${steps} · run: ct_9f2a1b3c4d5e6f70 · mac: lab-work-msi-win${harness}${frames}]\n` +
+    `[Computer task result — steps: ${steps} · run: ct_9f2a1b3c4d5e6f70 · mac: examplelabtenant-msi-win${harness}${frames}]\n` +
     '[SUB-AGENT NARRATION — UNVERIFIED]\n' +
     'The console shows BUILD OK.'
   );
@@ -128,7 +128,7 @@ describe('f2bcfdd4 — the classifier agrees with the REAL formatter output', ()
         inputProven: false, frontmostChanges: 0, probeFrameReplays: 0,
       },
       frameProvenance: {
-        frames: 3, replays: 0, deviceId: 'd1', device: 'lab-work-msi-win',
+        frames: 3, replays: 0, deviceId: 'd1', device: 'examplelabtenant-msi-win',
         platform: 'windows', lastCapturedAt: '2026-11-07T19:06:12.000Z',
         runNonce: 'ct_9f2a1b3c4d5e6f70',
       },

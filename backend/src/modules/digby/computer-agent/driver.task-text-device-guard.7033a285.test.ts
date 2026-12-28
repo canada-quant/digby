@@ -9,7 +9,7 @@
  * 'home-owner-mbp', 'example-lab-node-mbp-2' …". None of those labels appears in the
  * text. Root cause: detectNamedDevices' WORD-AS-HINT pass tokenizes the prose
  * and substring-matches each word against every paired label — the driven
- * label's OWN tokens (cql / stanne / mbp) fan out to its near-identical
+ * label's OWN tokens (lab / node / mbp) fan out to its near-identical
  * siblings, so naming ONE device reads as naming the whole family.
  *
  * The fix has two layers, both pinned here:
@@ -76,7 +76,7 @@ const TICKET_TASK =
 
 // The d427c381 incident fleet + text, for the recall replays.
 const INCIDENT_FLEET = () => [
-  row({ id: "agent-mini", label: "home-owner-mac-mini", deviceName: "mini.local", deviceId: "device-mini", isDefault: true }),
+  row({ id: "agent-mini", label: "example-tailnet-peer", deviceName: "mini.local", deviceId: "device-mini", isDefault: true }),
   row({ id: "agent-mbp", label: "example-lab-node-mbp1", deviceName: "mbp-1.local", deviceId: "device-mbp" }),
 ];
 const INCIDENT_TASK = "Check the menu bar on example-lab-node-mbp1 — is capture healthy?";
@@ -308,14 +308,14 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
   describe("conductor round 4: a device identifier inside a URL / path token never names a device", () => {
     const fleet = () => [
       row({ id: "agent-home", label: "home-owner-mbp", deviceName: "home-owner-mbp.local", deviceId: "device-home" }),
-      row({ id: "agent-mini", label: "home-owner-mac-mini", deviceName: "mini.local", deviceId: "device-mini", isDefault: true }),
+      row({ id: "agent-mini", label: "example-tailnet-peer", deviceName: "mini.local", deviceId: "device-mini", isDefault: true }),
     ];
     const PATH_TASKS = [
-      "Open https://example.test/homeownermacmini/status",
-      "Open https://example.test/home.owner.mac.mini/status",
-      "Open C:\\tmp\\homeownermacmini\\status",
-      "Open C:\\tmp\\home.owner.mac.mini\\status",
-      "Open https://example.test/home-owner-mac-mini/status",
+      "Open https://example.test/exampletailnetpeer/status",
+      "Open https://example.test/example.tailnet.peer/status",
+      "Open C:\\tmp\\exampletailnetpeer\\status",
+      "Open C:\\tmp\\example.tailnet.peer\\status",
+      "Open https://example.test/example-tailnet-peer/status",
       "Open https://example.test/home_owner_mac_mini/status",
     ];
     it.each(PATH_TASKS)("detectNamedDevices names nothing for %s", (task) => {
@@ -339,29 +339,29 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
     describe("conductor round 5: ADDRESS-AWARE (query / percent-encoded / host name no device; prose still names)", () => {
       const fleet = () => [
         row({ id: "agent-office", label: "Office Box", deviceName: "office-box.local", deviceId: "device-office", isDefault: true }),
-        row({ id: "agent-mini", label: "home-owner-mac-mini", deviceName: "mini.local", deviceId: "device-mini" }),
+        row({ id: "agent-mini", label: "example-tailnet-peer", deviceName: "mini.local", deviceId: "device-mini" }),
       ];
       const ADDRESS_TASKS = [
-        "Open ?next=home-owner-mac-mini",
-        "Open www.example.test?next=home-owner-mac-mini",
-        "Open homeownermacmini%2Fstatus",
-        "Open home-owner-mac-mini%2Fstatus",
-        "Open home-owner-mac-mini.example.test/status",
+        "Open ?next=example-tailnet-peer",
+        "Open www.example.test?next=example-tailnet-peer",
+        "Open exampletailnetpeer%2Fstatus",
+        "Open example-tailnet-peer%2Fstatus",
+        "Open example-tailnet-peer.example.test/status",
         // review at b71cb831: scheme-less and relative address shapes
-        "Open example.test/home-owner-mac-mini",
-        "Open example.test/homeownermacmini/status",
-        "Open foo/home-owner-mac-mini/status",
+        "Open example.test/example-tailnet-peer",
+        "Open example.test/exampletailnetpeer/status",
+        "Open foo/example-tailnet-peer/status",
         // conductor review at b71cb831: one-slash, no-dot path
-        "Open foo/home-owner-mac-mini",
+        "Open foo/example-tailnet-peer",
         "Open foo/mini.local",
-        "Open 10.0.0.5/home-owner-mac-mini/status",
-        "Open ?home-owner-mac-mini",
-        "Open <https://example.test/home-owner-mac-mini>",
-        "Open \"https://example.test/home-owner-mac-mini\"",
-        "See [status](https://example.test/home-owner-mac-mini \"the status page\")",
-        "Mailto:home-owner-mac-mini@example.test",
-        "Open @home-owner-mac-mini",
-        "Open #home-owner-mac-mini",
+        "Open 10.0.0.5/example-tailnet-peer/status",
+        "Open ?example-tailnet-peer",
+        "Open <https://example.test/example-tailnet-peer>",
+        "Open \"https://example.test/example-tailnet-peer\"",
+        "See [status](https://example.test/example-tailnet-peer \"the status page\")",
+        "Mailto:example-tailnet-peer@example.test",
+        "Open @example-tailnet-peer",
+        "Open #example-tailnet-peer",
       ];
       it.each(ADDRESS_TASKS)("an address names NO device: %s", (task) => {
         expect(detectExactNamedDevices(task, fleet())).toEqual([]);
@@ -376,52 +376,52 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
       });
 
       it("a Markdown link's VISIBLE text still names the device (the URL behind it does not)", () => {
-        expect(detectNamedDevices("Check [home-owner-mac-mini](https://x.test)", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
+        expect(detectNamedDevices("Check [example-tailnet-peer](https://x.test)", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
       });
       it("prose separated by punctuation still names every device listed", () => {
-        expect(detectNamedDevices("Check home-owner-mac-mini/Office Box", fleet()).map((d: any) => d.id)).toEqual(["agent-office", "agent-mini"]);
-        expect(detectNamedDevices("Check home-owner-mac-mini,8/10", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
+        expect(detectNamedDevices("Check example-tailnet-peer/Office Box", fleet()).map((d: any) => d.id)).toEqual(["agent-office", "agent-mini"]);
+        expect(detectNamedDevices("Check example-tailnet-peer,8/10", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
       });
       it("omitted param + two devices separated by a slash → REFUSED with the list (no implicit pick)", async () => {
         mockListAgents.mockResolvedValue(fleet());
-        const sel = await selectComputerDriver("user-1", undefined, "Check home-owner-mac-mini/Office Box");
+        const sel = await selectComputerDriver("user-1", undefined, "Check example-tailnet-peer/Office Box");
         expect(sel.driver).toBeNull();
-        expect(sel.taskTextNamedDevices).toEqual(expect.arrayContaining(["Office Box", "home-owner-mac-mini"]));
+        expect(sel.taskTextNamedDevices).toEqual(expect.arrayContaining(["Office Box", "example-tailnet-peer"]));
       });
     });
 
     describe("conductor round 6 (review at 76c6ed70): slash sides, Markdown titles, mid-token markers, bracketed paths", () => {
       const fleet = () => [
         row({ id: "agent-office", label: "Office Box", deviceName: "office-box.local", deviceId: "device-office", isDefault: true }),
-        row({ id: "agent-mini", label: "home-owner-mac-mini", deviceName: "mini.local", deviceId: "device-mini" }),
+        row({ id: "agent-mini", label: "example-tailnet-peer", deviceName: "mini.local", deviceId: "device-mini" }),
         row({ id: "agent-mbp", label: "MacBook Pro", deviceName: "macbook-pro.local", deviceId: "device-mbp" }),
         row({ id: "agent-long", label: "Long Office Cupboard Pro Max", deviceName: "office-box-pro-max.local", deviceId: "device-long" }),
       ];
       // [task, ids named by detectExactNamedDevices, ids named by detectNamedDevices]
       const PROSE: Array<[string, string[]]> = [
-        ["on my Office Box/home-owner-mac-mini window", ["agent-office", "agent-mini"]],
-        ["Check home-owner-mac-mini/Office Box", ["agent-office", "agent-mini"]],
-        ["check home-owner-mac-mini,mini.local/10", ["agent-mini"]],
-        ["check home-owner-mac-mini,8/10", ["agent-mini"]],
-        ["rate home-owner-mac-mini/10", ["agent-mini"]],
+        ["on my Office Box/example-tailnet-peer window", ["agent-office", "agent-mini"]],
+        ["Check example-tailnet-peer/Office Box", ["agent-office", "agent-mini"]],
+        ["check example-tailnet-peer,mini.local/10", ["agent-mini"]],
+        ["check example-tailnet-peer,8/10", ["agent-mini"]],
+        ["rate example-tailnet-peer/10", ["agent-mini"]],
         ["rate mini.local/10", ["agent-mini"]],
         ["MacBook Pro,8/10", ["agent-mbp"]],
         ["MacBook Pro/10", ["agent-mbp"]],
         ["and/or km/h 8/10", []],
-        ["on my home-owner-mac-mini/Long Office Cupboard Pro Max screen", ["agent-mini", "agent-long"]],
-        ["Long Office Cupboard Pro Max/home-owner-mac-mini", ["agent-mini", "agent-long"]],
+        ["on my example-tailnet-peer/Long Office Cupboard Pro Max screen", ["agent-mini", "agent-long"]],
+        ["Long Office Cupboard Pro Max/example-tailnet-peer", ["agent-mini", "agent-long"]],
       ];
       const ADDRESSES: string[] = [
-        "Open home-owner-mac-mini/status in Safari",
+        "Open example-tailnet-peer/status in Safari",
         "Open Office Box/status in Finder",
-        "Open foo/home-owner-mac-mini",
+        "Open foo/example-tailnet-peer",
         "Open foo/mini.local",
-        'See [status](https://example.test "home-owner-mac-mini")',
-        "Open example.test?next=home-owner-mac-mini in Safari",
-        "Open example.test#home-owner-mac-mini in Safari",
+        'See [status](https://example.test "example-tailnet-peer")',
+        "Open example.test?next=example-tailnet-peer in Safari",
+        "Open example.test#example-tailnet-peer in Safari",
         "Mail owner@mini.local",
-        "Open foo/(home-owner-mac-mini) in Finder",
-        "Open foo/[home-owner-mac-mini] in Finder",
+        "Open foo/(example-tailnet-peer) in Finder",
+        "Open foo/[example-tailnet-peer] in Finder",
         "Open foo/(Office Box) in Finder",
         "Open foo/[Office Box] in Finder",
         "Open foo/agent-mini in Finder",
@@ -448,7 +448,7 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
         mockListAgents.mockResolvedValue(fleet());
         const sel = await selectComputerDriver("user-1", "MacBook Pro", task);
         expect(sel.agentId).toBe("agent-mbp");
-        // 'on my Office Box/home-owner-mac-mini window' names neither driven device in the reverse case
+        // 'on my Office Box/example-tailnet-peer window' names neither driven device in the reverse case
         expect(sel.taskTextNamesOtherThanParam ?? []).toEqual(
           ids.filter((id) => id !== "agent-mbp").map((n) => nameOfId(fleet(), n)),
         );
@@ -501,9 +501,9 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
     });
 
     it("control: the same spellings in PROSE still name the Mac (the guard is not weakened)", () => {
-      expect(detectNamedDevices("open homeownermacmini status", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
-      expect(detectNamedDevices("open home.owner.mac.mini status", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
-      expect(detectNamedDevices("open home-owner-mac-mini status", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
+      expect(detectNamedDevices("open exampletailnetpeer status", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
+      expect(detectNamedDevices("open example.tailnet.peer status", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
+      expect(detectNamedDevices("open example-tailnet-peer status", fleet()).map((d: any) => d.id)).toEqual(["agent-mini"]);
     });
   });
 

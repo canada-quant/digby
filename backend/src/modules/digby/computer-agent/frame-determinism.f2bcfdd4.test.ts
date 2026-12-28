@@ -2,7 +2,7 @@
  * Ticket f2bcfdd4 — computer_task frame observation was NONDETERMINISTIC.
  *
  * THE MISHAP (owner report via an agent, 2026-11-07 19:05-19:10Z, paired Windows
- * box lab-work-msi-win, agent v0.9.1). 4/4 `computer_task` dispatches failed to
+ * box examplelabtenant-msi-win, agent v0.9.1). 4/4 `computer_task` dispatches failed to
  * return the CURRENT frame's text, in three distinct ways:
  *
  *   1. Two returned NO report at all (13 frames captured, noChangeStrikes=1;

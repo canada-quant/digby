@@ -177,7 +177,7 @@ export type DeviceMatch<T> =
 // owner's default Mac and the result header named it, so a lane could report
 // "capture is healthy" from the WRONG machine (the live incident: the
 // peruse lane nearly cleared a capture-dead diagnosis off a healthy capture
-// of home-owner-mac-mini). detectNamedDevices is the PURE half of the guard:
+// of example-tailnet-peer). detectNamedDevices is the PURE half of the guard:
 // find every paired device whose label / deviceName / id / deviceId appears
 // verbatim in the task text (exact or word-boundary, NOT substring —
 // 'mini' must not match inside 'minimal'), via the same normalize/alias
@@ -225,13 +225,13 @@ const ID_START = "(?<![a-z0-9])(?<![a-z0-9]\\s*[-_])(?<![a-z0-9]\\.)";
  * maskAddresses() output — the text with every ADDRESS blanked to spaces —
  * so an identifier never matches inside one: a URL (scheme or 'www.', any
  * segment), a bare query string ('?next=…'), a percent-encoded path
- * ('…%2F…'), a slash-less host name ('home-owner-mac-mini.example.test')
+ * ('…%2F…'), a slash-less host name ('example-tailnet-peer.example.test')
  * or a Windows / UNC path. Before this both auto-bound the named machine
  * and could run the task on the wrong computer. Every form (verbatim, token,
  * compact) is barred because the mask is applied before Pass 1's match AND
  * before Pass 2's mask. A slash with no address marker is ordinary prose
- * punctuation: the VISIBLE text of a Markdown link ('[home-owner-mac-mini]
- * (https://x.test)') and 'home-owner-mac-mini/Office Box' still name their
+ * punctuation: the VISIBLE text of a Markdown link ('[example-tailnet-peer]
+ * (https://x.test)') and 'example-tailnet-peer/Office Box' still name their
  * devices.
  *
  * WHITESPACE BOUNDARY (conductor round 5): a label that contains spaces must
@@ -354,11 +354,11 @@ function whitespaceNeighbors(
  *  • a token with two or more slashes, or ONE slash that is not prose. A
  *    single slash is decided from the text on each side of the actual slash:
  *      – a whole device identifier on BOTH sides is prose
- *        ('home-owner-mac-mini/Office Box' and the reverse order);
+ *        ('example-tailnet-peer/Office Box' and the reverse order);
  *      – a whole identifier on the left with a bare number on the right is a
- *        rating ('home-owner-mac-mini/10', '…,8/10');
+ *        rating ('example-tailnet-peer/10', '…,8/10');
  *      – otherwise a whole identifier directly after the slash is a path
- *        segment ('foo/home-owner-mac-mini', 'home-owner-mac-mini/status');
+ *        segment ('foo/example-tailnet-peer', 'example-tailnet-peer/status');
  *      – with no identifier on either side it stays prose only when every
  *        comma / slash segment is a plain word or number ('and/or', 'km/h').
  *    A dotted spelling of a paired label / deviceName ('office.box.local') is
@@ -411,7 +411,7 @@ function maskAddresses<T extends { id?: string | null; label: string; deviceName
     const double = core.split("/").length - 1 >= 2;
     const p = off + lead + core.indexOf("/");
     // The run immediately left of the slash; with a comma list the identifier
-    // is the piece before the last ('home-owner-mac-mini,8/10', '…,mini.local/10').
+    // is the piece before the last ('example-tailnet-peer,8/10', '…,mini.local/10').
     const leftAtom = (noLinks.slice(0, p).match(/[^\s;:()[\]<>"'`]+$/)?.[0]) || "";
     const pieces = leftAtom.split(",");
     const lAtom = pieces.length > 1 ? pieces[pieces.length - 2] : leftAtom;
