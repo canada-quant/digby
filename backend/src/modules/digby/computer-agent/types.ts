@@ -534,13 +534,13 @@ export interface ComputerHarnessCounters {
    *  header segment — e.g. `1 display: #2 DELL U2723QE 3840×2162 at 0,0` —
    *  so the calling model reads EVERY display, not just the count. Empty
    *  string when the agent sent no list (older agents). */
-  displayList: string;
+  displayList?: string;
   /** 6e72d4f4: the agent's latest NON-EMPTY capture-honesty warning
    *  (frontmost window off-topology / unresolvable capture target), verbatim —
  *  the header is the surface a calling lane reads as ground truth, so an
    *  earlier warning stays visible even if a later frame resolved cleanly
    *  (clean() strips brackets/newlines when rendering). Empty when none. */
-  captureWarning: string;
+  captureWarning?: string;
   /** Harness positive-control probes run / passed (fix #2). */
   probesRun: number;
   probesPassed: number;
