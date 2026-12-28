@@ -42,8 +42,31 @@
  * rows are ordinary distributed wrong-password traffic, and the detector —
  * not the ticket queue — is the mechanism that acts on a real spike.
  */
+jest.mock('../../config/database', () => ({ __esModule: true, default: {} }));
+jest.mock('../../config/redis', () => ({ __esModule: true, default: {} }));
+jest.mock('../../utils/logger', () => ({
+  __esModule: true,
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), log: jest.fn() },
+}));
+jest.mock('./platform/loop-metrics.service', () => ({
+  __esModule: true,
+  recordLoopMetric: jest.fn(),
+  LOOP_METRIC_KINDS: { LOG_SIGNAL_SWEEP: 'log_signal_sweep' },
+}));
+
 import fs from 'fs';
 import path from 'path';
+import { normalizeLogMessage } from './fleet/log-signal-sweep.service';
+import {
+  ACCEPTANCE_METRIC_DESIGNED_CLASS_KEY,
+  AUTOFILER_DEFAULT_METRIC_SOURCE,
+  designedAlarmOfMetric,
+  designedObservabilityOfFingerprint,
+  fingerprintOfLogSignalTitle,
+  logSignalDefaultMetric,
+  logSignalNoBarContext,
+  retireDesignedDefaultMetric,
+} from './feedback/acceptance-metric-defaults';
 
 const BACKEND_SRC = path.join(__dirname, '..', '..');
 function read(rel: string): string {
@@ -92,5 +115,115 @@ describe('bba09037 — a failed LOGIN stays a warn: it is the attack-recall sign
     // on account deletion's confirm dialog.
     expect(throws.length).toBe(3);
     expect(auth).toContain('const isValidPassword = await comparePassword(data.password, user.password);');
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 2026-12-28 — REGISTRY HEAL (ticket bba09037, family lane 68508874). The ticket
+// was reopened after the Nov-11 ADJ-2 close landed `deployed_verified` (the
+// auto-filer bar happened to measure 2 <= 2 on 2026-11-12) and a normal 4-row
+// day (2026-12-27: four error-handler warn rows, all AuthService.login 401s)
+// re-filed it. The class joins DESIGNED_OBSERVABILITY_SIGNATURES so the
+// unattainable `app_error_log_count <= 2 / 24 h` volume bar is neither minted
+// on new filings nor kept on the existing row (read-time retire).
+// ═════════════════════════════════════════════════════════════════════════════
+
+const CLASS_ID = 'login-failed-401-invalid-credentials';
+const ROW = 'Invalid credentials';
+const FP = 'invalid credentials';
+
+// The STORED auto-filer bar from THIS ticket's context (source
+// 'autofiler-default', baseline 36 rows / 6 h at filing, target 2).
+const BAR = {
+  probe: 'app_error_log_count' as const,
+  params: {
+    level: 'warn',
+    source: 'error-handler',
+    messagePattern: 'invalid credentials',
+    excludeLogClass: 'external',
+  },
+  operator: '<=' as const,
+  target: 2,
+  windowHours: 24,
+};
+
+describe('bba09037 — registry heal (lane 68508874): the failed-login 401 class gets NO volume bar', () => {
+  it('binds the ticket fingerprint: normalizeLogMessage keeps the exact phrase', () => {
+    expect(normalizeLogMessage(ROW)).toBe(FP);
+    expect(fingerprintOfLogSignalTitle('log-signal: ' + FP)).toBe(FP);
+  });
+
+  it('the designed-observability registry matches this fingerprint (the heal id added by this lane)', () => {
+    expect(designedObservabilityOfFingerprint(FP, ROW)?.id).toBe(CLASS_ID);
+    // fingerprint-only call (the retire path passes no exampleMessage)
+    expect(designedObservabilityOfFingerprint(FP)?.id).toBe(CLASS_ID);
+    const stamp = logSignalNoBarContext(FP, ROW);
+    expect(stamp).toMatchObject({
+      acceptanceMetricMissing: true,
+      [ACCEPTANCE_METRIC_DESIGNED_CLASS_KEY]: CLASS_ID,
+    });
+  });
+
+  it('logSignalDefaultMetric mints NO bar for this signal — the unattainable `<= 2/24h` shape can never return', () => {
+    expect(logSignalDefaultMetric({
+      fingerprint: normalizeLogMessage(ROW),
+      exampleMessage: ROW,
+      levels: ['warn'],
+      sources: ['error-handler'],
+      quietTarget: 2,
+    })).toBeNull();
+  });
+
+  it('retireDesignedDefaultMetric drains the STORED autofiler-default bar this ticket carries (the read-time half of the heal)', () => {
+    expect(retireDesignedDefaultMetric(BAR, AUTOFILER_DEFAULT_METRIC_SOURCE, FP)).toMatchObject({
+      retired: true,
+      metric: null,
+      designed: { id: CLASS_ID, class: 'designed-observability' },
+    });
+    // with the raw row (the verifier passes both)
+    expect(retireDesignedDefaultMetric(BAR, 'autofiler-default', FP, ROW).retired).toBe(true);
+    // ABSENT source counts as auto-filed — also retired.
+    expect(retireDesignedDefaultMetric(BAR, undefined, FP).retired).toBe(true);
+    // A lane's hand-authored bar is its own judgement — never touched.
+    expect(retireDesignedDefaultMetric(BAR, 'lane-authored', FP).retired).toBe(false);
+    // An UNRELATED fingerprint keeps its bar (the retire is class-scoped).
+    expect(retireDesignedDefaultMetric(BAR, 'autofiler-default', 'oauth: invalid credentials').retired).toBe(false);
+  });
+
+  it('the metric-surface ruling path matches too — and needs the fingerprint to agree (metricNeedsFingerprint)', () => {
+    expect(designedAlarmOfMetric(BAR, 'autofiler-default', FP, ROW)).toMatchObject({
+      id: CLASS_ID,
+      class: 'designed-observability',
+    });
+    // Without a fingerprint the bare fragment is ambiguous — no claim.
+    expect(designedAlarmOfMetric(BAR, 'autofiler-default')).toBeNull();
+    // A DIFFERENT ticket whose fragment happens to be the bare phrase but whose
+    // fingerprint is another class keeps its own bar.
+    expect(designedAlarmOfMetric(BAR, 'autofiler-default', 'oauth: invalid credentials', 'OAuth: Invalid credentials')).toBeNull();
+    // The provenance escape hatch (explicitlyHandAuthored): a lane's own
+    // marker is never redirected.
+    expect(designedAlarmOfMetric(BAR, 'lane-authored', FP, ROW)).toBeNull();
+  });
+
+  it('PRECISION (registry boundary): a message that merely embeds the phrase or a variant never matches', () => {
+    const lookalikes = [
+      'OAuth: Invalid credentials',
+      'Invalid credentials for provider google',
+      'BigQuery: invalid credentials (401)',
+      'Failed login: Invalid credentials',
+    ];
+    for (const row of lookalikes) {
+      const fp = normalizeLogMessage(row);
+      expect(designedObservabilityOfFingerprint(fp, row)).toBeNull();
+      expect(logSignalDefaultMetric({ fingerprint: fp, exampleMessage: row, levels: ['warn'], sources: ['error-handler'], quietTarget: 2 })).not.toBeNull();
+    }
+  });
+
+  it('the emit site stays pinned unchanged (warn = attack-recall signal; the demotion still excludes a login 401)', () => {
+    const handler = read('middleware/error-handler.ts');
+    expect(handler).toContain('return err instanceof AppError && statusCode === 401 && !isLogin;');
+    expect(handler).toContain("else logger.warn('Client error:', logMeta);");
+    const auth = read('modules/auth/auth.service.ts');
+    expect((auth.match(/throw new AppError\(401, 'Invalid credentials'\);/g) ?? []).length).toBe(3);
   });
 });
