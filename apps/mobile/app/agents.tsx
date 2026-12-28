@@ -6,19 +6,20 @@
 
 import React, { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { Redirect, useFocusEffect, useRouter } from 'expo-router';
+import { ChevronRight, Sparkles } from 'lucide-react-native';
 import type { WidgetSummaryAgent } from '@digby/api';
-import { useAuth } from '../../lib/auth-context';
-import { useTheme } from '../../lib/theme';
-import { useLocale, useT } from '../../lib/i18n';
-import { relativeTime } from '../../lib/format';
-import { useOnline } from '../../lib/network';
-import { useOnForeground } from '../../lib/app-sync';
-import { readPinnedAgents, refreshWidgets } from '../../lib/widget-sync';
-import { CenteredState, Chip, OfflineBanner } from '../../components/ui';
+import { useAuth } from '../lib/auth-context';
+import { useTheme } from '../lib/theme';
+import { useLocale, useT } from '../lib/i18n';
+import { relativeTime } from '../lib/format';
+import { useOnline } from '../lib/network';
+import { useOnForeground } from '../lib/app-sync';
+import { readPinnedAgents, refreshWidgets } from '../lib/widget-sync';
+import { CenteredState, Chip, OfflineBanner } from '../components/ui';
 
 export default function Agents() {
-  const { api } = useAuth();
+  const { api, user } = useAuth();
   const router = useRouter();
   const { colors } = useTheme();
   const t = useT('agents');
@@ -30,7 +31,6 @@ export default function Agents() {
   const [error, setError] = useState<string | undefined>();
   const [refreshing, setRefreshing] = useState(false);
 
-  // One call feeds the list AND the widgets / shortcuts (counts only).
   const load = useCallback(async () => {
     const summary = await refreshWidgets(api);
     setPinned(await readPinnedAgents());
@@ -44,10 +44,14 @@ export default function Agents() {
 
   useFocusEffect(
     useCallback(() => {
-      void load();
-    }, [load])
+      if (user) void load();
+    }, [load, user])
   );
-  useOnForeground(() => void load());
+  useOnForeground(() => {
+    if (user) void load();
+  });
+
+  if (user === undefined) return <Redirect href="/sign-in" />;
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -55,7 +59,8 @@ export default function Agents() {
     setRefreshing(false);
   };
 
-  const statusLabel = (s: WidgetSummaryAgent['status']) => (s === 'active' ? t('statusActive') : s === 'stopped' ? t('statusStopped') : t('statusPaused'));
+  const statusLabel = (s: WidgetSummaryAgent['status']) =>
+    s === 'active' ? t('statusActive') : s === 'stopped' ? t('statusStopped') : t('statusPaused');
   const sorted = (agents ?? []).slice().sort((a, b) => Number(pinned.includes(b.id)) - Number(pinned.includes(a.id)));
 
   return (
@@ -65,7 +70,7 @@ export default function Agents() {
         data={sorted}
         keyExtractor={(a) => a.id}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
-        contentContainerStyle={sorted.length ? { padding: 12, gap: 10 } : styles.grow}
+        contentContainerStyle={sorted.length ? { padding: 14, gap: 10 } : styles.grow}
         ListEmptyComponent={
           error && agents === null ? (
             <CenteredState title={tc('errorTitle')} body={error} actionLabel={tc('retry')} onAction={() => void load()} />
@@ -84,28 +89,44 @@ export default function Agents() {
               onPress={() => router.push(`/agent/${item.id}`)}
               accessibilityRole="button"
               accessibilityLabel={t('openA11y', { name: item.name, status })}
-              accessibilityHint={[
-                item.openFindings ? t('openFindings', { count: item.openFindings }) : null,
-                waiting ? t('waiting', { count: waiting }) : null,
-              ].filter(Boolean).join(', ') || undefined}
-              style={({ pressed }) => [styles.card, { backgroundColor: colors.surface, borderColor: colors.border, opacity: pressed ? 0.85 : 1 }]}
+              accessibilityHint={
+                [
+                  item.openFindings ? t('openFindings', { count: item.openFindings }) : null,
+                  waiting ? t('waiting', { count: waiting }) : null,
+                ]
+                  .filter(Boolean)
+                  .join(', ') || undefined
+              }
+              style={({ pressed }) => [
+                styles.card,
+                { backgroundColor: colors.raised, borderColor: colors.border, opacity: pressed ? 0.85 : 1 },
+              ]}
             >
               <View style={styles.titleRow}>
-                <Text style={styles.emoji} accessibilityElementsHidden importantForAccessibility="no">
-                  {item.emoji || '🤖'}
-                </Text>
+                <View
+                  style={[styles.iconBadge, { backgroundColor: colors.hover, borderColor: colors.border }]}
+                  accessibilityElementsHidden
+                  importantForAccessibility="no"
+                >
+                  <Sparkles size={15} color={colors.textMuted} strokeWidth={1.75} />
+                </View>
                 <Text style={[styles.name, { color: colors.text }]} numberOfLines={2}>
                   {item.name}
                 </Text>
                 {pinned.includes(item.id) ? <Chip label={t('pinned')} /> : null}
-                {item.role === 'manager' || item.role === 'collaborator' ? <Chip label={item.role === 'manager' ? t('roleManager') : t('roleCollaborator')} /> : null}
+                <ChevronRight size={17} color={colors.textFaint} strokeWidth={1.75} />
               </View>
               <View style={styles.chips}>
                 <Chip label={item.running ? t('running') : status} tone={item.status === 'active' ? 'accent' : 'warning'} />
+                {item.role === 'manager' || item.role === 'collaborator' ? (
+                  <Chip label={item.role === 'manager' ? t('roleManager') : t('roleCollaborator')} />
+                ) : null}
                 {item.openFindings ? <Chip label={t('openFindings', { count: item.openFindings })} /> : null}
                 {waiting ? <Chip label={t('waiting', { count: waiting })} tone="danger" /> : null}
               </View>
-              <Text style={[styles.meta, { color: colors.textFaint }]}>{when ? t('lastActivity', { when }) : t('noActivity')}</Text>
+              <Text style={[styles.meta, { color: colors.textFaint }]}>
+                {when ? t('lastActivity', { when }) : t('noActivity')}
+              </Text>
             </Pressable>
           );
         }}
@@ -116,11 +137,10 @@ export default function Agents() {
 
 const styles = StyleSheet.create({
   grow: { flexGrow: 1 },
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, gap: 8 },
+  card: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 8 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  emoji: { fontSize: 24 },
-  name: { flex: 1, fontSize: 17, fontWeight: '600' },
+  iconBadge: { width: 32, height: 32, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
+  name: { flex: 1, fontSize: 16.5, fontWeight: '600' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  meta: { fontSize: 13 },
+  meta: { fontSize: 12.5 },
 });
-

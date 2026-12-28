@@ -11,6 +11,7 @@
  *   digby://chat/<id>                            a chat
  *   digby://chats                                the Chats tab
  *   digby://new-chat                             a new chat
+ *   digby://share[?url=&text=&title=&handoff=]   share sheet / Side Chat intake
  *   digby://intent/<id>                          finish a Shortcuts action (iOS App Intents)
  *   digby://settings[/notifications|/server]     Settings
  *
@@ -67,10 +68,22 @@ export function hrefFromUrl(url: string): string | null {
     }
     case 'chat':
       return id && ID.test(id) && !extra ? `/chat/${id}` : null;
+    case 'finding':
+      return id && ID.test(id) && !extra ? `/finding/${id}` : null;
     case 'chats':
       return id ? null : '/chats';
     case 'new-chat':
       return id ? null : '/new-chat';
+    case 'share': {
+      if (id || extra) return null;
+      const allowedKeys = ['url', 'text', 'title', 'handoff', 'fileUri', 'mimeType', 'fileName', 'fileSize'] as const;
+      const qs: string[] = [];
+      for (const k of allowedKeys) {
+        const val = p.query[k];
+        if (val) qs.push(`${k}=${encodeURIComponent(val)}`);
+      }
+      return qs.length ? `/share?${qs.join('&')}` : '/share';
+    }
     case 'intent':
       return id && ID.test(id) && !extra ? `/intent/${id}` : null;
     case 'settings':
@@ -93,6 +106,7 @@ export function hrefFromNotificationData(data: unknown): string {
     const href = hrefFromUrl(d.url);
     if (href) return href;
   }
+  if (typeof d.findingId === 'string' && ID.test(d.findingId)) return `/finding/${d.findingId}`;
   if (typeof d.chatId === 'string' && ID.test(d.chatId)) return `/chat/${d.chatId}`;
   if (typeof d.agentId === 'string' && ID.test(d.agentId)) return `/agent/${d.agentId}`;
   return '/inbox';

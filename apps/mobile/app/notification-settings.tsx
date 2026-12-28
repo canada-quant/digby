@@ -159,7 +159,7 @@ export default function NotificationSettings() {
       {agents.map((a) => (
         <Card key={a.id} style={{ marginBottom: 10 }}>
           <Text style={[styles.agentName, { color: colors.text }]} accessibilityRole="header">
-            {`${a.emoji ? `${a.emoji} ` : ''}${a.name}`}
+            {a.name}
           </Text>
           {!hasOverrides(prefs, a.id) ? <Text style={[styles.hint, { color: colors.textFaint }]}>{t('usesDefault')}</Text> : null}
           {AGENT_CATEGORIES.map((c) => (
