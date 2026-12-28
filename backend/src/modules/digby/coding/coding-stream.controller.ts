@@ -782,6 +782,7 @@ class CodingStreamController {
     const cursorTrusted = requested.runId !== null && requested.runId === run.id;
     let cursor = requested.runId !== null && !cursorTrusted ? -1 : requested.seq;
     let firstPoll = true;
+    let sawAnyRow = false;
     let polling = false;
     let ended = false;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -820,6 +821,7 @@ class CodingStreamController {
           writer.writeRow(row);
           cursor = row.seq;
           arrived++;
+          sawAnyRow = true;
           if (row.type === 'complete' || row.type === 'error') sawTerminal = true;
         }
         writer.flush();
@@ -832,9 +834,11 @@ class CodingStreamController {
           res.write(`data: ${JSON.stringify({ type: 'replay_end', data: { throughSeq: cursor } })}\n\n`);
         }
         // The worker appends the terminal event BEFORE finalizeAgentRun flips
-        // the row, so a terminal row with nothing new means the log's terminal
-        // event was already streamed above (or lost with its writer) — end
-        // honestly either way. A reconnecting client's replay serves the rest.
+        // the row, so a terminal row with nothing new means either the terminal
+        // event was already streamed OR it landed in the tiny window between our
+        // getAgentEventsAfter read above and the status read below. Run ONE
+        // final sweep + flush before ending so final text/complete/error events
+        // are never dropped (Wave 9B Server P1 #9).
         if (!arrived) {
           const row = await prisma.agentRun.findUnique({ where: { id: run.id }, select: { status: true } }).catch(() => null);
           // 'interrupted' stays OPEN: a deploy-bounced run is re-claimed within
@@ -842,7 +846,24 @@ class CodingStreamController {
           // tail poller picks them up on this connection (2026-08-28 replay-loop
           // fix). A run the reaper eventually fails flips to 'failed' and ends
           // the stream honestly here.
-          if (row && row.status !== 'queued' && row.status !== 'running' && row.status !== 'interrupted') end();
+          if (row && row.status !== 'queued' && row.status !== 'running' && row.status !== 'interrupted') {
+            const sweepAfter = !cursorTrusted && !sawAnyRow ? -1 : cursor;
+            const finalRows = await getAgentEventsAfter(run.id, sweepAfter)
+              .catch(() => [] as Array<{ seq: number; type: string; payload: any }>);
+            if (finalRows.length && !ended && !res.writableEnded) {
+              const finalWriter = createFrameWriter((chunk) => res.write(chunk), run.id, viewMode);
+              for (const finalRow of finalRows) {
+                if (ended || res.writableEnded) break;
+                if (finalRow.type === 'init' && !cursorTrusted) cursor = -1;
+                if (cursor >= 0 && finalRow.seq <= cursor) continue;
+                finalWriter.writeRow(finalRow);
+                cursor = finalRow.seq;
+                sawAnyRow = true;
+              }
+              finalWriter.flush();
+            }
+            end();
+          }
         }
       } finally {
         polling = false;
@@ -970,7 +991,15 @@ class CodingStreamController {
     // and close the flagged owner-question rows for the same decision. No
     // content heuristics: any text while a card is live answers it; the parked
     // agent gets the full text and can re-ask if it was off-topic.
-    if (text.trim()) {
+    // Message-as-answer (ticket 356d21bb, Gap C + Wave 9B Class 2.1): a run
+    // PARKED in awaitAnswer never reaches the steer drain's step boundary — an
+    // inbound HUMAN message while a question card is live IS the answer. Strictly
+    // gate on human origin so schedule/hook/agent/webhook steers NEVER hijack a
+    // parked human ask_user card. When the human also attached images/files,
+    // persist them on the transcript row AND push an attachment-carrier steer so
+    // the resumed step receives all images/files.
+    const isHumanSteer = !opts?.origin || opts.origin === 'user';
+    if (isHumanSteer && text.trim()) {
       const { resolveParkedQuestionWithOwnerText } = await import('../message-as-answer');
       // The helper scopes owner-question resolution by owner — the session's
       // chat row carries it (coding sessions live on crossModelChat rows, P5-B).
@@ -982,23 +1011,48 @@ class CodingStreamController {
         chatId: sessionId,
         userId: chatUserId,
         text,
-      }).catch(() => ({ resolved: false }));
+      }).catch((): import('../message-as-answer').MessageAsAnswerResult => ({ resolved: false }));
       if (answered.resolved) {
-        // Persist the owner's text as a user row (transcript honesty — same
-        // shape as the steer persistence below) and report DELIVERED: the
-        // message reached the run as the card's answer, so no steer push.
-        await appendCodingMessage({
+        const hasAttachments = images.length > 0 || (opts?.files?.length ?? 0) > 0;
+        const answerMessageId = hasAttachments ? randomUUID() : undefined;
+        if (hasAttachments) {
+          const summaryParts: string[] = [];
+          if (images.length) summaryParts.push(`${images.length} image(s)`);
+          if (opts?.files?.length) summaryParts.push(`${opts.files.length} file(s)`);
+          await pushSteerMessage(sessionId, {
+            text: `[Attachments sent with answer to question: ${summaryParts.join(' and ')}]`,
+            images,
+            ...(opts?.files?.length ? { files: opts.files } : {}),
+            messageIds: [answerMessageId!],
+            ...(opts?.origin ? { origin: opts.origin } : {}),
+          });
+        }
+        const answerMsgPayload = {
           chatId: sessionId,
-          role: 'user',
+          role: 'user' as const,
           content: text.trim(),
-          parts: [{ type: 'text', text: text.trim() }] as unknown as object[],
-          ...(opts?.origin ? {
-            metadata: {
+          parts: [
+            { type: 'text', text: text.trim() },
+            ...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })),
+          ] as unknown as object[],
+          metadata: {
+            ...(opts?.origin ? {
               origin: opts.origin,
               ...(opts.originSourceChatId ? { sourceChatId: opts.originSourceChatId } : {}),
-            },
-          } : {}),
-        }).catch(() => {});
+            } : {}),
+            ...(opts?.files?.length
+              ? { attachments: opts.files.map(f => ({ filename: f.name || 'file', type: f.mediaType })) }
+              : {}),
+            kind: 'question_answer',
+            questionId: answered.questionId ?? '',
+            question: String(answered.question ?? '').slice(0, 400),
+          },
+        };
+        if (answerMessageId) {
+          await appendCodingMessage(answerMsgPayload, answerMessageId).catch(() => {});
+        } else {
+          await appendCodingMessage(answerMsgPayload).catch(() => {});
+        }
         return { steered: true, reason: 'answered_question' };
       }
     }
@@ -1059,6 +1113,21 @@ class CodingStreamController {
         },
       } : {}),
     }, steerMessageId).catch(() => {});
+    // Wave 9B Class 2.3 (finalize TOCTOU guard): if the run finalized between
+    // our pre-push active check and pushSteerMessage, its finalize-time
+    // stranded-steer recovery already ran before our entry hit Redis. Re-check
+    // liveness now and immediately trigger recovery if no active/interrupted
+    // run remains so the steer is never marooned.
+    const stillActive = (await getActiveRunForSession(sessionId).catch(() => active))
+      ?? (await prisma.agentRun.findFirst({
+        where: { sessionId, status: 'interrupted' },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true },
+      }).catch(() => null));
+    if (!stillActive) {
+      const { recoverStrandedSteers } = await import('./steer-recovery');
+      await recoverStrandedSteers(sessionId, 'steer-race').catch(() => false);
+    }
     return { steered: true };
   }
 
@@ -1183,10 +1252,10 @@ class CodingStreamController {
         // A live run re-claimed the row while the stop was applied — it owns the
         // cooperative path now, so fall through and leave it the cancel key.
       }
-      // The worker's 2 s cancel poll takes the key and flips its local
-      // cooperative flag; the run finalizes 'cancelled'. A still-queued run is
-      // cancelled right after its claim — the key outlives the wait (EX 600).
-      await requestRunCancel(id);
+      // The worker's 2 s cancel poll takes the run-scoped cancel key and flips
+      // its local cooperative flag; the run finalizes 'cancelled'. Scoping to
+      // active.id prevents a stale Stop from self-killing the next run (Wave 9B).
+      await requestRunCancel(id, { runId: active.id });
       return res.json({ success: true, data: { stopping: true, ...(cancelledContinuations ? { cancelledContinuations } : {}) } });
     }
     // No active run. Unstick a stuck row ONLY if it's genuinely orphaned — no

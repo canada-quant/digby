@@ -147,17 +147,20 @@ import type { TeamIdentityPolicy } from '../named-agents/team/team-identity';
 import { chatFileToolsFor } from '../shared-chats/chat-file-tools';
 import { notifyChatRoomActivity } from '../shared-chats/chat-room';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
-import { endLiveRun, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, runStartedAt, isRunShutdownInterrupted, type BoundLiveRun } from '../coding/live-runs';
+import { endLiveRun, abortLiveRun, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, runStartedAt, isRunShutdownInterrupted, type BoundLiveRun } from '../coding/live-runs';
 import { wrapInjectWithRetireNudge } from './retire-nudge';
 import { scheduledNotifyBackstopDisabled, scheduleMandatesTrailingNotify, modelAlreadyNotified, isQuietRunReply, buildScheduledNotifyMessage, parseNotifyOutcome } from './trailing-notify-backstop'; // ticket 8aa5688f
 import { resolveTerminalStepOutcome } from './terminal-step-brief'; // ticket 0973bdd7
-import { chatSessionRunKey, markGuestSessionRunLive, clearGuestSessionRunLive } from './guest-session-run';
+import { chatSessionRunKey, claimGuestSessionRunLive, markGuestSessionRunLive, clearGuestSessionRunLive } from './guest-session-run';
 import { isRetiring, retiringSinceIso } from '../coding/retiring';
-import { clearRunEventMirror, chatRunMirrorTap, guestMirrorId } from './run-event-mirror';
+import { clearRunEventMirror, chatRunMirrorTap, guestMirrorId, newRunMirrorMarker, type CoalescedEventTap } from './run-event-mirror';
 import { applyChatRerunTruncation } from './chat-rerun'; // CHAT-2 regenerate / edit-and-resend
 import { guestStreamAttachDisabled } from './stream-drops';
-import { claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun, takeChatRunStopRequest, LIVE_RUN_HEARTBEAT_MS } from './chat-busy';
-import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows, consumePendingUploads, countPending } from './message-queue.service';
+import {
+  claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun, consumeChatClaimRefusal,
+  takeChatRunStopRequest, LIVE_RUN_HEARTBEAT_MS, getOwnedChatLiveRunToken,
+} from './chat-busy';
+import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows, consumePendingUploads, countPending, peekOldest, isDrainCoolingDown, formatCoalescedAgentBatch } from './message-queue.service';
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import {
   classifyRunEnd, rewriteClosingText, armTurnContinuation, nextContinuationRound, planStepCounts,
@@ -401,6 +404,59 @@ export function machineOriginRun(args: Pick<ChatAgentRunArgs, 'messageOrigin' | 
   return !isOwnerDispatchRun({ origin: args.messageOrigin, ownerDispatch: args.ownerDispatch, userTurnAt: args.userTurnAt });
 }
 
+/** Cross-box stop & ask_user resolution poll cadence (1s, non-reentrant). */
+const LIVE_RUN_STOP_POLL_MS = 1_000;
+
+/** Tracks chats where pre-persist aborted because all peeked pending rows were cancelled/consumed while peeking. */
+const cancelledPreDrainChats = new Set<string>();
+
+/** Consume the cancelled-pre-drain flag for `chatId` (used by chat-queue-drain to immediately re-peek). */
+export function consumeCancelledPreDrainChat(chatId: string): boolean {
+  return cancelledPreDrainChats.delete(chatId);
+}
+
+/** Deduplicated bounded retry timers when a run's finalize drain returns false while rows remain queued (Wave 9A P0 #4). */
+const pendingDrainRetryTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+const FINALIZE_DRAIN_RETRY_DELAYS_MS = [3_000, 15_000, 65_000] as const;
+
+function clearPendingDrainRetries(chatId: string): void {
+  const timers = pendingDrainRetryTimers.get(chatId);
+  if (!timers) return;
+  pendingDrainRetryTimers.delete(chatId);
+  for (const t of timers) clearTimeout(t);
+}
+
+/** Test seam: clear any scheduled finalize drain retry timers between cases. */
+export function __clearPendingDrainRetriesForTests(): void {
+  for (const timers of pendingDrainRetryTimers.values()) {
+    for (const t of timers) clearTimeout(t);
+  }
+  pendingDrainRetryTimers.clear();
+}
+
+function scheduleBoundedDrainRetries(chatId: string, userId: string): void {
+  if (pendingDrainRetryTimers.has(chatId)) return;
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  FINALIZE_DRAIN_RETRY_DELAYS_MS.forEach((delay, idx) => {
+    const t = setTimeout(() => {
+      if (idx === FINALIZE_DRAIN_RETRY_DELAYS_MS.length - 1 && pendingDrainRetryTimers.get(chatId) === timers) {
+        pendingDrainRetryTimers.delete(chatId);
+      }
+      void drainChatQueue(chatId, userId).then((started) => {
+        if (started) clearPendingDrainRetries(chatId);
+      }).catch(() => {});
+    }, delay);
+    t.unref?.();
+    timers.push(t);
+  });
+  pendingDrainRetryTimers.set(chatId, timers);
+}
+
+function evictLiveRun(key: string): void {
+  if (typeof abortLiveRun === 'function') abortLiveRun(key);
+  else endLiveRun(key);
+}
+
 export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' | 'isCancelled'>): Promise<string | null> {
   const key = chatAgentRunKey(args);
   const chatId = args.chatId ?? null;
@@ -503,9 +559,28 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   // 2026-10-20): a council straggler that outlives the lead must not write into — or be stopped by — the next run
   // a queue drain starts on the same chat.
   const liveRun = bindLiveRun(key);
-  if (chatId && !(await claimChatLiveRun(chatId, { machineTriggered }))) {
-    endLiveRun(key); // release the local slot — another PROCESS owns this chat
+  const parkableClaim = machineTriggered
+    || !!args.recoveryForMessageId
+    || (Array.isArray(args.drainedPendingIds) && args.drainedPendingIds.length > 0)
+    || !!args.escalation;
+  if (chatId && !(await claimChatLiveRun(chatId, { machineTriggered, failClosed: parkableClaim }))) {
+    evictLiveRun(key); // zero-retention abort — another PROCESS owns this chat, or the Redis claim could not be made
+    if (parkableClaim) consumeChatClaimRefusal(chatId);
     return null;
+  }
+  if (chatId) clearPendingDrainRetries(chatId);
+  const ownedRunToken = chatId && typeof getOwnedChatLiveRunToken === 'function'
+    ? getOwnedChatLiveRunToken(chatId)
+    : null;
+  // Guest (anonymous) cross-instance atomic claim (Wave 9A P1 #10): claim via
+  // Redis SET NX BEFORE touching the event mirror so a 20ms double-send across
+  // boxes never clobbers the active run's mirror or runs two concurrent turns.
+  const guestSessionId = !chatId && args.sessionId ? args.sessionId : null;
+  if (guestSessionId && typeof claimGuestSessionRunLive === 'function') {
+    if (!(await claimGuestSessionRunLive(guestSessionId))) {
+      evictLiveRun(key);
+      return null;
+    }
   }
   // CHAT-2 rerun (regenerate / edit-and-resend): the transcript change happens
   // HERE — after the claim is won, before anything of the run exists — so a
@@ -519,62 +594,64 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       ? await applyChatRerunTruncation({ chatId, userId: args.userId, rerun: args.rerun })
       : ({ ok: false, reason: 'message_gone' } as const);
     if (!applied.ok) {
-      endLiveRun(key);
+      evictLiveRun(key);
       if (chatId) await releaseChatLiveRun(chatId);
       return null;
     }
     args = { ...args, recoveryForMessageId: args.rerun.userMessageId };
   }
   if (chatId) noteChatRunStarted(chatId); // build 2026-10-08 D-1: this chat's submitted delegation tasks are now worked
+  let mirrorTap: CoalescedEventTap | null = null;
   if (chatId) {
     // Cross-instance SSE mirror (run-event-mirror.ts): a viewer whose attach
     // lands on the OTHER blue/green instance tails this capped Redis list.
-    // DEL first — a new run must never replay the previous run's events — and
-    // the DEL is awaited BEFORE the tap is wired so it can't race the run's
-    // first mirrored push. The tap only writes to Redis; local subscribers
-    // are untouched (no double-send on the local attach path).
-    await clearRunEventMirror(chatId);
-    setRunEventTap(key, chatRunMirrorTap(chatId));
+    // DEL + advance generation marker BEFORE the tap is wired so Turn 1's late
+    // rPush / 250ms coalescer flush can never poison Turn 2's mirror (Wave 9A P1 #8).
+    const runMarker = typeof newRunMirrorMarker === 'function' ? newRunMirrorMarker() : undefined;
+    await clearRunEventMirror(chatId, runMarker);
+    mirrorTap = chatRunMirrorTap(chatId, runMarker);
+    setRunEventTap(key, mirrorTap);
   }
   // Heartbeat (chat runs only): keeps the Redis liveness key fresh so peer
-  // instances see the run, and polls the cross-process stop flag — a Stop
-  // pressed against the OTHER instance cancels here, releasing any parked
-  // ask_user wait exactly like the local stop endpoint does.
+  // instances see the run. Stop flags and cross-box ask_user resolutions ride
+  // the 1s non-reentrant stopPoll below (Wave 9A P0 #3 + P1 #5).
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  let stopPoll: ReturnType<typeof setInterval> | null = null;
   if (chatId) {
     heartbeat = setInterval(() => {
       void refreshChatLiveRun(chatId, machineTriggered);
-      void takeChatRunStopRequest(chatId).then(async (stop) => {
-        if (!stop) return;
-        cancelRun(key);
-        const { resolvePendingForSession } = await import('../coding/question-registry');
-        resolvePendingForSession(chatId);
-      }).catch(() => {});
-      // ask_user answers arrive cross-process: when the POST lands on the peer
-      // web instance, the confirmations endpoint RPUSHes this chat's resolution
-      // mailbox — apply each entry to the process-local registry (mirror of
-      // run-executor's worker-side drain; chat runs never drained it before, so
-      // peer-instance answers were dropped and the wait ran to its timeout).
-      void (async () => {
-        const { drainResolutions } = await import('../coding/session-run-lock');
-        const entries = await drainResolutions(chatId);
-        if (!entries.length) return;
-        const { applyQuestionResolution } = await import('../coding/question-registry');
-        const { applyApprovalResolution } = await import('../coding/approval-registry');
-        for (const e of entries) {
-          if (e.kind === 'approval') applyApprovalResolution(e.id, e.decision as 'allow' | 'always' | 'deny');
-          else applyQuestionResolution(e.id, e.answer);
-        }
-      })().catch(() => {});
     }, LIVE_RUN_HEARTBEAT_MS);
     heartbeat.unref?.();
+    let polling = false;
+    stopPoll = setInterval(() => {
+      if (polling) return;
+      polling = true;
+      void (async () => {
+        const stop = await takeChatRunStopRequest(chatId, ownedRunToken ?? undefined).catch(() => false);
+        if (stop) {
+          cancelRun(key);
+          const { resolvePendingForSession } = await import('../coding/question-registry');
+          resolvePendingForSession(chatId);
+        }
+        const { drainResolutions } = await import('../coding/session-run-lock');
+        const entries = await drainResolutions(chatId);
+        if (entries.length) {
+          const { applyQuestionResolution } = await import('../coding/question-registry');
+          const { applyApprovalResolution } = await import('../coding/approval-registry');
+          for (const e of entries) {
+            if (e.kind === 'approval') applyApprovalResolution(e.id, e.decision as 'allow' | 'always' | 'deny');
+            else applyQuestionResolution(e.id, e.answer);
+          }
+        }
+      })().catch(() => {}).finally(() => { polling = false; });
+    }, LIVE_RUN_STOP_POLL_MS);
+    stopPoll.unref?.();
   }
   // Guest (anonymous) runs (owner report 2026-09-26 — a reload mid-answer lost
   // the turn): publish liveness cross-process (guest-session-run.ts) so a
   // reloaded guest tab, on EITHER blue/green instance, can tell "still
   // working" from "the run died" via GET /session/:id/state. Heartbeat-
   // refreshed like the chat marker above; cleared in the finally below.
-  const guestSessionId = !chatId && args.sessionId ? args.sessionId : null;
   if (guestSessionId) {
     // Stream drops (2026-10-20): mirror the guest run's events under its
     // session too (cm:runevents:session:<sid>, same DEL-then-tap discipline as
@@ -582,10 +659,14 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
     // from the OTHER box. GUEST_STREAM_ATTACH_DISABLED=1 ⇒ no guest mirror.
     if (!guestStreamAttachDisabled()) {
       const mirrorId = guestMirrorId(guestSessionId);
-      await clearRunEventMirror(mirrorId);
-      setRunEventTap(key, chatRunMirrorTap(mirrorId));
+      const guestRunMarker = typeof newRunMirrorMarker === 'function' ? newRunMirrorMarker() : undefined;
+      await clearRunEventMirror(mirrorId, guestRunMarker);
+      mirrorTap = chatRunMirrorTap(mirrorId, guestRunMarker);
+      setRunEventTap(key, mirrorTap);
     }
-    await markGuestSessionRunLive(guestSessionId);
+    if (typeof claimGuestSessionRunLive !== 'function') {
+      await markGuestSessionRunLive(guestSessionId);
+    }
     heartbeat = setInterval(() => { void markGuestSessionRunLive(guestSessionId); }, LIVE_RUN_HEARTBEAT_MS);
     heartbeat.unref?.();
   }
@@ -865,6 +946,10 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       ...(args.attachmentMeta?.length ? { attachments: args.attachmentMeta } : {}),
       ...(authorId ? { authorId } : {}),
     };
+    let prePersistCancelledOrConsumed = false;
+    let prePersistedMessageText = args.message;
+    let prePersistedMetadata: Record<string, unknown> = userMetadata;
+    let preClaimedUploadIds: string[] | undefined = args.queuedUploadIdsToConsume;
     const preUserRow = await (preDrainedPendingIds.length > 0
       ? createMessagesConsumingPending({
           messages: [{
@@ -874,7 +959,36 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
             ...(Object.keys(userMetadata).length ? { metadata: userMetadata } : {}),
           }],
           pendingIds: preDrainedPendingIds,
-        }).then((rows) => rows[0] ?? null)
+          ...(args.drainedBatchItems?.length ? {
+            buildMessagesForClaimedIds: (claimedIds) => {
+              const claimedSet = new Set(claimedIds);
+              const surviving = args.drainedBatchItems!.filter((item) => claimedSet.has(item.id));
+              if (!surviving.length) return [];
+              const rebuilt = formatCoalescedAgentBatch(surviving).message;
+              const survivingUploadSet = new Set(surviving.flatMap((s) => s.uploadIds ?? []));
+              const nextMeta: Record<string, unknown> = { ...userMetadata };
+              if (Array.isArray(args.attachmentMeta)) {
+                const keptAtts = args.attachmentMeta.filter((a) => !a.uploadId || survivingUploadSet.has(a.uploadId));
+                if (keptAtts.length) nextMeta.attachments = keptAtts;
+                else delete nextMeta.attachments;
+              }
+              prePersistedMessageText = rebuilt;
+              prePersistedMetadata = nextMeta;
+              if (args.queuedUploadIdsToConsume?.length) {
+                preClaimedUploadIds = args.queuedUploadIdsToConsume.filter((id) => survivingUploadSet.has(id));
+              }
+              return [{
+                chatId,
+                role: 'user',
+                content: rebuilt,
+                ...(Object.keys(nextMeta).length ? { metadata: nextMeta } : {}),
+              }];
+            },
+          } : {}),
+        }).then((rows) => {
+          if (rows.length === 0) prePersistCancelledOrConsumed = true;
+          return rows[0] ?? null;
+        })
       : prisma.crossModelMessage.create({
           data: {
             chatId,
@@ -887,7 +1001,23 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       logger.warn(`chat-agent: atomic pre-persist user message failed (falling back to in-run persist): ${err?.message ?? err}`, { source: 'chat-agent' });
       return null;
     });
+    if (prePersistCancelledOrConsumed) {
+      // Wave 9A P0 #2: all peeked pending rows were cancelled or consumed
+      // concurrently before our transaction ran — abort cleanly (zero retention,
+      // clear timers, release Redis claim) so drainChatQueue re-peeks the next
+      // live row instead of executing a cancelled message.
+      if (heartbeat) clearInterval(heartbeat);
+      if (stopPoll) clearInterval(stopPoll);
+      mirrorTap?.cancel?.();
+      evictLiveRun(key);
+      await releaseChatLiveRun(chatId);
+      cancelledPreDrainChats.add(chatId);
+      return null;
+    }
     if (preUserRow !== null) {
+      if (prePersistedMessageText !== args.message) {
+        args = { ...args, message: prePersistedMessageText };
+      }
       prePersistedUserMessage = {
         id: typeof (preUserRow as any)?.id === 'string' ? String((preUserRow as any).id) : null,
         createdAt: (preUserRow as any)?.createdAt instanceof Date ? (preUserRow as any).createdAt : null,
@@ -895,13 +1025,13 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       };
       // Safe upload cleanup: Redis staging blobs are released ONLY once the
       // drained user row has durably committed to Postgres.
-      if (args.queuedUploadIdsToConsume?.length) {
-        await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
+      if (preClaimedUploadIds?.length) {
+        await consumePendingUploads(preClaimedUploadIds).catch(() => {});
       }
       // Buffered Turn-2 handover frame: attaching clients immediately
       // reconcile (pendingId → messageId) at t=0ms without waiting for a GET.
       if (preDrainedPendingIds.length > 0 && prePersistedUserMessage.id) {
-        let emittedMeta: Record<string, unknown> | undefined = Object.keys(userMetadata).length ? userMetadata : undefined;
+        let emittedMeta: Record<string, unknown> | undefined = Object.keys(prePersistedMetadata).length ? prePersistedMetadata : undefined;
         if (emittedMeta && Array.isArray((emittedMeta as { attachments?: unknown }).attachments) && (emittedMeta as { attachments: unknown[] }).attachments.length > 0) {
           try {
             const { injectChatFileIds } = await import('../chat-files.service');
@@ -915,7 +1045,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
           id: prePersistedUserMessage.id,
           pendingId: preDrainedPendingIds[0] ?? null,
           role: 'user',
-          content: sanitizePgText(args.message),
+          content: sanitizePgText(prePersistedMessageText),
           createdAt: (prePersistedUserMessage.createdAt ?? prePersistSentAt).toISOString(),
           ...(emittedMeta ? { metadata: emittedMeta } : {}),
         });
@@ -1018,6 +1148,8 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       }
     } finally {
       if (heartbeat) clearInterval(heartbeat);
+      if (stopPoll) clearInterval(stopPoll);
+      mirrorTap?.cancel?.({ flush: true });
       endLiveRun(key);
       // Release the cross-process claim BEFORE draining — the drain's fresh
       // start must be able to re-claim it.
@@ -1142,7 +1274,20 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
             // Nothing could start (cap / depth / undeliverable / retiring) — the queue proceeds.
           }
           const started = await drainChatQueue(chatId, userId);
-          if (!started) drainHooks();
+          if (!started) {
+            drainHooks();
+            // Wave 9A P0 #4: when rows remain queued after a declined drain
+            // (e.g. transient Redis blip or retiring-colour hand-off) and the
+            // head row is NOT in an escalated persist-failure cooldown,
+            // schedule bounded unref'd deduplicated retry nudges so queued work
+            // never sits stranded 5-7 min waiting for the periodic orphan sweeper.
+            if ((await countPending(chatId).catch(() => 0)) > 0) {
+              const head = await peekOldest(chatId).catch(() => null);
+              if (head && !isDrainCoolingDown(head.id)) {
+                scheduleBoundedDrainRetries(chatId, userId);
+              }
+            }
+          }
         })().catch(err => logger.warn(`chat-agent: finalize drain failed for ${chatId}: ${err?.message ?? err}`, { source: 'chat-agent' }));
       }
     }
@@ -1223,7 +1368,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       return;
     }
   }
-  const { userId, chatId, message, send: rawSend } = args;
+  const { userId, chatId, send: rawSend } = args;
+  let message = args.message;
   // Foreground priority: immediately preempt any in-flight post-turn self-improvement
   // review for this chat when a new human turn arrives.
   if (chatId && !args.machineWake) {
@@ -1707,8 +1853,11 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const ownerAf: OwnerAnswerFirstResolution | null = isSupervisorChat && chatId && userId && !runIsMachineTriggered && !args.escalation && !args.continuation
     && (!args.messageOrigin || args.messageOrigin === 'user') // owner-TYPED only (an owner-dispatch agent send has nobody waiting here)
     ? resolveOwnerAnswerFirst(chatId, process.env, { continuationAvailable: !turnContinuationDisabled() && continuationMaxRounds() > 0 }) : null;
+  // Wave 9B Class 1.2: exclude human-blocking ask_user / requestApproval waits
+  // from answer-first clocks so a human taking >45s to reply never burns the lookup window.
+  let humanWaitOffsetMs = 0;
   const ownerAfObserver: AnswerFirstObserver | null = ownerAf && ownerAf.mode !== 'off'
-    ? createAnswerFirstObserver({ act: ownerAf.mode === 'act', turnStartedAt: startedAt }) : null;
+    ? createAnswerFirstObserver({ act: ownerAf.mode === 'act', turnStartedAt: startedAt, now: () => Date.now() - humanWaitOffsetMs }) : null;
   const ownerAfAct = ownerAfObserver?.act === true;
   let spawnedSessionThisTurn: SpawnedSession | null = null;
   let spawnTurnEnded = false;
@@ -1937,12 +2086,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   let crossCheckers = [seatDoubleChecker];
   const councilModels: Record<CouncilSeat, string> = { double_checker: seatDoubleChecker, triple_checker: seatTripleChecker };
   const councilFallbacks: Record<CouncilSeat, string> = { double_checker: doubleCheckerFallback, triple_checker: tripleCheckerFallback };
-  // Non-image document/PDF text rides as a text block on the agent's user
-  // message (mirrors the legacy synthesizeNode doc injection); images go
-  // separately as userImages on the orchestrator.
-  const queryMessage = args.documentText
-    ? `${ctx.queryMessage}\n\n${args.documentText}`
-    : ctx.queryMessage;
+
 
   // Durability: persist the user's message BEFORE any long-running agent work —
   // a crashed/killed run must never swallow what the user typed.
@@ -2126,18 +2270,68 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // write. A kill before the commit leaves them queued (no loss); a kill
     // after leaves both effects exactly once (no duplication).
     const drainedPendingIds = Array.isArray(args.drainedPendingIds) ? args.drainedPendingIds.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+    let drainedBatchCancelled = false;
+    let rebuiltPartialMessage: string | null = null;
+    let claimedUploadIdsToConsume: string[] | undefined = args.queuedUploadIdsToConsume;
     const userRow = await (drainedPendingIds.length
       ? createMessagesConsumingPending({
           messages: [{ chatId, role: 'user', content: message, ...(Object.keys(userMetadata).length ? { metadata: userMetadata } : {}) }],
           pendingIds: drainedPendingIds,
-        }).then((rows) => rows[0] ?? null)
+          ...(args.drainedBatchItems?.length ? {
+            buildMessagesForClaimedIds: (claimedIds) => {
+              const claimedSet = new Set(claimedIds);
+              const surviving = args.drainedBatchItems!.filter((item) => claimedSet.has(item.id));
+              if (!surviving.length) return [];
+              const rebuilt = formatCoalescedAgentBatch(surviving).message;
+              const survivingSrc = surviving.find((s) => s.sourceChatId)?.sourceChatId;
+              const survivingUploadSet = new Set(surviving.flatMap((s) => s.uploadIds ?? []));
+              const rebuiltMeta: Record<string, unknown> = { ...userMetadata };
+              if (survivingSrc) rebuiltMeta.sourceChatId = survivingSrc;
+              else delete rebuiltMeta.sourceChatId;
+              if (Array.isArray(args.attachmentMeta)) {
+                const keptAtts = args.attachmentMeta.filter((a) => !a.uploadId || survivingUploadSet.has(a.uploadId));
+                if (keptAtts.length) rebuiltMeta.attachments = keptAtts;
+                else delete rebuiltMeta.attachments;
+              }
+              if (args.queuedUploadIdsToConsume?.length) {
+                claimedUploadIdsToConsume = args.queuedUploadIdsToConsume.filter((id) => survivingUploadSet.has(id));
+              }
+              rebuiltPartialMessage = rebuilt;
+              return [{
+                chatId,
+                role: 'user',
+                content: rebuilt,
+                ...(Object.keys(rebuiltMeta).length ? { metadata: rebuiltMeta } : {}),
+              }];
+            },
+          } : {}),
+        }).then((rows) => {
+          if (rows.length === 0) drainedBatchCancelled = true;
+          return rows[0] ?? null;
+        })
       : prisma.crossModelMessage.create({
           data: { chatId, role: 'user', content: sanitizePgText(message), metadata: Object.keys(userMetadata).length ? sanitizePgJson(userMetadata) as any : undefined },
         })
     ).catch((err: any) => { logger.warn(`chat-agent: user-message persist failed: ${err.message}`, { source: 'chat-agent' }); return null; });
+    if (drainedBatchCancelled) {
+      logger.info(`chat-agent: drained pending row(s) for ${chatId.slice(0, 8)} were cancelled before persist — aborting turn cleanly`, { source: 'chat-agent' });
+      send('complete', { finalText: '', interrupted: true });
+      return;
+    }
+    if (userRow && rebuiltPartialMessage !== null) {
+      const prevMessage = message;
+      message = rebuiltPartialMessage;
+      if (ctx.queryMessage === prevMessage) {
+        ctx.queryMessage = rebuiltPartialMessage;
+      } else if (prevMessage && ctx.queryMessage.includes(prevMessage)) {
+        ctx.queryMessage = ctx.queryMessage.replace(prevMessage, rebuiltPartialMessage);
+      } else {
+        ctx.queryMessage = rebuiltPartialMessage;
+      }
+    }
     userRowPersisted = !!userRow;
-    if (userRowPersisted && args.queuedUploadIdsToConsume?.length) {
-      await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
+    if (userRowPersisted && claimedUploadIdsToConsume?.length) {
+      await consumePendingUploads(claimedUploadIdsToConsume).catch(() => {});
     }
     if (typeof (userRow as any)?.id === 'string') intentAnchorRowId = String((userRow as any).id);
     if (args.userTurnAt) userTurnAt = userRow?.createdAt ?? args.userTurnAt;
@@ -2160,6 +2354,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // user-turn anchor (the human's message triggered this run directly).
     userTurnAt = args.userTurnAt;
   }
+  // Non-image document/PDF text rides as a text block on the agent's user
+  // message (mirrors the legacy synthesizeNode doc injection); images go
+  // separately as userImages on the orchestrator.
+  const queryMessage = args.documentText
+    ? `${ctx.queryMessage}\n\n${args.documentText}`
+    : ctx.queryMessage;
   // CHAT-14: a PARTICIPANT's message is never a confirmation anchor. The run
   // executes as the owner, so an anchored turn would let the participant's
   // "yes, do it" consume a confirmation staged for the OWNER. Unanchored, every
@@ -4245,6 +4445,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       adapter.handle(type, data);
     },
     isCancelled: args.isCancelled,
+    onHumanWaitMs: (ms: number) => {
+      if (Number.isFinite(ms) && ms > 0) humanWaitOffsetMs += ms;
+    },
     ...(spawnEndsTurn
       ? {
         endTurnAfterToolRound: () => {

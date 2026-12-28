@@ -212,3 +212,54 @@ describe('356d21bb — steer fallbacks preserved', () => {
     expect(mockPublishQuestionRes).not.toHaveBeenCalled();
   });
 });
+
+describe('Wave 9B Class 2.1 — machine steers never hijack parked ask_user cards & owner answers preserve images/files', () => {
+  it.each(['schedule', 'hook', 'agent', 'webhook'] as const)(
+    'machine steer (origin=%s) with a live ask_user card NEVER resolves the parked question — routes to steer mailbox',
+    async (origin) => {
+      mockReadConfirmPending.mockResolvedValue(liveCard);
+      const out = await steerActiveRun('s1', 'automated wake text', { origin, originSourceChatId: 'sup-1' });
+      expect(out).toEqual({ steered: true });
+      expect(mockPublishQuestionRes).not.toHaveBeenCalled();
+      expect(mockMarkDurable).not.toHaveBeenCalled();
+      expect(mockResolveOwnerQuestions).not.toHaveBeenCalled();
+      expect(mockPushSteer).toHaveBeenCalledWith(
+        's1',
+        expect.objectContaining({ text: 'automated wake text', origin, sourceChatId: 'sup-1' }),
+      );
+    },
+  );
+
+  it('human answer (origin undefined or "user") with attached images + files resolves the card, persists attachments, and pushes an attachment-carrier steer', async () => {
+    mockReadConfirmPending.mockResolvedValue(liveCard);
+    const img = { mediaType: 'image/png', data: 'iVBORw0KGgo=', name: 'mockup.png' };
+    const file = { name: 'spec.csv', mediaType: 'text/csv', data: 'YSxiCjEsMg==', sizeBytes: 7 };
+    const out = await controller.steerActiveRun('s1', 'here is the mockup and csv', [img], { origin: 'user', files: [file] });
+
+    expect(out).toEqual({ steered: true, reason: 'answered_question' });
+    expect(mockPublishQuestionRes).toHaveBeenCalledWith('s1', 'q-1', 'here is the mockup and csv');
+    // Persisted user row carries both image parts and file attachment metadata + pre-generated id
+    expect(mockAppendCodingMessage).toHaveBeenCalledTimes(1);
+    const [persistedPayload, persistedId] = mockAppendCodingMessage.mock.calls[0];
+    expect(typeof persistedId).toBe('string');
+    expect(persistedPayload.parts).toEqual([
+      { type: 'text', text: 'here is the mockup and csv' },
+      { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgo=', name: 'mockup.png' },
+    ]);
+    expect(persistedPayload.metadata).toMatchObject({
+      kind: 'question_answer',
+      questionId: 'q-1',
+      attachments: [{ filename: 'spec.csv', type: 'text/csv' }],
+    });
+    // Attachment-carrier steer pushed so the resumed step receives both images and files
+    expect(mockPushSteer).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({
+        images: [img],
+        files: [file],
+        messageIds: [persistedId],
+        origin: 'user',
+      }),
+    );
+  });
+});

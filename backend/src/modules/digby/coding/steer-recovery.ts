@@ -35,7 +35,7 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { queueAgentRun, SessionBusyError } from './run-state';
-import { drainSteerMessages, pushSteerMessage, type SteerOrigin } from './session-run-lock';
+import { drainSteerMessages, pushSteerMessage, restoreSteerEntries, type SteerMailboxEntry, type SteerOrigin } from './session-run-lock';
 
 /**
  * Drain sessionId's steer mailbox and queue the drained content as one
@@ -43,7 +43,14 @@ import { drainSteerMessages, pushSteerMessage, type SteerOrigin } from './sessio
  * site in logs ('run-finalize' | 'orphan-heal').
  */
 export async function recoverStrandedSteers(sessionId: string, why: string): Promise<boolean> {
-  let drained: { text: string; images: any[]; files: any[]; messageIds: string[]; entries?: Array<{ text: string; origin?: SteerOrigin; sourceChatId?: string }> } | null = null;
+  let drained: {
+    text: string;
+    images: any[];
+    files: any[];
+    messageIds: string[];
+    entries?: Array<{ text: string; origin?: SteerOrigin; sourceChatId?: string }>;
+    rawEntries?: SteerMailboxEntry[];
+  } | null = null;
   try {
     drained = await drainSteerMessages(sessionId);
   } catch {
@@ -67,17 +74,23 @@ export async function recoverStrandedSteers(sessionId: string, why: string): Pro
   // mailbox copy, so dropping it would convert stranding into loss.
   if (!text.trim() && !images.length && !files.length) return false;
 
-  // LPOP was destructive: any failure from here RE-PUSHES the drained batch so
-  // the content is never lost (one merged entry preserves order + the drain's
-  // attachment-cap notes verbatim — and the already-persisted row ids, so a
-  // later recovery still adopts rather than duplicates).
-  // audit 2026-10-08 W2-9: the merged restore keeps the sender origin when every
-  // drained entry shares one (a mixed batch restores unmarked — read as the owner,
-  // exactly the pre-fix framing).
+  // LPOP was destructive: any failure from here RESTORES the drained batch so
+  // content is never lost.
+  // Wave 9B Class 2.3: when `rawEntries` is present (every real drain),
+  // restore each original entry verbatim to the FRONT of the mailbox via
+  // reverse LPUSH (`restoreSteerEntries`) so FIFO order holds ahead of newer
+  // steers AND mixed [user, webhook/schedule/agent] origins are NEVER merged
+  // or laundered into `origin: undefined`. Falls back to merged pushSteerMessage
+  // only for legacy partial mocks that omit `rawEntries`.
+  const rawEntries = Array.isArray(drained.rawEntries) && drained.rawEntries.length > 0 ? drained.rawEntries : null;
   const entryOrigins = Array.isArray(drained.entries) ? drained.entries : [];
   const sharedOrigin = entryOrigins.length && entryOrigins.every((e) => e.origin && e.origin === entryOrigins[0].origin) ? entryOrigins[0].origin : undefined;
   const sharedSource = sharedOrigin && entryOrigins.every((e) => e.sourceChatId && e.sourceChatId === entryOrigins[0].sourceChatId) ? entryOrigins[0].sourceChatId : undefined;
   const restore = async (): Promise<void> => {
+    if (rawEntries && typeof restoreSteerEntries === 'function') {
+      await restoreSteerEntries(sessionId, rawEntries).catch(() => {});
+      return;
+    }
     await pushSteerMessage(sessionId, {
       text, images, files, ...(messageIds.length ? { messageIds } : {}),
       ...(sharedOrigin ? { origin: sharedOrigin } : {}), ...(sharedSource ? { sourceChatId: sharedSource } : {}),

@@ -29,7 +29,6 @@ import {
   recordAnswerKeyBlock,
 } from './tools';
 import { guardWebToolCall } from './answer-key-guard';
-import { webPipeDeadlineDisabled } from './web-pipe';
 import { pageRecallDisabled, pageRecallKey, pageRecallTtlSec, rememberPageKeys } from './web-pipe-page-recall';
 import { VIEW_IMAGE_TOOL, VIEW_IMAGE_PROMPT_LINE, viewImageToolDisabled } from './view-image';
 import { sessionBrowserToolEnabled } from './tools';
@@ -109,8 +108,8 @@ import {
 import { readToolLaneHint, decideLaneToolSets, chatLaneDiet, laneDietMeta, type ToolLaneHint, type ChatLaneDiet } from './tool-diet';
 import { reportClipV2Disabled, workerReportCapChars } from './report-clip';
 import { persistWorkerReport, readWorkerReport } from './worker-report-store';
-import { RunReadCache, runReadCacheDisabled, isReadOnlyToolName } from './run-read-cache';
-import { classifyInvalidRequest, latchSeatInvalidRequest, seatInvalidRequestLatch, INVALID_REQUEST_KIND_LABELS, classifyContentFilter, contentFilterLaneDisabled, contentFilterModelNote } from './seat-invalid-request';
+import { RunReadCache, runReadCacheDisabled, isReadOnlyToolName, PARALLEL_READ_CONCURRENCY } from './run-read-cache';
+import { classifyInvalidRequest, latchSeatInvalidRequest, seatInvalidRequestLatch, INVALID_REQUEST_KIND_LABELS, classifyContentFilter, contentFilterLaneDisabled, contentFilterModelNote, shouldSkipSeatLatchForImagePayload } from './seat-invalid-request';
 import { isSystemOrderRejection, systemFirstNormalizeDisabled } from './system-first';
 import { EditCheckpoints } from './edit-checkpoints';
 import { toolFamilyProfile } from './tool-profile';
@@ -121,7 +120,7 @@ import { EditDiagnosticsTracker, withLanguageServerDiagnostics } from './edit-di
 // ENG-13: the session's language servers (lsp/session.ts) and how they start in the sandbox (lsp/transport.ts).
 import { acquireLspSession, lspDisabled } from './lsp/session';
 import { createLspSpawner, lspKillInsideScript, LSP_RUNNER_BUNDLED_TSSERVER } from './lsp/transport';
-import { ChatImage, toImageContentParts } from './chat-images';
+import { ChatImage, describeImagesForTextOnlyModel, toImageContentParts, hasImageParts, MAX_IMAGES, MAX_TOTAL_BYTES } from './chat-images';
 import {
   isEmptyTruncatedTurn,
   isTruncatedToolCallTurn,
@@ -446,7 +445,9 @@ import {
 } from './verify.service';
 import { runGatedVerifyChain } from './verify-container-slots'; // build 2026-10-09 VS: per-process FIFO + per-container slot
 import { raceToolHardTimeout, toolHardTimeoutText } from './tool-hard-timeout';
-import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, CONTEXT_CHAR_BUDGET, compactionTriggerChars, modelErrorTerminalNote, MEMORY_READ_TOOLS, memoryReadReoffloadSkipDisabled, compactStepDecision } from './compaction';
+import { raceToolWait, TOOL_WAIT_CANCELLED_RESULT, type ToolWaitLimit } from './tool-wait-bound';
+import { webPipeDeadlineDisabled, webPipeForegroundDeadline } from './web-pipe';
+import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, CONTEXT_CHAR_BUDGET, compactionTriggerChars, modelErrorTerminalNote, MEMORY_READ_TOOLS, memoryReadReoffloadSkipDisabled, compactStepDecision, estimateImageWireBytes, downgradeOldestImages, DEFAULT_MAX_IMAGE_WIRE_BYTES } from './compaction';
 import { UsageAccumulator, estimateTurnUsage } from './cost';
 import { trimToPreModel, RunCheckpoint } from './run-state';
 import { loadSessionUsage, commitRunUsage, mergeRunIntoSession, emptySessionUsage, SessionUsage } from './usage-store';
@@ -705,6 +706,22 @@ export const WEB_TOOL_NAMES = new Set(TOOL_DEFINITIONS.map(t => t.function.name)
  *  seen off its failure result via the same grounding rule (tool-preflight). */
 const DOC_SEAM_ID_TOOLS = new Set(['update_document', 'read_document', 'fill_pdf_form']);
 
+/** Synthetic tool result pushed for sibling calls skipped when a batch pauses on ask_user / user denial / staged confirmation. */
+export const BATCH_PAUSED_SKIP_RESULT =
+  '[HARNESS — skipped: batch paused after ask_user / user denial / staged confirmation; inspect the response above and re-issue only what still applies]';
+
+function isStagedConfirmationResult(result: unknown): boolean {
+  if (typeof result !== 'string') return false;
+  const trimmed = result.trimStart();
+  if (!trimmed.startsWith('{') || !trimmed.includes('"needsConfirmation"')) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return !!(parsed && typeof parsed === 'object' && (parsed as any).needsConfirmation === true);
+  } catch {
+    return /"needsConfirmation"\s*:\s*true\b/.test(trimmed.slice(0, 600));
+  }
+}
+
 export interface AgentRunInput {
   worktree: string;
   sessionId: string;
@@ -765,6 +782,10 @@ export interface AgentRunInput {
   webPipeMaxBatchQueries?: number;
   /** Interactive plain-chat relative timeout cap (ms) for web_pipe. */
   webPipeInteractiveTimeoutMs?: number;
+  /** Optional foreground wait limit per tool name (e.g. web_pipe lookup deadline). */
+  toolWaitLimit?: (toolName: string) => ToolWaitLimit | null;
+  /** Invoked whenever human-blocking ask_user / requestApproval waits accrue (Wave 9B Class 1.2). */
+  onHumanWaitMs?: (ms: number) => void;
   /** When false, youtube_pipe stays on fast captions only (no slow local audio STT fallback). */
   youtubeSttAllowed?: boolean;
   projectName: string;
@@ -2138,6 +2159,8 @@ async function agentLoopBody(
   input: AgentRunInput,
   opts: {
     maxSteps: number; allowSubagents: boolean; eventPrefix?: string; role?: WorkerRole; agentLabel?: string;
+    /** Unique per-worker handle attached to `subagent:text` / `subagent:reasoning` frames so DeltaCoalescer never splices concurrent `delegate_parallel` workers. */
+    workerHandle?: string;
     /** ENG-8: the worker's role definition, captured at dispatch so an admin edit mid-run never changes a running worker (absent → looked up by `role`). */
     roleDef?: ActiveRole;
     /** Autonomous chat peer (consult_checkers / Dig deeper): grants full chat read/compute/web/context tool parity via peer-tools.ts instead of the narrow coding worker subset, while keeping writes/side-effects lead-only. */
@@ -2417,7 +2440,17 @@ async function agentLoopBody(
   const memoryBlock = profile.workspaceTools
     ? [formatCodingMemoryBlock(userMem, projectMem, sessionMem), chatDecisionsBridge, formatJournalBlock(journalEntries, input.machineTriggered ? MACHINE_JOURNAL_BLOCK_CAP : undefined), learningsBlock, codeMatchesBlock, memoryInventory].filter(Boolean).join('\n\n')
     : '';
-  const emit = (ev: string, data: any) => input.emit((opts.eventPrefix || '') + ev, data);
+  const emit = (ev: string, data: any) => {
+    const prefixed = (opts.eventPrefix || '') + ev;
+    const payload =
+      opts.workerHandle
+      && opts.eventPrefix === 'subagent:'
+      && (ev === 'text' || ev === 'reasoning')
+      && data && typeof data === 'object' && !('handle' in data)
+        ? { ...data, handle: opts.workerHandle }
+        : data;
+    input.emit(prefixed, payload);
+  };
   // On-tool-failure learnings requery (audit #11): when a tool result comes back
   // failure-shaped, the nudger searches source='learning' with the error text and
   // the single best hit is appended to the tool result — the moment a recorded
@@ -3190,7 +3223,8 @@ async function agentLoopBody(
         if (iso) dEmit('progress', { message: `worker runs in an ISOLATED worktree (${iso.branch}) — its changes merge back on completion`, stage: 'isolation' });
         const workerWorktree = iso?.worktree ?? input.worktree;
         dEmit('subagent_start', { title, role, model: workerModel, ...(routedBySeat ? { seat: seatKey } : {}), ...(env ? { background: true, handle: env.handle } : {}) });
-        const workerOpts = { maxSteps: def.maxSteps, allowSubagents: false, eventPrefix: 'subagent:' as const, role, roleDef: def, agentLabel: title || def.label, resultEnvelope: true };
+        const workerHandle = env?.handle ?? `w${myOrdinal}`;
+        const workerOpts = { maxSteps: def.maxSteps, allowSubagents: false, eventPrefix: 'subagent:' as const, role, roleDef: def, agentLabel: title || def.label, workerHandle, resultEnvelope: true };
         // Helper-SEAT semantics travel with the worker: a helper-tier role (or
         // an explicit model:'helper') runs the Helper model in its FAST shape —
         // on a DeepSeek built-in that means thinking off, no reasoning_effort
@@ -3557,6 +3591,9 @@ async function agentLoopBody(
   // round (await_condition registered a condition wake — the harness, not
   // another model turn, wakes the chat). Top-level runs only; first notice wins.
   let toolEndTurnRequest: string | null = null;
+  // Wave 9B Class 1.1 & 1.2: per-call human-interaction signals tracked across ctx callbacks.
+  let lastCallApprovalDenied = false;
+  let askUserWaitReportedThisCall = 0;
   const ctx: ToolContext = {
     worktree: input.worktree,
     sessionId: input.sessionId,
@@ -3691,8 +3728,13 @@ async function agentLoopBody(
       // forced a tool-less FINAL TURN right after the person answered).
       const approvalT0 = Date.now();
       const decision = await awaitApproval(approvalId, input.sessionId, approvalPrompt, stableStringify({ tool, args: args ?? null }), tool);
-      deadlineOffsetMs += Date.now() - approvalT0;
-      if (confirmChatId) void clearConfirmPending(confirmChatId);
+      const approvalWaitMs = Date.now() - approvalT0;
+      deadlineOffsetMs += approvalWaitMs;
+      if (approvalWaitMs > 0) {
+        try { input.onHumanWaitMs?.(approvalWaitMs); } catch { /* fail-open */ }
+      }
+      if (decision === 'deny') lastCallApprovalDenied = true;
+      if (confirmChatId) void clearConfirmPending(confirmChatId, approvalId);
       input.emit('permission_resolved', { approvalId, decision });
       return decision;
     },
@@ -3725,8 +3767,14 @@ async function agentLoopBody(
       }
       // The question doubles as the fleet supervisor's attention_needed summary.
       // Phase 4 seed: question text + options (see awaitAnswer).
+      const askWaitT0 = Date.now();
       const answer = await awaitAnswer(questionId, input.sessionId, question, stableStringify({ q: question, options: options || [] }));
-      if (confirmChatId) void clearConfirmPending(confirmChatId);
+      const askWaitMs = Date.now() - askWaitT0;
+      if (askWaitMs > 0) {
+        askUserWaitReportedThisCall += askWaitMs;
+        try { input.onHumanWaitMs?.(askWaitMs); } catch { /* fail-open */ }
+      }
+      if (confirmChatId) void clearConfirmPending(confirmChatId, questionId);
       input.emit('ask_user_resolved', { questionId, answered: answer != null });
       return answer;
     },
@@ -5101,6 +5149,20 @@ async function agentLoopBody(
           emit('progress', { message: 'Compacted earlier context to stay within limits', stage: 'compact' });
         }
       }
+      // Wave 9B Class 3.1: proactively cap cumulative base64 image wire bytes
+      // across multi-turn vision sessions (keeping the latest user turn intact)
+      // so old screenshots never trigger HTTP 413 payload storms.
+      if (estimateImageWireBytes(messages) > DEFAULT_MAX_IMAGE_WIRE_BYTES) {
+        const trimmed = downgradeOldestImages(messages, DEFAULT_MAX_IMAGE_WIRE_BYTES);
+        if (trimmed.downgraded > 0) {
+          messages.length = 0;
+          messages.push(...trimmed.messages);
+          emit('progress', {
+            message: `Omitted ${trimmed.downgraded} earlier image(s) to stay under the request wire-size limit (${Math.round(trimmed.beforeBytes / (1024 * 1024))}MB → ${Math.round(trimmed.afterBytes / (1024 * 1024))}MB)`,
+            stage: 'compact',
+          });
+        }
+      }
       // Live context-usage signal for the sidebar meter (char proxy vs the
       // compaction budget) + how many times we've compacted this run.
       if (topLevel) emit('context', { chars: messagesChars(messages), budget: effectiveContextBudget(), ...ctxBudgetSourceField(), compactions: compactionCount, usage: usageAcc.snapshot(), sessionUsage: sessionUsageView() });
@@ -5922,10 +5984,17 @@ async function agentLoopBody(
         // 400 means OUR guess of the window was too big for this deployment —
         // the size lane below shrinks and learns a ceiling for the seat; a
         // 30-minute seat latch would instead move every run off the gateway.
-        const invalidReq = invalidReqRaw && invalidReqRaw.kind === 'context_too_long'
-          && isInferredContextSource(provider.contextCharsSource) && !registryContextFamilyDisabled()
+        // Wave 9B Class 3.1: an HTTP 413 (or context_too_long) on an
+        // image-bearing request is payload bloat, NOT a broken vision seat —
+        // route to the size-recovery lane to downgrade oldest images instead
+        // of latching a healthy vision seat off for 30 minutes.
+        const imagePayloadSkipLatch = shouldSkipSeatLatchForImagePayload(invalidReqRaw, hasImageParts(messages));
+        const invalidReq = imagePayloadSkipLatch
           ? null
-          : invalidReqRaw;
+          : (invalidReqRaw && invalidReqRaw.kind === 'context_too_long'
+            && isInferredContextSource(provider.contextCharsSource) && !registryContextFamilyDisabled()
+            ? null
+            : invalidReqRaw);
         // A context-too-long verdict gets ONE smaller retry on the SAME seat
         // first — tool schemas on demand — before the seat is latched unusable
         // and the run moved off it: the request being too big is a property of
@@ -5961,7 +6030,10 @@ async function agentLoopBody(
             continue; // the next iteration trims via the standard tool-limit path
           }
           // (c) latch + sticky fallback (also (b)'s second sighting).
-          const latch = latchSeatInvalidRequest(seatModelSpec, invalidReq);
+          // Defense-in-depth (Wave 9B Class 3.1): never latch a healthy vision seat on an image-bearing HTTP 413.
+          const latch = shouldSkipSeatLatchForImagePayload(invalidReq, hasImageParts(messages))
+            ? null
+            : latchSeatInvalidRequest(seatModelSpec, invalidReq);
           const untilIso = latch ? new Date(latch.until).toISOString() : undefined;
           const fb = !leadSeatFallbackDisabled() ? await pickLeadFallback(seatModelSpec, provider.model, input.userId, seatRoleKey).catch(() => null) : null;
           const failedLabel = provider.label;
@@ -6402,6 +6474,23 @@ async function agentLoopBody(
             });
           }
           let recovered = clipOversizedMessages(messages);
+          // Wave 9B Class 3.1: on HTTP 413 or size rejection with images,
+          // downgrade oldest image_url parts BEFORE retrying so the retry wire
+          // payload actually shrinks (keeping the latest user turn's images
+          // intact first; only touching latest turn if a second 413 still fails).
+          if ((st === 413 || providerNamesSize) && hasImageParts(recovered)) {
+            const curImgBytes = estimateImageWireBytes(recovered);
+            if (curImgBytes > 0) {
+              const imgTarget = Math.floor(curImgBytes / 2);
+              const imgTrimmed = downgradeOldestImages(recovered, imgTarget);
+              if (imgTrimmed.downgraded > 0) {
+                recovered = imgTrimmed.messages;
+              } else if (st === 413) {
+                const emergency = downgradeOldestImages(recovered, imgTarget, { preserveLatestUserTurn: false });
+                if (emergency.downgraded > 0) recovered = emergency.messages;
+              }
+            }
+          }
           if (messagesChars(recovered) > effectiveContextBudget()) {
             // mode 'full': size-rejection recovery wants the aggressive cut.
             const c = await compactMessages(recovered, input.sessionId, { mode: 'full' });
@@ -7532,15 +7621,35 @@ async function agentLoopBody(
       // consumes pre-started promises instead of starting its own. A turn with
       // ANY state-changing call keeps the strict sequential path (order is
       // load-bearing there). Kill switch PARALLEL_READ_TOOLS_DISABLED=1.
-      try {
-        ctx.webPipeDeadlineMs = !webPipeDeadlineDisabled()
-          && typeof input.webPipeInteractiveTimeoutMs === 'number'
-          && Number.isFinite(input.webPipeInteractiveTimeoutMs)
-          && input.webPipeInteractiveTimeoutMs > 0
-          ? Date.now() + input.webPipeInteractiveTimeoutMs
-          : undefined;
-      } catch { ctx.webPipeDeadlineMs = undefined; }
-      const parallelReads = new Map<string, Promise<string>>();
+      const roundVisionFeed: { mediaType: string; data: string }[] = [];
+      let roundVisionFeedBytes = 0;
+      let roundVisionFeedDropped = 0;
+      const refreshWebPipeDeadline = (): void => {
+        try {
+          const wl = input.toolWaitLimit?.('web_pipe');
+          const fgCut = !webPipeDeadlineDisabled() && wl && Number.isFinite(wl.cutAt)
+            ? webPipeForegroundDeadline(wl.cutAt)
+            : undefined;
+          const interactiveCut = !webPipeDeadlineDisabled()
+            && typeof input.webPipeInteractiveTimeoutMs === 'number'
+            && Number.isFinite(input.webPipeInteractiveTimeoutMs)
+            && input.webPipeInteractiveTimeoutMs > 0
+            ? Date.now() + input.webPipeInteractiveTimeoutMs
+            : undefined;
+          ctx.webPipeDeadlineMs = fgCut !== undefined && interactiveCut !== undefined
+            ? Math.min(fgCut, interactiveCut)
+            : (fgCut ?? interactiveCut);
+        } catch { ctx.webPipeDeadlineMs = undefined; }
+      };
+      refreshWebPipeDeadline();
+      interface PrestartedRead {
+        promise: Promise<string>;
+        started: boolean;
+        startedAt: number;
+        cancelQueued: () => void;
+        abort: () => void;
+      }
+      const parallelReads = new Map<string, PrestartedRead>();
       if (
         dispatchCalls.length > 1 &&
         !parallelReadToolsDisabled() &&
@@ -7552,10 +7661,57 @@ async function agentLoopBody(
           try { emit('tool_call', { name: tc.name, args: preArgs }); } catch { /* preview best-effort */ }
         }
         checkpoint('dispatch', dispatchCalls.map((t) => ({ id: t.id, name: t.name, arguments: t.arguments })));
+        let inFlight = 0;
+        const waitQueue: Array<() => void> = [];
+        const releaseSlot = () => {
+          inFlight = Math.max(0, inFlight - 1);
+          const next = waitQueue.shift();
+          if (next) next();
+        };
         for (const tc of dispatchCalls) {
-          // Start NOW (concurrent), consume LATER in the loop — the loop's own
-          // hard-timeout race and result processing wrap this same promise.
-          parallelReads.set(tc.id, Promise.resolve().then(() => runTool(ctx, tc)));
+          let cancelled = false;
+          let slotAcquired = false;
+          let slotReleased = false;
+          const callAbort = new AbortController();
+          const releaseOnce = () => {
+            if (!slotAcquired || slotReleased) return;
+            slotReleased = true;
+            releaseSlot();
+          };
+          const entry: PrestartedRead = {
+            promise: null as unknown as Promise<string>,
+            started: false,
+            startedAt: 0,
+            cancelQueued: () => { cancelled = true; },
+            abort: () => {
+              if (!callAbort.signal.aborted) callAbort.abort();
+              entry.cancelQueued();
+              releaseOnce();
+            },
+          };
+          entry.promise = new Promise<string>((resolve, reject) => {
+            const launch = () => {
+              if (cancelled || callAbort.signal.aborted || input.isCancelled?.()) {
+                resolve(TOOL_WAIT_CANCELLED_RESULT);
+                return;
+              }
+              entry.started = true;
+              entry.startedAt = Date.now();
+              slotAcquired = true;
+              inFlight += 1;
+              const callCtx: ToolContext = { ...ctx, signal: callAbort.signal };
+              Promise.resolve()
+                .then(() => runTool(callCtx, tc))
+                .then(
+                  (res) => { releaseOnce(); resolve(res); },
+                  (err) => { releaseOnce(); reject(err); },
+                );
+            };
+            if (inFlight < PARALLEL_READ_CONCURRENCY) launch();
+            else waitQueue.push(launch);
+          });
+          entry.promise.catch(() => {});
+          parallelReads.set(tc.id, entry);
         }
         recordLoopMetric({
           kind: 'tool_parallel_batch', sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
@@ -7565,11 +7721,19 @@ async function agentLoopBody(
         agentWarn(`coding agent [${agentLabel}]: ${dispatchCalls.length} read-only calls dispatched in parallel`);
       }
       for (const tc of dispatchCalls) {
+        // Wave 9B Class 1.2: recompute ctx.webPipeDeadlineMs per call (after
+        // any blocking barrier such as ask_user / requestApproval / earlier tool).
+        refreshWebPipeDeadline();
+        lastCallApprovalDenied = false;
+        askUserWaitReportedThisCall = 0;
         // Phase 1: write-ahead checkpoint BEFORE each tool call executes —
         // at-least-once per in-flight turn on kill; completed turns never re-run.
         checkpoint('dispatch', dispatchCalls.slice(tci).map(t => ({ id: t.id, name: t.name, arguments: t.arguments })));
         tci += 1;
-        if (input.isCancelled?.()) break; // stop dispatching further tools once cancelled
+        if (input.isCancelled?.()) {
+          for (const e of parallelReads.values()) { e.cancelQueued(); e.abort(); }
+          break; // stop dispatching further tools once cancelled
+        }
         readCache?.noteDispatch(tc.name); // W2-12: a state-changing call clears the read cache
         // Zero-tool pre-final gate tally: every DISPATCHED evidence-bearing
         // call counts (even a failed probe is a real attempt at fresh evidence
@@ -7953,11 +8117,29 @@ async function agentLoopBody(
               // elapsed time to the loop (it is not this run's work either way).
             } else {
               result = outcome.result;
-              if (askT0) deadlineOffsetMs += Date.now() - askT0;
+              if (askT0) {
+                const elapsed = Date.now() - askT0;
+                deadlineOffsetMs += elapsed;
+                if (tc.name === 'ask_user') {
+                  const unreported = Math.max(0, elapsed - askUserWaitReportedThisCall);
+                  if (unreported > 0) {
+                    try { input.onHumanWaitMs?.(unreported); } catch { /* fail-open */ }
+                  }
+                }
+              }
             }
           } else {
             result = await delegationWork;
-            if (askT0) deadlineOffsetMs += Date.now() - askT0;
+            if (askT0) {
+              const elapsed = Date.now() - askT0;
+              deadlineOffsetMs += elapsed;
+              if (tc.name === 'ask_user') {
+                const unreported = Math.max(0, elapsed - askUserWaitReportedThisCall);
+                if (unreported > 0) {
+                  try { input.onHumanWaitMs?.(unreported); } catch { /* fail-open */ }
+                }
+              }
+            }
           }
         } else {
           // build 2026-10-08 D-2 (SHADOW): a side-effecting call gets its PENDING intent row + idempotency key before
@@ -7982,11 +8164,27 @@ async function agentLoopBody(
             // a parallel batch was ALREADY started before the loop — consume
             // that promise (the hard-timeout race and every guard below wrap it
             // unchanged). Sequential calls start here exactly as before.
-            const hardTimedWork = raceToolHardTimeout(
-              parallelReads.get(tc.id) ?? runTool(ctx, tc), TOOL_HARD_TIMEOUT_MS,
-              () => toolHardTimeoutText(tc.name, TOOL_HARD_TIMEOUT_MS),
+            let cancelCut = false;
+            const preEntry = parallelReads.get(tc.id);
+            const remainingHardMs = preEntry && preEntry.startedAt > 0
+              ? Math.max(1, TOOL_HARD_TIMEOUT_MS - (Date.now() - preEntry.startedAt))
+              : TOOL_HARD_TIMEOUT_MS;
+            const hardTimedWork0 = raceToolHardTimeout(
+              preEntry?.promise ?? runTool(ctx, tc), remainingHardMs,
+              () => {
+                preEntry?.abort();
+                return toolHardTimeoutText(tc.name, TOOL_HARD_TIMEOUT_MS);
+              },
               () => toolQueuedMs,
             );
+            const hardTimedWork = input.isCancelled
+              ? raceToolWait(hardTimedWork0, { isCancelled: input.isCancelled }).then((w) => {
+                if (w.kind === 'done') return w.result;
+                cancelCut = true;
+                preEntry?.abort();
+                return TOOL_WAIT_CANCELLED_RESULT;
+              })
+              : hardTimedWork0;
             // SAA-1.6 PHASE 3b — race the call against the ELAPSED threshold. The
             // tool has ALREADY started above; this only decides what the loop does
             // if it is still running at `afterMs`. Sub-threshold ⇒ the tool's own
@@ -8005,7 +8203,7 @@ async function agentLoopBody(
             // Structural tenant isolation: strip any foreign-tenant JSON records
             // from scoped personal retrieval tools BEFORE readCache, intentJournal,
             // finishRun receipts, offload, persisted parts, or messages.
-            if (!asyncStarted) {
+            if (!asyncStarted && !cancelCut) {
               const tenantIso = stripForeignTenantRecords(tc.name, result, scopedTenantOwnerId);
               if (tenantIso.droppedCount > 0) {
                 result = tenantIso.text;
@@ -8018,13 +8216,12 @@ async function agentLoopBody(
             }
             // A handed-off call has no result yet — caching its "Started" text would
             // answer a later identical read with "Started" and never run it.
-            if (!asyncStarted) readCache?.record(tc.name, tc.arguments, result, step, receiptId);
-            if (intent && !asyncStarted) {
+            if (!asyncStarted && !cancelCut) readCache?.record(tc.name, tc.arguments, result, step, receiptId);
+            if (intent && !asyncStarted && !cancelCut) {
               delete ctx.intentKey;
               intentJournal.finish(intent, result, { receiptId, failureShaped: looksLikeToolFailure(result || '') });
-            } else if (intent && asyncStarted) {
-              // Handed off: the call has NOT settled, so the intent stays open
-              // rather than being settled on text that is not a result.
+            } else if (intent && (asyncStarted || cancelCut)) {
+              // Handed off or cancelled mid-flight: the call has NOT settled.
               delete ctx.intentKey;
               intentJournal.finish(intent, result, { receiptId, failureShaped: false });
             }
@@ -8229,6 +8426,15 @@ async function agentLoopBody(
           emit('image', generatedFileId
             ? { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, url: inlineGeneratedPath(generatedFileId), fileId: generatedFileId, prompt: img.prompt }
             : { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, pageUrl: img.pageUrl, app: img.app, ...(img.runNonce ? { runNonce: img.runNonce } : {}), ...(img.frameSeq !== undefined ? { frameSeq: img.frameSeq } : {}), ...(img.isFinalFrame !== undefined ? { isFinalFrame: img.isFinalFrame } : {}) });
+          if ((img as any).vision === true && typeof img.mediaType === 'string' && typeof img.data === 'string') {
+            const imgBytes = Math.max(0, Math.floor((img.data.length * 3) / 4));
+            if (roundVisionFeed.length < MAX_IMAGES && roundVisionFeedBytes + imgBytes <= MAX_TOTAL_BYTES) {
+              roundVisionFeed.push({ mediaType: img.mediaType, data: img.data });
+              roundVisionFeedBytes += imgBytes;
+            } else {
+              roundVisionFeedDropped += 1;
+            }
+          }
         }
 
         // Generated VIDEOS (generate_video, 2026-11-16): the same URL-only
@@ -8717,6 +8923,59 @@ async function agentLoopBody(
               intentMissLogTool = ''; intentMissLogCount = 0; // …and the measurement shadow with it
             }
           }
+        }
+
+        // Wave 9B Class 1.1: stop executing remaining sibling tool calls in
+        // this batch after ask_user, a user 'deny' from requestApproval, or a
+        // staged confirmation (needsConfirmation: true). Cancel/abort any
+        // remaining prestarted entries and push deterministic synthetic
+        // role:'tool' messages so assistant tool_call_id pairing stays 100%
+        // valid and the model immediately observes the human response.
+        const pauseBatchAfterHumanGate =
+          (tc.name === 'ask_user' && preflightResult === null)
+          || lastCallApprovalDenied
+          || (preflightResult === null && /^The user DENIED\b/.test(result || ''))
+          || (preflightResult === null && isStagedConfirmationResult(result));
+        if (pauseBatchAfterHumanGate && tci < dispatchCalls.length) {
+          for (const e of parallelReads.values()) {
+            e.cancelQueued();
+            e.abort();
+          }
+          for (const skippedTc of dispatchCalls.slice(tci)) {
+            messages.push({ role: 'tool', tool_call_id: skippedTc.id, content: BATCH_PAUSED_SKIP_RESULT });
+          }
+          break;
+        }
+      }
+
+      // Wave 9B Class 3.1: feed vision-marked fetched images to the model
+      // AFTER the dispatch loop closes (tool results remain contiguous),
+      // bounded by MAX_IMAGES and MAX_TOTAL_BYTES per turn.
+      if (roundVisionFeed.length || roundVisionFeedDropped > 0) {
+        const dropSuffix = roundVisionFeedDropped > 0
+          ? ` (${roundVisionFeedDropped} additional image(s) omitted to stay within the per-turn image byte limit; re-inspect individually via fetch_image if needed.)`
+          : '';
+        if (roundVisionFeed.length && provider.supportsVision === true) {
+          messages.push({
+            role: 'user',
+            content: [
+              { type: 'text', text: `[HARNESS — fetch_image read the stored file(s) above server-side; their pixels follow as image parts so YOU can see them. Describe what is ACTUALLY there — text, layout, defects — before judging or iterating on these pixels; never cite the generation prompt as verification.${dropSuffix}]` },
+              ...toImageContentParts(roundVisionFeed),
+            ],
+          });
+        } else if (roundVisionFeed.length) {
+          const described = await describeImagesForTextOnlyModel(roundVisionFeed, provider.model).catch(() => '');
+          messages.push({
+            role: 'user',
+            content: described
+              ? `[HARNESS — fetch_image read the stored file(s) above server-side. Because ${provider.model} is text-only, the vision reader transcribed the pixels below — rely on this transcription to answer:${dropSuffix}]\n\n${described}`
+              : `[HARNESS — fetch_image read the stored file(s) above server-side, but ${provider.model} is text-only and the vision reader could not transcribe the pixels. If an earlier read_chat_upload or image description is already in context, rely on it; otherwise say plainly that the image could not be viewed.${dropSuffix}]`,
+          });
+        } else {
+          messages.push({
+            role: 'user',
+            content: '[HARNESS — fetch_image read stored image(s) above server-side, but they exceeded the per-turn image byte limit and were omitted to avoid request payload errors; re-inspect individually via fetch_image if needed.]',
+          });
         }
       }
 
