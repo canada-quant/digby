@@ -996,7 +996,14 @@ export const OWNER_ONLY_QUESTION_CLASSES: ReadonlyArray<{ reason: OwnerQuestionR
   // only the generic "clear gates always on my behalf" directive, judging on
   // its own that the foreign account was synthetic. Another-account trust is
   // the owner's call alone.
-  { reason: 'another_account_security', re: /\banother\s+(?:account|user|member)\b|\bother\s+(?:users|accounts|members)\b|\bquotes?\s+another\s+user(?:'s)?\s+(?:chat|messages?|account)\b/i },
+  // Wave 10B (ticket 49716d39 / specimen oq_7a4974e7): held-ticket-escalation
+  // ALSO builds cards for framework-filed (`live-chat-audit`, userId: null) and
+  // anonymous (`no owning account`) tickets whose prose omits "another account",
+  // yet heldCardDecision enforces the F3 boundary strictly on `answeredBy === 'owner'`
+  // (any supervisor answer returns 'recard' + 24h cooldown). Match ALL F3
+  // held-ticket escalation cards directly so supervisors can never hijack them
+  // into a 24-hour recard treadmill.
+  { reason: 'another_account_security', re: /\banother\s+(?:account|user|member)\b|\bother\s+(?:users|accounts|members)\b|\bquotes?\s+another\s+user(?:'s)?\s+(?:chat|messages?|account)\b|\[held\s+ticket\s+[0-9a-f]{8}\b|\bheld-ticket-escalation\b|\bowner-only\s+autonomy\b[^.!?\n]{0,30}\bF3\b/i },
   // Ticket 661fb494: LAST — the established owner-only classes keep precedence
   // of the reported reason when a question matches both.
   { reason: 'cross_project_scope', re: CROSS_PROJECT_SCOPE_QUESTION_RE },
