@@ -200,7 +200,7 @@ echo "▶ Assembling Digby.app…"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 
 # ── Bundle transcribe.cpp Metal/CPU runtime (on-device local ASR engine) ─────
-echo "▶ Fetching transcribe.cpp v$TRANSCRIBE_CPP_VERSION…"
+echo "▶ Fetching transcribe.cpp v${TRANSCRIBE_CPP_VERSION}…"
 TC_ARCHIVE="$BUILD/transcribe-native.tgz"
 TC_STAGE="$BUILD/transcribe-native"
 mkdir -p "$TC_STAGE"
