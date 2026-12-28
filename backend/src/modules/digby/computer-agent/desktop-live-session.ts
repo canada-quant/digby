@@ -629,6 +629,7 @@ export class DesktopLiveSession {
         }
 
         let finished = false;
+        let nudged = false;
         let stepActionCount = 0;
         const maxBatch = Math.min(4, turnRes.functionCalls.length);
 
@@ -677,6 +678,7 @@ export class DesktopLiveSession {
             });
             if (!verdict.accepted && doneNudges < 1) {
               doneNudges += 1;
+              nudged = true;
               inputItems.push({
                 type: 'function_call_output',
                 call_id: call.callId,
@@ -884,7 +886,9 @@ export class DesktopLiveSession {
         }
 
         if (finished) break;
-        if (stepActionCount === 0) break;
+        // A rejected done() pushed a nudge the model must see on the next turn
+        // even when it was the only call in the batch (stepActionCount === 0).
+        if (stepActionCount === 0 && !nudged) break;
       }
 
       if (!this.isCurrent(myEpoch)) return;

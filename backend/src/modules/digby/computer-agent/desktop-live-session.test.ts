@@ -253,6 +253,78 @@ describe('DesktopLiveSession — Direct Live Overlay Execution (Zero Chat Creati
     expect(hudEvents[hudEvents.length - 1]).toEqual({ type: 'hud', op: 'listening' });
   });
 
+  it('delivers the completion nudge on a lone done() and never falls back to a hollow Done.', async () => {
+    const ws = new FakeSocket();
+    let visionStep = 0;
+    const seenInputs: string[] = [];
+
+    const session = new DesktopLiveSession(ws, 'u-live-nudge', 'mac-nudge', {
+      checkQuota: async () => ({ ok: true }),
+      acquireLock: async () => 'tok-nudge',
+      releaseLock: async () => undefined,
+      visionCall: async ({ input }) => {
+        visionStep += 1;
+        seenInputs.push(JSON.stringify(input));
+        if (visionStep === 1) {
+          return {
+            text: '',
+            functionCalls: [
+              { callId: 'n1', name: 'click', arguments: JSON.stringify({ x: 40, y: 40 }) },
+            ],
+          };
+        }
+        if (visionStep === 2) {
+          return {
+            text: '',
+            functionCalls: [
+              { callId: 'n2', name: 'done', arguments: JSON.stringify({ message: 'All done — clicked it!' }) },
+            ],
+          };
+        }
+        return {
+          text: 'I could not click it — the window changed before the click landed.',
+          functionCalls: [],
+        };
+      },
+    });
+
+    const origSend = ws.send.bind(ws);
+    ws.send = (raw: string) => {
+      origSend(raw);
+      const msg = JSON.parse(raw);
+      if (msg.type === 'cmd') {
+        setImmediate(() => {
+          session.handleCommandResult(msg.cmdId, {
+            ok: msg.action.name !== 'click',
+            error: msg.action.name === 'click' ? 'TOCTOU_DRIFT: frame changed' : undefined,
+            screenshotBase64: 'ZmFrZQ==',
+            imageWidth: 1280,
+            imageHeight: 800,
+            frontmostApp: 'Finder',
+            stateId: `obs_${Date.now()}`,
+            frameGeneration: visionStep + 1,
+            elements: [],
+          });
+        });
+      }
+    };
+
+    await session.startTurn({
+      turnId: 'turn-nudge',
+      text: 'Click the button in the window',
+      mode: 'drive',
+      runningApps: ['Finder'],
+      speakReplies: false,
+    });
+
+    // The rejected lone done() nudge must reach the model on a third vision call.
+    expect(visionStep).toBe(3);
+    expect(seenInputs[2]).toContain('previous input action FAILED');
+    const hudReplies = ws.sent.filter((m) => m.type === 'hud' && m.op === 'reply');
+    expect(hudReplies.length).toBeGreaterThan(0);
+    expect(String((hudReplies[hudReplies.length - 1] as any).text)).toContain('could not click');
+  });
+
   it('enforces hard read-only Guide mode and blocks mutating actions in desktop-live-ws', async () => {
     const ws = new FakeSocket();
     let offeredToolNames: string[] = [];
