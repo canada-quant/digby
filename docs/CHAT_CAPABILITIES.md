@@ -21,8 +21,8 @@ to **Account → Admin → Setup**.)
 
 A template is a ready-made start for a new chat: its instructions, starter prompts, files and tool limits.
 
-To use one, choose **Start from a template** under **New chat** in the sidebar, or under the message box on
-the home screen. You will see:
+To use one, choose **Start from a template** from your account menu at the bottom of the sidebar, or under
+the message box on the home screen. You will see:
 
 - **Your templates** — the ones you saved.
 - **Shared with you** — templates people shared with you.
