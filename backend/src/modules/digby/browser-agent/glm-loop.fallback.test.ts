@@ -3,7 +3,7 @@
  * CLOUD_BROWSER_CDP unset — every cloud session read-only from the start), the
  * session must re-route to the user's paired Mac browser the moment an
  * interactive action is refused — instead of grinding a click-less session.
- * Pure-read sessions must NOT reroute: scrape handles them fine (PR #293
+ * Pure-read sessions must NOT reroute: scrape handles them fine (main product line
  * review). */
 
 jest.mock('../../../utils/logger', () => ({
@@ -102,7 +102,7 @@ describe('cloud cannot-interact → local Mac fallback (feedback b346ce80)', () 
     expect(cloud.close).toHaveBeenCalled();
     expect(local.execute).toHaveBeenCalled(); // the session continued on the Mac
     expect(events.filter((e) => e.type === 'progress' && e.data?.stage === 'browser-route').length).toBeGreaterThanOrEqual(2);
-    // PR #293 review Finding 2: the post-fallback turn must re-plan from a
+    // main product line review Finding 2: the post-fallback turn must re-plan from a
     // CLEAN transcript — a wiped message list + the LOCAL system prompt (an
     // orphaned cloud tool_call batch would 400 the chat API).
     expect(rolesAtCall[2]).toEqual(['system', 'user']);
@@ -143,7 +143,7 @@ describe('cloud cannot-interact → local Mac fallback (feedback b346ce80)', () 
     expect(selectLocalFallbackDriver).not.toHaveBeenCalled();
   });
 
-  it('never reroutes a PURE-READ session — read-only cloud scrape handles those (PR #293 review)', async () => {
+  it('never reroutes a PURE-READ session — read-only cloud scrape handles those (main product line review)', async () => {
     const cloud = mkDriver('cloud', true); // read-only, but the task never interacts
     cloudSelected(cloud);
     (glmChat as jest.Mock)
