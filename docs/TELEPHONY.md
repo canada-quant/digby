@@ -117,11 +117,20 @@ you get **a card in your inbox** naming the request. Answer the card in Digby to
 your approval rules. This holds even when the call comes from your own verified phone, because caller ID can
 be spoofed.
 
-Operators who explicitly opt in with `TELEPHONY_OWNER_VOICE_TOOLS=calendar_notes` enable bounded read-only
-calendar and notes lookups (`calendar_list_events`, `calendar_free_busy`, `list_notes`, 2.5 s timeout cap) on
-inbound calls whose caller ID matches the owner's registered phone. Even when opted in, mailbox reads (Gmail),
-personal memory reads, and all write actions remain strictly blocked on the phone channel — write requests are
-saved to your Digby inbox (capped at 3 per call) for your explicit approval in the app.
+To opt in to bounded read-only calendar and notes lookups (`calendar_list_events`, `calendar_free_busy`,
+`list_notes`, 2.5 s timeout cap) on inbound calls whose caller ID matches your registered phone, **both** an
+instance admin and the line owner must explicitly enable it:
+
+1. An admin enables `ownerVoiceTools: "calendar_notes"` via `PUT /api/digby/telephony/admin/settings` (stored
+   in the database, so it works across Docker Compose, air-gap, Helm, and Digby Lite without extra environment
+   variables).
+2. The line owner enables **Your connected apps** (`allowConnectors: true`) on that specific line
+   (`PUT /api/digby/telephony/me/line` or `PUT /api/digby/named-agents/:id/phone`), keeping other users' lines
+   tool-less on multi-user instances.
+
+Even when both are enabled, mailbox reads (Gmail), personal memory reads, and all write actions remain strictly
+blocked on the phone channel — write requests are saved to your Digby inbox (capped at 3 per call) for your
+explicit approval in the app.
 
 On a call from you, the agent may use its own memory. On a call from an allowed caller, only the facts you
 marked shareable. Your own memory is never read on a call.

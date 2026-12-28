@@ -253,19 +253,3 @@ export async function executeConfirmedTelephonyTool(userId: string, tool: string
   const kind: OutboundKind = tool === 'place_phone_call' ? 'call' : 'sms';
   return executeOutbound(kind, { ownerId: userId, chatId, agentId: typeof a.agentId === 'string' ? a.agentId : null, to: a.to, text: a.text, confirmationId }, now);
 }
-
-// Phase 5B Mode B — Outbound Concierge Call Scaffolding (re-exported for callers importing from outbound.ts).
-export {
-  buildConciergeCallPlan,
-  validateConciergeCallRequest,
-  conciergeDisclosureLine,
-  containsSensitiveConciergeData,
-  hasAiDisclosureBypass,
-  CONCIERGE_CALL_MAX_DURATION_SEC,
-  CONCIERGE_CALL_MIN_DURATION_SEC,
-  type ConciergeCallPlan,
-  type ConciergeCallRequest,
-  type ConciergePlanResult,
-  type ConciergeValidationErrorCode,
-  type ConciergeValidationResult,
-} from './voice-tools';

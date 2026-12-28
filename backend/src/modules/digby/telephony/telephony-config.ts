@@ -149,15 +149,23 @@ export function transcriptRetentionDays(env: NodeJS.ProcessEnv = process.env): n
 export type OwnerVoiceToolsMode = 'off' | 'calendar_notes';
 
 /**
- * Explicit opt-in for bounded read-only calendar/notes lookups on owner-matched
- * inbound phone calls (TELEPHONY_OWNER_VOICE_TOOLS=calendar_notes).
+ * SystemSetting key for the instance-level opt-in to bounded read-only
+ * calendar/notes lookups on owner-matched inbound phone calls.
+ *
+ * Stored in `system_settings` (configurable via `PUT /api/digby/telephony/admin/settings`
+ * across self-host Docker Compose, published, air-gap, Helm, and Digby Lite
+ * without extra compose env vars) and further gated per line by
+ * `TelephonyLineSettings.allowConnectors === true` so each owner consents for
+ * their own line.
  *
  * OFF BY DEFAULT: carrier caller ID can be spoofed, so calls remain 100%
- * tool-less unless the operator explicitly opts in. Even when opted in, mailbox
- * (Gmail), personal memory, and all write tools remain strictly forbidden on
- * the phone channel.
+ * tool-less unless BOTH the instance admin sets `ownerVoiceTools: 'calendar_notes'`
+ * AND the line owner enables `allowConnectors: true` on that line. Even when
+ * opted in, mailbox (Gmail), personal memory, and all write tools remain
+ * strictly forbidden on the phone channel.
  */
-export function ownerVoiceToolsMode(env: NodeJS.ProcessEnv = process.env): OwnerVoiceToolsMode {
-  const raw = String(env.TELEPHONY_OWNER_VOICE_TOOLS ?? '').trim().toLowerCase();
-  return raw === 'calendar_notes' ? 'calendar_notes' : 'off';
+export const TELEPHONY_OWNER_VOICE_TOOLS_SETTING = 'telephony.owner_voice_tools';
+
+export function parseOwnerVoiceToolsMode(raw: unknown): OwnerVoiceToolsMode {
+  return String(raw ?? '').trim().toLowerCase() === 'calendar_notes' ? 'calendar_notes' : 'off';
 }

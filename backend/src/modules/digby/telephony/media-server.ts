@@ -30,7 +30,8 @@ import { ownerThreadChat } from './phone-threads';
 import { TELEPHONY_MEDIA_PREFIX, telephonyProvider, telephonyUrls } from './providers';
 import type { MediaCodec, TelephonyProviderAdapter } from './providers/types';
 import { claimReplay } from './signatures';
-import { ownerVoiceToolsMode, telephonyConfig } from './telephony-config';
+import { telephonyConfig } from './telephony-config';
+import { loadOwnerVoiceToolsSetting } from './telephony.service';
 import { HARD_TIMEOUT_MS, LATENCY_BUDGET_MS, TELEPHONY_LIMITS } from './telephony-limits';
 import { ops } from './telephony-ops';
 import { wavToMulaw8k } from './mulaw';
@@ -93,7 +94,13 @@ export function bridgeMediaSocket(ws: MediaSocket, provider: TelephonyProviderAd
         const limits = sessionLimits(ctx.direction, ctx.remainingMinutes);
         const say = SPOKEN[ctx.language];
         const t0 = Date.now();
-        const ownerToolsOn = ctx.turn.callerKind === 'owner' && ownerVoiceToolsMode() === 'calendar_notes';
+        const adminToolsMode = ctx.turn.callerKind === 'owner'
+          ? await loadOwnerVoiceToolsSetting().catch(() => 'off' as const)
+          : 'off';
+        const ownerToolsOn =
+          ctx.turn.callerKind === 'owner' &&
+          adminToolsMode === 'calendar_notes' &&
+          ctx.line.settings.allowConnectors === true;
         const followUpCounter = { count: 0 };
         await (await import('../../../config/database')).default.telephonyCall.updateMany({ where: { id, answeredAt: null }, data: { answeredAt: new Date(), status: 'in_progress' } }).catch(() => undefined);
         session = new VoiceSession({

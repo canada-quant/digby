@@ -5,11 +5,12 @@
  * and mandatory CRTC/legal AI identity disclosure).
  *
  * SECURITY POSTURE:
- *  - OFF BY DEFAULT (`TELEPHONY_OWNER_VOICE_TOOLS` unset / `off`): calls stay
- *    100% tool-less because carrier caller ID can be spoofed.
+ *  - OFF BY DEFAULT: calls stay 100% tool-less unless BOTH the instance admin
+ *    sets `ownerVoiceTools: 'calendar_notes'` (`SystemSetting` key
+ *    `telephony.owner_voice_tools`, via `PUT /api/digby/telephony/admin/settings`)
+ *    AND the line owner enables `allowConnectors: true` on that line.
  *  - Mode A read-only tools are STRICTLY gated to owner-matched inbound calls
- *    when the operator explicitly opts in (`callerKind === 'owner' &&
- *    ownerToolsOptedIn === true`, `TELEPHONY_OWNER_VOICE_TOOLS=calendar_notes`).
+ *    with that two-layer opt-in (`callerKind === 'owner' && ownerToolsOptedIn === true`).
  *    Unknown callers, allowed third-party callers, and outbound recipients
  *    remain 100% tool-less. Mailbox (`gmail_search`) and personal memory
  *    (`memory_search`) are excluded from the phone channel until a second
@@ -20,11 +21,11 @@
  *    Instead `queueVoiceFollowUpAction` stages a 1-tap pending approval card in
  *    the owner's Digby inbox/chat (capped at 3 per call) and speaks an honest
  *    line matching whether a 1-tap card, plain note fallback, cap, or failure occurred.
- *  - Mode B concierge calls NEVER run autonomously or from machine wakes,
- *    NEVER allow stripping the opening AI-identity disclosure or owner attribution,
- *    NEVER permit private financial / SSN / SIN / password data in objectives or
- *    facts, enforce <= 180s max duration + CRTC quiet hours, and fail closed
- *    when no telephony provider env (`TWILIO_*` / `TELNYX_*`) is configured.
+ *  - Mode B concierge planning helpers (`validateConciergeCallRequest`,
+ *    `buildConciergeCallPlan`) are pure pre-flight validators only — they never
+ *    place a call. `authorizeConciergeCallPlan` requires a real SUP-1
+ *    confirmation ID consumed through `ops().consume` whose staged destination
+ *    matches the plan before authorizing any call.
  */
 
 import logger from '../../../utils/logger';
@@ -308,7 +309,6 @@ export interface VoiceFollowUpActionInput {
   remoteE164?: string;
   summary: string;
   requestedTool?: string | null;
-  requestedArgs?: Record<string, unknown> | null;
   language?: VoiceLanguage;
 }
 
@@ -449,7 +449,6 @@ export async function runOwnerVoiceTurn(
   const stageFollowUp = async (
     summary: string,
     requestedTool?: string | null,
-    requestedArgs?: Record<string, unknown> | null,
   ): Promise<OwnerVoiceTurnResult> => {
     if (opts.followUpCounter && opts.followUpCounter.count >= maxFollowUps) {
       return {
@@ -478,7 +477,6 @@ export async function runOwnerVoiceTurn(
       remoteE164: opts.remoteE164,
       summary,
       requestedTool,
-      requestedArgs,
       language,
     });
     if (queued.queued && opts.followUpCounter) {
@@ -503,7 +501,7 @@ export async function runOwnerVoiceTurn(
   if (directive.readTool && !isAllowedVoiceReadTool(directive.readTool.name)) {
     const summary = directive.writeRequest
       || `Run ${directive.readTool.name}${Object.keys(directive.readTool.args).length ? ` (${JSON.stringify(directive.readTool.args).slice(0, 140)})` : ''}`;
-    return stageFollowUp(summary, directive.readTool.name, directive.readTool.args);
+    return stageFollowUp(summary, directive.readTool.name);
   }
 
   // Allowed bounded read-only tool lookup (at most ONE round, hard 2500ms timeout).
@@ -534,8 +532,28 @@ export async function runOwnerVoiceTurn(
     if (!answer.say) {
       throw new Error('empty voice answer');
     }
+    const annotatedPassToOwner = answer.passToOwner
+      ? `[After live phone lookup — verify before acting] ${answer.passToOwner}`.slice(0, 300)
+      : null;
+
+    // Mixed ask (read_tool + write_request): also stage the write request so it is never silently dropped.
+    if (directive.writeRequest) {
+      const staged = await stageFollowUp(directive.writeRequest);
+      return {
+        ...answer,
+        say: `${answer.say} ${staged.say}`.trim(),
+        passToOwner: annotatedPassToOwner,
+        toolUsed: directive.readTool.name,
+        ...(toolRes.timedOut ? { toolTimedOut: true } : {}),
+        queuedFollowUp: staged.queuedFollowUp,
+        followUpOutcome: staged.followUpOutcome,
+        ...(staged.followUpInboxId ? { followUpInboxId: staged.followUpInboxId } : {}),
+      };
+    }
+
     return {
       ...answer,
+      passToOwner: annotatedPassToOwner,
       toolUsed: directive.readTool.name,
       ...(toolRes.timedOut ? { toolTimedOut: true } : {}),
     };
@@ -880,4 +898,54 @@ export function buildConciergeCallPlan(req: ConciergeCallRequest): ConciergePlan
       systemPrompt,
     },
   };
+}
+
+/**
+ * Authorize a Mode B concierge call plan against a REAL one-shot SUP-1
+ * confirmation token via `ops().consume` (never self-attested booleans).
+ * Ensures the consumed confirmation was minted for `place_phone_call` and the
+ * exact destination number `to`.
+ */
+export async function authorizeConciergeCallPlan(
+  req: ConciergeCallRequest & {
+    chatId: string;
+    confirmationId: string;
+    userTurnAt?: Date;
+    permissionMode?: string;
+  },
+): Promise<ConciergePlanResult> {
+  const built = buildConciergeCallPlan(req);
+  if (!built.ok) return built;
+  const confirmationId = String(req.confirmationId ?? '').trim();
+  const chatId = String(req.chatId ?? '').trim();
+  if (!confirmationId || !chatId) {
+    return {
+      ok: false,
+      code: 'approval_required',
+      message: 'A valid SUP-1 confirmationId and chatId are required to authorize a concierge call.',
+    };
+  }
+  const consumed = await ops().consume(
+    {
+      userId: built.plan.ownerId,
+      sessionId: chatId,
+      userTurnAt: req.userTurnAt,
+      machineTriggered: req.machineTriggered,
+      permissionMode: req.permissionMode,
+    },
+    'place_phone_call',
+    confirmationId,
+  );
+  if (!consumed.ok) {
+    return { ok: false, code: 'approval_required', message: consumed.message };
+  }
+  const stagedTo = normalizeE164(String(consumed.args?.to ?? ''));
+  if (!stagedTo || stagedTo !== built.plan.to) {
+    return {
+      ok: false,
+      code: 'approval_required',
+      message: 'The confirmation token does not match this concierge call destination.',
+    };
+  }
+  return built;
 }

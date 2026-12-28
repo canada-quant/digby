@@ -51,22 +51,29 @@ const mockNotes = {
 };
 jest.mock('../notes/notes.service', () => ({ __esModule: true, ...mockNotes }));
 
+const mockFlagOwnerQuestion = jest.fn(async () => ({ kind: 'created', question: { id: 'q-real-1' } }));
+jest.mock('../platform/owner-questions', () => ({
+  __esModule: true,
+  flagOwnerQuestion: (...a: unknown[]) => mockFlagOwnerQuestion(...a),
+}));
+
 import { callTokenSecret, mintCallToken } from './call-token';
 import { MEDIA_PATH_RE, bridgeMediaSocket, type MediaSocket } from './media-server';
 import { buildWav, encodeMulaw } from './mulaw';
-import {
-  buildConciergeCallPlan,
-  CONCIERGE_CALL_MAX_DURATION_SEC,
-  validateConciergeCallRequest,
-} from './outbound';
 import { __setReplayStoreForTests } from './signatures';
-import { ownerVoiceToolsMode, telephonyConfig } from './telephony-config';
+import {
+  TELEPHONY_OWNER_VOICE_TOOLS_SETTING,
+  parseOwnerVoiceToolsMode,
+  telephonyConfig,
+} from './telephony-config';
 import { HARD_TIMEOUT_MS, LATENCY_BUDGET_MS } from './telephony-limits';
 import { __setTelephonyOpsForTests } from './telephony-ops';
+import { agentLineKey, loadOwnerVoiceToolsSetting } from './telephony.service';
 import {
   AGENT,
   ALICE,
   ALICE_PHONE,
+  FRIEND,
   HOME,
   NUM_AGENT_ID,
   WEEKDAY_AFTERNOON,
@@ -79,7 +86,10 @@ import {
 } from './telephony.testkit';
 import { voiceSystemPrompt, type VoiceTurnContext } from './voice-agent';
 import {
+  authorizeConciergeCallPlan,
+  buildConciergeCallPlan,
   canUseVoiceReadTools,
+  CONCIERGE_CALL_MAX_DURATION_SEC,
   defaultVoiceReadExecutors,
   executeVoiceReadTool,
   isAllowedVoiceReadTool,
@@ -87,6 +97,7 @@ import {
   runOwnerVoiceTurn,
   sanitizeVoiceToolOutput,
   TELEPHONY_OWNER_READ_TOOLS,
+  validateConciergeCallRequest,
   VOICE_FOLLOW_UP_OUTCOME_SPOKEN,
   VOICE_TOOL_TIMEOUT_MS,
 } from './voice-tools';
@@ -120,19 +131,22 @@ const ownerTurnCtx: VoiceTurnContext = {
 };
 
 describe('Telephony media prefix & opt-in config gate', () => {
-  it('MEDIA_PATH_RE matches canonical /api/digby/telephony/media/* and rejects /api/crossmodel/*', () => {
+  it('MEDIA_PATH_RE matches canonical /api/digby/telephony/media/* and rejects non-canonical prefixes', () => {
     expect(MEDIA_PATH_RE.test('/api/digby/telephony/media/twilio')).toBe(true);
     expect(MEDIA_PATH_RE.test('/api/digby/telephony/media/telnyx?token=abc')).toBe(true);
-    expect(MEDIA_PATH_RE.test('/api/crossmodel/telephony/media/twilio')).toBe(false);
-    expect(MEDIA_PATH_RE.test('/api/crossmodel/telephony/media/telnyx')).toBe(false);
+    expect(MEDIA_PATH_RE.test('/api/legacy/telephony/media/twilio')).toBe(false);
+    expect(MEDIA_PATH_RE.test('/api/other/telephony/media/telnyx')).toBe(false);
   });
 
-  it('ownerVoiceToolsMode is OFF by default and enables only on TELEPHONY_OWNER_VOICE_TOOLS=calendar_notes', () => {
-    expect(ownerVoiceToolsMode({})).toBe('off');
-    expect(ownerVoiceToolsMode({ TELEPHONY_OWNER_VOICE_TOOLS: 'off' })).toBe('off');
-    expect(ownerVoiceToolsMode({ TELEPHONY_OWNER_VOICE_TOOLS: 'true' })).toBe('off');
-    expect(ownerVoiceToolsMode({ TELEPHONY_OWNER_VOICE_TOOLS: 'calendar_notes' })).toBe('calendar_notes');
-    expect(ownerVoiceToolsMode({ TELEPHONY_OWNER_VOICE_TOOLS: ' CALENDAR_NOTES ' })).toBe('calendar_notes');
+  it('parseOwnerVoiceToolsMode and DB SystemSetting default OFF and enable only on calendar_notes', async () => {
+    expect(parseOwnerVoiceToolsMode(undefined)).toBe('off');
+    expect(parseOwnerVoiceToolsMode('off')).toBe('off');
+    expect(parseOwnerVoiceToolsMode('true')).toBe('off');
+    expect(parseOwnerVoiceToolsMode('calendar_notes')).toBe('calendar_notes');
+    expect(parseOwnerVoiceToolsMode(' CALENDAR_NOTES ')).toBe('calendar_notes');
+    expect(await loadOwnerVoiceToolsSetting()).toBe('off');
+    mockDb.systemSetting.push({ key: TELEPHONY_OWNER_VOICE_TOOLS_SETTING, value: 'calendar_notes' });
+    expect(await loadOwnerVoiceToolsSetting()).toBe('calendar_notes');
   });
 
   it('exposes dedicated outer tool-turn timeouts and budgets exceeding 2×model + tool cap', () => {
@@ -297,6 +311,52 @@ describe('Phase 5B Mode A — opt-in bounded owner read-only voice tools', () =>
     expect(out.say).toBe('You have a product review at 10 AM and a dentist appointment at 2 PM.');
     expect(log.inbox).toHaveLength(0);
 
+    // Mixed ask (read_tool + write_request): runs lookup AND stages the write approval card without dropping it,
+    // ignores any second-round read_tool in the follow-up reply, and labels post-lookup pass_to_owner honestly.
+    const mixedCalSpy = jest.fn(async () => 'Free at 3:00 PM');
+    const mixedNotesSpy = jest.fn(async () => 'Should never run');
+    let mCalls = 0;
+    const mixedModel = jest.fn(async () => {
+      mCalls += 1;
+      if (mCalls === 1) {
+        return JSON.stringify({
+          read_tool: { name: 'calendar_free_busy', args: {} },
+          write_request: 'Book a 3 PM meeting with Bob',
+          say: '',
+        });
+      }
+      // Second round tries another read_tool (must be ignored!) and returns pass_to_owner
+      return JSON.stringify({
+        read_tool: { name: 'list_notes', args: {} },
+        say: 'You are free at 3 PM.',
+        pass_to_owner: 'Confirm 3 PM slot with Bob',
+        end_call: false,
+      });
+    });
+    const mixedCounter = { count: 0 };
+    const mixedOut = await runOwnerVoiceTurn(
+      ownerTurnCtx,
+      [{ speaker: 'caller', text: 'Am I free at 3 PM, and if so book Bob?' }],
+      mixedModel,
+      {
+        ownerId: ALICE,
+        ownerToolsOptedIn: true,
+        chatId: HOME,
+        followUpCounter: mixedCounter,
+        executors: { calendar_free_busy: mixedCalSpy, list_notes: mixedNotesSpy },
+      },
+    );
+    expect(mixedCalSpy).toHaveBeenCalledTimes(1);
+    expect(mixedNotesSpy).not.toHaveBeenCalled(); // second-round read_tool strictly ignored
+    expect(mixedOut.toolUsed).toBe('calendar_free_busy');
+    expect(mixedOut.queuedFollowUp).toBe(true);
+    expect(mixedOut.followUpOutcome).toBe('card');
+    expect(mixedOut.say).toContain('You are free at 3 PM.');
+    expect(mixedOut.say).toContain(VOICE_FOLLOW_UP_OUTCOME_SPOKEN['en-CA'].card);
+    expect(mixedOut.passToOwner).toContain('[After live phone lookup — verify before acting]');
+    expect(mixedCounter.count).toBe(1);
+    expect(log.inbox).toHaveLength(1);
+
     // Timeout path inside runOwnerVoiceTurn surfaces toolTimedOut=true and lets model answer gracefully
     jest.useFakeTimers();
     try {
@@ -449,10 +509,35 @@ describe('Phase 5B Mode A — opt-in bounded owner read-only voice tools', () =>
     expect(bothFail.queued).toBe(false);
     expect(bothFail.outcome).toBe('failed');
     expect(bothFail.spokenReply).toBe(VOICE_FOLLOW_UP_OUTCOME_SPOKEN['fr-CA'].failed);
+
+    // 7. Real default telephony-ops flagInbox passes structured 2-option shape + machineTriggered:false to flagOwnerQuestion
+    __setTelephonyOpsForTests(null);
+    mockFlagOwnerQuestion.mockClear();
+    const realCard = await queueVoiceFollowUpAction({
+      ownerId: ALICE,
+      chatId: HOME,
+      agentName: 'Ana',
+      callerKind: 'owner',
+      summary: 'Send invoice to client',
+      requestedTool: 'gmail_send_email',
+      language: 'en-CA',
+    });
+    expect(realCard.queued).toBe(true);
+    expect(realCard.outcome).toBe('card');
+    expect(realCard.inboxId).toBe('q-real-1');
+    expect(mockFlagOwnerQuestion).toHaveBeenCalledWith(expect.objectContaining({
+      chatId: HOME,
+      userId: ALICE,
+      machineTriggered: false,
+      options: [
+        { id: 'approve', label: 'Approve & let Ana do it' },
+        { id: 'dismiss', label: 'Dismiss' },
+      ],
+    }));
   });
 });
 
-describe('media-server.ts bridgeMediaSocket wiring — default tool-less vs opt-in owner lookup', () => {
+describe('media-server.ts bridgeMediaSocket wiring — two-layer DB opt-in (admin + per-line)', () => {
   const tone = (ms: number) =>
     encodeMulaw(new Int16Array(Math.round((ms / 1000) * 8000)).map((_, i) => Math.round(7000 * Math.sin(i / 2.7))));
   const silence = (ms: number) => encodeMulaw(new Int16Array(Math.round((ms / 1000) * 8000)));
@@ -474,26 +559,45 @@ describe('media-server.ts bridgeMediaSocket wiring — default tool-less vs opt-
     };
   }
 
-  async function runOneBridgeTurn(optIn: boolean) {
-    if (optIn) process.env.TELEPHONY_OWNER_VOICE_TOOLS = 'calendar_notes';
-    else delete process.env.TELEPHONY_OWNER_VOICE_TOOLS;
+  let bridgeSeq = 0;
+  async function runOneBridgeTurn(opts: { adminOn: boolean; lineAllowConnectors: boolean; callerKind: 'owner' | 'allowed' }) {
+    mockDb.systemSetting = opts.adminOn
+      ? [{ key: TELEPHONY_OWNER_VOICE_TOOLS_SETTING, value: 'calendar_notes' }]
+      : [];
+    const lineRow = mockDb.telephonyLineSettings.find((l) => l.lineKey === agentLineKey(AGENT));
+    if (lineRow) lineRow.allowConnectors = opts.lineAllowConnectors;
+    else {
+      mockDb.telephonyLineSettings.push({
+        lineKey: agentLineKey(AGENT),
+        ownerId: ALICE,
+        agentId: AGENT,
+        allowedCallers: [FRIEND],
+        allowedTexters: [FRIEND],
+        greeting: '',
+        voicemailEnabled: true,
+        unknownSenderPolicy: 'ignore',
+        allowConnectors: opts.lineAllowConnectors,
+        allowOwnerMemory: false,
+      });
+    }
 
     const seenKeys = new Set<string>();
     __setReplayStoreForTests({ async claim(k) { if (seenKeys.has(k)) return false; seenKeys.add(k); return true; } });
 
-    const callId = optIn ? 'ca110000-0000-4000-8000-0000000000a2' : 'ca110000-0000-4000-8000-0000000000a1';
+    bridgeSeq += 1;
+    const callId = `ca110000-0000-4000-8000-${String(bridgeSeq).padStart(12, '0')}`;
     mockDb.telephonyCall.push({
       id: callId,
       numberId: NUM_AGENT_ID,
       provider: 'twilio',
-      providerCallId: 'CAwire1',
+      providerCallId: `CAwire${bridgeSeq}`,
       direction: 'inbound',
       ownerId: ALICE,
       agentId: AGENT,
       orgId: null,
       chatId: null,
-      remoteE164: ALICE_PHONE,
-      callerKind: 'owner',
+      remoteE164: opts.callerKind === 'owner' ? ALICE_PHONE : FRIEND,
+      callerKind: opts.callerKind,
       status: 'ringing',
       mode: 'agent',
       openingText: null,
@@ -507,6 +611,7 @@ describe('media-server.ts bridgeMediaSocket wiring — default tool-less vs opt-
       updatedAt: new Date(),
     });
 
+    const expectToolsOn = opts.adminOn && opts.lineAllowConnectors && opts.callerKind === 'owner';
     const seenSystemPrompts: string[] = [];
     let modelCalls = 0;
     const f = fakeOps(() => mockDb, {
@@ -515,7 +620,7 @@ describe('media-server.ts bridgeMediaSocket wiring — default tool-less vs opt-
       model: async (msgs) => {
         seenSystemPrompts.push(msgs[0].content);
         modelCalls += 1;
-        if (optIn && modelCalls === 1) {
+        if (expectToolsOn && modelCalls === 1) {
           return JSON.stringify({ read_tool: { name: 'calendar_list_events', args: { daysAhead: 1 } }, say: '' });
         }
         return JSON.stringify({ say: 'You have a dentist appointment at 2 PM.', pass_to_owner: null, end_call: false });
@@ -532,7 +637,7 @@ describe('media-server.ts bridgeMediaSocket wiring — default tool-less vs opt-
     sock.emit('message', Buffer.from(JSON.stringify({
       event: 'start',
       sequenceNumber: '1',
-      start: { streamSid: 'MZ1', callSid: 'CAwire1', customParameters: { token }, mediaFormat: { encoding: 'audio/x-mulaw', sampleRate: 8000, channels: 1 } },
+      start: { streamSid: 'MZ1', callSid: `CAwire${bridgeSeq}`, customParameters: { token }, mediaFormat: { encoding: 'audio/x-mulaw', sampleRate: 8000, channels: 1 } },
       streamSid: 'MZ1',
     })));
     await flush();
@@ -561,14 +666,28 @@ describe('media-server.ts bridgeMediaSocket wiring — default tool-less vs opt-
   }
 
   it('defaults to strictly tool-less voiceTurn even for an owner-matched call', async () => {
-    const { seenSystemPrompts, modelCalls } = await runOneBridgeTurn(false);
+    const { seenSystemPrompts, modelCalls } = await runOneBridgeTurn({ adminOn: false, lineAllowConnectors: false, callerKind: 'owner' });
     expect(modelCalls).toBe(1);
     expect(seenSystemPrompts[0]).toContain('You have NO tools on this call');
     expect(mockGoogle.getCalendarEvents).not.toHaveBeenCalled();
   });
 
-  it('routes owner-matched calls through runOwnerVoiceTurn when TELEPHONY_OWNER_VOICE_TOOLS=calendar_notes is opted in', async () => {
-    const { seenSystemPrompts, modelCalls } = await runOneBridgeTurn(true);
+  it('stays tool-less when admin enables calendar_notes but the line owner has NOT opted in (allowConnectors=false)', async () => {
+    const { seenSystemPrompts, modelCalls } = await runOneBridgeTurn({ adminOn: true, lineAllowConnectors: false, callerKind: 'owner' });
+    expect(modelCalls).toBe(1);
+    expect(seenSystemPrompts[0]).toContain('You have NO tools on this call');
+    expect(mockGoogle.getCalendarEvents).not.toHaveBeenCalled();
+  });
+
+  it('stays strictly tool-less for an allowed third-party caller even when BOTH admin and per-line opt-in are enabled', async () => {
+    const { seenSystemPrompts, modelCalls } = await runOneBridgeTurn({ adminOn: true, lineAllowConnectors: true, callerKind: 'allowed' });
+    expect(modelCalls).toBe(1);
+    expect(seenSystemPrompts[0]).toContain('You have NO tools on this call');
+    expect(mockGoogle.getCalendarEvents).not.toHaveBeenCalled();
+  });
+
+  it('routes owner-matched calls through runOwnerVoiceTurn ONLY when BOTH admin setting AND per-line allowConnectors are enabled', async () => {
+    const { seenSystemPrompts, modelCalls } = await runOneBridgeTurn({ adminOn: true, lineAllowConnectors: true, callerKind: 'owner' });
     expect(modelCalls).toBe(2);
     expect(seenSystemPrompts[0]).toContain('calendar_list_events');
     expect(mockGoogle.getCalendarEvents).toHaveBeenCalledTimes(1);
@@ -706,5 +825,38 @@ describe('Phase 5B Mode B — outbound concierge call scaffolding', () => {
         env: { ...twilioEnv(), TELEPHONY_PUBLIC_URL: 'http://localhost:3001' },
       }),
     ).toMatchObject({ ok: false, code: 'voice_not_ready' });
+  });
+
+  it('authorizeConciergeCallPlan requires a real SUP-1 confirmation consumed via ops().consume matching destination to', async () => {
+    // Missing confirmationId fails closed
+    expect(
+      await authorizeConciergeCallPlan({ ...validReq(), chatId: HOME, confirmationId: '' }),
+    ).toMatchObject({ ok: false, code: 'approval_required' });
+
+    // Rejected SUP-1 confirmation fails closed
+    const fReject = fakeOps(() => mockDb, {
+      consume: async () => ({ ok: false, message: 'Confirmation expired or invalid.' }),
+    });
+    __setTelephonyOpsForTests(fReject.ops);
+    expect(
+      await authorizeConciergeCallPlan({ ...validReq(), chatId: HOME, confirmationId: 'cf_bad' }),
+    ).toMatchObject({ ok: false, code: 'approval_required' });
+
+    // Confirmation minted for a DIFFERENT destination number fails closed
+    const fWrongTo = fakeOps(() => mockDb, {
+      consume: async () => ({ ok: true, args: { to: '+14165550199' } }),
+    });
+    __setTelephonyOpsForTests(fWrongTo.ops);
+    expect(
+      await authorizeConciergeCallPlan({ ...validReq(), chatId: HOME, confirmationId: 'cf_other' }),
+    ).toMatchObject({ ok: false, code: 'approval_required' });
+
+    // Matching SUP-1 confirmation succeeds
+    const fOk = fakeOps(() => mockDb, {
+      consume: async () => ({ ok: true, args: { to: '+15145550199' } }),
+    });
+    __setTelephonyOpsForTests(fOk.ops);
+    const auth = await authorizeConciergeCallPlan({ ...validReq(), chatId: HOME, confirmationId: 'cf_good' });
+    expect(auth.ok).toBe(true);
   });
 });
