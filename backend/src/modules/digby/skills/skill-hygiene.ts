@@ -117,7 +117,7 @@ export function analyzeSkillLibraryHygiene(
     bodyTokens.push(tokenizeSkillText(`${s.name} ${s.description} ${s.body}`));
     descTokens.push(tokenizeSkillText(`${s.name} ${s.description}`));
 
-    if (bytes >= oversizedBytes) {
+    if (bytes > oversizedBytes) {
       oversized.push({
         id: s.id,
         name: s.name,
@@ -127,7 +127,7 @@ export function analyzeSkillLibraryHygiene(
     }
 
     const days = Math.floor((now.getTime() - s.updatedAt.getTime()) / (24 * 3600 * 1000));
-    if (days >= staleDays) {
+    if (days > staleDays) {
       stale.push({
         id: s.id,
         name: s.name,
@@ -181,6 +181,7 @@ export async function buildUserSkillHygieneReport(userId: string): Promise<Skill
   const rows = await prisma.userSkill.findMany({
     where: { userId },
     orderBy: { name: 'asc' },
+    take: 100,
     select: { id: true, name: true, description: true, body: true, updatedAt: true },
   });
   return analyzeSkillLibraryHygiene(rows);

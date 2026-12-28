@@ -588,6 +588,9 @@ describe('app-level authenticate guard — authed posture preserved', () => {
   const SKILL_ID = '123e4567-e89b-12d3-a456-426614174001';
   const SKILL_ROUTES: Array<[string, string, unknown?]> = [
     ['GET', '/api/digby/skills'],
+    ['GET', '/api/digby/skills/hygiene'],
+    ['POST', '/api/digby/skills/blueprint/preview', { content: '---\nname: a\ndescription: d\n---\nbody\n' }],
+    ['GET', `/api/digby/skills/${SKILL_ID}/blueprint`],
     ['POST', '/api/digby/skills', { name: 'release-notes', description: 'Write release notes.', body: '1. List PRs' }],
     ['POST', '/api/digby/skills/import', { content: '---\nname: a\ndescription: d\n---\nbody\n' }],
     ['GET', '/api/digby/skills/revisions'],

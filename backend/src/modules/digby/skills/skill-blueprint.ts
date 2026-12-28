@@ -59,15 +59,15 @@ export type SkillBlueprintResult =
   | { ok: true; blueprint: ParsedSkillBlueprint }
   | { ok: false; error: string };
 
-const EVERY_RE = /^(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$/i;
-const CRON_FIELD_RE = /^(\*|\d+(?:-\d+)?(?:\/\d+)?)(?:,(\*|\d+(?:-\d+)?(?:\/\d+)?))*$|^\*\/\d+$/;
+const EVERY_RE = /^(?:every\s+)?(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$/i;
+const CRON_TOKEN_RE = /^(\*|\d+(?:-\d+)?)(?:\/(\d+))?$/;
 const TZ_RE = /^[A-Za-z_][A-Za-z0-9_+-]{0,30}(?:\/[A-Za-z0-9_+-]{1,32}){0,2}$/;
 const INPUT_NAME_RE = /^[a-z][a-z0-9_-]{0,47}$/;
 
-/** Parse a human interval like `30m`, `6h`, `2d` into bounded seconds, or null. */
+/** Parse a human interval like `30m`, `6h`, `every 6h`, or `2d` into bounded seconds. */
 export function parseBlueprintIntervalSec(raw: string): { seconds: number; normalized: string } | { error: string } {
   const m = EVERY_RE.exec(raw.trim());
-  if (!m) return { error: `Invalid interval "${raw}" — expected formats like "15m", "6h", or "1d".` };
+  if (!m) return { error: `Invalid interval "${raw}" — expected formats like "15m", "6h", "every 6h", or "1d".` };
   const amount = Number(m[1]);
   const unit = m[2].toLowerCase();
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -85,24 +85,98 @@ export function parseBlueprintIntervalSec(raw: string): { seconds: number; norma
   return { seconds, normalized: `${amount}${suffix}` };
 }
 
-/** Validate a standard 5-field cron expression and reject per-minute `<5m` storms. */
+function expandCronField(
+  field: string,
+  min: number,
+  max: number,
+  fieldLabel: string,
+  normalizeDow = false,
+): Set<number> | { error: string } {
+  if (!field) return { error: `Empty cron ${fieldLabel} field.` };
+  const parts = field.split(',');
+  const out = new Set<number>();
+  for (const part of parts) {
+    const m = CRON_TOKEN_RE.exec(part);
+    if (!m) {
+      return { error: `Unsupported cron ${fieldLabel} token "${part}".` };
+    }
+    const base = m[1];
+    const stepRaw = m[2];
+    const step = stepRaw !== undefined ? Number(stepRaw) : 1;
+    if (!Number.isInteger(step) || step <= 0) {
+      return { error: `Cron ${fieldLabel} step must be a positive integer (got "${part}").` };
+    }
+    let start: number;
+    let end: number;
+    if (base === '*') {
+      start = min;
+      end = max;
+    } else if (base.includes('-')) {
+      const [aStr, bStr] = base.split('-');
+      start = Number(aStr);
+      end = Number(bStr);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < min || end > max || start > end) {
+        return { error: `Cron ${fieldLabel} range "${base}" is out of bounds (${min}–${max}).` };
+      }
+    } else {
+      start = Number(base);
+      if (!Number.isInteger(start) || start < min || start > max) {
+        return { error: `Cron ${fieldLabel} value "${base}" is out of bounds (${min}–${max}).` };
+      }
+      end = stepRaw !== undefined ? max : start;
+    }
+    for (let v = start; v <= end; v += step) {
+      out.add(normalizeDow && v === 7 ? 0 : v);
+    }
+  }
+  if (out.size === 0) {
+    return { error: `Cron ${fieldLabel} field "${field}" matches no values.` };
+  }
+  return out;
+}
+
+/**
+ * Validate a standard 5-field cron expression with strict per-field range
+ * bounds and expand the minute field to enforce the 5-minute safety floor
+ * across all syntax forms (`*`, ranges, numeric-start steps, comma lists, and
+ * hour-boundary wrap-around).
+ */
 export function validateBlueprintCron(expr: string): { ok: true; cron: string } | { ok: false; error: string } {
   const parts = expr.trim().split(/\s+/);
   if (parts.length !== 5) {
     return { ok: false, error: 'Cron schedule must have exactly 5 whitespace-separated fields (min hour dom mon dow).' };
   }
-  for (const field of parts) {
-    if (!CRON_FIELD_RE.test(field)) {
-      return { ok: false, error: `Unsupported cron field "${field}".` };
+  const specs: Array<[number, number, string, boolean]> = [
+    [0, 59, 'minute', false],
+    [0, 23, 'hour', false],
+    [1, 31, 'day-of-month', false],
+    [1, 12, 'month', false],
+    [0, 7, 'day-of-week', true],
+  ];
+  let minutesSet: Set<number> | null = null;
+  for (let i = 0; i < 5; i += 1) {
+    const [min, max, label, normDow] = specs[i];
+    const expanded = expandCronField(parts[i], min, max, label, normDow);
+    if ('error' in expanded) {
+      return { ok: false, error: expanded.error };
     }
+    if (i === 0) minutesSet = expanded;
   }
-  const [minField] = parts;
-  if (minField === '*') {
-    return { ok: false, error: 'Every-minute cron ("* ...") is below the 5-minute safety floor.' };
+
+  const minutes = [...minutesSet!].sort((a, b) => a - b);
+  if (minutes.length > 12) {
+    return { ok: false, error: `Cron minute field "${parts[0]}" fires ${minutes.length} times/hour, below the 5-minute safety floor.` };
   }
-  const stepMatch = /^\*\/(\d+)$/.exec(minField);
-  if (stepMatch && Number(stepMatch[1]) < 5) {
-    return { ok: false, error: `Cron minute step "${minField}" is below the 5-minute safety floor.` };
+  if (minutes.length > 1) {
+    for (let i = 0; i < minutes.length - 1; i += 1) {
+      if (minutes[i + 1] - minutes[i] < 5) {
+        return { ok: false, error: `Cron minute field "${parts[0]}" has a gap under 5 minutes (${minutes[i]}→${minutes[i + 1]}), below the 5-minute safety floor.` };
+      }
+    }
+    const wrapGap = 60 - minutes[minutes.length - 1] + minutes[0];
+    if (wrapGap < 5) {
+      return { ok: false, error: `Cron minute field "${parts[0]}" wraps across the hour in ${wrapGap} minute(s), below the 5-minute safety floor.` };
+    }
   }
   return { ok: true, cron: parts.join(' ') };
 }
@@ -141,7 +215,7 @@ function extractExtendedFrontmatter(raw: string): {
   for (let i = 1; i < close; i++) {
     const line = lines[i];
     if (!line.trim() || /^\s*#/.test(line)) continue;
-    if (/^  +/.test(line) && curBlock) {
+    if (/^[ \t]+/.test(line) && curBlock) {
       const trimmed = line.trim();
       if (trimmed.startsWith('- ')) {
         if (!lists[curBlock]) lists[curBlock] = [];
@@ -224,8 +298,15 @@ export function parseSkillBlueprint(
   if (everyRaw && cronRaw) {
     return { ok: false, error: 'Blueprint schedule cannot specify both "every" and "cron".' };
   }
-  if (tzRaw && !TZ_RE.test(tzRaw)) {
-    return { ok: false, error: `Invalid schedule timezone "${tzRaw}".` };
+  if (tzRaw) {
+    if (!TZ_RE.test(tzRaw)) {
+      return { ok: false, error: `Invalid schedule timezone "${tzRaw}".` };
+    }
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: tzRaw });
+    } catch {
+      return { ok: false, error: `Invalid schedule timezone "${tzRaw}".` };
+    }
   }
   if (everyRaw) {
     const parsed = parseBlueprintIntervalSec(everyRaw);
