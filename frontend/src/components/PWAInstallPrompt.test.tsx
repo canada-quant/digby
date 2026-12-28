@@ -18,7 +18,7 @@ vi.mock('next/navigation', () => ({
 
 import { BrandingProvider } from '@/app/branding/BrandingProvider';
 import { DEFAULT_BRANDING } from '@/lib/branding';
-import { PWAInstallPrompt, shouldSuppressPwaInstallPrompt } from './PWAInstallPrompt';
+import { PWAInstallPrompt, pwaInstallPromptBottomOffset, shouldSuppressPwaInstallPrompt } from './PWAInstallPrompt';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -110,12 +110,14 @@ describe('shouldSuppressPwaInstallPrompt', () => {
     '/learn/what-is-sovereign-ai',
     '/privacy',
     '/help/self-host',
-  ])('returns true on suppressed auth, preview, and marketing route %s', (route) => {
+    '/',
+    '/admin',
+    '/admin/models',
+  ])('returns true on suppressed auth, preview, home, admin, and marketing route %s', (route) => {
     expect(shouldSuppressPwaInstallPrompt(route)).toBe(true);
   });
 
   it.each([
-    '/',
     '/digby',
     '/digby/account',
     '/files',
@@ -176,16 +178,33 @@ describe('PWAInstallPrompt rendering', () => {
     expect(host.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
-  it('suppresses the floating install banner while inside an active chat (?chat=... or mounted SPA chat)', async () => {
+  it('suppresses the floating install banner while inside an active chat (?chat=...) or admin/supervisor console', () => {
     expect(shouldSuppressPwaInstallPrompt('/digby', '?chat=abc123')).toBe(true);
     expect(shouldSuppressPwaInstallPrompt('/digby', '?chatId=abc123')).toBe(true);
+    expect(shouldSuppressPwaInstallPrompt('/', '?chatId=abc123')).toBe(true);
+    expect(shouldSuppressPwaInstallPrompt('/admin', '')).toBe(true);
+    expect(shouldSuppressPwaInstallPrompt('/admin', '?tab=supervisor')).toBe(true);
+    expect(shouldSuppressPwaInstallPrompt('/management', '?tab=supervisor')).toBe(true);
     expect(shouldSuppressPwaInstallPrompt('/digby', '')).toBe(false);
+  });
 
-    currentPath.value = '/';
+  it('uses composer-clearing offset on nested chat routes and bottom-edge docking on Home/Account', () => {
+    expect(pwaInstallPromptBottomOffset('/digby/chat-123')).toContain('7.25rem');
+    expect(pwaInstallPromptBottomOffset('/crossmodel/chat-123')).toContain('7.25rem');
+    expect(pwaInstallPromptBottomOffset('/digby')).toContain('1rem');
+    expect(pwaInstallPromptBottomOffset('/')).toContain('1rem');
+    expect(pwaInstallPromptBottomOffset('/account')).toContain('1rem');
+  });
+
+  it('docks bottom-right on desktop and hides immediately on /digby when an active SPA chat surface mounts', async () => {
+    currentPath.value = '/digby';
     delete document.documentElement.dataset.activeChat;
     await mountPrompt();
     await fireBeforeInstallPrompt();
-    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    const dialog = host.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.className).toContain('sm:left-auto');
+    expect(dialog?.className).toContain('sm:right-4');
 
     await act(async () => {
       document.documentElement.dataset.activeChat = 'true';
