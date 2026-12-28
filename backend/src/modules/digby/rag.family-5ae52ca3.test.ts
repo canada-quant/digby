@@ -62,11 +62,13 @@ const mockedAxios = axios as unknown as { post: jest.Mock };
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let rerankTexts: any;
 let retrieveChunks: any;
+let resetRungHealth: any;
 beforeAll(() => {
   process.env.DASHSCOPE_API_KEY = 'test-key-family-5ae52ca3';
   const rag = require('./rag.service');
   rerankTexts = rag.rerankTexts;
   retrieveChunks = rag.retrieveChunks;
+  resetRungHealth = rag.__resetRungHealthForTests;
 });
 afterAll(() => { delete process.env.DASHSCOPE_API_KEY; });
 
@@ -90,6 +92,7 @@ const persistedWarns = () => {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  resetRungHealth?.();
   // A rejected mockRejectedValueOnce queued by a prior test (never consumed)
   // must not leak into this one — reset the once-queue on the shared axios mock.
   mockedAxios.post.mockReset();

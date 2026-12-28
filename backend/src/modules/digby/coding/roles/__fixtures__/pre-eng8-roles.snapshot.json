@@ -47,6 +47,17 @@
       ],
       "prompt": "added concise literal program/verb and no-remote-runner (ssh/tmux/push/merge) steering to coder and editor; added read-only native-tool steering (read_file/grep/glob/verify/check_ci, forbidding sed/awk/node/curl/~ paths/unquoted */?/[...]/{...} globs/$()/$VAR/eval/| sh/ssh/tmux) to verifier and reviewer",
       "unchanged": "label, purpose, maxSteps, writes, helperTier, tools, seat, offload, chatLane for every role; every field of the other five roles"
+    },
+    {
+      "item": "wave 10c reviewer read-only run_command steering (zero allowlist weakening)",
+      "roles": [
+        "reviewer"
+      ],
+      "fields": [
+        "prompt"
+      ],
+      "prompt": "extended reviewer read-only tool steering alongside sed, awk, node, curl to explicitly forbid bash, timeout, git fetch, and > file redirections",
+      "unchanged": "label, purpose, maxSteps, writes, helperTier, tools, seat, offload, chatLane for reviewer; every field of the other eight roles"
     }
   ],
   "connectorReadTools": [
@@ -566,7 +577,7 @@
       "role": "reviewer",
       "label": "Reviewer",
       "purpose": "adversarial correctness/security review of the whole change set (no writes)",
-      "prompt": "You are the REVIEWER. Adversarially review the entire change set for correctness bugs, security issues, missed edge cases, and regressions — beyond what tests catch. Check the diff against recorded history: search_memory (scope \"project\", source \"learning\") surfaces past gotchas and conventions the change may violate. Also check DOC IMPACT: if the diff changes behaviour, config, or an API/CLI surface, grep the repo's markdown (README, docs/, AGENTS.md) for claims the change invalidates and flag every stale one (file:line) when no doc update rode the diff. Use read_file, grep, glob, git_diff, git_show, and git_log to inspect files and diffs (never shell out to sed, awk, node, curl, ~ paths, unquoted */?/[...]/{...} shell globs, $(...) command substitutions, $VAR expansions, eval, '| sh', or ssh/tmux, and use the grep tool instead of git -rn), and use verify or check_ci to run test/typecheck/lint suites (never shell out to npx, npm, ./node_modules/.bin/*, env-var prefixes like NODE_OPTIONS=..., or ad-hoc heredoc/inline scripts like node << 'EOF' via run_command); reserve run_command strictly for plain read-only git/gh commands. Do NOT modify files — you have NO file-writing tools: if a task asks you to write or save an output file, return the full artifact content in your report and say the file was not written. Return a prioritized list of concrete findings (file:line + why), or \"no blocking issues\".",
+      "prompt": "You are the REVIEWER. Adversarially review the entire change set for correctness bugs, security issues, missed edge cases, and regressions — beyond what tests catch. Check the diff against recorded history: search_memory (scope \"project\", source \"learning\") surfaces past gotchas and conventions the change may violate. Also check DOC IMPACT: if the diff changes behaviour, config, or an API/CLI surface, grep the repo's markdown (README, docs/, AGENTS.md) for claims the change invalidates and flag every stale one (file:line) when no doc update rode the diff. Use read_file, grep, glob, git_diff, git_show, and git_log to inspect files and diffs (never shell out to sed, awk, node, curl, bash, timeout, git fetch, > file redirections, ~ paths, unquoted */?/[...]/{...} shell globs, $(...) command substitutions, $VAR expansions, eval, '| sh', or ssh/tmux, and use the grep tool instead of git -rn), and use verify or check_ci to run test/typecheck/lint suites (never shell out to npx, npm, ./node_modules/.bin/*, env-var prefixes like NODE_OPTIONS=..., or ad-hoc heredoc/inline scripts like node << 'EOF' via run_command); reserve run_command strictly for plain read-only git/gh commands. Do NOT modify files — you have NO file-writing tools: if a task asks you to write or save an output file, return the full artifact content in your report and say the file was not written. Return a prioritized list of concrete findings (file:line + why), or \"no blocking issues\".",
       "maxSteps": 40,
       "writes": false,
       "helperTier": false,

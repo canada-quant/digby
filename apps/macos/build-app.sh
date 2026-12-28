@@ -66,6 +66,7 @@ SRCS=(
   "$HERE/Sources/Digby/DigbyServerConfig.swift"
   "$HERE/Sources/Digby/SelfHostManager.swift"
   "$HERE/Sources/Digby/SelfHostSetupWindow.swift"
+  "$HERE/Sources/Digby/SidebarBrowser.swift"
   "$HERE/Sources/Digby/VoiceMode.swift"
 )
 BUILD="$(mktemp -d)"

@@ -753,10 +753,10 @@ export class DigbyService {
     type PendingRowRaw = { id: string; userId?: string | null; content: string; mode?: string | null; uploadIds?: unknown; createdAt: Date };
     const readMessagesAndPending = async <T>(
       readMsgs: (db: typeof prisma) => Promise<T>,
-    ): Promise<{ msgResult: T; pendingRows: PendingRowRaw[] }> => {
+    ): Promise<{ msgResult: T; pendingRows: PendingRowRaw[] | null }> => {
       const exec = async (db: typeof prisma) => {
         const msgResult = await readMsgs(db);
-        let pendingRows: PendingRowRaw[] = [];
+        let pendingRows: PendingRowRaw[] | null = null;
         try {
           pendingRows = (await db.pendingChatMessage.findMany({
             where: { chatId, source: 'user' },
@@ -764,7 +764,7 @@ export class DigbyService {
             select: { id: true, userId: true, content: true, mode: true, uploadIds: true, createdAt: true },
           })) ?? [];
         } catch {
-          pendingRows = [];
+          pendingRows = null; // fail-open: distinguish DB error from authoritative empty queue
         }
         return { msgResult, pendingRows };
       };
@@ -823,11 +823,10 @@ export class DigbyService {
       // Additive (f89d1213): authorId → display-name map for stamped user rows
       // so the frontend can label teammate messages without an N+1.
       const messageAuthors = await this.resolveMessageAuthors(messages);
-      // Ticket c0b2b0c8: the chat GET also returns the chat's QUEUED user
-      // messages so a reloaded/re-attached tab re-renders the queued bubbles
-      // the backend drain still answers. Omitted when empty (payload stays
-      // byte-identical to pre-fix for idle chats).
-      const pendingMessages = await this.pendingUserMessages(chatId, pendingRows);
+      // Ticket c0b2b0c8 + Wave 9A (Client Bug 3.1): always include `pendingMessages`
+      // (including `[]`) on a healthy read so clients have an authoritative
+      // empty-queue signal; omit only on a fail-open DB read error (`pendingRows === null`).
+      const pendingMessages = pendingRows !== null ? await this.pendingUserMessages(chatId, pendingRows) : null;
       // Ticket 5060c3d2 (owner: "when i leave a chat and come back mid
       // response i dont see the current progress"): the chat GET must carry
       // the SAME cross-process busy truth `listChats` already ships, because
@@ -841,7 +840,7 @@ export class DigbyService {
       const running = await isChatBusy(chatId).catch(() => false);
       // CHAT-14: additive — present only when the chat has members.
       const shared = await sharedChatSummary(chatId, userId, access === 'owner');
-      return { ...chat!, messages, access, running, ...(messageAuthors ? { messageAuthors } : {}), ...(pendingMessages.length ? { pendingMessages } : {}), ...(shared ? { shared } : {}) };
+      return { ...chat!, messages, access, running, ...(messageAuthors ? { messageAuthors } : {}), ...(pendingMessages !== null ? { pendingMessages } : {}), ...(shared ? { shared } : {}) };
     }
 
     // ── Paged path: newest `messageLimit` messages (optionally older than the
@@ -913,11 +912,10 @@ export class DigbyService {
     // Additive (f89d1213): same author map as the legacy branch, scoped to
     // THIS page's stamped rows (older pages resolve on their own fetch).
     const messageAuthors = await this.resolveMessageAuthors(messages);
-    // Ticket c0b2b0c8: queued user bubbles ride on EVERY page of the paged
-    // transcript too (the queue is chat-scoped, not page-scoped) — a
-    // re-attached tab paginating older history still re-seeds its queued
-    // partition. Omitted when empty.
-    const pendingMessages = await this.pendingUserMessages(chatId, pendingRows);
+    // Ticket c0b2b0c8 + Wave 9A (Client Bug 3.1): queued user bubbles ride on
+    // EVERY page of the paged transcript (including `[]` on healthy empty queue
+    // so clients have an authoritative empty-queue signal; omitted only on DB error).
+    const pendingMessages = pendingRows !== null ? await this.pendingUserMessages(chatId, pendingRows) : null;
     // Ticket 5060c3d2: same busy truth as the legacy branch above — this is
     // the shape the unified view actually uses (messageLimit is always set),
     // so omitting it here would leave the mid-run revert exactly as broken.
@@ -933,7 +931,7 @@ export class DigbyService {
       hasMoreMessages,
       ...(hasMoreMessages && page.length ? { nextMessagesBefore: page[0].id } : {}),
       ...(messageAuthors ? { messageAuthors } : {}),
-      ...(pendingMessages.length ? { pendingMessages } : {}),
+      ...(pendingMessages !== null ? { pendingMessages } : {}),
       ...(shared ? { shared } : {}),
     };
   }
@@ -1052,7 +1050,9 @@ export class DigbyService {
    * other people's chats.
    */
   async deleteChat(chatId: string, userId: string) {
-    const ownerView = await this.getChatById(chatId, userId, 'owner');
+    // Owner auth + scalar metadata only — avoid loading the full transcript
+    // inside a 5s RepeatableRead $transaction right before deleting the chat.
+    const ownerView = await this.getChatById(chatId, userId, 'owner', { messageLimit: 0 });
 
     // CHAT-10: the chat's code-interpreter sandbox goes with it (its /work held
     // copies of the chat's files). Best-effort; a no-op when the chat never ran
