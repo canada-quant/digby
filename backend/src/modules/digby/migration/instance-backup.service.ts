@@ -266,7 +266,7 @@ export async function exportPortableBackup(userId: string): Promise<PortableBack
         title: true,
         mode: true,
         createdAt: true,
-        messages: {
+        chatMessages: {
           orderBy: { createdAt: 'asc' },
           take: BACKUP_LIMITS.maxMessagesPerChat,
           select: { role: true, content: true, createdAt: true },
@@ -316,7 +316,8 @@ export async function exportPortableBackup(userId: string): Promise<PortableBack
   const chats: PortableChatRecord[] = [];
   for (const c of chatsRaw as any[]) {
     const msgs: PortableMessageRecord[] = [];
-    for (const m of Array.isArray(c.messages) ? c.messages : []) {
+    const rawMsgs = Array.isArray(c.chatMessages) ? c.chatMessages : (Array.isArray(c.messages) ? c.messages : []);
+    for (const m of rawMsgs) {
       if (totalMessages >= BACKUP_LIMITS.maxTotalMessages) break;
       const role = m.role === 'assistant' ? 'assistant' : 'user';
       msgs.push({

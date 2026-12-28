@@ -47,7 +47,7 @@ jest.mock('../../../config/database', () => ({
           })
           .map((c) => ({
             ...c,
-            messages: state.messages.filter((m) => m.chatId === c.id),
+            chatMessages: state.messages.filter((m) => m.chatId === c.id),
           })),
       ),
       create: jest.fn(async ({ data }: any) => {

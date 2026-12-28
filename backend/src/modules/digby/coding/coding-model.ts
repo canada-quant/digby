@@ -2744,24 +2744,7 @@ async function runModelTurnUntraced(
   const codingHttpAgents = getCodingHttpAgents();
   const poolKeys = parseProviderKeyPool(provider.apiKey);
   const poolId = `${provider.url}::${provider.envKey || provider.label}`;
-  const postTurn = async (body: any) => {
-    assertSovereignProviderAllowed(provider, 'runModelTurn');
-    // Pre-turn sweep of dead / half-closed CLOSE-WAIT sockets before pool reuse.
-    codingHttpAgents.sweep();
-    if (poolKeys.length <= 1) {
-      const singleKey = poolKeys[0] ?? provider.apiKey;
-      return axios.post(provider.url, body, {
-        // Keyless custom endpoints (Ollama, llama.cpp) get NO Authorization
-        // header — "Bearer undefined" can trip servers that do check auth.
-        headers: { ...(singleKey ? { Authorization: `Bearer ${singleKey}` } : {}), 'Content-Type': 'application/json' },
-        // Stall mode: the wait for the headers is a stall too (no token yet) — never shorter than today's bound.
-        timeout: stallMs !== undefined ? Math.max(timeoutMs, stallMs) : timeoutMs,
-        responseType: 'stream',
-        signal: abort.signal,
-        httpAgent: codingHttpAgents.httpAgent,
-        httpsAgent: codingHttpAgents.httpsAgent,
-      });
-    }
+  const postTurnPooled = async (body: any) => {
     // Same-provider multi-key rotation + immediate intra-turn failover on 429/401/402/403.
     const tried = new Set<string>();
     let lastErr: any;
@@ -2789,6 +2772,7 @@ async function runModelTurnUntraced(
           if (attempt + 1 < poolKeys.length) {
             logger.warn(
               `coding-model: key ${providerKeyFingerprint(picked)} returned ${status} on ${provider.label}; failing over to next key in pool`,
+              { source: 'coding-model', status, provider: provider.label },
             );
             continue;
           }
@@ -2797,6 +2781,26 @@ async function runModelTurnUntraced(
       }
     }
     throw lastErr;
+  };
+  const postTurn = (body: any) => {
+    assertSovereignProviderAllowed(provider, 'runModelTurn');
+    // Pre-turn sweep of dead / half-closed CLOSE-WAIT sockets before pool reuse.
+    codingHttpAgents.sweep();
+    if (poolKeys.length <= 1) {
+      const singleKey = poolKeys[0] ?? provider.apiKey;
+      return axios.post(provider.url, body, {
+        // Keyless custom endpoints (Ollama, llama.cpp) get NO Authorization
+        // header — "Bearer undefined" can trip servers that do check auth.
+        headers: { ...(singleKey ? { Authorization: `Bearer ${singleKey}` } : {}), 'Content-Type': 'application/json' },
+        // Stall mode: the wait for the headers is a stall too (no token yet) — never shorter than today's bound.
+        timeout: stallMs !== undefined ? Math.max(timeoutMs, stallMs) : timeoutMs,
+        responseType: 'stream',
+        signal: abort.signal,
+        httpAgent: codingHttpAgents.httpAgent,
+        httpsAgent: codingHttpAgents.httpsAgent,
+      });
+    }
+    return postTurnPooled(body);
   };
 
   let response;
