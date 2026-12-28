@@ -532,7 +532,11 @@ export async function createChat(opts: {
  */
 export async function getChatStatus(opts: { userId: string; chatId: string }) {
   const { userId, chatId } = opts;
-  const chat = await digbyService.getChatById(chatId, userId, 'read'); // throws 404/403
+  // Transcript-free auth + scalar metadata read (same pattern as sendChatMessage):
+  // getChatStatus only reads scalar chat fields and never touches messages. Using
+  // the legacy unbounded getChatById path loaded full multi-thousand-row transcripts
+  // inside a 5s RepeatableRead $transaction and expired on long-lived supervisor chats.
+  const chat = await digbyService.getChatById(chatId, userId, 'read', { messageLimit: 0 }); // throws 404/403
 
   // Cross-process truth (P5 audit): local registry + Redis liveness key +
   // durable agent_runs — a run on the other blue/green instance or the worker
