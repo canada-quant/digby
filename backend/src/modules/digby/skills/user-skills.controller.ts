@@ -41,6 +41,9 @@ import {
 } from './skill-roi.service';
 import { listSkillRevisions, rollbackSkillRevision } from './skill-ledger.service';
 import { listUserSkillReferences } from './skill-references.service';
+import { parseSkillBlueprint, renderSkillBlueprint } from './skill-blueprint';
+import { buildUserSkillHygieneReport } from './skill-hygiene';
+import { AppError } from '../../../middleware/app-error';
 
 /** GET /skills — every skill of the caller (no bodies), alphabetical, plus the cap. */
 export async function listSkills(req: AuthRequest, res: Response, next: NextFunction) {
@@ -227,6 +230,43 @@ export async function listReferencesForSkillHandler(req: AuthRequest, res: Respo
     const skill = await getUserSkill(req.user!.id, String(req.params.id));
     const references = await listUserSkillReferences(req.user!.id, skill.id);
     res.json({ success: true, data: { skillId: skill.id, skillName: skill.name, references } });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /skills/blueprint/preview — parse & validate a SKILL.md blueprint (including optional schedule & inputs) without saving. */
+export async function previewSkillBlueprintHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { content, fallbackName } = req.body;
+    const parsed = parseSkillBlueprint(content, fallbackName ? { fallbackName } : undefined);
+    if (!parsed.ok) throw new AppError(400, parsed.error);
+    res.json({ success: true, data: parsed.blueprint });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /skills/:id/blueprint — export one owned skill as a portable SKILL.md blueprint. */
+export async function exportSkillBlueprintHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const skill = await getUserSkill(req.user!.id, String(req.params.id));
+    const markdown = renderSkillBlueprint({
+      name: skill.name,
+      description: skill.description,
+      body: skill.body,
+    });
+    res.json({ success: true, data: { skillId: skill.id, skillName: skill.name, markdown } });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /skills/hygiene — deterministic duplicate, trigger-overlap, oversized, and stale skill report. */
+export async function getSkillHygieneHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const report = await buildUserSkillHygieneReport(req.user!.id);
+    res.json({ success: true, data: report });
   } catch (error) {
     next(error);
   }
