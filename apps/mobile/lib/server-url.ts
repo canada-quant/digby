@@ -69,3 +69,15 @@ export function displayHost(url: string): string {
 export function isDefaultServer(url: string): boolean {
   return url.replace(/\/+$/, '') === DEFAULT_SERVER_URL;
 }
+
+/**
+ * True when `url` points at Digby Cloud (`digby.ai` or `*.digby.ai`).
+ * Fail-closed (`true`) on unparseable URLs so Digby Cloud-specific iOS
+ * App Review guardrails stay engaged even before normalization.
+ */
+export function isDigbyCloudServer(url: string): boolean {
+  const m = URL_RE.exec(String(url ?? '').trim());
+  if (!m) return true;
+  const host = m[3].toLowerCase();
+  return host === 'digby.ai' || host.endsWith('.digby.ai');
+}

@@ -8,6 +8,7 @@ import React from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useTheme } from '../lib/theme';
 import { useT } from '../lib/i18n';
+import { DigbySpinner } from './DigbySpinner';
 
 export function OfflineBanner({ visible }: { visible: boolean }) {
   const { colors } = useTheme();
@@ -74,8 +75,8 @@ export function CenteredState({
   const { colors } = useTheme();
   const t = useT('common');
   return (
-    <View style={styles.centered}>
-      {loading ? <ActivityIndicator size="large" color={colors.accent} accessibilityLabel={t('loading')} /> : null}
+    <View style={[styles.centered, { backgroundColor: colors.bg }]}>
+      {loading ? <DigbySpinner size={48} label={t('loading')} /> : null}
       {title ? (
         <Text style={[styles.stateTitle, { color: colors.text }]} accessibilityRole="header">
           {title}
@@ -98,7 +99,7 @@ export function SectionHeader({ title }: { title: string }) {
 
 export function Card({ children, style }: { children: React.ReactNode; style?: StyleProp<ViewStyle> }) {
   const { colors } = useTheme();
-  return <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }, style]}>{children}</View>;
+  return <View style={[styles.card, { backgroundColor: colors.raised, borderColor: colors.border }, style]}>{children}</View>;
 }
 
 export function ToggleRow({
@@ -152,8 +153,8 @@ const styles = StyleSheet.create({
   centered: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 8 },
   stateTitle: { fontSize: 18, fontWeight: '600', textAlign: 'center' },
   stateBody: { fontSize: 15, textAlign: 'center', lineHeight: 21 },
-  sectionHeader: { fontSize: 13, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5, paddingHorizontal: 16, paddingTop: 20, paddingBottom: 6 },
-  card: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, padding: 14, gap: 8 },
+  sectionHeader: { fontSize: 13, fontWeight: '600', letterSpacing: -0.1, paddingHorizontal: 14, paddingTop: 20, paddingBottom: 7 },
+  card: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 8 },
   toggleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44, paddingVertical: 6 },
   toggleLabel: { fontSize: 16 },
   toggleHint: { fontSize: 13, lineHeight: 18, marginTop: 2 },

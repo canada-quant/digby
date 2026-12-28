@@ -50,20 +50,30 @@ export function interpolate(template: string, params?: TranslateParams): string 
   });
 }
 
-const rulesCache = new Map<Locale, Intl.PluralRules>();
-function pluralRules(locale: Locale): Intl.PluralRules {
-  let r = rulesCache.get(locale);
-  if (!r) {
-    r = new Intl.PluralRules(locale);
-    rulesCache.set(locale, r);
+const rulesCache = new Map<Locale, Intl.PluralRules | null>();
+function pluralCategory(count: number, locale: Locale): keyof PluralForms {
+  if (!rulesCache.has(locale)) {
+    try {
+      rulesCache.set(
+        locale,
+        typeof Intl !== 'undefined' && typeof Intl.PluralRules === 'function'
+          ? new Intl.PluralRules(locale)
+          : null
+      );
+    } catch {
+      rulesCache.set(locale, null);
+    }
   }
-  return r;
+  const r = rulesCache.get(locale);
+  if (r) return r.select(count) as keyof PluralForms;
+  if (locale === 'fr-CA') return count >= 0 && count < 2 ? 'one' : 'other';
+  return count === 1 ? 'one' : 'other';
 }
 
 export function selectPlural(forms: PluralForms, count: number, locale: Locale): string {
   const exact = forms[`=${count}` as ExactKey];
   if (typeof exact === 'string') return exact;
-  const category = pluralRules(locale).select(count) as keyof PluralForms;
+  const category = pluralCategory(count, locale);
   return (forms[category] as string | undefined) ?? forms.other;
 }
 
