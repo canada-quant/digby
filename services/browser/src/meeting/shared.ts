@@ -25,18 +25,21 @@
  * No imports, no I/O, no Node or DOM globals.
  */
 
-export type MeetingPlatform = 'meet' | 'zoom' | 'teams';
+export type RemoteMeetingPlatform = 'meet' | 'zoom' | 'teams';
 
-export const MEETING_PLATFORMS: readonly MeetingPlatform[] = ['meet', 'zoom', 'teams'];
+export type MeetingPlatform = RemoteMeetingPlatform | 'local';
+
+export const MEETING_PLATFORMS: readonly RemoteMeetingPlatform[] = ['meet', 'zoom', 'teams'];
 
 export const MEETING_PLATFORM_LABEL: Readonly<Record<MeetingPlatform, string>> = {
   meet: 'Google Meet',
   zoom: 'Zoom',
   teams: 'Microsoft Teams',
+  local: 'Local audio',
 };
 
 export interface ParsedMeetingUrl {
-  platform: MeetingPlatform;
+  platform: RemoteMeetingPlatform;
   /** The link as the agent opens it: https, normalised, tracking noise dropped. */
   url: string;
   /** Safe to log or list: the meeting code shortened, passcodes and tokens removed. */
@@ -157,7 +160,7 @@ export function parseMeetingUrl(raw: string): ParsedMeetingUrl | null {
 }
 
 /** Which platform a link is for, or null. Pure. */
-export function detectMeetingPlatform(raw: string): MeetingPlatform | null {
+export function detectMeetingPlatform(raw: string): RemoteMeetingPlatform | null {
   return parseMeetingUrl(raw)?.platform ?? null;
 }
 
