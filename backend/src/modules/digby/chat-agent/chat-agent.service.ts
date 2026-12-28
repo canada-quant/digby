@@ -207,7 +207,7 @@ import { isOwnerDispatchRun } from '../platform/agent-send-header';
 // decides "is this agent send my child reporting back?" on both sides.
 import { isChildSessionRelaySend } from '../platform/child-session-relay';
 import { humanTurnEffort, humanTurnProviderExtra, effortProviderExtra, leadEffortArm, resolveLowStakesEffortCap } from './human-turn-effort';
-import { evaluateQuickLaneEscalation, hasReplayUnsafeToolCall } from './quick-lane-escalation';
+import { evaluateQuickLaneEscalation, hasReplayUnsafeToolCall, resolveQuickEscalationTarget } from './quick-lane-escalation';
 import { buildIntentSteering } from './intent-steering';
 import { buildPlainToolFailureMeta, buildTurnToolSummary } from './tool-telemetry';
 import { isAnySupervisorChat } from '../platform/supervision-scope';
@@ -1791,6 +1791,46 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     ghostEndpoint.spec ? Promise.resolve('') : resolveRoleFallbackForRun('triple_checker'),
   ]);
   roleSeatsPromise.catch(() => undefined);
+  // Wave 10C: overlap seatUnservableReason(seatOrchestrator), turnPlanCanaryIncludes,
+  // and laneDepthFor with buildChatQueryContext so pre-model checks never sit serially
+  // on the TTFT critical path after context hydration.
+  const runIsMachineTriggered = args.machineWake === true || machineOriginRun(args);
+  const ghostSingleModel = ghostRun && !!ghostEndpoint.spec;
+  const ghostPinned = ghostSingleModel;
+  const isCouncilMode = !ghostSingleModel && (mode === 'deep_research' || mode === 'deep_research_all');
+  const laneTurn = !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !args.escalation;
+  const laneAccessPromise: Promise<LaneDepthAccess | null> = laneTurn
+    ? laneDepthFor(userId ?? null).catch(() => null)
+    : Promise.resolve(null);
+  const turnPlanCanaryPromise: Promise<boolean> = (
+    !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !isCouncilMode && !args.escalation && !ghostPinned
+    && decisionMode(TURN_PLAN_PURPOSE) !== 'act'
+  )
+    ? assistantLeadModelPromise
+      .then((picked) => {
+        const row = picked?.model && supervisorRow ? { ...supervisorRow, leadModel: picked.model } : supervisorRow;
+        if (chatLeadOverrideForRun(row)) return false;
+        return turnPlanCanaryIncludes(userId ?? null).catch(() => false);
+      })
+      .catch(() => false)
+    : Promise.resolve(false);
+  const orchestratorSeatProblemPromise: Promise<{ ok: true; problem: string | null } | { ok: false; err: unknown }> = Promise.all([
+    roleSeatsPromise,
+    assistantLeadModelPromise,
+  ])
+    .then(async ([seats, picked]) => {
+      const overrideRow = picked?.model && supervisorRow ? { ...supervisorRow, leadModel: picked.model } : supervisorRow;
+      const effectiveSeat = ghostEndpoint.spec
+        ? ghostEndpoint.spec
+        : (chatLeadOverrideForRun(overrideRow) ?? seats[0]);
+      try {
+        const problem = await seatUnservableReason(effectiveSeat, runUserId);
+        return { ok: true as const, problem };
+      } catch (err) {
+        return { ok: false as const, err };
+      }
+    })
+    .catch((err) => ({ ok: false as const, err }));
   const ctx = await buildChatQueryContext({
     userId, chatId, message, mode, modelSet: 'open_source',
     additionalContext,
@@ -1833,9 +1873,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // WI-G (2026-09-25): stamp what /drain-status reports per run — the deploy
   // drain's bounded retiring extension waits ONLY for supervisor-class machine
   // wakes that are still making tool calls. Same machine-flag expression the
-  // run-lock claim uses. Registry no-op for a key that is not registered
-  // (the interactive stream path runs this turn without a live-run slot).
-  const runIsMachineTriggered = args.machineWake === true || machineOriginRun(args);
+  // run-lock claim uses (`runIsMachineTriggered` hoisted above `buildChatQueryContext`).
   const phoneToolkit = await phoneToolkitPromise;
   // Hand-off polish (2026-09-28, audit CT-2 a): a HUMAN turn of a NON-supervisor
   // chat that STARTED a sub-session (a successful start_coding_session) ends
@@ -2117,7 +2155,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       // original persist bumped it; the assistant persist bumps it again).
       if (args.userTurnAt) userTurnAt = args.userTurnAt;
       if (isSupervisorChat && (!args.messageOrigin || args.messageOrigin === 'user')) ownerTurnUserRowId = args.recoveryForMessageId;
-      await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+      void prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
     } else if (prePersistedUserMessage) {
       // Atomic pre-persist in startDetachedChatRun already committed the user
       // row before context/LLM work began — keep side-effect hooks without
@@ -2137,7 +2175,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
           .then((m) => m.labelReaskForChat({ chatId, authorId, sentAt: prePersistedUserMessage.sentAt, sessionId: runSessionId }))
           .catch(() => {});
       }
-      await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+      void prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
       if (isSupervisorChat && userId && (!args.messageOrigin || args.messageOrigin === 'user')) {
         const ownerRowId = prePersistedUserMessage.id;
         ownerTurnUserRowId = ownerRowId;
@@ -2177,7 +2215,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       if (args.queuedUploadIdsToConsume?.length) {
         await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
       }
-      await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+      void prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
     } else {
     // Fleet origin marking rides metadata.origin (machine wakes / agent turns
     // are distinguishable from the human's own messages in the fleet views).
@@ -2335,7 +2373,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     }
     if (typeof (userRow as any)?.id === 'string') intentAnchorRowId = String((userRow as any).id);
     if (args.userTurnAt) userTurnAt = userRow?.createdAt ?? args.userTurnAt;
-    await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+    void prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
     // Fleet-supervisor durable state (2026-08-22 rebuild): an OWNER message in
     // the supervisor chat is a DIRECTIVE — it must survive outside the 12-pair
     // transcript window the wakes reconstruct from. Machine/agent-originated
@@ -2614,7 +2652,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       throw new SeatUnservableError(`This chat's lead-model override cannot run: ${leadPolicyRefusal} Change or clear it with the model picker in the composer — a cleared chat runs on the instance's Digby seat.`);
     }
   }
-  const orchestratorSeatProblem = await seatUnservableReason(seatOrchestrator, runUserId);
+  const orchestratorSeatOutcome = await orchestratorSeatProblemPromise;
+  if (!orchestratorSeatOutcome.ok) throw orchestratorSeatOutcome.err;
+  const orchestratorSeatProblem = orchestratorSeatOutcome.problem;
   if (orchestratorSeatProblem) {
     throw new SeatUnservableError(`This instance cannot run the lead "Digby" seat${chatLeadOverrideForRun(supervisorRow) ? ` (this chat's lead-model override "${chatLeadOverrideForRun(supervisorRow)}")` : ''}: ${orchestratorSeatProblem}. An admin can assign a custom endpoint model to the seat (Account → Admin → Endpoints → Model roles) or set that API key in the backend environment.`);
   }
@@ -2661,8 +2701,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // the gate (preset rails only). The `mode` a machine wake arrives with is
   // already its preset fallback (types.ts storedModeToPreset: a stored 'auto'
   // ⇒ the L2 preset; a legacy stored level ⇒ that level).
-  const ghostSingleModel = ghostRun && !!ghostEndpoint.spec;
-  const isCouncilMode = !ghostSingleModel && (mode === 'deep_research' || mode === 'deep_research_all');
+  // `ghostSingleModel` and `isCouncilMode` were hoisted above `buildChatQueryContext` (Wave 10C).
   // The owner's stakes bound (STAKES_WAIT_MS env, default 90 s) and the D0 ask
   // ceiling are read PER RUN from the real gate (Module A) — never a boot-time const.
   const STAKES_WAIT_MS = stakesWaitMs();
@@ -2737,13 +2776,10 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // A chat PINNED to a lead model (crossmodel_chats.leadModel — the user's / owner's explicit pick) never takes an
   // automatic swap: neither the Quick lane nor the per-turn model pick (2026-10-04; explicit choices win).
   const chatLeadPinned = !!chatLeadOverrideForRun(leadOverrideRow);
-  // Ghost mode (owner 2026-10-22): a ghost run with a LIVE designation is
-  // pinned to it — the Quick lane, per-turn model pick, role picks and lane
-  // checker never swap a leg off the designated model (they would re-route
-  // ghost content to a cloud model). Same rule as a chat lead pin.
-  const ghostPinned = ghostRun && !!ghostEndpoint.spec;
+  // `ghostPinned`, `laneTurn`, `turnPlanCanaryPromise`, and `laneAccessPromise` were
+  // hoisted above `buildChatQueryContext` (Wave 10C) to overlap context hydration.
   const turnPlanMayAct = !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !isCouncilMode && !args.escalation && !chatLeadPinned && !ghostPinned
-    && (decisionMode(TURN_PLAN_PURPOSE) === 'act' || await turnPlanCanaryIncludes(userId ?? null).catch(() => false));
+    && (decisionMode(TURN_PLAN_PURPOSE) === 'act' || await turnPlanCanaryPromise);
   // ── Lane depth (roster 2026-10-06 A-2 / A-4, platform/lane-depth.ts): on a human plain-chat turn the turn plan's LANE
   // may set the checker (standard ⇒ none, checked ⇒ one) and, with no usable answer, the lane fail-open runs "standard
   // on the seat". Per-feature store flags + the operator's configured canary (empty by default); every failure keeps
@@ -2752,9 +2788,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // to a lead model keeps its pin (the pin is the lead MODEL, never the depth).
   // laneTurn = a human plain-chat turn the lane_depth row describes (a research-routed council included);
   // laneEligible = one whose checker / fail-open the lane may set (never a council run).
-  const laneTurn = !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !args.escalation;
   const laneEligible = laneTurn && !isCouncilMode;
-  const laneAccess: LaneDepthAccess | null = laneTurn ? await laneDepthFor(userId ?? null).catch(() => null) : null;
+  const laneAccess: LaneDepthAccess | null = await laneAccessPromise;
   const laneAwait = laneEligible && !!laneAccess && (laneAccess.acts.checker || laneAccess.acts.failOpen);
   let laneDecision: LaneDepthRunDecision | null = null;
   if (turnPlanPromise && (turnPlanMayAct || laneAwait)) {
@@ -2816,6 +2851,11 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   let rolePicks: RolePickResult | null = null;
   // Checker fallback: the admin's custom fallback for the seat, or the SEAT itself once a picked checker runs.
   let checkerFallbackModel = doubleCheckerFallback;
+  // Wave 10C: overlap quickWebCapDecision with role-pick resolution / servability probes
+  // so store policy lookup never sits serially on the Quick-lane TTFT path.
+  const quickWebCapPromise = quickLaneModel
+    ? quickWebCapDecision(userId ?? null).catch(() => null)
+    : Promise.resolve(null);
   // Which harness pick replaced the seat checker this turn (role pick C-3 wins over the lane pool A-2); null = the seat.
   let checkerPickedBy: 'role' | 'lane' | null = null;
   if (!isSupervisorChat && !runIsMachineTriggered && !chatLeadPinned && !ghostPinned) {
@@ -2889,7 +2929,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   let quickWebCaps: WebToolCaps | null = null;
   let quickWebCapCanary = false;
   if (quickLaneModel) {
-    const d = await quickWebCapDecision(userId ?? null).catch(() => null);
+    const d = await quickWebCapPromise;
     if (d && d.mode !== 'off') { quickWebCaps = quickWebToolCaps(d.acts ? 'act' : 'shadow'); quickWebCapCanary = d.canary; }
   }
   if (quickLaneModel) {
@@ -3013,6 +3053,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // already says the checker is "a DIFFERENT frontier model" — the guard makes it true.
   // Decided AFTER the lead/checker picks so it sees what the turn will actually run.
   const leadSpecForChecker = quickLaneModel ?? pickedLeadModel ?? seatOrchestrator;
+  // Wave 10C: overlap adaptive-history provider context lookup with checker-pool resolution.
+  const useAdaptiveHistory = !isSupervisorChat && Array.isArray(ctx.untruncatedHistory) && ctx.untruncatedHistory.length > 0;
+  const prefetchedOrchestratorContextCharsPromise: Promise<number | null> | null = (useAdaptiveHistory && !args.userImages?.length)
+    ? resolveProviderForRun(leadSpecForChecker, runUserId)
+      .then((p) => (typeof p?.contextChars === 'number' ? p.contextChars : null))
+      .catch(() => null)
+    : null;
   // Autonomous checker architecture: resolve the admin-selected Checker models
   // pool (falling back to legacy double_checker + triple_checker seats when no
   // pool is stored). Automatic hardcoded parallel Double Checker spawning is
@@ -4219,11 +4266,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // Memory/Context Phase 1: for non-supervisor chats with real loaded history, size
   // conversation history to the active orchestrator seat's real context window
   // (1M / 256k / standard) and carry volatile turn context + earlier-history pointer.
-  const useAdaptiveHistory = !isSupervisorChat && Array.isArray(ctx.untruncatedHistory) && ctx.untruncatedHistory.length > 0;
   const orchestratorContextChars = useAdaptiveHistory
-    ? await resolveProviderForRun(orchestratorModel, runUserId)
-      .then((p) => (typeof p?.contextChars === 'number' ? p.contextChars : null))
-      .catch(() => null)
+    ? (prefetchedOrchestratorContextCharsPromise && orchestratorModel === leadSpecForChecker
+        ? await prefetchedOrchestratorContextCharsPromise
+        : await resolveProviderForRun(orchestratorModel, runUserId)
+          .then((p) => (typeof p?.contextChars === 'number' ? p.contextChars : null))
+          .catch(() => null))
     : null;
   const adaptiveHistory = useAdaptiveHistory
     ? applyAdaptiveHistoryWindow(ctx.untruncatedHistory!, {
@@ -4720,17 +4768,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       ? evaluateQuickLaneEscalation({ finalText: quickText, parts: quickParts, webCapRefused, replayUnsafeToolFired: false })
       : null;
     if (quickVerdict.escalate) {
-      const escalationTarget = await (async (): Promise<string | null> => {
-        if (seatOrchestrator && seatOrchestrator !== orchestratorModel
-          && !(await seatUnservableReason(seatOrchestrator, runUserId).catch(() => 'probe failed'))) return seatOrchestrator;
-        if (orchestratorCustomFallback && orchestratorCustomFallback !== orchestratorModel
-          && !(await seatUnservableReason(orchestratorCustomFallback, runUserId).catch(() => 'probe failed'))) return orchestratorCustomFallback;
-        for (const builtinCandidate of LEAD_BUILTIN_FALLBACK_ORDER) {
-          if (builtinCandidate === orchestratorModel) continue;
-          if (!(await seatUnservableReason(builtinCandidate, runUserId).catch(() => 'probe failed'))) return builtinCandidate;
-        }
-        return null;
-      })();
+      const escalationTarget = await resolveQuickEscalationTarget({
+        quickModel: orchestratorModel,
+        seatOrchestrator,
+        orchestratorCustomFallback,
+        builtinFallbackOrder: LEAD_BUILTIN_FALLBACK_ORDER,
+        unservableReason: (spec) => seatUnservableReason(spec, runUserId),
+      });
       if (escalationTarget) {
         const failedQuickSeat = orchestratorModel;
         const evidence = summarizeToolEvidence(result.parts);
@@ -4777,6 +4821,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
               model: failedQuickSeat,
               reason: quickVerdict.reason ?? 'unproductive_retrieval_shrug',
               escalated: escalatedOk,
+              escalationTarget,
+              sameModelUpgrade: escalationTarget === failedQuickSeat,
               webToolCalls,
               webCapRefused,
             },

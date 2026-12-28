@@ -40,6 +40,7 @@ interface ChatFileRow {
 
 const rows: Row[] = [];
 const chatFiles: ChatFileRow[] = [];
+const persistedMessages: Array<{ chatId: string; role: string; metadata?: any }> = [];
 let seq = 0;
 
 /** Minimal prisma surface queue-controls uses. `where` handling is explicit
@@ -152,6 +153,44 @@ jest.mock('../../../config/database', () => ({
           f.chatId === where.chatId
           && (!where.uploadId?.in || where.uploadId.in.includes(f.uploadId))),
       ),
+      deleteMany: jest.fn(async ({ where }: any) => {
+        let count = 0;
+        for (let i = chatFiles.length - 1; i >= 0; i -= 1) {
+          const f = chatFiles[i];
+          if (
+            f.chatId === where.chatId
+            && (!where.uploadId?.in || where.uploadId.in.includes(f.uploadId))
+          ) {
+            chatFiles.splice(i, 1);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
+    },
+    crossModelMessage: {
+      count: jest.fn(async ({ where }: any) => {
+        const matchesClause = (m: { chatId: string; role: string; metadata?: any }, clause: any): boolean => {
+          const path = clause?.metadata?.path;
+          const want = clause?.metadata?.array_contains;
+          if (Array.isArray(path) && path[0] === 'attachments' && Array.isArray(want)) {
+            const atts = m.metadata?.attachments;
+            if (!Array.isArray(atts)) return false;
+            return want.every((needle: Record<string, unknown>) =>
+              atts.some((entry: Record<string, unknown>) =>
+                Object.entries(needle).every(([k, v]) => entry?.[k] === v),
+              ),
+            );
+          }
+          return false;
+        };
+        return persistedMessages.filter((m) => {
+          if (where.chatId !== undefined && m.chatId !== where.chatId) return false;
+          if (where.role !== undefined && m.role !== where.role) return false;
+          if (Array.isArray(where.OR)) return where.OR.some((c: any) => matchesClause(m, c));
+          return matchesClause(m, where);
+        }).length;
+      }),
     },
   },
 }));
@@ -470,6 +509,53 @@ describe('Wave 9A P0 #2 & P2 #12 — cancel/update races, shared-chat bounds & n
     const r3 = await promoteQueuedUserMessage(CHAT, USER, 'a2');
     expect(r3.ok).toBe(false);
     expect(r3.refusal).toBe('blocked');
+  });
+
+  it('cancelling a queued message purges ONLY its orphaned ChatFile rows while preserving uploads referenced by other queued or persisted messages (including non-user rows, fileId-only refs, and >200-row history)', async () => {
+    chatFiles.length = 0;
+    persistedMessages.length = 0;
+    seed({ id: 'q1', at: 1000, uploads: ['up-red', 'up-shared-q'] });
+    seed({ id: 'q2', at: 2000, uploads: ['up-green', 'up-shared-q', 'up-shared-msg', 'up-asst-msg', 'up-old-msg', 'up-fileid-only'] });
+    chatFiles.push(
+      { id: 'f-red', chatId: CHAT, uploadId: 'up-red', filename: 'red.png', mimeType: 'image/png' },
+      { id: 'f-green', chatId: CHAT, uploadId: 'up-green', filename: 'green.png', mimeType: 'image/png' },
+      { id: 'f-sq', chatId: CHAT, uploadId: 'up-shared-q', filename: 'shared-q.png', mimeType: 'image/png' },
+      { id: 'f-sm', chatId: CHAT, uploadId: 'up-shared-msg', filename: 'shared-msg.png', mimeType: 'image/png' },
+      { id: 'f-asst', chatId: CHAT, uploadId: 'up-asst-msg', filename: 'asst.png', mimeType: 'image/png' },
+      { id: 'f-old', chatId: CHAT, uploadId: 'up-old-msg', filename: 'old.png', mimeType: 'image/png' },
+      { id: 'f-fid', chatId: CHAT, uploadId: 'up-fileid-only', filename: 'fid.png', mimeType: 'image/png' },
+    );
+    // Ancient message beyond a 200-row window
+    persistedMessages.push({
+      chatId: CHAT,
+      role: 'user',
+      metadata: { attachments: [{ uploadId: 'up-old-msg', fileId: 'f-old' }] },
+    });
+    for (let i = 0; i < 250; i += 1) {
+      persistedMessages.push({ chatId: CHAT, role: 'user', metadata: {} });
+    }
+    persistedMessages.push(
+      {
+        chatId: CHAT,
+        role: 'user',
+        metadata: { attachments: [{ uploadId: 'up-shared-msg', fileId: 'f-sm' }] },
+      },
+      {
+        chatId: CHAT,
+        role: 'assistant',
+        metadata: { attachments: [{ uploadId: 'up-asst-msg', fileId: 'f-asst' }] },
+      },
+      {
+        chatId: CHAT,
+        role: 'user',
+        metadata: { attachments: [{ fileId: 'f-fid' }] },
+      },
+    );
+
+    const res = await cancelQueuedUserMessage(CHAT, USER, 'q2');
+    expect(res.ok).toBe(true);
+    expect(chatFiles.map((f) => f.id).sort()).toEqual(['f-asst', 'f-fid', 'f-old', 'f-red', 'f-sm', 'f-sq']);
+    persistedMessages.length = 0;
   });
 
   it('P2 #12: move(down) near Date.now() re-spaces cleanly forward instead of jumping backward', async () => {
