@@ -96,6 +96,7 @@ export const SESSION_TOOL_SCHEMA = [
           goalId: { type: 'string', description: "scope 'goal': the goal id (full or ≥8-char prefix)." },
           runId: { type: 'string', description: "scope 'run': the agent run id." },
           hours: { type: 'number', description: 'Trailing window in hours (default 24, max 168).' },
+          breakdown: { type: 'boolean', description: "scope 'account': include token/USD breakdown by entity kind, trigger source, project, and top sessions." },
         },
         required: ['scope'],
       },
@@ -302,7 +303,43 @@ export async function executeSessionTool(ctx: Ctx, name: SessionToolName, args: 
           at: r.at instanceof Date ? r.at.toISOString() : String(r.at ?? ''),
         }));
       }
-      return out({ ok: true, tool: name, scope, ids, windowHours: hours, since: since.toISOString(), usd: Math.round(usd * 10000) / 10000, runs, byModel, attribution, ...(recentRuns ? { recentRuns } : {}), ...(cap ? { cap } : {}), estimated: true, note: 'USD is estimated from list prices at run finalize (loop_metrics run_spend); token counts per model from run_tokens_in/out. Since 2026-09-25 a chat turn is ONE run row covering every seat that ran (the Double Checker on Level 2, the council on Level 3, reconcile passes) — byModel splits them; earlier rows metered the lead only. attribution.doubleChecker is true only when a run in the window metered a second model into run_spend — false on Level 2 turns means the Double Checker\'s usage is NOT in these figures (pre-2026-09-25 rows), not that no checker ran.' });
+      // Optional breakdown for scope 'account' (Account → Usage parity): when the caller
+      // asks what is using their tokens (sessions, framework entities, schedules, agents, etc.),
+      // return a compact summary from the same user-scoped usage report service. Zero-disclosure
+      // safe (no vendor models or framework internals for non-admins); fail-open on read error.
+      let breakdown: Record<string, unknown> | undefined;
+      if (scope === 'account' && args?.breakdown === true) {
+        try {
+          const { isAdminUserCached } = await import('../view/admin-cache');
+          const adminFlag = await isAdminUserCached(userId).catch(() => false);
+          const { getUserUsageReport } = await import('./user-usage-report.service');
+          const win = hours <= 24 ? 'today' : hours <= 168 ? '7d' : '30d';
+          const rep = await getUserUsageReport(
+            { id: userId, role: adminFlag ? 'ADMIN' : 'USER' },
+            { window: win },
+          );
+          breakdown = {
+            window: rep.window,
+            byEntityKind: rep.byEntityKind.slice(0, 12),
+            byTrigger: rep.byTrigger,
+            byProject: rep.byProject.slice(0, 10).map((p) => ({
+              projectId: p.projectId, name: p.name, sessionsCount: p.sessionsCount, activeSchedulesCount: p.activeSchedulesCount,
+              tokensTotal: p.tokensTotal, usd: p.usd, sharePct: p.sharePct,
+            })),
+            byAgent: rep.byAgent.slice(0, 10).map((a) => ({
+              kind: a.kind, id: a.id, name: a.name, sessionsCount: a.sessionsCount,
+              tokensTotal: a.tokensTotal, usd: a.usd, sharePct: a.sharePct,
+            })),
+            topSessions: rep.sessions.slice(0, 10).map((s) => ({
+              id: s.id, chatId: s.chatId, title: s.title, entityKind: s.entityKind, projectName: s.projectName,
+              activeScheduleCount: s.activeScheduleCount, runs: s.runs, tokensTotal: s.tokensTotal, usd: s.usd, sharePct: s.sharePct,
+            })),
+          };
+        } catch {
+          breakdown = undefined;
+        }
+      }
+      return out({ ok: true, tool: name, scope, ids, windowHours: hours, since: since.toISOString(), usd: Math.round(usd * 10000) / 10000, runs, byModel, attribution, ...(recentRuns ? { recentRuns } : {}), ...(cap ? { cap } : {}), ...(breakdown ? { breakdown } : {}), estimated: true, note: 'USD is estimated from list prices at run finalize (loop_metrics run_spend); token counts per model from run_tokens_in/out. Since 2026-09-25 a chat turn is ONE run row covering every seat that ran (the Double Checker on Level 2, the council on Level 3, reconcile passes) — byModel splits them; earlier rows metered the lead only. attribution.doubleChecker is true only when a run in the window metered a second model into run_spend — false on Level 2 turns means the Double Checker\'s usage is NOT in these figures (pre-2026-09-25 rows), not that no checker ran.' });
     }
   }
 }

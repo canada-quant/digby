@@ -48,6 +48,7 @@ import canvasRoutes from './modules/digby/canvas.routes';
 import cappedCheckoutRoutes from './modules/digby/commerce/capped-checkout.routes';
 import taskBoardRoutes from './modules/digby/task-board/task-board.routes';
 import accountWatchRoutes from './modules/digby/proactive/account-watch.routes';
+import usageReportRoutes from './modules/digby/usage-report.routes';
 import instanceBackupRoutes from './modules/digby/migration/instance-backup.routes';
 import homePanelsRoutes from './modules/digby/home-panels/home-panels.routes';
 import { sovereignStrictMode } from './modules/digby/platform/sovereign-strict';
@@ -709,6 +710,7 @@ mountApi(app, '', canvasRoutes);
 mountApi(app, '', cappedCheckoutRoutes); // capped checkout / commerce limits; owner-only, per-route rejectChild
 mountApi(app, '', taskBoardRoutes); // state-only user task board & home action feed; owner-only, per-route rejectChild
 mountApi(app, '', accountWatchRoutes); // account-level ambient mail, calendar & personal context watch; owner-only, per-route rejectChild
+mountApi(app, '', usageReportRoutes); // User-scoped token & usage reporting (Account → Usage); owner-only, per-route rejectChild
 mountApi(app, '', instanceBackupRoutes); // portable self-host account backup & restore; owner-only, per-route rejectChild
 mountApi(app, '', homePanelsRoutes); // live home panels; owner-only, per-route rejectChild
 mountApi(app, '', eventWatchAuthedRoutes); // real-time push event watch management; owner-only, per-route rejectChild
