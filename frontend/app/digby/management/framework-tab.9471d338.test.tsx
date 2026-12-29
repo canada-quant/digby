@@ -160,7 +160,7 @@ describe('Framework surface — management tab wiring (management/page.tsx)', ()
   });
 
   it('the render branch mounts FrameworkTab', () => {
-    expect(MGMT).toContain("{activeTab === 'framework'  && <FrameworkTab />}");
+    expect(MGMT).toContain("{activeTab === 'framework'  && isAdmin === true && <FrameworkTab />}");
     expect(MGMT).toContain("import { FrameworkTab } from './FrameworkTab';");
   });
 });

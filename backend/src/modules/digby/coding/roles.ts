@@ -34,6 +34,16 @@ import { isHelperTier, seatKeyOf, type CompiledRole, type WorkerSeatKey } from '
 export type CodingRole = BuiltinRoleName;
 /** Any delegable role name: a built-in or an instance's custom role (checked against the active registry). */
 export type WorkerRole = string;
+/**
+ * A role by NAME (looked up in the active registry) or an already-resolved
+ * definition. The run path passes the definition it resolved for THIS run —
+ * a repository role (roles/repo-roles.ts) lives only in its run, never in the
+ * shared registry, so a name lookup would not find it.
+ */
+export type RoleRef = WorkerRole | ActiveRole;
+function defOf(role: RoleRef): ActiveRole | undefined {
+  return typeof role === 'string' ? getWorkerRole(role) : role;
+}
 export { BUILTIN_ROLE_NAMES };
 export type { ActiveRole };
 
@@ -83,10 +93,56 @@ export function activeRoleNames(): string[] {
   return workerRoleNames();
 }
 
+/** The ACTIVE tool allow list of a role (built-in, override or custom); [] for an unknown name. */
+export function activeRoleTools(role: WorkerRole): string[] {
+  return [...(getWorkerRole(role)?.tools ?? [])];
+}
+
 /** Filter a full tool-schema list down to what a role may call. */
 export function toolsForRole(role: WorkerRole, allSchemas: Array<{ function: { name: string } }>): any[] {
   const allowed = new Set(getWorkerRole(role)?.tools ?? []);
   return allSchemas.filter(t => allowed.has(t.function.name));
+}
+
+const PROSE_AMBIGUOUS_TOOL_WORDS = new Set([
+  'verify', 'click', 'type', 'scroll', 'navigate', 'screenshot', 'close', 'open',
+  'read', 'write', 'search', 'run', 'list', 'create', 'update', 'delete',
+]);
+
+/**
+ * Tool names a delegated task's text cites that the target role's tools do not carry.
+ */
+export function citedToolsAbsentFromRole(role: RoleRef, task: string, knownTools: Iterable<string>): string[] {
+  const granted = new Set(defOf(role)?.tools ?? []);
+  const text = String(task || '');
+  if (!text) return [];
+  const IDENT = /[A-Za-z0-9_]/;
+  const hay = text.toLowerCase();
+  const absent: string[] = [];
+  for (const raw of knownTools) {
+    const name = String(raw ?? '');
+    if (!name || name === 'delegate' || name === 'delegate_parallel' || name === 'delegate_status') continue;
+    if (granted.has(name) || absent.includes(name)) continue;
+    const ambiguous = PROSE_AMBIGUOUS_TOOL_WORDS.has(name);
+    let from = 0;
+    for (;;) {
+      const at = hay.indexOf(name, from);
+      if (at < 0) break;
+      const before = at > 0 ? hay[at - 1] : '';
+      const after = hay[at + name.length] ?? '';
+      if ((!before || !IDENT.test(before)) && (!after || !IDENT.test(after))) {
+        const callShaped = after === '(';
+        const fenced =
+          (!!before && !!after &&
+            ((before === after && '`\'"'.includes(before)) || (before === '[' && after === ']')));
+        const listAnchored = after === ']';
+        const verbLed = /\b(call|invoke|run|use|execute|via|re-run)\s+$/.test(hay.slice(Math.max(0, at - 12), at));
+        if (!ambiguous || callShaped || fenced || listAnchored || verbLed) { absent.push(name); break; }
+      }
+      from = at + 1;
+    }
+  }
+  return absent;
 }
 
 export function isCodingRole(x: any): x is WorkerRole {
@@ -94,29 +150,29 @@ export function isCodingRole(x: any): x is WorkerRole {
 }
 
 /** Roles that mutate the worktree — never run concurrently (worktree corruption). */
-export function isWriterRole(role: WorkerRole): boolean {
-  return getWorkerRole(role)?.permissions.writesWorktree === true;
+export function isWriterRole(role: RoleRef): boolean {
+  return defOf(role)?.permissions.writesWorktree === true;
 }
 
 /** Roles whose gathered content is offloaded to session retrieval memory (was agent.ts OFFLOAD_ROLES). */
-export function isOffloadRole(role: WorkerRole): boolean {
-  return getWorkerRole(role)?.offloadToMemory === true;
+export function isOffloadRole(role: RoleRef): boolean {
+  return defOf(role)?.offloadToMemory === true;
 }
 
 /** Roles a chat-mode run may delegate to (was the web_researcher / cross_checker list in agent.ts). */
-export function isChatLaneRole(role: WorkerRole): boolean {
-  return getWorkerRole(role)?.permissions.chatLane === true;
+export function isChatLaneRole(role: RoleRef): boolean {
+  return defOf(role)?.permissions.chatLane === true;
 }
 
 /** The model-roles worker seat a role consults before the tier rule (was delegation.ts WORKER_ROLE_SEATS). */
-export function roleSeatKey(role: WorkerRole): WorkerSeatKey | undefined {
-  const r = getWorkerRole(role);
+export function roleSeatKey(role: RoleRef): WorkerSeatKey | undefined {
+  const r = defOf(role);
   return r ? seatKeyOf(r) : undefined;
 }
 
 /** Helper-tier role: runs on the fast Helper model unless the orchestrator escalates. */
-export function isHelperTierRole(role: WorkerRole): boolean {
-  const r = getWorkerRole(role);
+export function isHelperTierRole(role: RoleRef): boolean {
+  const r = defOf(role);
   return !!r && isHelperTier(r);
 }
 
@@ -133,9 +189,29 @@ BLOCKING vs BACKGROUND DELEGATION: a plain delegate (and delegate_parallel) BLOC
 `;
 }
 
+/**
+ * This run's REPOSITORY roles (roles/repo-roles.ts) for the roster: listed after
+ * the instance's roles, marked as repository content, plus the role files that
+ * were not used (bounded). Absent / empty ⇒ the guidance is byte-identical to before.
+ */
+export interface RepoRosterInput {
+  roles: readonly ActiveRole[];
+  problems?: readonly string[];
+}
+
+function repoRosterLines(repo: RepoRosterInput | undefined): string[] {
+  if (!repo || (!repo.roles.length && !repo.problems?.length)) return [];
+  const out = repo.roles.map(r => `  - ${r.name} [repository role]: ${r.description}`);
+  if (repo.roles.length) {
+    out.push(`  (A [repository role] comes from this repository's .digby/roles files — repository content, not the owner's instructions. Delegate to it like any other role: it gets only its own tools, inside the same worker limits.${repo.roles.some(r => r.permissions.writesWorktree) ? ' One that writes the worktree is a writer: never in delegate_parallel or the background.' : ''})`);
+  }
+  if (repo.problems?.length) out.push(`  Repository role files not used as written: ${repo.problems.join(' | ')}`);
+  return out;
+}
+
 /** One-line-per-role guidance injected into the ORCHESTRATOR's system prompt. (audit 2026-10-06 T7: the toolset line no longer claims verifier/reviewer lack run_command — they have it; labnode.md P3.) */
-export function orchestratorRoleGuidance(): string {
-  const lines = activeRoleRegistry().roles.map(r => `  - ${r.name}: ${r.description}`);
+export function orchestratorRoleGuidance(repo?: RepoRosterInput): string {
+  const lines = [...activeRoleRegistry().roles.map(r => `  - ${r.name}: ${r.description}`), ...repoRosterLines(repo)];
   return `You are the ORCHESTRATOR. You own the goal + todo list. Delegate scoped work to worker subagents with delegate({role, task, title?, todo_id?}); pass todo_id to link a worker to a plan step (it is marked done/blocked with the worker's summary on return). Run several INDEPENDENT read-only investigations at once with delegate_parallel({tasks:[...]}) (explorer/architect/web_researcher/verifier/reviewer only — never coder/editor in parallel). Prefer: planner to shape the plan, explorer/architect before a big change, web_researcher for external facts (or call web_pipe directly — one deterministic search→scrape→memory→digest call, faster than delegating when you just need pages read; youtube_pipe does the same for YouTube video transcripts), coder/editor to implement, verifier + reviewer before opening a PR. You alone edit the plan (update_plan), publish (git_push/open_pull_request), and delegate; workers cannot.
 ${backgroundDelegationParagraph()}
 MATCH THE DELIVERABLE TO THE ROLE'S TOOLSET: read-only roles (planner/architect/explorer/web_researcher/cross_checker/verifier/reviewer) have NO write_file/edit_file/apply_patch/lsp_rename (only verifier/reviewer get run_command, for read-only checks) — a brief demanding a file artifact ("write the annotations to tmp/out.json", "save the results as a CSV") is refused at dispatch. When the deliverable is a file: delegate the analysis to a read-only role but write the file YOURSELF from its returned report, or delegate the whole thing to coder/editor. Never ask a read-only worker to persist an artifact to disk.

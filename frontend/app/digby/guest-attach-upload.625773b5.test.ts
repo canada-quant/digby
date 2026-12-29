@@ -95,7 +95,10 @@ describe('625773b5 [page.tsx] — the attach surface renders for guests', () => 
   it('the paperclip is not user-gated and its hidden input is always mounted', () => {
     expect(PAGE).not.toContain('{!!user && (\n                  <button');
     expect(PAGE).not.toContain('hiddenFileInput={user ? (');
-    expect(PAGE).toContain("aria-label={tComposer('attachFiles')}"); // SEC-8: catalog key
+    // Owner 2026-12-25: the attach control is the shared ComposerAttachMenu
+    // (ONE button; "Upload folder" lives inside its menu) wired to the hidden file input.
+    expect(PAGE).toContain('<ComposerAttachMenu');
+    expect(PAGE).toContain('onPickFiles={() => fileInputRef.current?.click()}');
     expect(enCA.composer.attachFiles).toBe('Attach files');
   });
 

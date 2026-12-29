@@ -316,8 +316,15 @@ export function formatBrowserTaskToolResult(result: BrowserAgentResult): string 
   const inAppDisclosure = result.driverUsed === 'desktop'
     ? '\n[IN-APP BROWSER — this ran in Digby\'s native in-app browser (the sidebar pane of the Digby desktop app, or the browser embedded in the Digby mobile app): an interactive browser embedded in the user\'s Digby app, where navigation, clicks, typing and form fills are supported. It is NOT view-only and NOT a separate browser profile. What this run actually did is stated above and in the result text. If the user asks to use the in-app/sidebar browser, this IS that browser — call browser_task with target="in_app"; never tell them it cannot be typed into.]'
     : '';
+  // When an in_app request fell back to the server-side hosted Cloud Browser,
+  // state clearly that it did NOT load inside the macOS app's native rightmost
+  // Safari sidebar pane so the calling model never misdirects the user to a
+  // blank right-hand pane.
+  const hostedFallbackDisclosure = result.driverUsed === 'hosted' && /native Digby app/i.test(result.driverReason || '')
+    ? '\n[CLOUD BROWSER FALLBACK — this ran in Digby\'s server-side Cloud Browser container, NOT in the macOS app\'s native rightmost Safari sidebar pane (which remains blank until its sidebar connection is active). Its view appears in the chat\'s Browser tab (click Take over while running, or Open Cloud Browser / Reopen afterwards) — never tell the user this loaded inside their blank native right-hand sidebar pane.]'
+    : '';
   const pageLoadsLine = formatPageLoads(result.pageLoads);
-  return `${incompleteLine}${banner}[Browser agent result — driver: ${result.driverUsed}, steps: ${result.steps}${localLine}${whyLine}${deviceLine}${readOnlyLine}]${inAppDisclosure}${localDisclosure}${observeDisclosure}\n${text}${pageLoadsLine ? `\n${pageLoadsLine}` : ''}`;
+  return `${incompleteLine}${banner}[Browser agent result — driver: ${result.driverUsed}, steps: ${result.steps}${localLine}${whyLine}${deviceLine}${readOnlyLine}]${inAppDisclosure}${hostedFallbackDisclosure}${localDisclosure}${observeDisclosure}\n${text}${pageLoadsLine ? `\n${pageLoadsLine}` : ''}`;
 }
 
 export function forwardableBrowserBudgetProgress(
@@ -587,6 +594,10 @@ export function formatComputerTaskToolResult(result: ComputerAgentResult): strin
   const harnessLine = h
     ? ` · harness: refusedRepeats=${h.refusedRepeats} noChangeStrikes=${h.noChangeStrikes} degenerateFrames=${h.degenerateFrames}` +
       ` frame=${h.frameGeometry || 'none'} displays=${h.displayCount === null || h.displayCount === undefined ? 'unknown' : h.displayCount}` +
+      // 6e72d4f4: full display enumeration rides the header so callers can see
+      // every display (index, name, size, position) and pick a capture target.
+      (h.displayList ? ` displayList: ${h.displayList}` : '') +
+      (h.captureWarning ? ` · CAPTURE WARNING: ${clean(h.captureWarning)}` : '') +
       (h.probesRun ? ` probe=${h.probesPassed}/${h.probesRun}${h.inputProven ? ' input-proven' : ' FAILED'}` : '') +
       (h.frontmostChanges ? ` frontmostChanges=${h.frontmostChanges}` : '') +
       // Ticket a7f604ab: a probe that had to RE-SERVE an older frame instead of

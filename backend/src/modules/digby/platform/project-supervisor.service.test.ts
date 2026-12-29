@@ -2195,4 +2195,49 @@ describe('fleetSupervised: false isolation + rescaffold + isAnySupervisorChat', 
     expect(isAnySupervisorChat(null)).toBe(false);
     expect(isAnySupervisorChat(undefined)).toBe(false);
   });
+
+  it('non-admin USER accounts run Project Supervisor in standalone mode even when project.supervised is default true', async () => {
+    mockFlagOnProject();
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, supervised: true });
+    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false, role: 'USER', email: 'member@example.test' });
+    mockPrisma.crossModelChat.findFirst.mockImplementation(async ({ where }: any) =>
+      where?.isSupervisor === true ? null : null);
+
+    const chat = await ensureProjectSupervisor(UID, PID);
+    expect(chat.id).toBe('psup1');
+    const createData = mockPrisma.crossModelChat.create.mock.calls[0][0].data;
+    expect(createData.systemPrompt).toContain('opted OUT of Fleet Supervision');
+    expect(createData.systemPrompt).not.toContain("resolve its chat id with list_chats (title 'Fleet Supervisor')");
+    expect(createData.systemPrompt).not.toContain('ESCALATE STUCK-SINCE to the Fleet Supervisor');
+
+    const sweepData = mockPrisma.chatSchedule.create.mock.calls[0][0].data;
+    expect(sweepData.prompt).toContain('opted OUT of Fleet Supervision');
+    expect(sweepData.prompt).toContain('flag the owner directly ONLY for what is genuinely ambiguous');
+    expect(sweepData.prompt).not.toContain("resolve its chat id with list_chats (title 'Fleet Supervisor')");
+
+    // rescaffoldProjectSupervisorPrompt also treats non-admin USER accounts as standalone
+    mockPrisma.crossModelChat.findUnique.mockResolvedValue({
+      id: 'psup1', userId: UID, projectId: PID, isProjectSupervisor: true,
+      systemPrompt: `${PROJECT_SUPERVISOR_PROMPT_OPENER} old stock prompt`,
+      user: { role: 'USER', email: 'member@example.test' },
+      project: { id: PID, name: PROJECT.name, supervised: true, description: null, repoUrl: null, repoProvider: null, defaultBranch: null, githubLabel: null },
+    });
+    const rescaffold = await rescaffoldProjectSupervisorPrompt('psup1');
+    expect(rescaffold.outcome).toBe('rewritten');
+    const rewritten = mockPrisma.crossModelChat.update.mock.calls.at(-1)?.[0]?.data?.systemPrompt as string;
+    expect(rewritten).toContain('opted OUT of Fleet Supervision');
+    expect(rewritten).not.toContain("resolve its chat id with list_chats (title 'Fleet Supervisor')");
+  });
+
+  it('ADMIN accounts keep Fleet Supervision wiring when project.supervised is true', async () => {
+    mockFlagOnProject();
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, supervised: true });
+    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false, role: 'ADMIN', email: 'admin@example.test' });
+
+    const chat = await ensureProjectSupervisor(UID, PID);
+    expect(chat.id).toBe('psup1');
+    const createData = mockPrisma.crossModelChat.create.mock.calls[0][0].data;
+    expect(createData.systemPrompt).toContain(`send_chat_message to chat id ${FLEET.id}`);
+    expect(createData.systemPrompt).not.toContain('opted OUT of Fleet Supervision');
+  });
 });

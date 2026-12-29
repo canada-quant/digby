@@ -330,6 +330,8 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   share_project: 'public_share',
   // access / account security
   set_chat_autonomy: 'account_security',
+  // chat-capability-tools.ts: letting other people reach a chat; categorizeTool refines by kind.
+  set_chat_capability: 'account_security',
   create_chat_webhook: 'account_security',
   add_project_member: 'account_security',
   remove_project_member: 'account_security',
@@ -353,6 +355,36 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
 
 /** AGT-4: the action id a saved-login sign-in is evaluated (and its card staged) under. */
 export const SAVED_LOGIN_REUSE_TOOL = 'browser.saved_login_reuse';
+
+/**
+ * Category of a `set_chat_capability` call by its change kind (mirrors
+ * `chat-capabilities.types.ts` `chatCapabilityDirection`, kept inline so this
+ * leaf has zero imports). Turning something off/pausing is never rule-governed
+ * (`null`); letting other people in is `account_security`; templates are
+ * `documents`; inbox watch / background resume are `schedules`.
+ */
+const CHAT_CAPABILITY_CATEGORY: Readonly<Record<string, ActionCategory | null>> = Object.freeze({
+  'template.save': 'documents',
+  'template.share': 'account_security',
+  'reach.connect': 'account_security',
+  'reach.disconnect': null,
+  'inbox_watch.enable': 'schedules',
+  'inbox_watch.disable': null,
+  'team.publish': 'account_security',
+  'team.unpublish': null,
+  'background.pause': null,
+  'background.resume': 'schedules',
+  'identity.rename': null,
+  'meeting.join': 'account_security',
+});
+
+/** The category of one `set_chat_capability` call (see `CHAT_CAPABILITY_CATEGORY`). */
+export function chatCapabilityCategory(args: any): ActionCategory | null {
+  let change = args?.change;
+  if (typeof change === 'string') { try { change = JSON.parse(change); } catch { change = null; } }
+  const kind = String(change?.kind ?? '');
+  return Object.prototype.hasOwnProperty.call(CHAT_CAPABILITY_CATEGORY, kind) ? CHAT_CAPABILITY_CATEGORY[kind] : 'account_security';
+}
 
 /** User-added MCP tool names (`mcp_<server>_<tool>`). */
 export function isUserMcpName(name: string): boolean {
@@ -398,6 +430,7 @@ export function categorizeTool(name: string, args?: any): ActionCategory | null 
     return /^D[A-Z0-9]{6,}$/.test(ch) ? 'messages' : 'public_post';
   }
   if (n === 'gmail_manage_draft' && args?.action === 'send') return 'email_send';
+  if (n === 'set_chat_capability' && args && typeof args === 'object') return chatCapabilityCategory(args);
   const fixed = TOOL_CATEGORY[n];
   if (fixed) return fixed;
   if (isUserMcpName(n)) {

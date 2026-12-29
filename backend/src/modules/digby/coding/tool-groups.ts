@@ -220,6 +220,7 @@ export const ACCOUNT_GROUP_TOOLS: readonly string[] = [
   'get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents', 'telegram_connect_link',
   'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas', 'revoke_share_link', 'notify_user',
   'set_chat_instructions', 'send_email_as_digby', 'create_share_link',
+  'get_chat_capabilities', 'set_chat_capability',
 ];
 
 const CORE = new Set(CORE_TOOL_NAMES);

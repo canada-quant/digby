@@ -2,7 +2,7 @@
  * Ticket cc8f290b — "computer_task delivers no readable frames and prelogin_input
  * stays unavailable".
  *
- * THE INCIDENT (2026-11-10T03:37–03:39Z, device examplelabtenant-mbp-1, agent v0.9.25).
+ * THE INCIDENT (2026-11-10T03:37–03:39Z, device example-lab-node-mbp-1, agent v0.9.25).
  * Two computer_task runs on a paired Mac captured frames (frames: 5 and 9;
  * frame=1568x882, displays=1, refusedRepeats=0 noChangeStrikes=0
  * degenerateFrames=0) while the sub-agent reported NO image content at all — it
@@ -100,7 +100,7 @@ const RICH = {
 const agentRow = (over: Record<string, unknown> = {}) => ({
   id: "agent-1",
   userId: "user-1",
-  label: "examplelabtenant-mbp-1",
+  label: "example-lab-node-mbp-1",
   deviceId: "device-1",
   isDefault: true,
   // v0.9.25 — the version the ticket names.

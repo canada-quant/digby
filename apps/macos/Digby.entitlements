@@ -20,5 +20,13 @@
        that never prompts. -->
   <key>com.apple.security.device.audio-input</key>
   <true/>
+  <!-- Hardened Runtime (runtime option) ALSO requires the personal-information
+       calendars entitlement alongside Info.plist's NSCalendarsFullAccessUsageDescription.
+       Without it, tccd auto-denies kTCCServiceCalendar immediately before prompting
+       (tier stays 0, no macOS consent dialog ever appears, and no Digby row is ever
+       created in System Settings → Privacy & Security → Calendars — the exact same
+       Hardened Runtime auto-deny class as ticket 61823826 above). -->
+  <key>com.apple.security.personal-information.calendars</key>
+  <true/>
 </dict>
 </plist>

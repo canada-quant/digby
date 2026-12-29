@@ -113,8 +113,11 @@ import { WorktreeOpenContext } from '@/lib/worktree-open-context';
 import SchedulesSection from './SchedulesSection';
 import { ResizeHandle } from '@/components/ui/custom/resize-handle';
 import { useResizable } from '@/lib/use-resizable';
+import { PANEL_MAX_PX, livePanelMaxWidth, panelMaxWidthForViewport, panelMaximizeAction, sidebarOpenWidthPx } from '@/lib/panel-size';
+import { usePanelViewport } from '@/lib/use-panel-viewport';
 import { usePolling } from '@/lib/use-polling';
-import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN } from './ChatComposer';
+import ChatComposer, { COMPOSER_TOOL_BTN } from './ChatComposer';
+import ComposerAttachMenu from './ComposerAttachMenu';
 import GhostComposerToggle from './GhostComposerToggle';
 import ChatModelPicker from './ChatModelPicker';
 // CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
@@ -170,7 +173,7 @@ import { useMinimalView, isMinimalHidden, minimalNoteLabel, groupMinimalNotes } 
 import { MinimalNoteLine } from './MinimalNoteLine';
 
 import {
-  Plus, Loader2, FolderGit2, FolderUp, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, CalendarClock,
+  Loader2, FolderGit2, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, CalendarClock,
   FileText, Mic, MicOff, Brain, Globe, LayoutDashboard, Network,
 } from 'lucide-react';
 
@@ -322,6 +325,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // Wave 9C (Bugs 1.2, 1.3, 2.3, 5.1, 5.2): per-mount concurrency & liveness refs.
   const lastEventAtRef = useRef(0);
   const lastMessageAtRef = useRef(0);
+  const lastHeartbeatAtRef = useRef(0);
   const lastOnlineAtRef = useRef(0);
   const nextTmpEchoIdRef = useRef<() => string>(createMonotonicEchoIdGenerator('tmp-'));
   const nextSteerEchoIdRef = useRef<() => string>(createMonotonicEchoIdGenerator('steer-'));
@@ -948,14 +952,39 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       .finally(endAttachIo);
   }, [beginAttachIo, endAttachIo, handleIncomingFiles]);
   // Resizable workspace panel (md+ only; drawer keeps its width on
-  // mobile) — the SHARED rail controller (lib/use-resizable.ts, owner UI pass
-  // 2026-09-07): drag clamps 280–720, double-click resets to 320, width
-  // persists per surface ('digby.panel.w'; pre-pass widths migrate from the
-  // legacy key). Handle sits on the panel's LEFT edge — dragging left widens.
+  // mobile) — the SHARED rail controller (lib/use-resizable.ts): drag clamps
+  // 280–PANEL_MAX_PX (the CSS clamp keeps the chat 380px), double-click resets
+  // to PANEL_DEFAULT_WIDTH, width persists per surface ('digby.panel.w').
+  // Handle sits on the panel's LEFT edge — dragging left widens.
+  const PANEL_DEFAULT_WIDTH = 460;
   const panelRail = useResizable({
-    storageKey: 'digby.panel.w', defaultWidth: 460, minWidth: 280, maxWidth: 720,
+    storageKey: 'digby.panel.w', defaultWidth: PANEL_DEFAULT_WIDTH, minWidth: 280, maxWidth: PANEL_MAX_PX,
     edge: 'left', legacyKeys: ['digby-code-panel-w'],
   });
+  const [panelZoomPrev, setPanelZoomPrev] = useState<number | null>(null);
+  const { resizeTo: resizePanelTo, width: panelWidth } = panelRail;
+  const panelRenderedWidth = () => Math.min(panelWidth, panelMaxWidthForViewport(window.innerWidth, sidebarOpenWidthPx(document)));
+  const panelRestoreWidth = panelZoomPrev ?? PANEL_DEFAULT_WIDTH;
+  const panelViewport = usePanelViewport();
+  const panelViewportMax = useMemo(
+    () => (panelViewport.viewport > 0 ? panelMaxWidthForViewport(panelViewport.viewport, panelViewport.sidebar) : null),
+    [panelViewport],
+  );
+  const panelAction = useMemo(
+    () => (panelViewportMax === null ? 'maximize' as const : panelMaximizeAction(Math.min(panelWidth, panelViewportMax), panelViewportMax, panelRestoreWidth)),
+    [panelRestoreWidth, panelWidth, panelViewportMax],
+  );
+  const panelMaximized = panelAction === 'restore';
+  const togglePanelMaximize = useCallback(() => {
+    if (panelAction === 'none') return;
+    if (panelAction === 'restore') {
+      resizePanelTo(panelRestoreWidth);
+      setPanelZoomPrev(null);
+      return;
+    }
+    setPanelZoomPrev(panelWidth);
+    resizePanelTo(livePanelMaxWidth());
+  }, [panelAction, panelRestoreWidth, panelWidth, resizePanelTo]);
   // The panel renders only when a coding session OR a plain session with
   // sections mounts it (the same gate as the <aside> below).
   const panelRendered = !plain || (plain.panelSections?.length ?? 0) > 0 || !!settingsSection || !!supervisorSection;
@@ -1026,6 +1055,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     liveRunningRef.current = false;
     lastEventAtRef.current = 0;
     lastMessageAtRef.current = 0;
+    lastHeartbeatAtRef.current = 0;
     lastQueueSigRef.current = null;
     esRef.current?.close();
     for (const qes of plainQueueEsRef.current) qes.close();
@@ -1412,6 +1442,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     firstPaintSentRef.current = false;
     lastEventAtRef.current = Date.now();
     lastMessageAtRef.current = 0;
+    lastHeartbeatAtRef.current = 0;
     liveRunningRef.current = true;
     if (drainProbeTimerRef.current) { clearTimeout(drainProbeTimerRef.current); drainProbeTimerRef.current = null; }
     if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
@@ -1499,6 +1530,11 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       lastEventAtRef.current = Date.now();
       settleOpen();
     };
+    es.addEventListener('heartbeat', () => {
+      const now = Date.now();
+      lastHeartbeatAtRef.current = now;
+      lastEventAtRef.current = now;
+    });
     const finish = () => { settleOpen(); es.close(); if (esRef.current === es) esRef.current = null; };
     const cap = (parts: MessagePart[]) => parts.length > MAX_LIVE_PARTS ? parts.slice(parts.length - MAX_LIVE_PARTS) : parts;
     // Every new part gets a stable uid so React keys survive cap()'s
@@ -2567,9 +2603,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     }
     // Plain mode (P2 increment 2): reconcile = reload the transcript,
     // unconditionally tear down any zombie EventSource when the server says
-    // running===false (even if readyState===1), tear down stale (>35s idle) or
-    // post-online sockets when running===true, and reconcile pending ask_user
-    // questions across sleep/devices (Wave 9C Bugs 2.3 & 2.5).
+    // running===false (respecting active-stream grace), tear down stale (>45s
+    // without message or heartbeat) or post-online sockets when running===true,
+    // and reconcile pending ask_user questions across sleep/devices (Wave 9C Bugs 2.3 & 2.5).
     if (plainRef.current) {
       const cameOnline = lastOnlineAtRef.current > 0 && Date.now() - lastOnlineAtRef.current < 5_000;
       if (cameOnline) lastOnlineAtRef.current = 0;
@@ -2601,6 +2637,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         hasEs: !!es,
         readyState: es?.readyState,
         lastEventAtMs: lastEventAtRef.current,
+        lastHeartbeatAtMs: lastHeartbeatAtRef.current,
         nowMs: Date.now(),
         cameOnline,
       });
@@ -2676,6 +2713,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       hasEs: !!es,
       readyState: es?.readyState,
       lastEventAtMs: lastEventAtRef.current,
+      lastHeartbeatAtMs: lastHeartbeatAtRef.current,
       nowMs: Date.now(),
       cameOnline: codingCameOnline,
     });
@@ -5871,20 +5909,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   callers (optionalAuthenticate → ownerUserId null) and the
                   chatless /stream send carries uploadId params, so nothing
                   about the posture was backend-enforced. */}
-              <button type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className={COMPOSER_ATTACH_BTN}
-                title={plain ? tComposer('addFiles') : tComposer('addFilesCoding')}
-                aria-label={tComposer('attachFiles')}>
-                <Plus className="size-[17px]" strokeWidth={1.75} />
-              </button>
-              <button type="button"
-                onClick={() => folderInputRef.current?.click()}
-                className={COMPOSER_TOOL_BTN}
-                title={tComposer('addFolder')}
-                aria-label={tComposer('attachFolder')}>
-                <FolderUp className="size-[16px]" strokeWidth={1.75} />
-              </button>
+              {/* ONE attach control opening the shared menu (Upload files ·
+                  Upload folder) — no separate folder icon in the toolbar;
+                  drag-and-drop folders/ZIP still work. */}
+              <ComposerAttachMenu
+                onPickFiles={() => fileInputRef.current?.click()}
+                onPickFolder={() => folderInputRef.current?.click()}
+                filesTitle={plain ? tComposer('addFiles') : tComposer('addFilesCoding')}
+              />
               {/* Ghost mode (2026-10-22) — the ONE ghost toggle beside the
                   composer (integ/ghost-composer: #1897's signed-in toggle and
                   the feat/ghost-composer-toggle branch merged into this one
@@ -5996,7 +6028,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           id: 'browser',
           label: WORKSPACE_SECTION_LABELS.browser,
           icon: <Globe className="size-3.5" />,
-          node: <BrowserActivityView activity={browserActivity} live={live.running} />,
+          node: <BrowserActivityView activity={browserActivity} live={live.running} panelMaximized={panelMaximized} onTogglePanelMaximize={togglePanelMaximize} panelMaximizeUnavailable={panelAction === 'none'} />,
         };
         return <>
         {panelOpen && (
@@ -6048,9 +6080,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           {/* Resize handle — md+ only (below md the panel is a fixed-width
               slide-over drawer, so the handle hides with the media query). */}
           <ResizeHandle
-            onPointerDown={panelRail.startResize}
-            onReset={panelRail.reset}
-            onNudge={panelRail.nudge}
+            onPointerDown={(e) => { setPanelZoomPrev(null); panelRail.startResize(e, panelRenderedWidth()); }}
+            onReset={() => { setPanelZoomPrev(null); panelRail.reset(); }}
+            onNudge={(dx) => { setPanelZoomPrev(null); panelRail.nudge(dx, panelRenderedWidth()); }}
             label="Resize workspace panel"
             className="hidden md:flex absolute left-0 top-0 h-full w-2.5 -ml-1.5 z-(--z-raised)"
           />

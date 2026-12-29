@@ -51,6 +51,16 @@ describe('run info', () => {
     s = reduceBrowserActivity(s, { ...NAV, runId: 'br_22222222-2222-4222-8222-222222222222' });
     expect(s.run).toEqual({ runId: 'br_22222222-2222-4222-8222-222222222222', takeoverCapable: true, takeover: 'none' });
   });
+
+  it('a computer_task frame clears any stale browser takeover run', () => {
+    let s = fold([NAV]);
+    expect(s.run?.takeoverCapable).toBe(true);
+    s = reduceBrowserActivity(s, {
+      action: 'screenshot', ok: true, driver: 'computer', app: 'Digby', screenshotBase64: '/9j/', mime: 'image/jpeg',
+    }, 2000);
+    expect(s.currentDriver).toBe('computer');
+    expect(s.run).toBeUndefined();
+  });
 });
 
 describe('private sign-in form frames', () => {

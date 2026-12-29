@@ -32,7 +32,8 @@ import { parseRoleDefinition, MAX_CUSTOM_ROLES, type CompiledRole } from './role
 export const BUILTIN_ROLE_NAMES = ['planner', 'architect', 'explorer', 'web_researcher', 'cross_checker', 'coder', 'editor', 'verifier', 'reviewer'] as const;
 export type BuiltinRoleName = (typeof BUILTIN_ROLE_NAMES)[number];
 
-export type RoleSource = 'builtin' | 'override' | 'custom';
+/** 'repo' = a repository role (repo-roles.ts): it lives in one RUN, never in the active registry below. */
+export type RoleSource = 'builtin' | 'override' | 'custom' | 'repo';
 export interface ActiveRole extends CompiledRole {
   source: RoleSource;
 }

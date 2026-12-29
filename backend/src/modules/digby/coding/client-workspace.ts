@@ -157,8 +157,14 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'plan', 'ask'];
 
-const ALLOWED_GUIDE_HINTS = new Set(['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', '.digby/notes/learnings.md', '.digby/rules']);
-const ALLOWED_SKILL_ROOT_HINTS = new Set(['.digby/skills', '.claude/skills']);
+const ALLOWED_GUIDE_HINTS = new Set([
+  'AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.gemini/GEMINI.md',
+  '.github/copilot-instructions.md', '.digby/notes/learnings.md', '.digby/rules',
+]);
+const ALLOWED_SKILL_ROOT_HINTS = new Set([
+  '.digby/skills', '.claude/skills', '.agents/skills', '.gemini/skills', '.cursor/skills',
+  '.codex/skills', '.opencode/skills', '.windsurf/skills', '.github/skills',
+]);
 
 function parseLocalHints(raw: unknown): LocalWorkspaceHints | undefined {
   if (!raw || typeof raw !== 'object') return undefined;

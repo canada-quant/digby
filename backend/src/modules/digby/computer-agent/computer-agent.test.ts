@@ -11,7 +11,7 @@
  * computer-loop (step cap, terminal actions, degeneration guard, wrap-up).
  */
 
-import { runComputerAgentSession } from "./computer-loop";
+import { runComputerAgentSession, webFormSafetyAddendum } from "./computer-loop";
 import { computerAgentStatus, selectComputerDriver } from "./driver";
 import { acquireComputerUseLock, releaseComputerUseLock } from "./use-lock";
 import { agentBroker } from "../imessage/agent-link";
@@ -374,7 +374,7 @@ describe("runComputerAgentSession", () => {
   });
 });
 
-describe("degenerate-frame caution (ticket 33401f39, PR #1030 review B1)", () => {
+describe("degenerate-frame caution (ticket 33401f39, the main-line change review B1)", () => {
   // A sparse-but-REAL screen (dark desktop + menu bar ≈ 0.019 bpp) overlaps
   // the solid-capture band (≈ 0.0162), so density can never PROVE a frame is
   // unreadable — the loop must CAUTION the model (which sees the frame) and
@@ -409,7 +409,7 @@ describe("degenerate-frame caution (ticket 33401f39, PR #1030 review B1)", () =>
     expect(firstTurn).toContain("CAUTION");
   });
 
-  it("a low-density POST-ACTION frame does NOT terminate — the caution rides the action outcome (PR #1030 follow-up review)", async () => {
+  it("a low-density POST-ACTION frame does NOT terminate — the caution rides the action outcome (the main-line change follow-up review)", async () => {
     // The reviewer's probe: pre-seeded streak + one dark post-action frame hit
     // the removed `degenerateStreak >= 2 → terminal` stop one frame in, on a
     // dark-but-readable screen. Advisory-only now: the session continues and
@@ -706,5 +706,51 @@ describe("write-path watchdog (ticket ac9022a0)", () => {
     // The passed probe rode the return's outcome and proved input lands.
     expect(flagged[1].harnessProbe).toContain("POSITIVE CONTROL PASSED");
     expect(r.harness).toMatchObject({ probesRun: 1, probesPassed: 1, inputProven: true });
+  });
+});
+
+describe("webFormSafetyAddendum (SOTA browser/form hardening)", () => {
+  it("uses platform-correct select-all shortcuts and enforces stop-at-confirm safety", () => {
+    const mac = webFormSafetyAddendum("macos");
+    const win = webFormSafetyAddendum("windows");
+    expect(mac).toContain("Cmd+A");
+    expect(mac).not.toContain("Ctrl+A");
+    expect(win).toContain("Ctrl+A");
+    expect(win).not.toContain("Cmd+A");
+    for (const copy of [mac, win]) {
+      expect(copy).toContain("do NOT press Return on intermediate fields");
+      expect(copy).toContain("HARD STOP AT FINAL CONFIRMATION");
+      expect(copy).toContain("dropdowns/comboboxes");
+    }
+  });
+
+  it("is included in interactive computer_task instructions and omitted in observe-only mode", async () => {
+    mockListAgents.mockResolvedValue([agentRow({ platform: "macos" })]);
+    mockIsOnline.mockReturnValue(true);
+    mockAcquireLock.mockResolvedValue({ ok: true, token: "tok-1" });
+    mockReleaseLock.mockResolvedValue(undefined);
+    mockDispatch.mockResolvedValueOnce(SHOT);
+    mockVisionChat.mockResolvedValueOnce({
+      functionCalls: [fnCall("done", { message: "Checked form." })],
+      text: "",
+    });
+    await runComputerAgentSession(baseInput());
+    const interactiveInstr: string = mockVisionChat.mock.calls[0][0].instructions;
+    expect(interactiveInstr).toContain("WEB FORMS & BROWSER DISCIPLINE:");
+    expect(interactiveInstr).toContain("HARD STOP AT FINAL CONFIRMATION");
+
+    jest.clearAllMocks();
+    mockListAgents.mockResolvedValue([agentRow({ platform: "macos" })]);
+    mockIsOnline.mockReturnValue(true);
+    mockAcquireLock.mockResolvedValue({ ok: true, token: "tok-2" });
+    mockReleaseLock.mockResolvedValue(undefined);
+    mockDispatch.mockResolvedValueOnce(SHOT);
+    mockVisionChat.mockResolvedValueOnce({
+      functionCalls: [fnCall("done", { message: "Observed screen." })],
+      text: "",
+    });
+    await runComputerAgentSession({ ...baseInput(), inputMode: "observe" });
+    const observeInstr: string = mockVisionChat.mock.calls[0][0].instructions;
+    expect(observeInstr).not.toContain("WEB FORMS & BROWSER DISCIPLINE:");
   });
 });

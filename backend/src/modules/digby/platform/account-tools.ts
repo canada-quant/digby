@@ -90,6 +90,8 @@ import { clipStagedPayloadPreview } from './confirmation-summary';
 import { scrubOutboundField, appendOutboundRedactionNote, recordOutboundRedaction } from './outbound-secret-scrub';
 // Self-host setup hardening (2026-10-20): URL ingestion is a live fetch (pure leaf).
 import { webSearchMissingOnInstance } from './instance-setup';
+// Voice client capability (ticket d6660cd9) — pure leaf, no Prisma/Redis.
+import { voiceClientProblem } from '../voice-client-capability';
 // "Unattended / Autonomous use" preset verdict (2026-10-28, owner card
 // oq_f7955582): the ONE definition of device readiness a lane reads BEFORE it
 // files any "please unlock <device>" card. Pure leaf — no Prisma/Redis.
@@ -104,6 +106,7 @@ import { normalizeRemoteAccess, remoteAccessReadyFor, remoteAccessVerdict } from
 // reports `stale` here too — the /agents payload reads the same fold, because
 // two lane-facing surfaces disagreeing about readiness is the bug class.
 import { withBrokeredSessionWindow } from '../imessage/brokered-session.store';
+import { CHAT_CAPABILITY_TOOL_SCHEMA, executeChatCapabilityTool, stageChatCapabilityCard } from './chat-capability-tools';
 
 // ── Names ─────────────────────────────────────────────────────────────────────
 
@@ -123,6 +126,8 @@ const ACCOUNT_TOOL_NAMES = [
   'send_email_as_digby',
   // mutating + consequential
   'create_share_link',
+  // chat capabilities (chat-capability-tools.ts): read + conditionally gated setting change
+  'get_chat_capabilities', 'set_chat_capability',
 ] as const;
 
 const ACCOUNT_TOOL_SET = new Set<string>(ACCOUNT_TOOL_NAMES);
@@ -418,6 +423,8 @@ export const ACCOUNT_TOOL_SCHEMA = [
       parameters: { type: 'object', properties: {} },
     },
   },
+  // Chat capabilities: get_chat_capabilities / set_chat_capability.
+  ...CHAT_CAPABILITY_TOOL_SCHEMA,
 ];
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -600,6 +607,8 @@ export async function stageAccountTool(ctx: ToolContext, name: string, args: any
         const label = title ? `"${title.replace(/\s+/g, ' ').slice(0, 80)}" (${chatId})` : chatId;
         return { ok: true, args: staged, summary: `Create a PUBLIC read-only share link for chat ${label} (expires ${shareExpiryLabel(expiresInDays)}). Anyone with the URL can read the whole transcript.` };
       }
+      case 'set_chat_capability':
+        return stageChatCapabilityCard(ctx, args);
       default:
         return { ok: true, args, summary: baseSummary };
     }
@@ -641,6 +650,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         googleRow, googleCountRaw, githubRow, xRow, xeroRow, plaidRow, slackRow, asanaRow,
         telegramRow, tgSvc, agent, imessageSvc, schedules, shellCredNames, projectCount, docProjects,
         memoryFacts, canvasCount, watchedRows, quota, chat, coding, googleOAuthLastError,
+        voiceTts, voiceClient,
       ] = await Promise.all([
         p.googleOAuthToken.findFirst({ where: { userId }, select: { email: true, label: true } }).catch(nul),
         p.googleOAuthToken.count({ where: { userId } }).catch(() => 0),
@@ -680,6 +690,12 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         p.crossModelChat.findFirst({ where: { id: ctx.sessionId, userId }, select: { id: true, title: true, projectId: true, mode: true, isSupervisor: true, systemPrompt: true } }).catch(nul),
         p.chatCodingState.findUnique({ where: { id: ctx.sessionId }, select: { id: true } }).catch(nul),
         import('../google/google-oauth-health').then((m) => m.getLastGoogleOAuthError(userId)).catch(nul),
+        // Voice / read-aloud (ticket d6660cd9): instance-side TTS readiness +
+        // the browser's last capability report — the facts needed to answer
+        // "why can't you read out loud" instead of generically. Both degrade
+        // to null (unprobed / never reported / Redis hiccup).
+        import('../speech').then((m) => m.ttsAvailability()).catch(nul),
+        import('../speech-client-status').then((m) => m.readVoiceClientCapability(userId)).catch(nul),
       ]);
       const googleCount = typeof googleCountRaw === 'number' ? googleCountRaw : 0;
       // cu-diag 2026-09-25 fix #6: the computer-use BUSY state per paired
@@ -838,6 +854,29 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
           maxUnobservedMinutes: typeof r?.maxUnobservedMinutes === 'number' ? r.maxUnobservedMinutes : null,
         })) : null,
         deepResearch: quota ?? null,
+        // Ticket d6660cd9: Read-aloud state, so "why can't you read out loud"
+        // is answerable from platform state. instanceTtsAvailable = the
+        // Text-to-speech seat has a leg right now; client = the browser's
+        // last report (voices installed / user gesture / audio context state).
+        // likelyProblem names the most probable cause when one is known.
+        voice: (() => {
+          const tts = voiceTts as { available?: boolean; selfHosted?: boolean } | null;
+          const instanceTtsAvailable = typeof tts?.available === 'boolean' ? tts.available : null;
+          const client = voiceClient ?? null;
+          const likelyProblem = instanceTtsAvailable === false
+            ? 'Read-aloud is unavailable on this instance: no text-to-speech model is configured.'
+            : voiceClientProblem(client);
+          return {
+            readAloud: {
+              instanceTtsAvailable,
+              instanceTtsSelfHosted: typeof tts?.selfHosted === 'boolean' ? tts.selfHosted : null,
+              clientReported: client !== null,
+              client,
+              likelyProblem: likelyProblem ?? null,
+              howToUse: "Read aloud is the speaker button in the action row under each answer (next to Copy) — Help → Voice in chat. It plays on the instance's Text-to-speech seat and, when the server path is unavailable, falls back to the browser's built-in speechSynthesis voice. If nothing plays, the answer now shows the reason inline under it.",
+            },
+          };
+        })(),
         thisChat: {
           id: ctx.sessionId,
           title: chat?.title ?? null,
@@ -1535,6 +1574,10 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         message: `Telegram connect: send the user to Account → Integrations → Connect Telegram (${connectPage}); the one-time link is minted in their browser.`,
       });
     }
+
+    case 'get_chat_capabilities':
+    case 'set_chat_capability':
+      return executeChatCapabilityTool(ctx, name, args);
 
     default:
       return `Unknown account tool: ${name}`;

@@ -532,7 +532,7 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
   const target = opts.target && opts.target !== 'auto' ? opts.target : null;
   if (target === 'in_app') {
     if (desktopOk) return desktop(`Using your native ${desktopLabelFor(desktopClient)} (requested in-app target).`);
-    if (hostedOk) return { ...hosted(), reason: 'Using Digby\u2019s persistent In-App Cloud Browser (native Digby app browser not open; requested in-app target).' };
+    if (hostedOk) return { ...hosted(), reason: 'Using Digby\u2019s server-side Cloud Browser (native Digby app right-hand sidebar browser is not connected; opens in the chat Browser tab, not the native macOS right-hand sidebar pane).' };
     if (localAgentId) return local('Using Digby\u2019s paired browser profile (in-app browser and hosted cloud browser unavailable).');
     return cloud();
   }

@@ -79,7 +79,7 @@ beforeEach(async () => {
 afterEach(async () => {
   process.env.PATH = oldPath;
   delete process.env.FAKE_SSH_LOG;
-  await fs.rm(tmp, { recursive: true, force: true });
+  await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 
 const SESSION = '11111111-2222-4333-8444-555555555555';

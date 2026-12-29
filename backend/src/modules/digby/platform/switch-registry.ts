@@ -558,6 +558,7 @@ export const SWITCHES: readonly SwitchSpec[] = [
   { name: 'REGISTRY_CONTEXT_GATEWAY_FAMILY_DISABLED', area: 'coding', kind: 'release', added: '2026-10-08', expires: '2026-11-20' },
   { name: 'RENEW_ANCHOR_CHECK_ENFORCE', area: 'coding', kind: 'opt-in', added: '2026-09-27', notForwarded: NF_INERT_OPT_IN },
   { name: 'REPORT_CLIP_V2_DISABLED', area: 'coding', kind: 'release', added: '2026-10-08', expires: '2026-11-20' },
+  { name: 'REPO_WORKER_ROLES_DISABLED', area: 'coding', kind: 'release', added: '2026-12-28', expires: '2027-01-24', notForwarded: 'not forwarded by any shipped compose: self-host composes are explicit env allowlists with no env_file, so the default enabled branch runs on every shipped stack; forwarding the selfhost composes is deferred to a security-sensitive compose PR' },
   { name: 'REPRO_ATTRIBUTION_DISABLED', area: 'coding', kind: 'release', added: '2026-11-05', expires: '2026-11-26' },
   { name: 'REQUIRED_PROBES_PAUSE_ENABLED', area: 'coding', kind: 'opt-in', added: '2026-09-10', notForwarded: NF_INERT_OPT_IN },
   { name: 'RESEARCH_NO_WALL_CLOCK_DISABLED', area: 'chat-agent', kind: 'release', added: '2026-10-20', expires: '2026-12-04' },
@@ -573,6 +574,7 @@ export const SWITCHES: readonly SwitchSpec[] = [
   { name: 'ROLE_TEST_CUSTOM_TIMEOUT_DISABLED', area: 'model-endpoints', kind: 'release', added: '2026-10-07', expires: '2026-11-20' },
   { name: 'RUN_ADMISSION_DISABLED', area: 'coding', kind: 'ops', added: '2026-10-16' },
   { name: 'RUN_COMMAND_PUSH_GUARD_ENFORCE', area: 'coding', kind: 'opt-in', added: '2026-09-10', notForwarded: NF_INERT_OPT_IN },
+  { name: 'RUN_COMMAND_READ_ONLY_DENY_ENFORCE', area: 'coding', kind: 'opt-in', added: '2026-12-28', notForwarded: 'not forwarded by any shipped compose: self-host composes are explicit env allowlists with no env_file, so the default observe-only branch runs on every shipped stack; forwarding the selfhost composes is deferred to a security-sensitive compose PR' },
   { name: 'RUN_COMMAND_WORKSPACE_GUARD_DISABLED', area: 'coding', kind: 'release', added: '2026-10-06', expires: '2026-11-20' },
   { name: 'RUN_DEADLINE_ENABLED', area: 'coding', kind: 'opt-in', added: '2026-09-10', notForwarded: NF_INERT_OPT_IN },
   { name: 'RUN_MIRROR_COALESCE_DISABLED', area: 'chat-agent', kind: 'release', added: '2026-10-20', expires: '2026-12-04' },
@@ -1070,6 +1072,9 @@ export const SWITCH_COUNT_LEDGER: readonly SwitchCountLine[] = [
   { on: '2026-12-20', count: 616, why: 'removed NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED, NEXT_PUBLIC_GOOGLE_ANALYTICS_DISABLED, NEXT_PUBLIC_META_PIXEL_DISABLED, NEXT_PUBLIC_VISITOR_ANALYTICS_DISABLED: marketing website and all browser ad/analytics tracking tags deleted from the self-hosted Digby frontend. Count 620 - 4 = 616.' },
   { on: '2026-12-22', count: 617, why: 'added LATE_BG_TOOL_RESULT_WAKE_DISABLED (chat-agent, release, expires 2027-01-12): emergency env rollback switch for the bounded follow-up wake armed when a late [BACKGROUND TOOL RESULT] lands unanswered in a plain chat (chat-agent/late-tool-result-wake.ts); setting =1 restores the pre-fix no-wake behavior immediately without a deploy. Carries notForwarded so this ordinary PR does not touch security-sensitive docker-compose*.yml; documented in selfhost.env.example. Count 616 + 1 = 617.' },
   { on: '2026-12-24', count: 618, why: 'added TICKET_ACTIVE_DELEGATION_GUARD_DISABLED (feedback, release, expires 2027-01-14): emergency env rollback switch for the active-delegation ticket drain hold in freshLaneDrainLocked (feedback/ticket-dispatch.service.ts); holds an open/reopened ticket already cited by an active delegated task so a supervisor steer no longer races a freshly spawned ticket lane, and setting =1 restores the pre-fix dispatch immediately without a deploy. Carries notForwarded so this ordinary PR does not touch security-sensitive docker-compose*.yml; documented in selfhost.env.example. Count 617 + 1 = 618.' },
+  { on: '2026-12-28', count: 619, why: 'added RUN_COMMAND_READ_ONLY_DENY_ENFORCE (coding, opt-in): arms strict default-deny enforcement on run_command for read-only coding workers (coding/run-command-readonly-allow.ts); unset keeps observe-only self-correction notices and guard_strike telemetry. Carries notForwarded so this ordinary PR does not touch security-sensitive docker-compose*.yml; documented in selfhost.env.example. Count 618 + 1 = 619.' },
+
+  { on: '2026-12-28', count: 620, why: 'added REPO_WORKER_ROLES_DISABLED (coding, release, expires 2027-01-24): emergency env rollback switch for repository-defined worker roles (.digby/roles/*.md and .digby/agents/*.md in coding/roles/repo-roles.ts); setting =1 skips worktree role discovery completely. Carries notForwarded so this ordinary PR does not touch security-sensitive docker-compose*.yml; documented in selfhost.env.example. Count 619 + 1 = 620.' },
 ];
 
 // ── pure checks ──────────────────────────────────────────────────────────────────────────────────────────────────────────────

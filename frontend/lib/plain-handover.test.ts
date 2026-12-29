@@ -200,24 +200,39 @@ describe('isZombieEventSource (Wave 9C Bug 2.3)', () => {
     ).toBe(true);
   });
 
-  it('NEVER tears down a healthy quiet OPEN EventSource on >35s or multi-minute silence (comment : hb frames do not fire onmessage)', () => {
+  it('treats OPEN EventSource receiving named event:heartbeat frames as healthy on multi-minute silent/parked runs, while tearing down genuine half-open sockets (>45s with neither message nor heartbeat)', () => {
+    expect(ZOMBIE_EVENT_SOURCE_STALE_MS).toBe(45_000);
+    // Healthy quiet/parked run (e.g. ask_user waiting 10 minutes) with recent 20s heartbeat
     expect(
       isZombieEventSource({
         hasEs: true,
         readyState: 1,
-        lastEventAtMs: 1000,
-        nowMs: 1000 + ZOMBIE_EVENT_SOURCE_STALE_MS + 1,
+        lastEventAtMs: 1_000,
+        lastHeartbeatAtMs: 600_000,
+        nowMs: 619_000,
         cameOnline: false,
       }),
     ).toBe(false);
-    // Parked ask_user or long tool call quiet for 10 minutes
+    // Genuine half-open zombie socket: no message AND no heartbeat for >45s
     expect(
       isZombieEventSource({
         hasEs: true,
         readyState: 1,
-        lastEventAtMs: 1000,
-        nowMs: 1000 + 10 * 60_000,
+        lastEventAtMs: 1_000,
+        lastHeartbeatAtMs: 1_000,
+        nowMs: 1_000 + ZOMBIE_EVENT_SOURCE_STALE_MS + 1,
         cameOnline: false,
+      }),
+    ).toBe(true);
+    // Legacy comment-only stream opts out via heartbeatSupported: false
+    expect(
+      isZombieEventSource({
+        hasEs: true,
+        readyState: 1,
+        lastEventAtMs: 1_000,
+        nowMs: 1_000 + 10 * 60_000,
+        cameOnline: false,
+        heartbeatSupported: false,
       }),
     ).toBe(false);
   });
@@ -366,9 +381,11 @@ describe('Wave 9C source-wiring pins (CodeSessionView + page.tsx)', () => {
     expect(VIEW).toContain('await codingApi.steerRun(sid, message, images, uploadIds);');
   });
 
-  it('Bug 2.3 & 2.5: resyncActive protects active OPEN streams, tears down zombie EventSource, and reconciles pendingQuestion', () => {
+  it('Bug 2.3 & 2.5: resyncActive protects active OPEN streams, listens for named SSE heartbeat frames, tears down zombie EventSource, and reconciles pendingQuestion', () => {
     expect(VIEW).toContain('if (reloaded && reloaded.running === false) {');
     expect(VIEW).toContain('if (!shouldTeardownEventSourceOnIdle({');
+    expect(VIEW).toContain("es.addEventListener('heartbeat',");
+    expect(VIEW).toContain('lastHeartbeatAtMs: lastHeartbeatAtRef.current,');
     expect(VIEW).toContain('const staleEs = isZombieEventSource({');
     expect(VIEW).toContain('void reconcilePendingQuestion(sid);');
     expect(VIEW).toContain('lastEventAtRef.current = Date.now();');
