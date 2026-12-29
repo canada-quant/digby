@@ -153,6 +153,22 @@ describe('runMemoryEmbedBackfillOnce — the repair cron (ticket d7bf73c2)', () 
     const summary = await runMemoryEmbedBackfillOnce({ now: NOW });
     expect(summary.length).toBeLessThanOrEqual(200);
   });
+
+  it('skips the full-table SELECT count(*) scan when rows.length < limit, and runs it when rows.length >= limit', async () => {
+    mockQuery.mockResolvedValueOnce([nullRow('r1'), nullRow('r2')]); // 2 < 50
+    await runMemoryEmbedBackfillOnce({ now: NOW });
+    expect(mockQuery).toHaveBeenCalledTimes(1); // scan only — no full-table count(*)
+
+    mockQuery.mockClear();
+    const fullBatch = Array.from({ length: BACKFILL_BATCH_SIZE_DEFAULT }, (_, i) => nullRow(`b${i}`));
+    mockQuery
+      .mockResolvedValueOnce(fullBatch)
+      .mockResolvedValueOnce([{ nulls: 120, total: 700_000 }]);
+    const summary = await runMemoryEmbedBackfillOnce({ now: NOW });
+    expect(mockQuery).toHaveBeenCalledTimes(2);
+    expect(String(mockQuery.mock.calls[1][0])).toContain('SELECT count(*) FILTER (WHERE embedding IS NULL)');
+    expect(summary).toContain('remaining 120');
+  });
 });
 
 describe('backfill env knobs', () => {

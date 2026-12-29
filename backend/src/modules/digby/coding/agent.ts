@@ -2748,6 +2748,24 @@ async function agentLoopBody(
       })
     : Promise.resolve(null as RunPlugins | null);
 
+  // Hoist session shell credential gathering (only for workspace runs that actually have a shell)
+  // so it overlaps the run-start fan-out and container setup without adding serial latency,
+  // and skip it completely on non-workspace chat/supervisor/peer runs.
+  const credEnvPromise: Promise<Record<string, string>> =
+    (!profile.workspaceTools || input.clientWorkspace)
+      ? Promise.resolve({} as Record<string, string>)
+      : gatherSessionCredentialEnv(input.userId, input.githubLabel, {
+          sessionId: input.sessionId,
+          shell: true,
+        }).catch((err: any) => {
+          logger.warn(`coding: session credential gather FAILED for user ${String(input.userId).slice(0, 8)} session ${input.sessionId} — reason: ${err?.message || err} — the session shell runs WITHOUT stored credentials this run (not "user has none")`, {
+            sessionId: input.sessionId,
+            ...(input.runId ? { runId: input.runId } : {}),
+            source: 'coding-agent',
+          });
+          return {} as Record<string, string>;
+        });
+
   const [
     codeInterpreterOffered,
     userMcpLoaded,
@@ -3102,22 +3120,10 @@ async function agentLoopBody(
   if (containerReplacement) {
     emit('progress', { message: 'Session container was replaced since the last run — background processes and container-local files from the old container are gone', stage: 'container' });
   }
-  // Chat-parity credentials for the session shell: the user's connected GitHub /
-  // Google / Slack / Asana tokens + the MCP gateway token, merged into every
-  // command's env (so `git push`/`gh`, private clones, and curling MCP tools work
-  // as the user). Gathered once per run; best-effort (empty if nothing connected).
-  // build 2026-10-08 ISO: sessionId + shell let the credential proxy (CODING_CREDENTIAL_PROXY) replace the raw platform tokens.
-  // aa6b6da2: a GATHER FAILURE must never read as "the user has no stored credentials" — log the named reason (the shell then runs with none, which IS the observable contract, but the cause is on record and alertable).
-  // agentWarn (FO-48 convention, defined further down): every coding-loop warn carries { sessionId, runId, source } — reviewer F7.
-  // ENG-12: a local-checkout run's shell is the user's own — server-stored credentials never ride it.
-  const credEnv = input.clientWorkspace ? {} as Record<string, string> : await gatherSessionCredentialEnv(input.userId, input.githubLabel, { sessionId: input.sessionId, shell: !!profile.workspaceTools }).catch((err: any) => {
-    logger.warn(`coding: session credential gather FAILED for user ${String(input.userId).slice(0, 8)} session ${input.sessionId} — reason: ${err?.message || err} — the session shell runs WITHOUT stored credentials this run (not "user has none")`, {
-      sessionId: input.sessionId,
-      ...(input.runId ? { runId: input.runId } : {}),
-      source: 'coding-agent',
-    });
-    return {} as Record<string, string>;
-  });
+  // Chat-parity credentials for the session shell (hoisted above so workspace runs
+  // gather in parallel with run-start fan-out & container setup; non-workspace runs
+  // skip gatherSessionCredentialEnv completely).
+  const credEnv = await credEnvPromise;
   // Read-only worker shell posture (worker-shell-posture.ts): withhold platform
   // credentials from workers that can neither write the worktree nor publish.
   // The output scrubber keeps the full credEnv so any value echoed via another
@@ -7893,7 +7899,7 @@ async function agentLoopBody(
         dispatchCalls.length > 1 &&
         !parallelReadToolsDisabled() &&
         !pluginDenials.size &&
-        dispatchCalls.every((tc) => isReadOnlyToolName(tc.name))
+        dispatchCalls.every((tc) => isReadOnlyToolName(tc.name) || userMcp?.isReadOnly?.(tc.name) === true)
       ) {
         for (const tc of dispatchCalls) {
           let preArgs: any = {}; try { preArgs = JSON.parse(tc.arguments || '{}'); } catch { /* tolerate */ }
@@ -8006,12 +8012,14 @@ async function agentLoopBody(
         // — is masked; the executor below still receives the REAL parsed
         // args (the tool vaults the value server-side; nothing else needs
         // it). No-op for every other tool call.
-        try {
-          const oqSecrets: any = await import('../platform/owner-question-secrets');
-          if (tc.name === 'flag_owner_question' && typeof oqSecrets?.maskDeliverSecretsForPreview === 'function') {
-            argsPreview = oqSecrets.maskDeliverSecretsForPreview(argsPreview);
-          }
-        } catch { /* preview masking is best-effort — never break the call */ }
+        if (tc.name === 'flag_owner_question') {
+          try {
+            const oqSecrets: any = await import('../platform/owner-question-secrets');
+            if (typeof oqSecrets?.maskDeliverSecretsForPreview === 'function') {
+              argsPreview = oqSecrets.maskDeliverSecretsForPreview(argsPreview);
+            }
+          } catch { /* preview masking is best-effort — never break the call */ }
+        }
         // N10 shadow — ONCE PER TURN, on the turn's first dispatched call
         // (every sibling in a batched turn shares this narration; the shadow
         // closes the previous turn's decision with THIS tool as its next

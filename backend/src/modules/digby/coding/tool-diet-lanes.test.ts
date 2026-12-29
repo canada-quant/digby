@@ -261,6 +261,25 @@ describe('pure pieces', () => {
     expect(view('standard', 'create a goal and todo list for my trip').view.has('todo_create')).toBe(true);
     expect(view('standard', 'configure my workspace sandbox').view.has('configure_workspace')).toBe(true);
     expect(view('standard', 'delegate these tasks in parallel').view.has('delegate')).toBe(true);
+    // Real sharing, approval/control, desktop, spend, drive watch, memory & PDF capture cues
+    const shareView = view('standard', 'create a public link to share this chat and project').view;
+    for (const realTool of ['create_share_link', 'revoke_share_link', 'share_canvas', 'share_project', 'set_chat_capability']) {
+      if (FULL.has(realTool)) expect(shareView.has(realTool)).toBe(true);
+    }
+    expect(shareView.has('share_chat')).toBe(false);
+    for (const [lane, prompt, expected] of [
+      ['standard', 'approve the pending confirmation request', 'approve_request'],
+      ['standard', 'stop the running session now', 'stop_run'],
+      ['standard', 'answer the pending chat question', 'answer_chat_question'],
+      ['quick', 'click that button on my Mac screen in Chrome', 'computer_task'],
+      ['quick', 'how much have we spent on billing credits today?', 'get_spend'],
+      ['quick', 'set up a drive watch on my Google Drive', 'subscribe_drive_watch'],
+      ['quick', 'what is waiting on me in open commitments?', 'list_waiting_items'],
+      ['quick', 'record this in the knowledge graph', 'record_knowledge_fact'],
+      ['quick', 'capture this webpage as pdf', 'capture_page_pdf'],
+    ] as const) {
+      if (FULL.has(expected)) expect(view(lane, prompt).view.has(expected)).toBe(true);
+    }
     const c = view('checked', 'explain recursion').view;
     expect([...c].sort()).toEqual([...new Set([...a2, ...CHECKED_LANE_TOOLS.filter((n) => FULL.has(n))])].sort());
     const r = view('research', 'explain recursion').view;

@@ -26,6 +26,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { trackBackground } from '../../../utils/background-tasks';
 import { persistAssistantRowSafe, sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { randomUUID } from 'crypto';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
@@ -1376,6 +1377,30 @@ export async function runChatAgentTurn(args: ChatAgentRunArgs): Promise<void> {
 }
 
 async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
+  // Single early chat-row read started concurrently with the org DLP check so
+  // both DB round trips overlap; shared across turnPlanPromise, supervisor
+  // checks, and buildChatQueryContext (preloadedChatRec).
+  const preloadedChatRowForTurn = (args as ChatAgentRunArgs & {
+    preloadedChatRowForTurn?: any;
+  }).preloadedChatRowForTurn;
+  const baseSupervisorSelect = { select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true, assistantId: true } } as const;
+  const earlyChatId = args.chatId;
+  const supervisorRowPromise = preloadedChatRowForTurn !== undefined
+    ? Promise.resolve(preloadedChatRowForTurn)
+    : earlyChatId
+      ? prisma.crossModelChat.findUnique({
+          where: { id: earlyChatId },
+          select: {
+            ...baseSupervisorSelect.select,
+            userId: true,
+            systemPrompt: true,
+            followUpsEnabled: true,
+            project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true, isPublic: true } },
+            user: { select: { userPreferences: { select: { followUpSuggestionsEnabled: true } } } },
+          },
+        }).catch(() => null)
+      : Promise.resolve(null);
+
   // ── Org DLP input guard (SOTA Phase 2C, fail-closed when org has a policy) ──
   let orgDlpPolicy: import('../platform/dlp-egress').OrgDlpPolicy | null = null;
   let orgDlpOrgId: string | null = null;
@@ -1560,28 +1585,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     prePersistedUserMessage?: { id: string | null; createdAt: Date | null; sentAt: Date };
     preloadedChatRowForTurn?: any;
   }).prePersistedUserMessage;
-  const preloadedChatRowForTurn = (args as ChatAgentRunArgs & {
-    preloadedChatRowForTurn?: any;
-  }).preloadedChatRowForTurn;
   const effectiveExcludeMessageId = args.recoveryForMessageId ?? prePersistedUserMessage?.id ?? undefined;
-  // Single early chat-row read shared across turnPlanPromise, supervisor checks,
-  // and buildChatQueryContext (preloadedChatRec) to avoid duplicate findUnique queries.
-  const baseSupervisorSelect = { select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true, assistantId: true } } as const;
-  const supervisorRowPromise = preloadedChatRowForTurn !== undefined
-    ? Promise.resolve(preloadedChatRowForTurn)
-    : chatId
-      ? prisma.crossModelChat.findUnique({
-          where: { id: chatId },
-          select: {
-            ...baseSupervisorSelect.select,
-            userId: true,
-            systemPrompt: true,
-            followUpsEnabled: true,
-            project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true, isPublic: true } },
-            user: { select: { userPreferences: { select: { followUpSuggestionsEnabled: true } } } },
-          },
-        }).catch(() => null)
-      : Promise.resolve(null);
+  // supervisorRowPromise was already launched at the top of runChatAgentTurnInner
+  // concurrently with the org DLP check; start shared-chat turn resolution here.
   // Ticket 86e91b5e: start shared-chat turn resolution concurrently with
   // supervisorRowPromise (both depend only on chatId / userId / args — never on
   // supervisorRow), saving a serial DB RTT on every signed-in turn.
@@ -8891,24 +8897,27 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
             .filter(Boolean),
         ));
         const ownerWatchTurn = machineRun && args.messageOrigin === 'schedule' && !isSupervisorChat;
-        void import('../skills/self-improvement-executor.service')
-          .then((m) => m.scheduleSelfImprovementReview({
-            userId,
-            chatId,
-            assistantMessageId: assistantRowId,
-            userMessage: args.machineWakeOriginalMessage ?? message,
-            assistantReply: finalText,
-            toolNames,
-            loadedSkills,
-            ghostMode: ghostRun,
-            sharedParticipantTurn,
-            readsUserMemory: !ownerMemoryRestricted,
-            untrustedExternalOrigin,
-            unattended: machineRun,
-            ownerWatchTurn,
-            projectId: ctx.projectId,
-          }))
-          .catch(() => {});
+        void trackBackground(
+          import('../skills/self-improvement-executor.service')
+            .then((m) => m.runSelfImprovementReview({
+              userId,
+              chatId,
+              assistantMessageId: assistantRowId,
+              userMessage: args.machineWakeOriginalMessage ?? message,
+              assistantReply: finalText,
+              toolNames,
+              loadedSkills,
+              ghostMode: ghostRun,
+              sharedParticipantTurn,
+              readsUserMemory: !ownerMemoryRestricted,
+              untrustedExternalOrigin,
+              unattended: machineRun,
+              ownerWatchTurn,
+              projectId: ctx.projectId,
+            }))
+            .catch(() => {}),
+          'self-improvement-review',
+        );
       }
     }
     }

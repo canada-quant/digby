@@ -657,6 +657,28 @@ export function buildFindingRetrievalTerms(rec: FindingChatContextRecord | null 
 }
 
 /**
+ * Load both the focused finding context block and retrieval terms in ONE
+ * `context-store` read (owner-scoped, fail-open). Returns empty strings for
+ * ordinary chats or if anything fails.
+ */
+export async function loadFindingChatBundle(
+  userId: string | null | undefined,
+  chatId: string | null | undefined,
+): Promise<{ contextBlock: string; retrievalTerms: string }> {
+  if (!userId || !chatId) return { contextBlock: '', retrievalTerms: '' };
+  try {
+    const rec = await storeGet<FindingChatContextRecord>([FINDING_CONTEXT_STORE_NS, chatId], 'context');
+    if (!rec || rec.ownerId !== userId) return { contextBlock: '', retrievalTerms: '' };
+    return {
+      contextBlock: buildFindingModelContextBlock(rec),
+      retrievalTerms: buildFindingRetrievalTerms(rec),
+    };
+  } catch {
+    return { contextBlock: '', retrievalTerms: '' };
+  }
+}
+
+/**
  * Load the finding card's retrieval terms for a chat turn (owner-scoped, fail-open).
  */
 export async function loadFindingChatRetrievalTerms(

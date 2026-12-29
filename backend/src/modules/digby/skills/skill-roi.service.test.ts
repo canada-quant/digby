@@ -29,6 +29,8 @@ interface UserSkillRow {
 
 let storeRows = new Map<string, StoreRow>();
 let userSkillRows: UserSkillRow[] = [];
+let suggestionRows: Array<Record<string, any>> = [];
+let suggestionSeq = 0;
 
 const storeMapKey = (namespacePath: string, key: string) => `${namespacePath}::${key}`;
 
@@ -102,7 +104,30 @@ const mockPrisma: any = {
       throw new Error('curateSkillsReport must never delete userSkill rows');
     }),
   },
-  skillScan: { upsert: jest.fn(async () => ({})) },
+  skillSuggestion: {
+    findFirst: jest.fn(async ({ where }: any) =>
+      suggestionRows.find(
+        (r) =>
+          r.userId === where.userId &&
+          (!where.name || r.name === where.name) &&
+          (!where.status || r.status === where.status),
+      ) ?? null,
+    ),
+    count: jest.fn(async ({ where }: any) =>
+      suggestionRows.filter(
+        (r) => r.userId === where.userId && (!where.status || r.status === where.status),
+      ).length,
+    ),
+    create: jest.fn(async ({ data }: any) => {
+      const row = { id: `sug-${++suggestionSeq}`, status: 'pending', createdAt: new Date(), ...data };
+      suggestionRows.push(row);
+      return { id: row.id };
+    }),
+  },
+  skillScan: {
+    upsert: jest.fn(async () => ({})),
+    create: jest.fn(async () => ({})),
+  },
   registrySkillInstall: { findFirst: jest.fn(async () => null) },
 };
 
@@ -169,6 +194,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   storeRows = new Map();
   userSkillRows = [];
+  suggestionRows = [];
+  suggestionSeq = 0;
   clearProceduralLearningsCache();
 });
 
@@ -500,6 +527,37 @@ describe('captureLearningFromChat — /learn quick-capture & secret scrubbing', 
       rejections: 0,
       errors: 0,
     });
+
+    // Also queued into skill_suggestions so it surfaces in Account → Skills → Suggested
+    expect(result.suggestionId).toBeDefined();
+    const sug = suggestionRows.find((r) => r.id === result.suggestionId);
+    expect(sug).toBeDefined();
+    expect(sug).toMatchObject({
+      userId: ALICE,
+      trigger: 'user_request',
+      sourceChatId: CHAT_ID,
+      status: 'pending',
+    });
+    expect(sug!.name).toMatch(/^[a-z0-9][a-z0-9-]{0,63}$/);
+    expect(JSON.stringify(sug)).not.toContain(githubPat);
+  });
+
+  it('silently skips queueing a duplicate suggestion when /learn captures an already pending name', async () => {
+    const first = await captureLearningFromChat({
+      userId: ALICE,
+      title: 'Weekly digest',
+      instruction: 'Summarize open blockers in 3 concise bullet points.',
+      now: NOW,
+    });
+    const second = await captureLearningFromChat({
+      userId: ALICE,
+      title: 'Weekly digest',
+      instruction: 'Summarize open blockers in 3 concise bullet points.',
+      now: NOW,
+    });
+    expect(first.suggestionId).toBeDefined();
+    expect(second.suggestionId).toBe(first.suggestionId);
+    expect(suggestionRows.filter((r) => r.name === 'weekly-digest')).toHaveLength(1);
   });
 
   it('preserves existing ROI counters when /learn re-captures an already tracked key', async () => {

@@ -1467,14 +1467,18 @@ async function runWebPipeInner(
     let providerError = serp ? serpProviderErrorDetail(String(serp)) : null;
     if (providerError && providerError.retryable) {
       const retryMs = opts?.serpRetryMs ?? serpErrRetryMs();
+      const remainingBeforeRetryMs = opts?.deadlineMs != null && Number.isFinite(opts.deadlineMs)
+        ? opts.deadlineMs - Date.now()
+        : Infinity;
       // Stated-wait respect (review MINOR-2): for the query-ban codes the
       // vendor documents a 15 s floor ("banned for 15 seconds and immediate
       // retries fail as well") and x-brd-rate-limit-period-ms carries the
       // period on rate-limit responses — an in-band retry before that wait
       // just re-burns a request against a limit the provider already refused.
-      // Skip the in-band retry then (the failure text below names the wait);
-      // otherwise one bounded backoff retry.
-      if ((providerError.minWaitMs ?? 0) > retryMs) {
+      // Also skip the 3 s retry when less than 5 s remains on the caller's deadline.
+      if (remainingBeforeRetryMs < 5_000) {
+        logger.warn(`web_pipe: SERP provider error (x-brd-error-code=${providerError.code ?? 'unknown'}${providerError.status ? `, HTTP ${providerError.status}` : ''}) — remaining deadline ${Math.max(0, Math.round(remainingBeforeRetryMs))}ms < 5000ms; skipping in-band retry`);
+      } else if ((providerError.minWaitMs ?? 0) > retryMs) {
         logger.warn(`web_pipe: SERP provider error (x-brd-error-code=${providerError.code ?? 'unknown'}${providerError.status ? `, HTTP ${providerError.status}` : ''}) — provider states a ${Math.round((providerError.minWaitMs ?? 0) / 1000)} s minimum wait; skipping the in-band retry (ticket 9b944f30): ${providerError.snippet}`);
       } else {
         logger.warn(`web_pipe: SERP provider error (x-brd-error-code=${providerError.code ?? 'unknown'}${providerError.status ? `, HTTP ${providerError.status}` : ''}${providerError.reqId ? `, req_id=${providerError.reqId}` : ''}) — one backoff retry (ticket 9b944f30): ${providerError.snippet}`);
@@ -1975,10 +1979,13 @@ async function runWebPipeInner(
       if (!pastDigestDeadline) {
         onProgress?.('Digesting search snippets…');
         const tDigest = Date.now();
+        const snippetDigestTimeoutMs = opts?.deadlineMs != null && Number.isFinite(opts.deadlineMs)
+          ? Math.max(5_000, Math.min(60_000, opts.deadlineMs - Date.now() - 1_000))
+          : undefined;
         try {
           const digest = await qwenSummarize(
             `Full page scrapes were blocked or unreadable for these results. Digest ONLY the facts, prices, and figures explicitly present in these search engine snippets in at most ${DIGEST_WORD_TARGET} words:\n1. A tight summary of the key facts/figures from the snippets (cite which source URL).\n2. Do NOT claim the full pages were read.${focusLine}\n\n${snippetCorpus}`,
-            undefined,
+            snippetDigestTimeoutMs,
             sessionId,
             fastDigest ? FAST_DIGEST_MAX_TOKENS : undefined,
           );
@@ -2074,11 +2081,14 @@ async function runWebPipeInner(
     const ragItem = fastDigest
       ? (ragHintsAsked ? `\n3. Last, a line "${RAG_QUERIES_MARKER}" followed by 2-3 suggested search_memory queries for retrieving stored detail.` : '')
       : (stored > 0 ? '\n3. 2-3 suggested search_memory queries for retrieving stored detail.' : '');
+    const mainDigestTimeoutMs = opts?.deadlineMs != null && Number.isFinite(opts.deadlineMs)
+      ? Math.max(5_000, Math.min(60_000, opts.deadlineMs - Date.now() - 1_000))
+      : undefined;
     const digest = await qwenSummarize(
       fastDigest
         ? `Digest these web sources in at most ${DIGEST_WORD_TARGET} words in total:\n1. A tight summary of the key facts/figures (cite which source).\n2. One short line per source: what it contains.${ragItem}${focusLine}\n\n${corpus}`
         : `Digest these web sources into:\n1. A tight summary of the key facts/figures (cite which source).\n2. One line per source: what it contains.${ragItem}${focusLine}\n\n${corpus}`,
-      undefined,
+      mainDigestTimeoutMs,
       sessionId,
       fastDigest ? FAST_DIGEST_MAX_TOKENS : undefined,
     );

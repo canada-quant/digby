@@ -52,7 +52,8 @@ import { runWebPipe, webPipeHtmlDirectFallbackDisabled } from './coding/web-pipe
 // BS-1 D4/D5 (2026-11-02): the scrape tool's URL hygiene — the incomplete-URL
 // pre-flight and the resolveDomainUrl retry ladder. PURE leaf + injected I/O.
 import { preflightUrl, scrapeViaDomainResolve } from './coding/url-preflight';
-import { scrapeWithPlainHttpFastPath } from './plain-http-scrape';
+import { isScrapeErrorResult, scrapeWithPlainHttpFastPath } from './plain-http-scrape';
+import { classifyUnfetchableTarget } from './brightdata-direct';
 import { runYoutubePipe } from './coding/youtube-pipe';
 // Ticket 987774fa: the YouTube retrieval class — its own ladder, never one
 // markdown scrape, and never "route failed" restated as "no transcript".
@@ -2336,7 +2337,11 @@ export class ToolCache {
           // resolveDomainUrl primitive in: ask the SERP what the real url for this
           // domain is, retry it once, and say NOT FOUND (never "down") if that
           // fails too. The ladder is bounded: one search, one retry.
+          let skipResolveReason: string | null = null;
           const ladder = await scrapeViaDomainResolve(url, {
+            // Skip domain-resolve homepage fallback when the first scrape failed
+            // due to wall timeout, 403/429/bot-block, or non-retryable upstream block.
+            skipResolve: () => skipResolveReason,
             scrape: async (target: string) => {
               const htmlFallbackDisabled = typeof webPipeHtmlDirectFallbackDisabled === 'function'
                 ? webPipeHtmlDirectFallbackDisabled()
@@ -2346,7 +2351,21 @@ export class ToolCache {
                 (signal) => callMcpTool('scrape_as_markdown', { url: target }, undefined, { signal }).catch(() => null),
                 { disabled: htmlFallbackDisabled },
               );
-              return res.text && res.text.trim() ? res.text : null;
+              if (res.text && res.text.trim()) return res.text;
+              if (target === url) {
+                if (res.brightDataElapsedMs >= 10_000) {
+                  skipResolveReason = `the first scrape hit the wall timeout (${Math.round(res.brightDataElapsedMs / 1000)}s)`;
+                } else if (res.plainHttpStatus === 403 || res.plainHttpStatus === 429) {
+                  skipResolveReason = `the host refused the scrape with HTTP ${res.plainHttpStatus}`;
+                } else if (res.plainHttpRead?.kind === 'blocked') {
+                  skipResolveReason = 'the host answered with a bot-block/challenge interstitial';
+                } else if (typeof res.brightDataRaw === 'string' && isScrapeErrorResult(res.brightDataRaw)) {
+                  skipResolveReason = 'the upstream fetcher reported the target unfetchable or blocked';
+                } else if (typeof classifyUnfetchableTarget === 'function' && classifyUnfetchableTarget(target)) {
+                  skipResolveReason = 'the host is blocked or restricted upstream';
+                }
+              }
+              return null;
             },
             search: async (query: string) => {
               const serp = await callMcpTool('search_engine', { query: query.slice(0, 200), engine: 'google' }).catch(() => null);
@@ -3444,22 +3463,32 @@ export class ToolCache {
             logger.info(`ToolExecutor: scrape_batch refused ${refused.length}/${sentUrls.length} URL(s) at pre-flight`);
           }
           const parts: string[] = [];
-          // The unambiguous majority rides ONE call — the normal path, unchanged.
-          // The 5-URL cap applies to what is DISPATCHED, not to what was sent.
-          if (clean.length) {
-            const r = await callMcpTool('scrape_batch', { urls: clean.slice(0, 5).map((c) => c.url) });
-            parts.push(r || webNullResultMsg(`Failed to fetch the URLs — pages may be unavailable, blocked, or rate-limited (a transient 403/429 often clears after a cooldown). A retry after a short wait, or trying a different official source for the same content, is fine — just don't hammer the same URLs repeatedly. If they keep failing, answer from the search results you already have.`));
-          }
-          // Ambiguous members are isolated so one cannot take down the rest.
-          for (const a of ambiguous.slice(0, 5)) {
-            let r: string | null = null;
-            try {
-              r = await callMcpTool('scrape_batch', { urls: [a.url] });
-            } catch {
-              r = null; // a dispatch failure is this member's alone
-            }
-            parts.push(r || `[could not fetch] ${a.url} — this link may have been cut off, or the page may be unavailable. If it came from a snippet, re-send the whole URL.`);
-          }
+          // The unambiguous majority rides ONE call; ambiguous members are
+          // isolated into individual calls running concurrently (capped at 5)
+          // so one truncated URL cannot poison the batch or serialize wall time.
+          const cleanPromise = clean.length
+            ? callMcpTool('scrape_batch', { urls: clean.slice(0, 5).map((c) => c.url) })
+                .then((r) => r || webNullResultMsg(`Failed to fetch the URLs — pages may be unavailable, blocked, or rate-limited (a transient 403/429 often clears after a cooldown). A retry after a short wait, or trying a different official source for the same content, is fine — just don't hammer the same URLs repeatedly. If they keep failing, answer from the search results you already have.`))
+            : null;
+          const ambigPromise = ambiguous.length
+            ? Promise.all(
+                ambiguous.slice(0, 5).map(async (a) => {
+                  let r: string | null = null;
+                  try {
+                    r = await callMcpTool('scrape_batch', { urls: [a.url] });
+                  } catch {
+                    r = null; // a dispatch failure is this member's alone
+                  }
+                  return r || `[could not fetch] ${a.url} — this link may have been cut off, or the page may be unavailable. If it came from a snippet, re-send the whole URL.`;
+                }),
+              )
+            : null;
+          const [cleanPart, ambigParts] = await Promise.all([
+            cleanPromise ?? Promise.resolve(null),
+            ambigPromise ?? Promise.resolve([] as string[]),
+          ]);
+          if (cleanPart !== null) parts.push(cleanPart);
+          if (ambigParts.length) parts.push(...ambigParts);
           if (refused.length) {
             parts.push(`[not fetched] ${refused.length} URL(s) were refused at pre-flight — re-send them in full:\n`
               + refused.map((r) => `- ${r.reason}`).join('\n'));

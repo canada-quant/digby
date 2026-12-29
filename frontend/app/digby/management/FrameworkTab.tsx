@@ -8,7 +8,7 @@
  * live surface the project pages render (sessions/lanes, goal board via the
  * hourly digest, workspace status, backlog pointer) but hardened: it is a
  * VIEW — no rename/move/delete/share affordances (the API refuses them
- * anyway), and the "open in chat" links deep-link to /crossmodel?chatId=…
+ * anyway), and the "open in chat" links deep-link to /?chatId=…
  * for every chat, so the owner keeps full access. Loading / empty / error
  * states throughout; nothing here moves or deletes data.
  *
@@ -1331,7 +1331,7 @@ export function FrameworkTab() {
   useEffect(() => { void load(); }, [load]);
 
   const openChat = useCallback((chatId: string) => {
-    router.push(`/digby?chatId=${encodeURIComponent(chatId)}`);
+    router.push(`/?chatId=${encodeURIComponent(chatId)}`);
   }, [router]);
 
   const provisionWorkspace = useCallback(async () => {
