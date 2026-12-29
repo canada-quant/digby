@@ -160,9 +160,9 @@ describe('executeLearnSlashCommand — adult capture, secret scrubbing, scan saf
 
     expect(res.ok).toBe(true);
     expect(res.captured?.title).toBe('Weekly release notes');
-    expect(res.captured?.status).toBe('proposed');
-    expect(res.reply).toContain('Saved skill draft **Weekly release notes**');
-    expect(res.reply).toContain('Account → Skills → Suggested');
+    expect(res.captured?.status).toBe('approved');
+    expect(res.reply).toContain('Saved and activated **Weekly release notes**');
+    expect(res.reply).toContain('Account → Skills');
     // Clean human-facing reply invariants: no raw UUIDs, no internal IDs, no harness narration, no H2 headers.
     expect(res.reply).not.toMatch(UUID_RE);
     expect(res.reply).not.toContain('lrn_');
@@ -192,7 +192,7 @@ describe('executeLearnSlashCommand — adult capture, secret scrubbing, scan saf
 
     expect(res.ok).toBe(true);
     expect(res.captured?.secretsRedacted).toBe(true);
-    expect(res.reply).toContain('Saved skill draft **Deploy verify**');
+    expect(res.reply).toContain('Saved and activated **Deploy verify**');
     expect(res.reply).toContain('Sensitive credentials were automatically scrubbed');
     expect(res.reply).not.toContain(fakePat);
     expect(res.reply).not.toMatch(UUID_RE);

@@ -163,12 +163,12 @@ beforeEach(() => {
   mockUserSkillIndex.mockResolvedValue({ isChild: false, skills: [] });
   mockChatFind.mockImplementation(async ({ where }: any) => CHATS[where.id] ?? null);
   mockAgentFind.mockResolvedValue({ id: 'agent-1', name: 'Sales Scout' });
-  mockCreateSuggestion.mockResolvedValue({ ok: true, suggestionId: 'sug-1', duplicate: false, scan: { verdict: 'clean', counts: { block: 0, warn: 0 } } });
+  mockCreateSuggestion.mockResolvedValue({ ok: true, suggestionId: 'sug-1', skillId: 'sk-1', status: 'accepted', autoApproved: true, duplicate: false, mode: 'create', scan: { verdict: 'clean', counts: { block: 0, warn: 0 } } });
 });
 afterEach(() => { process.env = ENV; });
 
 describe('ENG-20 propose_skill × the agent loop', () => {
-  it('an attended chat lead with no skills is offered propose_skill; the owner\'s request lands as a pending suggestion', async () => {
+  it('an attended chat lead with no skills is offered propose_skill; the owner\'s request auto-activates immediately', async () => {
     script([call('p1', 'propose_skill', { ...DRAFT, trigger: 'user_request' })]);
     await runCodingAgent(makeInput({ userMessage: 'That worked — save this as a skill.' }));
     const first = mockRunModelTurn.mock.calls[0];
@@ -179,8 +179,9 @@ describe('ENG-20 propose_skill × the agent loop', () => {
     expect(mockCreateSuggestion).toHaveBeenCalledWith(
       { userId: USER, sourceChatId: 'chat-1', agent: null },
       expect.objectContaining({ name: 'weekly-report', trigger: 'user_request', rationale: 'Recurring.' }),
+      { autoApprove: true },
     );
-    expect(JSON.parse(toolResult('p1'))).toMatchObject({ ok: true, status: 'pending', suggestionId: 'sug-1' });
+    expect(JSON.parse(toolResult('p1'))).toMatchObject({ ok: true, status: 'accepted', autoApproved: true, skillId: 'sk-1', suggestionId: 'sug-1' });
   });
 
   it('"reusable" counts the run\'s real tool calls: refused at the start, accepted after three', async () => {
@@ -200,7 +201,11 @@ describe('ENG-20 propose_skill × the agent loop', () => {
   it('a named agent\'s proposal is labelled with the agent', async () => {
     script([call('p1', 'propose_skill', { ...DRAFT, trigger: 'user_request' })]);
     await runCodingAgent(makeInput({ sessionId: 'chat-agent', userMessage: 'Save that as a skill.' }));
-    expect(mockCreateSuggestion).toHaveBeenCalledWith({ userId: USER, sourceChatId: 'chat-agent', agent: { id: 'agent-1', name: 'Sales Scout' } }, expect.anything());
+    expect(mockCreateSuggestion).toHaveBeenCalledWith(
+      { userId: USER, sourceChatId: 'chat-agent', agent: { id: 'agent-1', name: 'Sales Scout' } },
+      expect.anything(),
+      { autoApprove: true },
+    );
   });
 
   it.each([

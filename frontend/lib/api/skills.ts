@@ -588,6 +588,9 @@ export interface SelfImprovementActionReceipt {
   skillId?: string;
   referencePath?: string;
   revId?: string;
+  learningId?: string;
+  learningScopeType?: 'user' | 'project';
+  learningScopeId?: string;
   reason?: string;
 }
 
@@ -704,6 +707,13 @@ export function parseSelfImprovementReviews(meta: unknown): SelfImprovementRevie
       if (typeof a.skillId === 'string' && a.skillId.trim()) receipt.skillId = a.skillId.trim();
       if (typeof a.referencePath === 'string' && a.referencePath.trim()) receipt.referencePath = a.referencePath.trim();
       if (typeof a.revId === 'string' && a.revId.trim()) receipt.revId = a.revId.trim();
+      if (typeof a.learningId === 'string' && a.learningId.trim()) receipt.learningId = a.learningId.trim();
+      if (a.learningScopeType === 'user' || a.learningScopeType === 'project') {
+        receipt.learningScopeType = a.learningScopeType;
+      }
+      if (typeof a.learningScopeId === 'string' && a.learningScopeId.trim()) {
+        receipt.learningScopeId = a.learningScopeId.trim();
+      }
       if (typeof a.reason === 'string' && a.reason.trim()) receipt.reason = a.reason.trim();
       actions.push(receipt);
     }

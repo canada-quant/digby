@@ -231,14 +231,23 @@ export function buildLearnDraftFromTurns(
  * Never includes raw UUIDs, internal `lrn_` identifiers, or harness logs. Pure.
  */
 export function formatLearnConfirmation(captured: CaptureLearningResult): string {
-  const parts: string[] = [`Saved skill draft **${captured.title}**.`];
+  const isActive = captured.status === 'approved';
+  const parts: string[] = [
+    isActive
+      ? `Saved and activated **${captured.title}**.`
+      : `Saved skill draft **${captured.title}**.`,
+  ];
   if (captured.secretsRedacted) {
     parts.push('Sensitive credentials were automatically scrubbed before saving.');
   }
   if (captured.scan?.verdict === 'warn') {
-    parts.push('The safety scan noted a warning to check before activating.');
+    parts.push('The safety scan noted a warning worth double-checking.');
   }
-  parts.push('Review, edit, or activate it anytime in Account → Skills → Suggested.');
+  parts.push(
+    isActive
+      ? 'Edit, roll back, or turn it off anytime in Account → Skills or Account → Memory → Learnings.'
+      : 'Review, edit, or activate it anytime in Account → Skills.',
+  );
   return parts.join(' ');
 }
 
