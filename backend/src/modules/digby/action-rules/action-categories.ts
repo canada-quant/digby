@@ -332,6 +332,7 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   set_chat_autonomy: 'account_security',
   // chat-capability-tools.ts: letting other people reach a chat; categorizeTool refines by kind.
   set_chat_capability: 'account_security',
+  manage_agent: 'account_security',
   create_chat_webhook: 'account_security',
   add_project_member: 'account_security',
   remove_project_member: 'account_security',

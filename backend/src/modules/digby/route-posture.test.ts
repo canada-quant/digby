@@ -178,8 +178,8 @@ jest.mock('./skills/user-skills.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return {
     __esModule: true,
-    listSkills: ok, createSkill: ok, importSkill: ok, importSkillFromUrl: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok,
-    getSkillRoi: ok, recordSkillRoiOutcome: ok, getSkillCurator: ok, postSkillCuratorAction: ok, learnSkillFromChat: ok,
+    listSkills: ok, createSkill: ok, importSkill: ok, importSkillFromUrl: ok, getSkillHub: ok, postSkillHubPreview: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok,
+    getSkillRoi: ok, recordSkillRoiOutcome: ok, getSkillCurator: ok, postSkillCuratorAction: ok, postSkillCuratorMerge: ok, postSkillCuratorDismissOverlap: ok, postSkillPin: ok, learnSkillFromChat: ok,
     listSkillRevisionsHandler: ok, rollbackSkillRevisionHandler: ok, listRevisionsForSkillHandler: ok, listReferencesForSkillHandler: ok,
     previewSkillBlueprintHandler: ok, getSkillHygieneHandler: ok, exportSkillBlueprintHandler: ok,
   };

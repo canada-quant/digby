@@ -76,6 +76,16 @@ export const skillsApi = {
     return response.data.data;
   },
 
+  importFromUrl: async (url: string, name?: string): Promise<UserSkill & { ignoredKeys: string[]; sourceUrl: string; resolvedUrl: string }> => {
+    const response = await apiClient.post('/digby/skills/import-url', name ? { url, name } : { url });
+    return response.data.data;
+  },
+
+  setPinned: async (id: string, pinned: boolean): Promise<{ skillId: string; skillName: string; pinned: boolean }> => {
+    const response = await apiClient.post(`/digby/skills/${encodeURIComponent(id)}/pin`, { pinned });
+    return response.data.data;
+  },
+
   update: async (id: string, patch: Partial<UserSkillInput>): Promise<UserSkill> => {
     const response = await apiClient.patch(`/digby/skills/${encodeURIComponent(id)}`, patch);
     return response.data.data;
@@ -423,6 +433,66 @@ export interface CuratedSkillItem {
   recommendation: string;
 }
 
+export interface SkillOverlapProposal {
+  pairKey: string;
+  primaryId: string;
+  primaryName: string;
+  primaryDescription: string;
+  secondaryId: string;
+  secondaryName: string;
+  secondaryDescription: string;
+  similarity: number;
+  sharedTopics: string[];
+  reason: string;
+}
+
+export interface MergeOverlappingSkillsResult {
+  mergedSkill: UserSkill;
+  removedSkillId: string;
+  removedSkillName: string;
+  secretsRedacted: boolean;
+  scan: ScanSummary;
+}
+
+export type SkillHubCategory =
+  | 'Coding'
+  | 'DevOps & Cloud'
+  | 'Research & Writing'
+  | 'Data & Analysis'
+  | 'Security & QA'
+  | 'Productivity';
+
+export interface SkillHubEntry {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  category: SkillHubCategory;
+  source: 'curated' | 'github';
+  author: string;
+  tags: readonly string[];
+  url: string | null;
+  body: string | null;
+  stars?: number;
+}
+
+export interface SkillHubSearchResult {
+  items: SkillHubEntry[];
+  categories: readonly SkillHubCategory[];
+  liveStatus: 'skipped' | 'ok' | 'unavailable';
+}
+
+export interface SkillUrlPreviewResult {
+  name: string;
+  description: string;
+  body: string;
+  sourceUrl: string;
+  resolvedUrl: string;
+  ignoredKeys: string[];
+  secretsRedacted: boolean;
+  scan: ScanSummary;
+}
+
 export interface SkillCurationReport {
   generatedAt: string;
   windowDays: number;
@@ -438,6 +508,9 @@ export interface SkillCurationReport {
   keep: CuratedSkillItem[];
   proposeEdit: CuratedSkillItem[];
   proposeRetire: CuratedSkillItem[];
+  proposeMerge?: SkillOverlapProposal[];
+  pinnedNames?: string[];
+  lastSweptAt?: string | null;
 }
 
 export interface LearnSkillInput {
@@ -478,6 +551,24 @@ export const skillRoiApi = {
     (await apiClient.post('/digby/skills/learn', input)).data.data,
   curatorAction: async (skillKey: string, action: SkillCuratorDecision): Promise<SkillCuratorActionResult> =>
     (await apiClient.post('/digby/skills/curator/action', { skillKey, action })).data.data,
+  mergeOverlap: async (primaryId: string, secondaryId: string): Promise<MergeOverlappingSkillsResult> =>
+    (await apiClient.post('/digby/skills/curator/merge', { primaryId, secondaryId })).data.data,
+  dismissOverlap: async (primaryId: string, secondaryId: string): Promise<{ pairKey: string; dismissed: true }> =>
+    (await apiClient.post('/digby/skills/curator/dismiss-overlap', { primaryId, secondaryId })).data.data,
+};
+
+export const skillHubApi = {
+  search: async (opts?: { q?: string; category?: string; live?: boolean; limit?: number }): Promise<SkillHubSearchResult> => {
+    const params = new URLSearchParams();
+    if (opts?.q) params.set('q', opts.q);
+    if (opts?.category) params.set('category', opts.category);
+    if (opts?.live) params.set('live', '1');
+    if (typeof opts?.limit === 'number') params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    return (await apiClient.get(`/digby/skills/hub${qs ? `?${qs}` : ''}`)).data.data;
+  },
+  previewUrl: async (url: string): Promise<SkillUrlPreviewResult> =>
+    (await apiClient.post('/digby/skills/hub/preview', { url })).data.data,
 };
 
 // ── Self-improvement review receipts & Skill revision history / rollback ────

@@ -142,6 +142,7 @@ import { evaluateActionRules, stageRuleConfirmation, consumeRuleConfirmation, bu
 // dynamic import inside its handlers. Safe to import statically.
 import { ACCOUNT_TOOL_SCHEMA, isAccountTool, executeAccountTool, stageAccountTool } from './account-tools';
 import { chatCapabilityNeedsCard, chatCapabilityArgsForLog } from './chat-capability-tools';
+import { namedAgentMgmtNeedsCard, namedAgentArgsForLog } from './named-agent-tools';
 import { RESOURCE_TOOL_SCHEMA, isResourceTool, executeResourceTool } from './resource-tools';
 // Honest preview clip for staged-confirmation summaries (loopjacking
 // representation fix, todo cd366b85 — see the leaf's header).
@@ -1898,6 +1899,8 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
   'create_chat_webhook',
   // chat-capability-tools.ts: set_chat_capability is consequential only for kinds that let other people reach a chat.
   'set_chat_capability',
+  // named-agent-tools.ts: manage_agent is conditionally card-gated (stop/archive card; create/update/schedule/handoff run directly on a live turn).
+  'manage_agent',
   // control tools (capability gap audit P0, 2026-09-24): stopping a run,
   // answering a run's question, deciding a permission request, pausing or
   // resuming a cadence all act ON a target lane — target-scoped like
@@ -1937,7 +1940,7 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
  *     'machine_delegated'; kill switch AUTONOMY_DELEGATION_DISABLED=1).
  * Everything else about set_chat_autonomy still stages.
  */
-const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */, 'set_chat_capability' /* letting other people reach a chat — only card-bound kinds reach this set */, 'local_write_file' /* G19 Cowork Mode: writing to a user's paired desktop always requires explicit live-turn approval */]);
+const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */, 'set_chat_capability' /* letting other people reach a chat — only card-bound kinds reach this set */, 'manage_agent' /* stop / archive destructive lifecycle */, 'local_write_file' /* G19 Cowork Mode: writing to a user's paired desktop always requires explicit live-turn approval */]);
 
 /**
  * EXPLICIT-GRANT-ONLY tools (owner ruling oq_d45410a4, ticket d53eed71).
@@ -2766,6 +2769,8 @@ export function summarizeConsequentialCall(name: string, args: any): string {
       const c = args?.change && typeof args.change === 'object' ? args.change : {};
       return `Change chat ${args?.chatId || 'this chat'}: ${String(c.kind ?? 'a setting')}${c.provider ? ` (${c.provider})` : ''}.`;
     }
+    case 'manage_agent':
+      return `Dedicated agent ${String(args?.action ?? 'change')} on ${clip(args?.name ?? args?.agent, 80)}.`;
     // Control tools (WI-J, 2026-09-25): the default `name({...})` summary said
     // nothing about what stays true while the card is pending — a staged pause
     // read like a done pause. Each summary names the unchanged state.
@@ -2867,6 +2872,7 @@ function redactedArgsForLog(name: string, args: any): string {
     case 'send_to_instance': return pick(['instanceId', 'chatId']);
     case 'create_share_link': return pick(['chatId', 'expiresInDays']);
     case 'set_chat_capability': return chatCapabilityArgsForLog(args);
+    case 'manage_agent': return namedAgentArgsForLog(args);
     // control tools (2026-09-24): ids + the decision enum only (reason is user-authored text).
     case 'stop_run': return pick(['chatId']);
     case 'answer_chat_question': return pick(['chatId', 'questionId']);
@@ -3090,6 +3096,9 @@ async function gateConsequentialPlatformTool(
     if (!target || target === ctx.sessionId) return { denied: null, execArgs: args };
   }
   if (name === 'set_chat_capability' && !confirmationId && !rules.forceCard && !chatCapabilityNeedsCard(args)) {
+    return { denied: null, execArgs: args };
+  }
+  if (name === 'manage_agent' && !confirmationId && !rules.forceCard && !namedAgentMgmtNeedsCard(args)) {
     return { denied: null, execArgs: args };
   }
   // Default-to-THIS-chat (2026-09-08): schedule_message's chatId is optional —

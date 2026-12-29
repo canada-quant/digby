@@ -344,6 +344,7 @@ describe('MUTATING_TOOLS', () => {
         'local_write_file',
         // Chat capabilities (platform/chat-capability-tools.ts): one change tool, gated by kind
         'set_chat_capability',
+        'manage_agent',
       ].sort()
     );
     // Read/search + planning + read-only monitor tools are never gated.

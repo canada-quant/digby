@@ -90,6 +90,28 @@ export async function getChatStatus(auth: string, chatId: string): Promise<any> 
   });
 }
 
+export async function getChatMessages(
+  auth: string,
+  chatId: string,
+  params: { limit?: number; before?: string } = {},
+): Promise<any> {
+  return call(async () => {
+    const { data } = await client(auth).get(`/chats/${chatId}/messages`, { params });
+    return data;
+  });
+}
+
+export async function getRunReceipts(
+  auth: string,
+  chatId: string,
+  params: { runId?: string; limit?: number } = {},
+): Promise<any> {
+  return call(async () => {
+    const { data } = await client(auth).get(`/chats/${chatId}/receipts`, { params });
+    return data;
+  });
+}
+
 export async function createChat(
   auth: string,
   body: { title: string; folderId?: string | null; mode?: string },
