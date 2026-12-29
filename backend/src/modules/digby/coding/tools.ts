@@ -5157,7 +5157,12 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
             });
             await recordVerifyAbsent(ctx.sessionId, { seam: 'tool', configPresent });
           } catch { /* observe-only — the answer below is the tool's contract */ }
-          return 'No verify chain configured (.digby/config.json has no runnable typecheck/lint/test commands). Nothing is verified — report "unverified — no verify chain" rather than "verified". If the project has real typecheck/lint/test commands, file the config ONCE: check your plan and the project\'s open PRs/branches for an existing .digby/config.json step first; only if none exists, add ONE plan step to create .digby/config.json with the real commands. If the project genuinely has no such commands (ops / config / docs repo), say "no verify chain applies: <reason>" in your final and add NO step — never invent a placeholder command (an always-green command is a hollow chain, worse than an honest "no chain").';
+          let blueprint = '';
+          try {
+            const { formatDetectedVerifyBlueprint } = await import('./scaffolding.service');
+            blueprint = await formatDetectedVerifyBlueprint(ctx.worktree);
+          } catch { /* fail-open — base no-chain contract stands */ }
+          return `No verify chain configured (.digby/config.json has no runnable typecheck/lint/test commands). Nothing is verified — report "unverified — no verify chain" rather than "verified". If the project has real typecheck/lint/test commands, file the config ONCE: check your plan and the project's open PRs/branches for an existing .digby/config.json step first; only if none exists, add ONE plan step to create .digby/config.json with the real commands. If the project genuinely has no such commands (ops / config / docs repo), say "no verify chain applies: <reason>" in your final and add NO step — never invent a placeholder command (an always-green command is a hollow chain, worse than an honest "no chain").${blueprint}`;
         }
         if (!chain.length) {
           // A configured project, but none of the requested `only` keys is a

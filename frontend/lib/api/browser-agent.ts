@@ -147,7 +147,7 @@ function subscribeDesktopSidebarStream(
         platform: opts.platform,
         ...(opts.deviceName ? { deviceName: opts.deviceName } : {}),
       });
-      const res = await fetch(`/api/crossmodel/browser-agent/desktop-sidebar/stream?${qs.toString()}`, {
+      const res = await fetch(`/api/digby/browser-agent/desktop-sidebar/stream?${qs.toString()}`, {
         method: 'GET',
         credentials: 'include',
         headers,
@@ -196,7 +196,7 @@ function subscribeDesktopSidebarStream(
   };
 }
 
-const run = (runId: string) => `/crossmodel/browser-agent/runs/${encodeURIComponent(runId)}`;
+const run = (runId: string) => `/digby/browser-agent/runs/${encodeURIComponent(runId)}`;
 
 /**
  * Subscribe to an authenticated SSE stream of live JPEG screencast frames.
@@ -268,24 +268,24 @@ function subscribeFrameStream(
 
 export const browserAgentApi = {
   listSavedLogins: async (): Promise<SavedLogin[]> => {
-    const response = await apiClient.get('/crossmodel/browser-agent/saved-logins');
+    const response = await apiClient.get('/digby/browser-agent/saved-logins');
     return response.data.data.logins;
   },
 
   deleteSavedLogin: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/browser-agent/saved-logins/${encodeURIComponent(id)}`);
+    await apiClient.delete(`/digby/browser-agent/saved-logins/${encodeURIComponent(id)}`);
   },
 
   askEveryTime: async (id: string): Promise<void> => {
-    await apiClient.post(`/crossmodel/browser-agent/saved-logins/${encodeURIComponent(id)}/ask-every-time`);
+    await apiClient.post(`/digby/browser-agent/saved-logins/${encodeURIComponent(id)}/ask-every-time`);
   },
 
   setUnattended: async (id: string, allow: boolean): Promise<void> => {
-    await apiClient.post(`/crossmodel/browser-agent/saved-logins/${encodeURIComponent(id)}/unattended`, { allow });
+    await apiClient.post(`/digby/browser-agent/saved-logins/${encodeURIComponent(id)}/unattended`, { allow });
   },
 
   answerSavedLogin: async (confirmationId: string, decision: SavedLoginDecision): Promise<void> => {
-    await apiClient.post(`/crossmodel/browser-agent/saved-login-confirmations/${encodeURIComponent(confirmationId)}`, { decision });
+    await apiClient.post(`/digby/browser-agent/saved-login-confirmations/${encodeURIComponent(confirmationId)}`, { decision });
   },
 
   submitCredentials: async (
@@ -335,45 +335,45 @@ export const browserAgentApi = {
 
   // ── Standalone Interactive Cloud Browser (per-user persistent sidebar session) ─
   sessionStatus: async (): Promise<CloudBrowserStatus> => {
-    const response = await apiClient.get('/crossmodel/browser-agent/session/status');
+    const response = await apiClient.get('/digby/browser-agent/session/status');
     return response.data.data;
   },
 
   sessionOpen: async (url?: string): Promise<CloudBrowserPageResult> => {
-    const response = await apiClient.post('/crossmodel/browser-agent/session/open', url ? { url } : {});
+    const response = await apiClient.post('/digby/browser-agent/session/open', url ? { url } : {});
     return response.data.data;
   },
 
   sessionNavigate: async (nav: TakeoverNavAction): Promise<CloudBrowserPageResult> => {
-    const response = await apiClient.post('/crossmodel/browser-agent/session/navigate', nav);
+    const response = await apiClient.post('/digby/browser-agent/session/navigate', nav);
     return response.data.data;
   },
 
   sessionInput: async (input: TakeoverInput, opts?: { noFrame?: boolean }): Promise<CloudBrowserPageResult> => {
-    const response = await apiClient.post('/crossmodel/browser-agent/session/input', opts?.noFrame ? { ...input, noFrame: true } : input);
+    const response = await apiClient.post('/digby/browser-agent/session/input', opts?.noFrame ? { ...input, noFrame: true } : input);
     return response.data.data;
   },
 
   sessionFrame: async (signal?: AbortSignal): Promise<{ frame: TakeoverFrame | null; url: string | null; tabs: BrowserTabInfo[] }> => {
-    const response = await apiClient.get('/crossmodel/browser-agent/session/frame', { signal });
+    const response = await apiClient.get('/digby/browser-agent/session/frame', { signal });
     return response.data.data;
   },
 
   streamSession: (onFrame: (frame: TakeoverFrame) => void, onEnd?: (status?: number) => void): (() => void) =>
-    subscribeFrameStream('/crossmodel/browser-agent/session/stream', onFrame, onEnd),
+    subscribeFrameStream('/digby/browser-agent/session/stream', onFrame, onEnd),
 
   sessionReset: async (): Promise<void> => {
-    await apiClient.post('/crossmodel/browser-agent/session/reset');
+    await apiClient.post('/digby/browser-agent/session/reset');
   },
 
   // ── Native macOS Desktop Sidebar Browser Relay (Digby.app ≥ 0.2.1) ──────────
   desktopSidebarStatus: async (): Promise<DesktopSidebarStatus> => {
-    const response = await apiClient.get('/crossmodel/browser-agent/desktop-sidebar/status');
+    const response = await apiClient.get('/digby/browser-agent/desktop-sidebar/status');
     return response.data.data;
   },
 
   setRoutingPreference: async (pref: BrowserRoutingPreference): Promise<{ preference: BrowserRoutingPreference }> => {
-    const response = await apiClient.put('/crossmodel/browser-agent/routing-preference', pref);
+    const response = await apiClient.put('/digby/browser-agent/routing-preference', pref);
     return response.data.data;
   },
 
@@ -384,7 +384,7 @@ export const browserAgentApi = {
   ): (() => void) => subscribeDesktopSidebarStream(opts, onCommand, onEnd),
 
   submitDesktopSidebarResult: async (payload: DesktopSidebarResultPayload): Promise<void> => {
-    await apiClient.post('/crossmodel/browser-agent/desktop-sidebar/result', payload);
+    await apiClient.post('/digby/browser-agent/desktop-sidebar/result', payload);
   },
 };
 

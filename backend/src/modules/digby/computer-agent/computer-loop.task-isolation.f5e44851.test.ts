@@ -37,6 +37,7 @@ jest.mock("./use-lock", () => ({
 import {
   runComputerAgentSession,
   taskIsolationAddendum,
+  antiMirrorAddendum,
   instructionsForPlatform,
 } from "./computer-loop";
 import { agentBroker } from "../imessage/agent-link";
@@ -119,5 +120,27 @@ describe("f5e44851 Part 2 — fresh computer_task task isolation", () => {
     // Template injection tokens in window title / app name are scrubbed
     expect(userText).not.toContain("<|im_start|>");
     expect(userText).not.toContain("[INST]");
+  });
+
+  it("includes anti-mirror guidance and flags when Digby itself is frontmost", async () => {
+    mockDispatch.mockResolvedValueOnce({ ...SHOT_BASE, frontmostApp: "Digby", frontmostWindow: "Digby" });
+    mockVisionChat.mockResolvedValueOnce({
+      functionCalls: [{ callId: "c1", name: "done", arguments: JSON.stringify({ message: "Checked Digby window." }) }],
+      text: "",
+    });
+
+    await runComputerAgentSession({
+      userId: "user-1",
+      chatId: "chat-1",
+      message: "Check whether the rightmost sidebar pane has a page loaded",
+      sendEvent: jest.fn(),
+    });
+
+    const call = mockVisionChat.mock.calls[0][0];
+    expect(call.instructions).toContain("SELF-WINDOW / MIRROR GUARD");
+    expect(call.instructions).toContain(antiMirrorAddendum().trim());
+    expect(instructionsForPlatform("macos")).not.toContain("SELF-WINDOW / MIRROR GUARD");
+    const userText = call.input[0].content.find((p: any) => p.type === "input_text").text as string;
+    expect(userText).toContain("frontmost window is Digby itself");
   });
 });

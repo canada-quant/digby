@@ -13,8 +13,46 @@ export type { SandboxMode };
 export type PermissionMode = 'auto' | 'plan' | 'ask';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'plan', 'ask'];
 
-export type ImportSource = 'auto' | 'hermes' | 'claude-code' | 'cursor' | 'codex' | 'openclaw';
-export const IMPORT_SOURCES: readonly ImportSource[] = ['auto', 'hermes', 'claude-code', 'cursor', 'codex', 'openclaw'];
+export type ImportSource =
+  | 'auto'
+  | 'hermes'
+  | 'claude-code'
+  | 'cursor'
+  | 'codex'
+  | 'openclaw'
+  | 'gemini'
+  | 'windsurf'
+  | 'opencode'
+  | 'copilot'
+  | 'cline'
+  | 'aider'
+  | 'generic';
+export const IMPORT_SOURCES: readonly ImportSource[] = [
+  'auto',
+  'hermes',
+  'claude-code',
+  'cursor',
+  'codex',
+  'openclaw',
+  'gemini',
+  'windsurf',
+  'opencode',
+  'copilot',
+  'cline',
+  'aider',
+  'generic',
+];
+const IMPORT_SOURCE_ALIASES: Record<string, ImportSource> = {
+  antigravity: 'gemini',
+  'gemini-cli': 'gemini',
+  claude: 'claude-code',
+  roo: 'cline',
+  'roo-code': 'cline',
+  'github-copilot': 'copilot',
+  agents: 'generic',
+  agentskills: 'generic',
+  'agents-standard': 'generic',
+};
 
 export class UsageError extends Error {
   constructor(message: string) {
@@ -66,7 +104,7 @@ export type Command =
   | ({ kind: 'sessions'; limit: number; localOnly: boolean } & GlobalFlags)
   | ({ kind: 'skills'; action: SkillsAction; target?: string; name?: string; accept?: string; reject?: string } & GlobalFlags)
   | ({ kind: 'code' } & CodeOptions)
-  | ({ kind: 'import'; source: ImportSource; targetPath?: string; apply: boolean } & GlobalFlags)
+  | ({ kind: 'import'; source: ImportSource; targetPath?: string; apply: boolean; update: boolean } & GlobalFlags)
   | ({ kind: 'acp'; mode?: PermissionMode; yes: boolean; allow: string[]; deny: string[]; noDefaultDeny: boolean; opTimeoutSec?: number; sandbox?: SandboxMode; trustProjectHooks?: boolean } & GlobalFlags);
 
 const GLOBAL_OPTIONS = {
@@ -272,19 +310,24 @@ export function parseCommandLine(argv: string[]): Command {
         ...GLOBAL_OPTIONS,
         source: { type: 'string' },
         apply: { type: 'boolean' },
+        update: { type: 'boolean' },
       });
       if (v.help) return { kind: 'help', topic: 'import', ...globals(v) };
       if (positionals.length > 1) throw new UsageError(`unexpected argument: ${positionals[1]}`);
       const rawSrc = typeof v.source === 'string' ? v.source.trim().toLowerCase() : 'auto';
-      if (!(IMPORT_SOURCES as readonly string[]).includes(rawSrc)) {
-        throw new UsageError(`--source must be one of ${IMPORT_SOURCES.join(', ')}`);
+      const resolvedSrc = (IMPORT_SOURCES as readonly string[]).includes(rawSrc)
+        ? (rawSrc as ImportSource)
+        : IMPORT_SOURCE_ALIASES[rawSrc];
+      if (!resolvedSrc) {
+        throw new UsageError(`--source must be one of ${IMPORT_SOURCES.join(', ')} (aliases: ${Object.keys(IMPORT_SOURCE_ALIASES).join(', ')})`);
       }
       return {
         kind: 'import',
         ...globals(v),
-        source: rawSrc as ImportSource,
+        source: resolvedSrc,
         ...(positionals[0] ? { targetPath: positionals[0] } : {}),
         apply: v.apply === true,
+        update: v.update === true,
       };
     }
     case 'skills': {
@@ -364,7 +407,7 @@ Usage:
   digby code --local [path] [prompt]                               work on a LOCAL checkout (tools run on this machine)
   digby sessions [--local] [--limit N] [--json]                    list your coding sessions
   digby sessions resume <id> [--local [path]]                      continue a session
-  digby import [path] [--source auto|hermes|...] [--apply]         preview or import skills from Hermes/Claude/Cursor/Codex/OpenClaw
+  digby import [path] [--source auto|gemini|...] [--apply] [--update]   preview or sync skills from Antigravity/Gemini/Claude/Cursor/Codex/Hermes/OpenCode/Windsurf/Copilot/Cline/Aider/generic
   digby skills <list|install|import|review> [...]                  manage SKILL.md skills & review proposals
   digby acp [--mode ask|plan|auto]                                 Agent Client Protocol on stdio (Zed, JetBrains)
 
@@ -423,11 +466,14 @@ Zed settings.json:
 digby sessions resume <id> [--local [path]] [prompt]
 
 Lists your coding sessions, newest first. Sessions on a local checkout carry a "client" badge.`,
-  import: `digby import [path] [--source auto|hermes|claude-code|cursor|codex|openclaw] [--apply] [--json]
+  import: `digby import [path] [--source auto|gemini|antigravity|hermes|claude-code|cursor|codex|openclaw|windsurf|opencode|copilot|cline|aider|generic] [--apply] [--update] [--json]
 
-Scans a local agent configuration directory (defaults to ~/.hermes when --source hermes is set,
-otherwise the current directory), scrubs all secrets locally, and prints a dry-run preview.
-Pass --apply to upload discovered SKILL.md files to your Digby account (requires code:run scope).`,
+Scans a local agent configuration directory across any supported harness (or open-standard
+skills/**/SKILL.md & .agents/ conventions via generic), scrubs all secrets locally, and prints
+a dry-run preview. Defaults to ~/.gemini/config for --source gemini/antigravity and ~/.hermes
+for --source hermes; --source auto checks cwd then standard home harness directories.
+Pass --apply to upload discovered SKILL.md files to your Digby account (requires code:run),
+and --apply --update to continuously upsert existing skills in place.`,
   skills: `digby skills <list|install|import|review> [flags]
 
   digby skills list [--json]

@@ -895,20 +895,55 @@ async function healRefsHeadsLayout(mirror: string, branch: string): Promise<stri
  * cleanup time was created by us) — clean both before retrying so the retry
  * starts from a blank slate instead of dying "already exists".
  */
+/**
+ * Build subprocess-only `GIT_CONFIG_*` env overrides attaching a host-scoped
+ * HTTP Basic header (`http.<origin>.extraHeader`) for remote-backed git ops
+ * like `git worktree add` against a partial-clone (promisor) bare mirror.
+ * Preserves `gitEnv`'s `KEY_0` (`safe.directory`) and `KEY_1` (`core.excludesFile`)
+ * and never writes credentials to `.git/config` or command argv.
+ */
+export function promisorHeaderEnv(
+  remoteUrl?: string | null,
+  token?: string | null,
+): Record<string, string> {
+  if (!remoteUrl || !token) return {};
+  try {
+    const u = new URL(remoteUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return {};
+    const origin = `${u.protocol}//${u.host}`;
+    const b64 = Buffer.from(`x-access-token:${token}`).toString('base64');
+    return {
+      GIT_CONFIG_COUNT: '4',
+      GIT_CONFIG_KEY_2: 'http.extraHeader',
+      GIT_CONFIG_VALUE_2: '',
+      GIT_CONFIG_KEY_3: `http.${origin}.extraHeader`,
+      GIT_CONFIG_VALUE_3: `Authorization: Basic ${b64}`,
+    };
+  } catch {
+    return {};
+  }
+}
+
 async function addWorktreeSerialized(
   projectId: string,
   mirror: string,
   wt: string,
   args: string[],
   freshBranch?: string,
+  remote?: { remoteUrl?: string | null; token?: string | null },
 ): Promise<void> {
   // One ref-layout repair per call (ticket 42d94f76): a broken `refs/heads/digby`
   // namespace is a PERSISTENT condition, so a retry loop would spin on it — heal
   // once, then let a second failure surface git's real error.
+  //
+  // Partial-clone (promisor) mirrors keep a tokenless `origin` URL on disk, so
+  // pass ephemeral host-scoped headers via `GIT_CONFIG_*` env whenever remote
+  // credentials are available so lazy blob fetches during checkout succeed.
+  const extraEnv = promisorHeaderEnv(remote?.remoteUrl, remote?.token);
   let refHealAttempted = false;
   for (let attempt = 1; ; attempt++) {
     try {
-      await withProjectLock(projectId, () => git(args, mirror, 180_000));
+      await withProjectLock(projectId, () => git(args, mirror, 180_000, extraEnv));
       return;
     } catch (err: any) {
       if (!refHealAttempted && freshBranch && isRefLayoutError(err)) {
@@ -1014,7 +1049,7 @@ export async function ensureWorktree(
 
   // Create the worktree with a new branch. Add to the mirror's worktree list.
   // Serialized + retried (2026-10-20 race): see addWorktreeSerialized.
-  await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', '-b', branch, wt, baseRef], branch);
+  await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', '-b', branch, wt, baseRef], branch, { remoteUrl: repoUrl, token });
   await ensureWorktreeLocked(wt);
   noteWorktreePlacement(sessionId, wt);
   await setWorktreeIdentity(wt);
@@ -1554,7 +1589,7 @@ export async function reattachWorktree(
     await git(['worktree', 'prune'], mirror).catch(() => {}); // clear stale registration
     try {
       // Serialized + retried (2026-10-20 race): see addWorktreeSerialized.
-      await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', wt, target]);
+      await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', wt, target], undefined, { remoteUrl: repoUrl, token });
     } catch (err: any) {
       // e.g. the preferred branch is checked out in another worktree — fall back
       // to the session branch rather than failing the resume.
@@ -1562,7 +1597,7 @@ export async function reattachWorktree(
       logger.warn(`coding workspace: re-attach on ${target} failed (${err.message}); falling back to ${branch}`);
       await unlockWorktreeInMirror(mirror, wt);
       await git(['worktree', 'prune'], mirror).catch(() => {});
-      await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', wt, branch]);
+      await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', wt, branch], undefined, { remoteUrl: repoUrl, token });
       target = branch;
     }
     await ensureWorktreeLocked(wt);

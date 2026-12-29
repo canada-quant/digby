@@ -168,3 +168,29 @@ describe('listSkillFiles + readSkillMd', () => {
     expect(await readSkillMd(path.join(wt, 'missing'))).toEqual({ ok: false, error: 'no SKILL.md in the folder' });
   });
 });
+
+describe('discoverRepoSkills — multi-harness cross-standard roots', () => {
+  it('discovers skills from .agents/skills, .gemini/skills, .cursor/skills, .codex/skills, .opencode/skills, .windsurf/skills, and .github/skills with .digby/skills winning precedence', async () => {
+    await write('.digby/skills/shared/SKILL.md', SKILL('shared', 'Digby primary.'));
+    await write('.agents/skills/shared/SKILL.md', SKILL('shared', 'Open standard shadowed.'));
+    await write('.agents/skills/open-std/SKILL.md', SKILL('open-std', 'Open Agent Skills root.'));
+    await write('.gemini/skills/gem-ops/SKILL.md', SKILL('gem-ops', 'Gemini skill.'));
+    await write('.cursor/skills/cur-ops/SKILL.md', SKILL('cur-ops', 'Cursor skill.'));
+    await write('.opencode/skills/oc-ops/SKILL.md', SKILL('oc-ops', 'OpenCode skill.'));
+    await write('.windsurf/skills/ws-ops/SKILL.md', SKILL('ws-ops', 'Windsurf skill.'));
+    await write('.github/skills/gh-ops/SKILL.md', SKILL('gh-ops', 'Copilot skill.'));
+    const d = await discoverRepoSkills(wt);
+    expect(d.skills.map((s) => [s.name, s.root])).toEqual([
+      ['shared', '.digby/skills'],
+      ['open-std', '.agents/skills'],
+      ['gem-ops', '.gemini/skills'],
+      ['cur-ops', '.cursor/skills'],
+      ['oc-ops', '.opencode/skills'],
+      ['ws-ops', '.windsurf/skills'],
+      ['gh-ops', '.github/skills'],
+    ]);
+    expect(d.problems).toEqual([
+      { path: '.agents/skills/shared/SKILL.md', reason: expect.stringMatching(/already defined in \.digby\/skills\/shared/) },
+    ]);
+  });
+});
