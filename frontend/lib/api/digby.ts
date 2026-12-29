@@ -544,12 +544,35 @@ export const digbyApi = {
     return response.data.data?.queue || [];
   },
 
-  /** Make it the NEXT turn when the live run finishes. Deliberately does not
-   *  stop the run — the caller pairs it with a Stop when the person chose
-   *  "run now" (interrupt). */
-  promoteChatQueueItem: async (chatId: string, pendingId: string): Promise<QueuedItem[]> => {
-    const response = await apiClient.post(`/digby/chats/${chatId}/queue/${pendingId}/promote`);
-    return response.data.data?.queue || [];
+  /** Make it the NEXT turn when the live run finishes (and optionally ask the
+   *  server to atomically interrupt the live run so Turn 2 drains immediately).
+   *  Returns both the refreshed queue and whether the server performed the
+   *  interrupt (older servers ignore the body and return interrupted=false). */
+  promoteChatQueueItemDetailed: async (
+    chatId: string,
+    pendingId: string,
+    opts?: { interrupt?: boolean },
+  ): Promise<{ queue: QueuedItem[]; interrupted: boolean }> => {
+    const response = await apiClient.post(
+      `/digby/chats/${chatId}/queue/${pendingId}/promote`,
+      opts?.interrupt ? { interrupt: true } : undefined,
+    );
+    const data = response.data?.data;
+    return {
+      queue: Array.isArray(data?.queue) ? data.queue : [],
+      interrupted: Boolean(data?.interrupted || data?.stopping),
+    };
+  },
+
+  /** Make it the NEXT turn when the live run finishes. Optionally sends
+   *  `{ interrupt: true }` for atomic server-side promote-and-stop. */
+  promoteChatQueueItem: async (
+    chatId: string,
+    pendingId: string,
+    opts?: { interrupt?: boolean },
+  ): Promise<QueuedItem[]> => {
+    const res = await digbyApi.promoteChatQueueItemDetailed(chatId, pendingId, opts);
+    return res.queue;
   },
 
   /** Reorder one of MY queued messages by one slot (ea04454c). */
@@ -2004,6 +2027,36 @@ export const voiceApi = {
     const response = await apiClient.get('/digby/speech/ghost-status');
     const d = response.data?.data;
     return { asrSelfHosted: d?.asrSelfHosted === true, ttsSelfHosted: d?.ttsSelfHosted === true };
+  },
+
+  /**
+   * Ticket d6660cd9: report THIS browser's speech capability so
+   * get_instance_setup / get_account_overview can explain a silent read-aloud.
+   * Best-effort: deduped per page session by content signature so the chat UI
+   * sends ONE request per distinct capability state, and never throws into
+   * the caller (telemetry must not disturb the chat).
+   */
+  reportClientStatus: async (report: Record<string, unknown>): Promise<void> => {
+    if (typeof window === 'undefined') return;
+    try {
+      const sig = JSON.stringify(report);
+      const KEY = 'digby:voice-client-capability';
+      if (sessionStorage.getItem(KEY) === sig) return;
+      await apiClient.post('/digby/speech/client-status', report);
+      sessionStorage.setItem(KEY, sig); // dedupe only after a successful send (a failed report retries)
+    } catch { /* best-effort telemetry */ }
+  },
+
+  /** Ticket d6660cd9: instance-side read-aloud readiness + this browser's last report. */
+  speechStatus: async (): Promise<{ ttsAvailable: boolean; ttsSelfHosted: boolean; client: unknown; likelyProblem: string | null }> => {
+    const response = await apiClient.get('/digby/speech/status');
+    const d = response.data?.data;
+    return {
+      ttsAvailable: d?.ttsAvailable === true,
+      ttsSelfHosted: d?.ttsSelfHosted === true,
+      client: d?.client ?? null,
+      likelyProblem: typeof d?.likelyProblem === 'string' ? d.likelyProblem : null,
+    };
   },
 
   /**

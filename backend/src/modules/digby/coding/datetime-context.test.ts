@@ -153,7 +153,7 @@ describe('buildCodingClockNote', () => {
   it('renders a one-line fresh clock in BOTH clocks with the anti-estimation rule', () => {
     const note = buildCodingClockNote('America/Vancouver');
     expect(note).toContain('[HARNESS CLOCK — not typed by the user]');
-    expect(note).toContain('Current time: 2026-08-20T05:30:00.000Z / 10:30:00 PM PDT Aug 19 (America/Vancouver).');
+    expect(note).toContain('Current time: 2026-08-20T05:30:00.000Z / 10:30:00 PM PDT Aug 19 (America/Vancouver, UTC-07:00).');
     expect(note).toContain('never add estimated elapsed minutes to it.');
     expect(note.trim().split('\n')).toHaveLength(1); // one line — it costs tokens on every turn
   });
@@ -161,7 +161,7 @@ describe('buildCodingClockNote', () => {
   it('tracks the winter offset (PST = UTC-8)', () => {
     jest.setSystemTime(new Date(Date.UTC(2026, 0, 15, 7, 45, 0)));
     const note = buildCodingClockNote('America/Vancouver');
-    expect(note).toContain('Current time: 2026-01-15T07:45:00.000Z / 11:45:00 PM PST Jan 14 (America/Vancouver).');
+    expect(note).toContain('Current time: 2026-01-15T07:45:00.000Z / 11:45:00 PM PST Jan 14 (America/Vancouver, UTC-08:00).');
   });
 
   it('falls back to UTC-only when tz is absent or invalid (never names a bogus zone)', () => {
@@ -200,7 +200,7 @@ describe('buildChatWakeClockNote', () => {
 
   it('renders the user-local half when a valid tz is given, and never names a bogus zone', () => {
     const note = buildChatWakeClockNote('America/Toronto');
-    expect(note).toContain('Current time: 2026-09-16T19:16:34.000Z / 03:16:34 PM EDT Sep 16 (America/Toronto).');
+    expect(note).toContain('Current time: 2026-09-16T19:16:34.000Z / 03:16:34 PM EDT Sep 16 (America/Toronto, UTC-04:00).');
     const bogus = buildChatWakeClockNote('Not/AZone');
     expect(bogus).toContain('Current time: 2026-09-16T19:16:34.000Z.');
     expect(bogus).not.toContain('Not/AZone');

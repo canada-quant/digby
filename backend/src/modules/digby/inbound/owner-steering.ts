@@ -51,6 +51,9 @@ export type OwnerSteeringChannel =
   | 'whatsapp'
   | 'email'
   | 'imessage'
+  | 'signal'
+  | 'matrix'
+  | 'homeassistant'
   | 'sms';
 
 export interface OwnerSteeringContext {
@@ -186,6 +189,12 @@ export function isPrivateInboundOwnerMessage(msg: InboundMessage, verifiedOwner:
       return true;
     case 'imessage':
       return Boolean(msg.replyTarget.to) && !msg.isGroup;
+    case 'signal':
+      return !msg.replyTarget.groupId;
+    case 'matrix':
+      return !msg.replyTarget.isPublic;
+    case 'homeassistant':
+      return true;
     default:
       return false;
   }

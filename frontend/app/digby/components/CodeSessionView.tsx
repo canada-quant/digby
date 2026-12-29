@@ -32,7 +32,17 @@ import { useTranscriptKeyboardScroll, type TranscriptKeyboardScroll } from '@/li
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { routeSend, classifySteerFailure } from '@/lib/composer-guard';
 import { drainAction, isProvisionQueueId, loadProvisionQueue, makeQueued, mergeIntoInitial, mergeQueued, saveProvisionQueue, PROVISION_QUEUE_CAPTION, type ProvisionQueued } from '@/lib/provision-queue';
-import { partitionQueuedEchoes, reconcilePendingEchoes, isPlainQueueEchoId } from '@/lib/queued-echoes';
+import { partitionQueuedEchoes, reconcilePendingEchoes, isPlainQueueEchoId, findOrphanedAckedEchoIds } from '@/lib/queued-echoes';
+import { CHAT_MESSAGE_RESYNC_EVENT } from '@/lib/chat-events';
+import {
+  HANDOVER_POLL_DELAYS_MS,
+  countPersistedUserMessages,
+  createFifoChain,
+  createMonotonicEchoIdGenerator,
+  decideHandoverPollStep,
+  isZombieEventSource,
+  shouldTeardownEventSourceOnIdle,
+} from '@/lib/plain-handover';
 import { GUEST_QUEUE_CAPTION, guestDrainAction, isGuestQueueId, makeGuestQueued, mergeGuestQueued, stageChatlessBehindLive, type GuestQueuedSend } from '@/lib/guest-send-queue';
 import { interleaveSteers } from '@/lib/steer-interleave';
 import { moveItem, queueFromError, queueRefusalMessage, refusalCodeFromError, withPositions, queuedCaption, type QueuedItem } from '@/lib/queue-controls';
@@ -84,6 +94,7 @@ import {
 } from './code-transcript';
 import { SelfImprovementReviewsPill } from './SelfImprovementReviewsPill';
 import { parseSelfImprovementReviews } from '@/lib/api/skills';
+import FindingContextBar from './FindingContextBar';
 import { LiveRunStatus, StreamingDot, ThinkingBlock, appendThinkingStep, liveHasText } from './LiveRunStatus';
 import { StreamingWordsContext } from '@/lib/stream-words-context';
 import WorkspacePanel, { openWorkspaceSection, type WorkspaceSection } from './WorkspacePanel';
@@ -102,13 +113,18 @@ import { WorktreeOpenContext } from '@/lib/worktree-open-context';
 import SchedulesSection from './SchedulesSection';
 import { ResizeHandle } from '@/components/ui/custom/resize-handle';
 import { useResizable } from '@/lib/use-resizable';
+import { PANEL_MAX_PX, livePanelMaxWidth, panelMaxWidthForViewport, panelMaximizeAction, sidebarOpenWidthPx } from '@/lib/panel-size';
+import { usePanelViewport } from '@/lib/use-panel-viewport';
 import { usePolling } from '@/lib/use-polling';
-import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN } from './ChatComposer';
+import ChatComposer, { COMPOSER_TOOL_BTN } from './ChatComposer';
+import ComposerAttachMenu from './ComposerAttachMenu';
 import GhostComposerToggle from './GhostComposerToggle';
 import ChatModelPicker from './ChatModelPicker';
 // CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
 import { AttachNoteButton } from './notes/AttachNoteButton';
 import { AttachedNotesBar } from './notes/AttachedNotesBar';
+import { StepCard } from './StepCard';
+import { useLatestStepCard } from '@/lib/use-step-card';
 import {
   AttachmentChips,
   uploadChatFiles,
@@ -157,7 +173,7 @@ import { useMinimalView, isMinimalHidden, minimalNoteLabel, groupMinimalNotes } 
 import { MinimalNoteLine } from './MinimalNoteLine';
 
 import {
-  Plus, Loader2, FolderGit2, FolderUp, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, CalendarClock,
+  Loader2, FolderGit2, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, CalendarClock,
   FileText, Mic, MicOff, Brain, Globe, LayoutDashboard, Network,
 } from 'lucide-react';
 
@@ -301,6 +317,24 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   const messagesRef = useRef<CodingMessage[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   const [live, setLive] = useState<LiveRun>({ parts: [], pendingApproval: null, running: false });
+  // Wave 9C (Bug 1.2): synchronous mirror of `live.running`, flipped immediately
+  // on idle send start / settle so rapid Q1+Q2 bursts within the same commit
+  // window never enter the idle send branch twice.
+  const liveRunningRef = useRef(false);
+  useEffect(() => { liveRunningRef.current = live.running; }, [live.running]);
+  // Wave 9C (Bugs 1.2, 1.3, 2.3, 5.1, 5.2): per-mount concurrency & liveness refs.
+  const lastEventAtRef = useRef(0);
+  const lastMessageAtRef = useRef(0);
+  const lastHeartbeatAtRef = useRef(0);
+  const lastOnlineAtRef = useRef(0);
+  const nextTmpEchoIdRef = useRef<() => string>(createMonotonicEchoIdGenerator('tmp-'));
+  const nextSteerEchoIdRef = useRef<() => string>(createMonotonicEchoIdGenerator('steer-'));
+  const plainSendChainRef = useRef(createFifoChain());
+  const startRunPromiseRef = useRef<Promise<void> | null>(null);
+  const lastCodingSendSucceededRef = useRef(false);
+  const interruptingRef = useRef(false);
+  const handoverGenRef = useRef(0);
+  const lastQueueSigRef = useRef<string | null>(null);
   // Browser program (UI Phase 6a): the chat-scoped agent-browse activity log,
   // fed by `browser_observation` events (coding stream natively; plain chats
   // via makeLegacyNormalizer's 'browser-observation' mapping). SEPARATE from
@@ -640,6 +674,31 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     () => (!plain && !live.running ? findSessionResult(messages) : null),
     [plain, live.running, messages],
   );
+  // Keep Waiting-on-You cards & FindingContextBar synchronized whenever a plain
+  // chat turn finishes.
+  const assistantMessageCount = useMemo(
+    () => (plain ? messages.filter((m) => m.role === 'assistant').length : 0),
+    [plain, messages],
+  );
+  const plainWasRunningRef = useRef(false);
+  const [plainTurnCompletedCount, setPlainTurnCompletedCount] = useState(0);
+  useEffect(() => {
+    if (!plain) {
+      plainWasRunningRef.current = false;
+      return;
+    }
+    if (plainWasRunningRef.current && !live.running) {
+      setPlainTurnCompletedCount((n) => n + 1);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('digby:task-board-changed'));
+      }
+    }
+    plainWasRunningRef.current = live.running;
+  }, [plain, live.running]);
+  // Step card: once a plain run settles, pin the numbered steps of the newest
+  // assistant answer that sends the user out of the chat.
+  const stepCardEligible = !!plain && !plain.guest && !isKid && !!chatId && plain.ownChatId === chatId && plainLoaded && !supervisorChat;
+  useLatestStepCard(messages, chatId, live.running, stepCardEligible, !plainPaging.hasMore);
   // A RESTORED card that is still running / waiting has no stream attached in
   // this tab (a reload, or the run continues in the background on this chat):
   // poll the chat's newest rows and fold every task part they carry into the
@@ -750,6 +809,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // cancel/promote/reorder. Interrupting is a separate small composer button
   // (ticket b54efe5d) — NOT a sticky mode, so there is no send-mode state here.
   const [queueItems, setQueueItems] = useState<QueuedItem[]>([]);
+  const queueItemsRef = useRef<QueuedItem[]>(queueItems);
+  queueItemsRef.current = queueItems;
   const [queueBusy, setQueueBusy] = useState(false);
   // Image attachments (vision-capable models only — backend enforces the caps).
   const [pendingImages, setPendingImages] = useState<Array<{ mediaType: string; data: string; name: string; previewUrl: string }>>([]);
@@ -891,14 +952,39 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       .finally(endAttachIo);
   }, [beginAttachIo, endAttachIo, handleIncomingFiles]);
   // Resizable workspace panel (md+ only; drawer keeps its width on
-  // mobile) — the SHARED rail controller (lib/use-resizable.ts, owner UI pass
-  // 2026-09-07): drag clamps 280–720, double-click resets to 320, width
-  // persists per surface ('digby.panel.w'; pre-pass widths migrate from the
-  // legacy key). Handle sits on the panel's LEFT edge — dragging left widens.
+  // mobile) — the SHARED rail controller (lib/use-resizable.ts): drag clamps
+  // 280–PANEL_MAX_PX (the CSS clamp keeps the chat 380px), double-click resets
+  // to PANEL_DEFAULT_WIDTH, width persists per surface ('digby.panel.w').
+  // Handle sits on the panel's LEFT edge — dragging left widens.
+  const PANEL_DEFAULT_WIDTH = 460;
   const panelRail = useResizable({
-    storageKey: 'digby.panel.w', defaultWidth: 460, minWidth: 280, maxWidth: 720,
+    storageKey: 'digby.panel.w', defaultWidth: PANEL_DEFAULT_WIDTH, minWidth: 280, maxWidth: PANEL_MAX_PX,
     edge: 'left', legacyKeys: ['digby-code-panel-w'],
   });
+  const [panelZoomPrev, setPanelZoomPrev] = useState<number | null>(null);
+  const { resizeTo: resizePanelTo, width: panelWidth } = panelRail;
+  const panelRenderedWidth = () => Math.min(panelWidth, panelMaxWidthForViewport(window.innerWidth, sidebarOpenWidthPx(document)));
+  const panelRestoreWidth = panelZoomPrev ?? PANEL_DEFAULT_WIDTH;
+  const panelViewport = usePanelViewport();
+  const panelViewportMax = useMemo(
+    () => (panelViewport.viewport > 0 ? panelMaxWidthForViewport(panelViewport.viewport, panelViewport.sidebar) : null),
+    [panelViewport],
+  );
+  const panelAction = useMemo(
+    () => (panelViewportMax === null ? 'maximize' as const : panelMaximizeAction(Math.min(panelWidth, panelViewportMax), panelViewportMax, panelRestoreWidth)),
+    [panelRestoreWidth, panelWidth, panelViewportMax],
+  );
+  const panelMaximized = panelAction === 'restore';
+  const togglePanelMaximize = useCallback(() => {
+    if (panelAction === 'none') return;
+    if (panelAction === 'restore') {
+      resizePanelTo(panelRestoreWidth);
+      setPanelZoomPrev(null);
+      return;
+    }
+    setPanelZoomPrev(panelWidth);
+    resizePanelTo(livePanelMaxWidth());
+  }, [panelAction, panelRestoreWidth, panelWidth, resizePanelTo]);
   // The panel renders only when a coding session OR a plain session with
   // sections mounts it (the same gate as the <aside> below).
   const panelRendered = !plain || (plain.panelSections?.length ?? 0) > 0 || !!settingsSection || !!supervisorSection;
@@ -962,6 +1048,15 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
 
   // Tear down the stream on unmount / chat switch.
   useEffect(() => () => {
+    handoverGenRef.current += 1;
+    plainSendChainRef.current.reset();
+    startRunPromiseRef.current = null;
+    interruptingRef.current = false;
+    liveRunningRef.current = false;
+    lastEventAtRef.current = 0;
+    lastMessageAtRef.current = 0;
+    lastHeartbeatAtRef.current = 0;
+    lastQueueSigRef.current = null;
     esRef.current?.close();
     for (const qes of plainQueueEsRef.current) qes.close();
     plainQueueEsRef.current.clear();
@@ -1000,6 +1095,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // mounted (stream drop → reconnect backoff → slow-phase probe 404).
   const markChatDeleted = useCallback((sid: string) => {
     if (activeIdRef.current !== sid) return;
+    handoverGenRef.current += 1;
+    liveRunningRef.current = false;
     const es = esRef.current; esRef.current = null; es?.close();
     if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
     if (replayTimerRef.current) { clearTimeout(replayTimerRef.current); replayTimerRef.current = null; }
@@ -1137,7 +1234,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   const reloadPlain = useCallback(async (sid: string) => {
     try {
       const full = await digbyApi.getChat(sid, { messageLimit: 50 });
-      if (activeIdRef.current !== sid) return;
+      if (activeIdRef.current !== sid) return null;
       setSupervisorChat(!!(full.isSupervisor || full.isProjectSupervisor));
       // MERGE, never replace (owner 2026-09-18): a queued `tmp-*` echo has no
       // server row until the drain runs it, so a replace erased the bubble
@@ -1174,6 +1271,19 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         { isQueueEcho: isPlainQueueEchoId, echoToPending: plainEchoToPendingRef.current },
       );
       const replacedEchoIds = new Set(echoReconcile.idMap.keys());
+      // Wave 9C (Bug 3.3): when the chat is idle and the server queue is empty,
+      // any acked `tmp-*` echo still in `plainEchoToPendingRef` with no
+      // persisted twin was cancelled remotely (another tab/device) — release it
+      // so it never becomes an immortal ghost bubble.
+      const orphanEchoIds = findOrphanedAckedEchoIds(
+        r.messages,
+        plainEchoToPendingRef.current,
+        { running: Boolean(full?.running), pendingCount: restoredPending.length },
+      );
+      for (const id of orphanEchoIds) {
+        replacedEchoIds.add(id);
+        plainEchoToPendingRef.current.delete(id);
+      }
       // The pairing has been applied (or the row is gone) — forget it so the map
       // cannot grow for the life of the session.
       for (const id of replacedEchoIds) plainEchoToPendingRef.current.delete(id);
@@ -1213,7 +1323,13 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // Ticket 81b229e1: it must carry the SAME deduped array committed above,
       // or a remount would paint the duplicate bubble straight back.
       refreshPlainSnapshotMessages(sid, finalMessages);
-    } catch { /* leave current state */ }
+      return {
+        messages: finalMessages,
+        running: Boolean(full?.running),
+        pendingCount: restoredPending.length,
+        pendingRawIds: restoredPending.map(m => (m.id.startsWith(PENDING_ROW_PREFIX) ? m.id.slice(PENDING_ROW_PREFIX.length) : m.id)),
+      };
+    } catch { return null; /* leave current state */ }
   }, [startPendingRowPoll]);
 
   // Fetch the next OLDER plain-transcript page and PREPEND it (review H2 —
@@ -1321,9 +1437,13 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const earlierCooldownRef = useRef(0);
 
-  const connectStream = useCallback((sid: string | null, message: string, opts?: { attach?: boolean; url?: string }) => {
+  const connectStream = useCallback((sid: string | null, message: string, opts?: { attach?: boolean; url?: string; onOpenOrSettle?: () => void }) => {
     esRef.current?.close();
     firstPaintSentRef.current = false;
+    lastEventAtRef.current = Date.now();
+    lastMessageAtRef.current = 0;
+    lastHeartbeatAtRef.current = 0;
+    liveRunningRef.current = true;
     if (drainProbeTimerRef.current) { clearTimeout(drainProbeTimerRef.current); drainProbeTimerRef.current = null; }
     if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
     // Plain mode: one normalizer per connection — it accumulates the answer so
@@ -1396,7 +1516,26 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       ? setTimeout(() => { replayGate = false; flushLiveQueue(); }, 6000)
       : null;
     const closeReplayGate = () => { replayGate = false; if (gateSafety) clearTimeout(gateSafety); flushLiveQueue(); };
-    const finish = () => { es.close(); if (esRef.current === es) esRef.current = null; };
+    let openSettled = false;
+    let openSettleTimer: ReturnType<typeof setTimeout> | null = opts?.onOpenOrSettle
+      ? setTimeout(() => { settleOpen(); }, 5000)
+      : null;
+    const settleOpen = () => {
+      if (openSettled) return;
+      openSettled = true;
+      if (openSettleTimer) { clearTimeout(openSettleTimer); openSettleTimer = null; }
+      opts?.onOpenOrSettle?.();
+    };
+    es.onopen = () => {
+      lastEventAtRef.current = Date.now();
+      settleOpen();
+    };
+    es.addEventListener('heartbeat', () => {
+      const now = Date.now();
+      lastHeartbeatAtRef.current = now;
+      lastEventAtRef.current = now;
+    });
+    const finish = () => { settleOpen(); es.close(); if (esRef.current === es) esRef.current = null; };
     const cap = (parts: MessagePart[]) => parts.length > MAX_LIVE_PARTS ? parts.slice(parts.length - MAX_LIVE_PARTS) : parts;
     // Every new part gets a stable uid so React keys survive cap()'s
     // front-slice and the tool_call→result merge (index keys re-keyed the
@@ -1430,6 +1569,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     };
     const pushPart = (p: MessagePart) => { const ts = frameTs; queueLive(l => ({ ...l, parts: cap([...l.parts, stamp(p, ts)]) })); };
     es.onmessage = (ev) => {
+      const now = Date.now();
+      lastEventAtRef.current = now;
+      lastMessageAtRef.current = now;
+      settleOpen();
       let msg: any; try { msg = JSON.parse(ev.data); } catch { return; }
       let { type, data } = msg;
       frameTs = typeof msg?.ts === 'string' && msg.ts ? msg.ts : undefined;
@@ -1491,6 +1634,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           }
           if (sid) {
             void refreshQueueRef.current?.(sid);
+            void reloadPlain(sid);
             reconnectRef.current.attempts = 0;
             setLive(l => ({ ...l, parts: [], workers: undefined, running: true, check: undefined, steps: undefined }));
             setRunStart(rs => rs ?? Date.now());
@@ -1504,6 +1648,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           terminal = true;
           closeReplayGate();
           finish();
+          setLive(l => (l.pendingQuestion ? { ...l, pendingQuestion: null } : l));
           toast.info('Answered — this message resolved the pending question; the current run is continuing with it.');
           if (sid) {
             void reloadPlain(sid);
@@ -1562,7 +1707,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                     plainMeta: {
                       ...(serverRow.plainMeta ?? {}),
                       attachments: srvAtts.map(sa => {
-                        if (sa.fileId || sa.localPreview) return sa;
+                        if (sa.localPreview) return sa;
                         const match = echoAtts.find(ea => (sa.uploadId && ea.uploadId === sa.uploadId) || ea.filename === sa.filename);
                         return match?.localPreview ? { ...sa, localPreview: match.localPreview } : sa;
                       }),
@@ -1827,6 +1972,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         // land — wiping them here made the finished answer VANISH for the
         // reload round-trip and reappear (the per-message flicker). Also keep
         // `context` so the meter survives run end.
+        liveRunningRef.current = false;
         setLive(l => ({ ...l, pendingApproval: null, running: false, stopping: false }));
         setRunning(sid, false);
         // Run ended — CODING steer bubbles become plain history (the server
@@ -2000,6 +2146,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           toast.error(`Agent error: ${data.message}`);
         }
         if (!refusal && !refusalMeta && sendStartedRef.current && (sendStartedRef.current.escalationOf || sendStartedRef.current.mode === 'deep_research')) plainRef.current?.onDepthRunSettled?.();
+        liveRunningRef.current = false;
         setLive(l => ({ ...l, running: false }));
         setRunning(sid, false);
         if (opts?.attach && sid) reloadSession(sid);
@@ -2088,6 +2235,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               dropTrackerRef.current.resume(streamDropCtx(sid, reconnectRef.current.attempts), 'ended');
               await reloadPlain(sid); // shows the persisted final answer
               if (activeIdRef.current !== sid) return;
+              liveRunningRef.current = false;
               setLive(l => ({ ...l, parts: [], workers: undefined, verify: undefined, status: undefined, steps: undefined, running: false, pendingApproval: null }));
               setRunning(sid, false);
               return;
@@ -2125,6 +2273,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             }
             if (s && s.status !== 'running') {
               dropTrackerRef.current.resume(streamDropCtx(sid, reconnectRef.current.attempts), 'ended');
+              liveRunningRef.current = false;
               applyFetchedSession(sid, s, { merge: true });
               setLive(l => ({ ...l, parts: [], workers: undefined, verify: undefined, status: undefined, steps: undefined, running: false, pendingApproval: null }));
               setRunning(sid, false);
@@ -2383,6 +2532,27 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     })();
   }, [chatId, loadNonce, connectStream, setRunning, applyFetchedSession, resetBrowserActivity, startPendingRowPoll, startGuestResume]);
 
+  // Reconcile pending ask_user question from GET /confirmations/pending on
+  // mount AND inside resyncActive (Wave 9C Bug 2.5): hydrates a card that
+  // arrived while the laptop slept AND clears a card answered on another device.
+  const reconcilePendingQuestion = useCallback(async (sid: string, signal?: AbortSignal) => {
+    if (!sid || plainRef.current?.guest) return;
+    try {
+      const rows = await confirmationsApi.getPending(signal ? { signal } : undefined);
+      if (signal?.aborted || activeIdRef.current !== sid) return;
+      const match = rows.find((r) => r.chatId === sid && r.kind === 'question');
+      if (!match) {
+        setLive((l) => (l.pendingQuestion ? { ...l, pendingQuestion: null } : l));
+        return;
+      }
+      const hydrated = pendingQuestionFromConfirmation(match);
+      if (!hydrated.questionId) return;
+      setLive((l) => (l.pendingQuestion?.questionId === hydrated.questionId ? l : { ...l, pendingQuestion: hydrated }));
+    } catch {
+      // Transient fetch failure — keep current state untouched.
+    }
+  }, []);
+
   // Re-sync when the tab/app regains focus. A long run's SSE stream dies while
   // the tab is backgrounded or the machine sleeps (browsers suspend EventSource
   // and throttle the reconnect timers), and because chatId hasn't changed the
@@ -2431,16 +2601,51 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       }
       return;
     }
-    // Plain mode (P2 increment 2): reconcile = reload the transcript, THEN use
-    // the liveness signal to re-attach a dead stream mid-run (the SSE dies
-    // while backgrounded — browsers suspend EventSource) or drop stale live
-    // state when the run finished while we were away.
+    // Plain mode (P2 increment 2): reconcile = reload the transcript,
+    // unconditionally tear down any zombie EventSource when the server says
+    // running===false (respecting active-stream grace), tear down stale (>45s
+    // without message or heartbeat) or post-online sockets when running===true,
+    // and reconcile pending ask_user questions across sleep/devices (Wave 9C Bugs 2.3 & 2.5).
     if (plainRef.current) {
-      if (!opts?.force && Date.now() - lastResyncRef.current < 1500) return; // focus + visibilitychange both fire
+      const cameOnline = lastOnlineAtRef.current > 0 && Date.now() - lastOnlineAtRef.current < 5_000;
+      if (cameOnline) lastOnlineAtRef.current = 0;
+      if (!opts?.force && !cameOnline && Date.now() - lastResyncRef.current < 1500) return; // focus + visibilitychange both fire
       lastResyncRef.current = Date.now();
-      await reloadPlain(sid);
+      const reloaded = await reloadPlain(sid);
+      if (activeIdRef.current !== sid) return;
+      if (!plainRef.current?.guest) void reconcilePendingQuestion(sid);
+      if (reloaded && reloaded.running === false) {
+        const curEs = esRef.current;
+        if (!shouldTeardownEventSourceOnIdle({
+          hasEs: !!curEs,
+          readyState: curEs?.readyState,
+          lastMessageAtMs: lastMessageAtRef.current,
+          nowMs: Date.now(),
+          cameOnline,
+        })) {
+          return;
+        }
+        const zombie = esRef.current; esRef.current = null; zombie?.close();
+        if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
+        liveRunningRef.current = false;
+        setLive(l => (l.running || l.parts.length || l.status ? { parts: [], pendingApproval: null, pendingQuestion: l.pendingQuestion ?? null, running: false } : l));
+        setRunning(sid, false);
+        return;
+      }
       const es = esRef.current;
-      if (es && es.readyState !== 2) return; // OPEN/CONNECTING — events are flowing
+      const staleEs = isZombieEventSource({
+        hasEs: !!es,
+        readyState: es?.readyState,
+        lastEventAtMs: lastEventAtRef.current,
+        lastHeartbeatAtMs: lastHeartbeatAtRef.current,
+        nowMs: Date.now(),
+        cameOnline,
+      });
+      if (es && !staleEs) return; // OPEN/CONNECTING and recently active — events are flowing
+      if (es && staleEs) {
+        esRef.current = null;
+        es.close();
+      }
       const active = await fetchPlainRunActive(sid); // tri-state (refreshes the JWT first)
       if (activeIdRef.current !== sid) return;
       if (active === 'gone') {
@@ -2451,6 +2656,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       }
       if (active === true) {
         reconnectRef.current.attempts = 0;
+        liveRunningRef.current = true;
         setLive(l => ({ ...l, parts: [], workers: undefined, running: true, check: undefined, steps: undefined }));
         setRunStart(rs => rs ?? Date.now());
         setRunning(sid, true);
@@ -2458,14 +2664,17 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       } else if (active === false) {
         // Run ended while away — the reloaded transcript shows the final
         // answer; any live parts still on screen would duplicate it.
-        setLive(l => (l.running || l.parts.length ? { parts: [], pendingApproval: null, running: false } : l));
+        liveRunningRef.current = false;
+        setLive(l => (l.running || l.parts.length ? { parts: [], pendingApproval: null, pendingQuestion: l.pendingQuestion ?? null, running: false } : l));
         setRunning(sid, false);
       }
       // null = UNKNOWN (transient failure) — leave state untouched: clearing
       // would kill a live run's dot, attaching blind could hit a dead endpoint.
       return;
     }
-    if (Date.now() - lastResyncRef.current < 1500) return; // focus + visibilitychange both fire
+    const codingCameOnline = lastOnlineAtRef.current > 0 && Date.now() - lastOnlineAtRef.current < 5_000;
+    if (codingCameOnline) lastOnlineAtRef.current = 0;
+    if (!opts?.force && !codingCameOnline && Date.now() - lastResyncRef.current < 1500) return; // focus + visibilitychange both fire
     lastResyncRef.current = Date.now();
     let full: Awaited<ReturnType<typeof codingApi.getSession>>;
     try { full = await codingApi.getSession(sid, { messageLimit: CODING_PAGE }); } catch (e: any) {
@@ -2483,30 +2692,65 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       return;
     }
     if (activeIdRef.current !== sid) return;
+    void reconcilePendingQuestion(sid);
     if (full.status !== 'running') {
       // Run finished/errored while we were away — drop the stale live state and
       // show the persisted final messages (we never received the 'complete' event).
       const es = esRef.current; esRef.current = null; es?.close();
       if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
+      liveRunningRef.current = false;
       applyFetchedSession(sid, full, { merge: true });
       setLive(l => ({ ...l, parts: [], workers: undefined, verify: undefined, status: undefined, steps: undefined, running: false, pendingApproval: null }));
       setRunning(sid, false);
       codingApi.getPlan(sid).then(p => { if (activeIdRef.current === sid) setPlan(p); }).catch(() => {});
       return;
     }
-    // Still running: re-attach only if our stream is actually dead (CLOSED or
-    // gone). A live OPEN/CONNECTING stream is already delivering events — leave it
-    // so a quick tab-switch doesn't clear-and-replay the transcript (flicker).
+    // Still running: re-attach if our stream is dead OR a zombie half-open
+    // socket after laptop sleep / network handoff. A live recently-active
+    // stream stays undisturbed (no clear-and-replay flicker on quick tab switch).
     const es = esRef.current;
-    if (!es || es.readyState === 2) {
+    const codingStaleEs = isZombieEventSource({
+      hasEs: !!es,
+      readyState: es?.readyState,
+      lastEventAtMs: lastEventAtRef.current,
+      lastHeartbeatAtMs: lastHeartbeatAtRef.current,
+      nowMs: Date.now(),
+      cameOnline: codingCameOnline,
+    });
+    if (codingStaleEs) {
+      if (es) { esRef.current = null; es.close(); }
       reconnectRef.current.attempts = 0;
+      liveRunningRef.current = true;
       // Resume cursor present (0c158104): the replay is only the events we
       // missed — keep the rendered parts (no clear-and-replay flicker).
       const resumed = !!storedStreamSeq(sid);
       setLive(l => ({ ...l, ...(resumed ? {} : { parts: [], check: undefined }), workers: undefined, running: true }));
       connectStream(sid, '', { attach: true });
     }
-  }, [connectStream, setRunning, reloadPlain, applyFetchedSession, startGuestResume, streamDropCtx]);
+  }, [connectStream, setRunning, reloadPlain, applyFetchedSession, startGuestResume, streamDropCtx, reconcilePendingQuestion]);
+
+  // Stamp online timestamp before the resyncActive 'online' handler fires so
+  // resyncActive forces zombie EventSource teardown without altering the
+  // existing onOnline listener signature.
+  useEffect(() => {
+    if (onlineResyncDisabled()) return;
+    const markOnline = () => { lastOnlineAtRef.current = Date.now(); };
+    window.addEventListener('online', markOnline);
+    return () => { window.removeEventListener('online', markOnline); };
+  }, []);
+
+  // Wave 9C (Bug 3.2): lightweight resync signal dispatched by page.tsx when
+  // a `chat.message` SSE event arrives for the currently open chat.
+  useEffect(() => {
+    const onChatMessageResync = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ chatId?: string }>).detail;
+      if (detail?.chatId && detail.chatId === activeIdRef.current) {
+        void resyncActive({ force: true });
+      }
+    };
+    window.addEventListener(CHAT_MESSAGE_RESYNC_EVENT, onChatMessageResync);
+    return () => { window.removeEventListener(CHAT_MESSAGE_RESYNC_EVENT, onChatMessageResync); };
+  }, [resyncActive]);
 
   useEffect(() => {
     const onFocus = () => { void resyncActive(); };
@@ -3184,7 +3428,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       onStartedImmediately?: () => void;
       onFailed?: (reason: string) => void;
     },
-  ) => {
+  ) => plainSendChainRef.current.enqueue(async () => {
     let url: string;
     try {
       url = await buildPlainStreamUrl({ chatId: sid, message, mode: plainCfg.mode, modeSource: plainCfg.modeSource, webSearch: plainCfg.webSearch, uploadIds });
@@ -3198,59 +3442,73 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       return;
     }
     if (activeIdRef.current !== sid) { opts?.onFailed?.('The chat was closed before the message could be queued.'); return; }
-    const qes = new EventSource(url);
-    plainQueueEsRef.current.add(qes);
-    let settled = false;
-    const done = () => { qes.close(); plainQueueEsRef.current.delete(qes); };
-    qes.onmessage = (ev) => {
-      if (settled) return;
-      let msg: any; try { msg = JSON.parse(ev.data); } catch { return; }
-      // Explicitly ignore pre-admission frames (never misclassify as run start).
-      if (msg.type === 'routing' || msg.type === 'keepalive') return;
-      if (msg.type === 'queued') {
+    await new Promise<void>((resolveChain) => {
+      const qes = new EventSource(url);
+      plainQueueEsRef.current.add(qes);
+      let settled = false;
+      let safetyTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+        if (settled) return;
         settled = true;
-        const pos = typeof msg.data?.position === 'number' ? msg.data.position : null;
-        // Ticket ea04454c: carry the ROW id back to the caller so "Send now"
-        // can promote exactly this message, and refresh the visible queue so the
-        // panel shows the true position immediately.
-        const pendingId = typeof msg.data?.id === 'string' ? msg.data.id : null;
-        toast.message('Message queued', {
-          description: pos
-            ? `This chat is busy — your message is saved and runs automatically (queue position ${pos}).`
-            : 'This chat is busy — your message is saved and runs automatically when the current turn finishes.',
-        });
-        opts?.onQueued?.({ pendingId, position: pos });
+        toast.error('Could not queue the message.');
+        opts?.onFailed?.('Timed out while queueing the message.');
         done();
-      } else if (msg.type === 'question_answered') {
+      }, 20_000);
+      const done = () => {
+        if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+        qes.close();
+        plainQueueEsRef.current.delete(qes);
+        resolveChain();
+      };
+      qes.onmessage = (ev) => {
+        if (settled) return;
+        let msg: any; try { msg = JSON.parse(ev.data); } catch { return; }
+        // Explicitly ignore pre-admission frames (never misclassify as run start).
+        if (msg.type === 'routing' || msg.type === 'keepalive') return;
+        if (msg.type === 'queued') {
+          settled = true;
+          const pos = typeof msg.data?.position === 'number' ? msg.data.position : null;
+          // Ticket ea04454c: carry the ROW id back to the caller so "Send now"
+          // can promote exactly this message, and refresh the visible queue so the
+          // panel shows the true position immediately.
+          const pendingId = typeof msg.data?.id === 'string' ? msg.data.id : null;
+          toast.message('Message queued', {
+            description: pos
+              ? `This chat is busy — your message is saved and runs automatically (queue position ${pos}).`
+              : 'This chat is busy — your message is saved and runs automatically when the current turn finishes.',
+          });
+          opts?.onQueued?.({ pendingId, position: pos });
+          done();
+        } else if (msg.type === 'question_answered') {
+          settled = true;
+          const messageId = typeof msg.data?.messageId === 'string' && msg.data.messageId ? msg.data.messageId : null;
+          const questionId = typeof msg.data?.questionId === 'string' && msg.data.questionId ? msg.data.questionId : null;
+          toast.info('Answered — this message resolved the pending question; the current run is continuing with it.');
+          opts?.onQuestionAnswered?.({ messageId, questionId });
+          done();
+        } else if (msg.type === 'error') {
+          settled = true;
+          const reason = msg.data?.message || 'unknown error';
+          toast.error(`Could not queue the message: ${reason}`);
+          opts?.onFailed?.(reason);
+          done();
+        } else if (QUEUE_EXECUTION_FRAMES.has(msg.type)) {
+          settled = true;
+          // The previous turn ended in the race window and the server started
+          // THIS message's run on the throwaway connection — close it and let
+          // the view attach to the active run cleanly.
+          opts?.onStartedImmediately?.();
+          done();
+        }
+      };
+      qes.onerror = () => {
+        if (settled) return;
         settled = true;
-        const messageId = typeof msg.data?.messageId === 'string' && msg.data.messageId ? msg.data.messageId : null;
-        const questionId = typeof msg.data?.questionId === 'string' && msg.data.questionId ? msg.data.questionId : null;
-        toast.info('Answered — this message resolved the pending question; the current run is continuing with it.');
-        opts?.onQuestionAnswered?.({ messageId, questionId });
+        toast.error('Could not queue the message.');
+        opts?.onFailed?.('Connection lost while queueing the message.');
         done();
-      } else if (msg.type === 'error') {
-        settled = true;
-        const reason = msg.data?.message || 'unknown error';
-        toast.error(`Could not queue the message: ${reason}`);
-        opts?.onFailed?.(reason);
-        done();
-      } else if (QUEUE_EXECUTION_FRAMES.has(msg.type)) {
-        settled = true;
-        // The previous turn ended in the race window and the server started
-        // THIS message's run on the throwaway connection — close it and let
-        // the view attach to the active run cleanly.
-        opts?.onStartedImmediately?.();
-        done();
-      }
-    };
-    qes.onerror = () => {
-      if (settled) return;
-      settled = true;
-      toast.error('Could not queue the message.');
-      opts?.onFailed?.('Connection lost while queueing the message.');
-      done();
-    };
-  };
+      };
+    });
+  });
 
   // ── CHAT-2: Regenerate · Edit and resend · Branch from here ────────────────
   // A rerun asks the message-actions route for a stream token (owner + chat
@@ -3382,6 +3640,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       const escalationOf = opts?.escalationOf && chatId && !plainCfg.guest ? opts.escalationOf : undefined;
       if (opts?.escalationOf && !escalationOf) return;
       if (escalationOf && live.running) { toast.message('Wait for this answer to finish, then dig deeper.'); return; }
+      if (escalationOf && liveRunningRef.current) { toast.message('Wait for this answer to finish, then dig deeper.'); return; }
+      const isPlainRunning = live.running || liveRunningRef.current;
       // Plain mode: send rides the legacy chat SSE (GET /digby/stream);
       // the response stream is normalized into coding events on arrival.
       // Busy + attachments (ac65d51e): the server busy-queue now persists the
@@ -3398,7 +3658,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // HELD in the guest queue (echoed as a queued bubble; nothing the user
       // staged is lost, same C3 contract) and drains as one merged send when
       // the run ends. The signed-in fallback keeps the old hold.
-      if (live.running && !chatId) {
+      if (isPlainRunning && !chatId) {
         // N2 (d0777a67 review): never stage an empty/whitespace draft — a
         // phantom queued bubble. Ticket 625773b5: guests HAVE an attachment
         // bar now, so the bar is snapshotted HERE (the same takeAttachments
@@ -3440,7 +3700,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // in-progress voice recording stay exactly where they are.
       if (!overrideMessage && !escalationOf) { composerRef.current?.clear(); voice.discardRecording(); }
       pinnedRef.current = true; capTopRef.current = null; capAnchorRef.current = null; capReleaseRef.current = null; stageActiveTurnRef.current = true; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
-      const echoId = `tmp-${Date.now()}`;
+      const echoId = nextTmpEchoIdRef.current();
       sendStartedRef.current = { at: Date.now(), mode: plainCfg.mode, echoId, ...(escalationOf ? { escalationOf } : {}) };
       dropTrackerRef.current.reset(); // a new send starts a new stream — an open drop episode is over (stream drops 2026-10-20)
       // displayContent (C3 blocker 1 — legacy semantics): a hand-off may carry
@@ -3454,7 +3714,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // Guest sessions (63bb607f): mirror the echo into the browser-local
       // store immediately (a refresh mid-answer still keeps the question).
       plainCfg.onTranscriptChange?.([...messagesRef.current, echoMsg]);
-      if (live.running) {
+      if (isPlainRunning) {
         if (!sid) return; // unreachable (chatless guard above) — narrows sid for the queue call
         setPendingSteerIds(prev => new Set(prev).add(echoId));
         // Ticket b54efe5d: the composer's send circle now has ONE meaning —
@@ -3477,6 +3737,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             void refreshQueue(sid);
           },
           onQuestionAnswered: ({ messageId }) => {
+            setLive(l => (l.pendingQuestion ? { ...l, pendingQuestion: null } : l));
             setPendingSteerIds(prev => {
               if (!prev.has(echoId)) return prev;
               const next = new Set(prev);
@@ -3497,6 +3758,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             });
             if (!esRef.current && activeIdRef.current === sid) {
               reconnectRef.current.attempts = 0;
+              liveRunningRef.current = true;
               setLive(l => ({ ...l, parts: [], workers: undefined, running: true, check: undefined, steps: undefined }));
               setRunStart(rs => rs ?? Date.now());
               setRunning(sid, true);
@@ -3523,65 +3785,74 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               if (composerRef.current) composerRef.current.setValue(message);
               else writeDraft(draftKey, message, draftOwnerRef.current);
             }
-            if (atts.length) plainCfg.restoreAttachments?.(atts);
+            if (atts.length) plainCfg.restoreAttachments?.(atts, sid);
           },
         });
         return;
       }
+      liveRunningRef.current = true;
       setLive({ parts: [], pendingApproval: null, running: true });
       setRunStart(Date.now());
       setRunning(sid, true);
-      try {
-        const url = await buildPlainStreamUrl({ chatId: sid, message: effectiveMessage, mode: plainCfg.mode, modeSource: plainCfg.modeSource, webSearch: plainCfg.webSearch, uploadIds, sessionId: plainCfg.guestSessionId, userLocation: plainCfg.guest ? plainCfg.guestLocation?.() : undefined, escalationOf, ghost: plainCfg.ghost });
-        // Chat switched while the >1500-char register POST was in flight — don't
-        // leave the sidebar "running" dot stuck (review M6b).
-        if (activeIdRef.current !== sid) { setRunning(sid, false); return; }
-        connectStream(sid, '', { url });
-      } catch (err) {
-        // The turn never started (the URL build / >1500-char register threw):
-        // RETRACT the optimistic echo and put the draft back (audit
-        // 2026-11-10, frontend-chat-ux #3). Before this, a failed send left
-        // the message sitting in the transcript with no answer, an empty
-        // composer and nothing to retry with. The echo and the staged
-        // attachments were both consumed BEFORE the URL build, so both are
-        // restored here. The send latch itself is untouched — a retry is just
-        // another send.
-        const withoutEcho = messagesRef.current.filter(m => m.id !== echoId);
-        plainCfg.onTranscriptChange?.(withoutEcho); // guest mirror: drop the echo too
-        setMessages(withoutEcho);
-        // Restore the text for a hand-off too (overrideMessage: the home
-        // composer was already cleared and the view's auto-start consumed the
-        // message — without this a failed long first send loses the prompt).
-        // An escalation's "Dig deeper" label is not a draft, so it is skipped.
-        if (!escalationOf) {
-          // Never clobber text the user started typing while the send was in
-          // flight; otherwise the failed draft is exactly what they had.
-          const cur = composerRef.current?.getValue() ?? '';
-          if (message && !cur.trim()) {
-            if (composerRef.current) composerRef.current.setValue(message);
-            else writeDraft(draftKey, message, draftOwnerRef.current); // the view unmounted mid-send
+      await plainSendChainRef.current.enqueue(async () => {
+        try {
+          const url = await buildPlainStreamUrl({ chatId: sid, message: effectiveMessage, mode: plainCfg.mode, modeSource: plainCfg.modeSource, webSearch: plainCfg.webSearch, uploadIds, sessionId: plainCfg.guestSessionId, userLocation: plainCfg.guest ? plainCfg.guestLocation?.() : undefined, escalationOf, ghost: plainCfg.ghost });
+          // Chat switched while the >1500-char register POST was in flight — don't
+          // leave the sidebar "running" dot stuck (review M6b).
+          if (activeIdRef.current !== sid) { liveRunningRef.current = false; setRunning(sid, false); return; }
+          await new Promise<void>((resolveOpen) => {
+            connectStream(sid, '', { url, onOpenOrSettle: resolveOpen });
+          });
+        } catch (err) {
+          // The turn never started (the URL build / >1500-char register threw):
+          // RETRACT the optimistic echo and put the draft back (audit
+          // 2026-11-10, frontend-chat-ux #3). Before this, a failed send left
+          // the message sitting in the transcript with no answer, an empty
+          // composer and nothing to retry with. The echo and the staged
+          // attachments were both consumed BEFORE the URL build, so both are
+          // restored here. The send latch itself is untouched — a retry is just
+          // another send.
+          const withoutEcho = messagesRef.current.filter(m => m.id !== echoId);
+          plainCfg.onTranscriptChange?.(withoutEcho); // guest mirror: drop the echo too
+          setMessages(withoutEcho);
+          // A Dig-deeper escalation's echo was armed for refusal retraction —
+          // clear it so a later refusal frame cannot target a gone echo.
+          if (escalationInFlightRef.current?.echoId === echoId) escalationInFlightRef.current = null;
+          // Restore the text for a hand-off too (overrideMessage: the home
+          // composer was already cleared and the view's auto-start consumed the
+          // message — without this a failed long first send loses the prompt).
+          // An escalation's "Dig deeper" label is not a draft, so it is skipped.
+          if (!escalationOf) {
+            // Never clobber text the user started typing while the send was in
+            // flight; otherwise the failed draft is exactly what they had.
+            const cur = composerRef.current?.getValue() ?? '';
+            if (message && !cur.trim()) {
+              if (composerRef.current) composerRef.current.setValue(message);
+              else writeDraft(draftKey, message, draftOwnerRef.current); // the view unmounted mid-send
+            }
+            // Re-stage the chips whenever THIS send emptied the bar. Not gated on
+            // !overrideMessage (review M3, 2026-11-11): a home-composer hand-off
+            // passes overrideMessage AND still consumes the bar through
+            // takeAttachments, so gating here silently dropped staged files on a
+            // failed first send — the same loss the text restore above exists to
+            // prevent. takeAttachments() having been called is exactly the
+            // condition, so restore whenever there is anything to restore.
+            if (atts.length) plainCfg.restoreAttachments?.(atts, sid);
           }
-          // Re-stage the chips whenever THIS send emptied the bar. Not gated on
-          // !overrideMessage (review M3, 2026-11-11): a home-composer hand-off
-          // passes overrideMessage AND still consumes the bar through
-          // takeAttachments, so gating here silently dropped staged files on a
-          // failed first send — the same loss the text restore above exists to
-          // prevent. takeAttachments() having been called is exactly the
-          // condition, so restore whenever there is anything to restore.
-          if (atts.length) plainCfg.restoreAttachments?.(atts);
+          toast.error(err instanceof Error && /Could not send this message/.test(err.message)
+            ? err.message
+            : 'Could not send the message.');
+          liveRunningRef.current = false;
+          setLive({ parts: [], pendingApproval: null, running: false });
+          setRunning(sid, false);
         }
-        toast.error(err instanceof Error && /Could not send this message/.test(err.message)
-          ? err.message
-          : 'Could not send the message.');
-        setLive({ parts: [], pendingApproval: null, running: false });
-        setRunning(sid, false);
-      }
+      });
       return;
     }
     const sendRoute = routeSend({
       hasSession: !!activeSession,
       hasContent: !!(message || (overrideImages?.length ?? pendingImages.length) || (opts?.overrideUploads ?? pendingUploads).length),
-      liveRunning: live.running,
+      liveRunning: live.running || liveRunningRef.current,
       sessionStatus: activeSession?.status,
       bypassRunningGuard: opts?.bypassRunningGuard,
     });
@@ -3630,7 +3901,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     // session exists, but TS can't see through the helper).
     if (!activeSession) return;
     const sid = activeSession.id;
-    const tmpId = `tmp-${Date.now()}`;
+    const tmpId = nextTmpEchoIdRef.current();
     // Auto-start sends carry the composer's initial images as an override;
     // interactive sends read the composer tray (pendingImages).
     const images: ChatImage[] = overrideImages ?? pendingImages.map(({ mediaType, data, name }) => ({ mediaType, data, name }));
@@ -3660,9 +3931,13 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     // Preserve `context` (the sidebar meter) across sends — replacing the whole
     // live object collapsed the Context section on EVERY send (visible flicker
     // + "the meter keeps wiping", owner-reported 2026-07-18).
+    liveRunningRef.current = true;
     setLive(l => ({ parts: [], pendingApproval: null, running: true, context: l.context, processes: l.processes }));
     setRunStart(Date.now());
     setRunning(sid, true);
+    let resolveStartRun!: () => void;
+    const trackedStart = new Promise<void>((r) => { resolveStartRun = r; });
+    startRunPromiseRef.current = trackedStart;
     try {
       await codingApi.startRun(sid, message, images, uploadIds);
       // Re-stamp the sidebar-mark grace window NOW: the server flipped
@@ -3672,34 +3947,68 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       setRunning(sid, true);
     } catch (e: any) {
       const busy = e?.response?.status === 409;
+      if (busy) {
+        // Wave 9C (Bug 1.3): 409 means a run IS already active server-side.
+        // Never flip live.running to false or drop Q2 — reconcile/attach AND
+        // steer Q2 straight into the live run (restoring draft only if steer fails).
+        if (activeIdRef.current === sid) {
+          liveRunningRef.current = true;
+          setLive(l => ({ ...l, running: true }));
+          setRunning(sid, true);
+          if (!esRef.current) connectStream(sid, '', { attach: true });
+          void resyncActive({ force: true });
+          try {
+            await codingApi.steerRun(sid, message, images, uploadIds);
+            const steerId = nextSteerEchoIdRef.current();
+            setMessages(prev => prev.map(m => (m.id === tmpId ? { ...m, id: steerId } : m)));
+            setPendingSteerIds(prev => new Set(prev).add(steerId));
+            lastCodingSendSucceededRef.current = true;
+            return;
+          } catch {
+            toast.error('A run is already in progress — could not queue your message.');
+            setMessages(prev => prev.filter(m => m.id !== tmpId));
+            const cur = composerRef.current?.getValue() ?? '';
+            if (!(overrideMessage !== undefined && cur.trim())) composerRef.current?.setValue(message);
+            if (imagesBackup.length) setPendingImages(imagesBackup.map(i => ({
+              mediaType: i.mediaType, data: i.data,
+              name: i.name ?? 'image',
+              previewUrl: (i as { previewUrl?: string }).previewUrl ?? `data:${i.mediaType};base64,${i.data}`,
+            })));
+            if (uploadsBackup.length) setPendingUploads(uploadsBackup);
+            return;
+          }
+        }
+        return;
+      }
       // Surface the backend's own message (e.g. the non-vision 400 that names
       // the configured model) instead of a bare generic — the optimistic
       // message is already rolled back either way.
-      toast.error(busy
-        ? 'A run is already in progress for this session.'
-        : (e?.response?.data?.error || 'Could not start the run.'));
+      toast.error(e?.response?.data?.error || 'Could not start the run.');
       setMessages(prev => prev.filter(m => m.id !== tmpId));
+      liveRunningRef.current = false;
       setLive(l => ({ parts: [], pendingApproval: null, running: false, context: l.context, processes: l.processes }));
       setRunning(sid, false);
       // Restore the message so the user can retry — but never clobber a draft
       // they typed while an override (auto-start) message was in flight.
-      if (!busy) {
-        const cur = composerRef.current?.getValue() ?? '';
-        if (!(overrideMessage !== undefined && cur.trim())) composerRef.current?.setValue(message);
-        // imagesBackup may be override (ChatImage — no previewUrl/name guarantees);
-        // rebuild the composer-tray shape, reusing the tray's own preview when present.
-        if (imagesBackup.length) setPendingImages(imagesBackup.map(i => ({
-          mediaType: i.mediaType, data: i.data,
-          name: i.name ?? 'image',
-          previewUrl: (i as { previewUrl?: string }).previewUrl ?? `data:${i.mediaType};base64,${i.data}`,
-        })));
-        // Restore the staged document chips too (7b5ee09b) — the Redis blobs
-        // still hold their TTL, so a retry can ride the same uploadIds.
-        if (uploadsBackup.length) setPendingUploads(uploadsBackup);
-      }
+      const cur = composerRef.current?.getValue() ?? '';
+      if (!(overrideMessage !== undefined && cur.trim())) composerRef.current?.setValue(message);
+      // imagesBackup may be override (ChatImage — no previewUrl/name guarantees);
+      // rebuild the composer-tray shape, reusing the tray's own preview when present.
+      if (imagesBackup.length) setPendingImages(imagesBackup.map(i => ({
+        mediaType: i.mediaType, data: i.data,
+        name: i.name ?? 'image',
+        previewUrl: (i as { previewUrl?: string }).previewUrl ?? `data:${i.mediaType};base64,${i.data}`,
+      })));
+      // Restore the staged document chips too (7b5ee09b) — the Redis blobs
+      // still hold their TTL, so a retry can ride the same uploadIds.
+      if (uploadsBackup.length) setPendingUploads(uploadsBackup);
       return;
+    } finally {
+      resolveStartRun();
+      if (startRunPromiseRef.current === trackedStart) startRunPromiseRef.current = null;
     }
     if (activeIdRef.current !== sid) return;
+    lastCodingSendSucceededRef.current = true;
     connectStream(sid, '', { attach: true });
   };
 
@@ -3714,11 +4023,18 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       void send();
       return;
     }
-    if (!activeSession || (!message && !pendingImages.length && !pendingUploads.length) || (!live.running && activeSession.status !== 'running') || steering) return;
+    const runActiveOrStarting = liveRunningRef.current || !!startRunPromiseRef.current;
+    if (!activeSession || (!message && !pendingImages.length && !pendingUploads.length) || ((!live.running && activeSession.status !== 'running') && !runActiveOrStarting) || steering) return;
     const images: ChatImage[] = pendingImages.map(({ mediaType, data, name }) => ({ mediaType, data, name }));
     const uploadIds = pendingUploads.map(a => a.uploadId);
     setSteering(true);
     try {
+      // Wave 9C (Bug 1.3): if startRun is still in flight, await it first so
+      // steerRun never races ahead and hits a false 409 "no active run".
+      if (startRunPromiseRef.current) {
+        await startRunPromiseRef.current;
+        if (activeIdRef.current !== activeSession.id) return;
+      }
       await codingApi.steerRun(activeSession.id, message, images, uploadIds);
       voice.discardRecording();
       composerRef.current?.clear();
@@ -3731,7 +4047,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // steer sent mid-run was invisible (the "queued messages not displayed"
       // bug). Captioned as queued until the run ends; the 'steer' SSE event
       // also lands in live parts (↳ steering: …) as the agent's fold-in signal.
-      const steerId = `steer-${Date.now()}`;
+      const steerId = nextSteerEchoIdRef.current();
       setMessages(prev => [...prev, {
         id: steerId,
         role: 'user',
@@ -3758,6 +4074,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         // live.running=true from this render's closure).
         const es = esRef.current; esRef.current = null; es?.close();
         if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
+        liveRunningRef.current = false;
         setLive(l => ({ ...l, parts: [], workers: undefined, verify: undefined, status: undefined, steps: undefined, running: false, pendingApproval: null }));
         setRunning(activeSession.id, false);
         void send(message, undefined, { bypassRunningGuard: true });
@@ -3776,21 +4093,160 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     } finally { setSteering(false); }
   };
 
+  /**
+   * Freeze any active continuation TaskCard immediately so its elapsed clock
+   * stops ticking while the server unwinds Turn 1.
+   */
+  const freezeRunningTaskCards = () => {
+    setMessages(prev => prev.map(m => {
+      if (!Array.isArray(m.parts) || !m.parts.some((p: any) => p?.type === 'task' && p.task?.status === 'running')) return m;
+      return {
+        ...m,
+        parts: m.parts.map((p: any) => p?.type === 'task' && p.task?.status === 'running'
+          ? { ...p, task: { ...p.task, status: 'waiting_user', note: 'Stopped.' } }
+          : p),
+      };
+    }));
+  };
+
+  /**
+   * Wave 9C (Bug 5.1): seamless Turn 1 -> Turn 2 stop/promote handover.
+   * Keeps the UI in a clean running/draining state (instead of flashing idle),
+   * optionally stops Turn 1 if the server did not already interrupt atomically,
+   * and runs an escalating poll until Turn 1 exits AND Turn 2 is evidenced
+   * (promoted/head pendingId claimed or persisted user count advanced) before
+   * attaching to Turn 2's live SSE stream.
+   */
+  const handoverToNextPlainTurn = async (
+    sid: string,
+    opts: { targetPendingId: string | null; prePersistedUserCount: number; alreadyInterrupted: boolean },
+  ) => {
+    const myGen = ++handoverGenRef.current;
+    esRef.current?.close(); esRef.current = null;
+    if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
+    if (drainProbeTimerRef.current) { clearTimeout(drainProbeTimerRef.current); drainProbeTimerRef.current = null; }
+    liveRunningRef.current = true;
+    setLive(l => ({
+      ...l,
+      parts: [],
+      workers: undefined,
+      verify: undefined,
+      check: undefined,
+      steps: undefined,
+      pendingApproval: null,
+      running: true,
+      stopping: false,
+      status: 'Starting next message…',
+    }));
+    setRunStart(Date.now());
+    setRunning(sid, true);
+    freezeRunningTaskCards();
+
+    if (!opts.alreadyInterrupted) {
+      try { await digbyApi.stopAgentRun(sid); } catch { /* best-effort */ }
+    }
+
+    let sawInactive = false;
+    for (let i = 0; i < HANDOVER_POLL_DELAYS_MS.length; i += 1) {
+      await new Promise<void>(r => setTimeout(r, HANDOVER_POLL_DELAYS_MS[i]));
+      if (activeIdRef.current !== sid || handoverGenRef.current !== myGen || esRef.current) return;
+      const reloaded = await reloadPlain(sid);
+      if (activeIdRef.current !== sid || handoverGenRef.current !== myGen || esRef.current) return;
+      const probed = await fetchPlainRunActive(sid);
+      if (activeIdRef.current !== sid || handoverGenRef.current !== myGen || esRef.current) return;
+      const active = probed !== null ? probed : (reloaded ? reloaded.running : null);
+      if (active === false) sawInactive = true;
+      const msgs = reloaded?.messages ?? messagesRef.current;
+      const latestMsg = msgs.length ? msgs[msgs.length - 1] : null;
+      const verdict = decideHandoverPollStep({
+        active,
+        sawInactive,
+        targetPendingId: opts.targetPendingId,
+        currentPendingRawIds: new Set(reloaded?.pendingRawIds ?? []),
+        prePersistedUserCount: opts.prePersistedUserCount,
+        currentPersistedUserCount: countPersistedUserMessages(msgs),
+        latestIsAssistant: latestMsg?.role === 'assistant',
+        hasMoreAttempts: i + 1 < HANDOVER_POLL_DELAYS_MS.length,
+      });
+      if (verdict === 'gone') {
+        markChatDeleted(sid);
+        return;
+      }
+      if (verdict === 'attach') {
+        reconnectRef.current.attempts = 0;
+        liveRunningRef.current = true;
+        setRunStart(Date.now());
+        setRunning(sid, true);
+        connectStream(sid, '', { attach: true });
+        void refreshQueue(sid);
+        return;
+      }
+      if (verdict === 'settled') {
+        liveRunningRef.current = false;
+        setLive(l => ({ ...l, parts: [], workers: undefined, verify: undefined, status: undefined, steps: undefined, running: false, stopping: false, pendingApproval: null }));
+        setRunning(sid, false);
+        void refreshQueue(sid);
+        return;
+      }
+    }
+  };
+
   const stopRun = async () => {
     if (plainRef.current) {
+      // Wave 9C (Bug 5.1): if queued messages are waiting behind Turn 1, keep
+      // a seamless handover state and attach to Turn 2 as soon as it drains.
+      const hasQueued = queueItemsRef.current.length > 0 || pendingSteerIdsRef.current.size > 0;
+      if (chatId && hasQueued) {
+        const prePersistedUserCount = countPersistedUserMessages(messagesRef.current);
+        const headPendingId = queueItemsRef.current[0]?.id ?? null;
+        toast.info('Stopped — starting next queued message');
+        await handoverToNextPlainTurn(chatId, {
+          targetPendingId: headPendingId,
+          prePersistedUserCount,
+          alreadyInterrupted: false,
+        });
+        return;
+      }
       // Plain stop (review H2): the stream's ES lives in THIS view — routing
       // through the page's handleStop closed only the page's (null) ES and was
       // a complete no-op that left the run streaming while lying "Stopped".
+      handoverGenRef.current += 1;
       setLive(l => ({ ...l, stopping: true }));
       esRef.current?.close(); esRef.current = null;
+      liveRunningRef.current = false;
       setLive({ parts: [], pendingApproval: null, running: false });
       setRunning(chatId, false);
-      // Cancel the run server-side too — an agent run parked on a question
-      // otherwise waits up to 60 min and keeps executing. (Chatless C3 sends
-      // have no per-chat endpoints — closing the ES above IS the stop.)
+      freezeRunningTaskCards();
+      // Cancel the run server-side BEFORE reloading history so reloadPlain never
+      // races ahead of stopAgentRun and re-hydrates a stale "running" TaskCard.
       if (chatId) {
-        void digbyApi.stopAgentRun(chatId).catch(() => {});
-        void reloadPlain(chatId);
+        const targetChatId = chatId;
+        void (async () => {
+          try { await digbyApi.stopAgentRun(targetChatId); } catch {}
+          await new Promise(r => setTimeout(r, 600));
+          if (activeIdRef.current !== targetChatId) return;
+          const reloaded = await reloadPlain(targetChatId);
+          // Cross-device safety: if another device queued a message that
+          // drained into Turn 2 right as Turn 1 stopped, attach seamlessly.
+          if (reloaded?.running && activeIdRef.current === targetChatId && !esRef.current) {
+            reconnectRef.current.attempts = 0;
+            liveRunningRef.current = true;
+            setRunStart(Date.now());
+            setRunning(targetChatId, true);
+            connectStream(targetChatId, '', { attach: true });
+            void refreshQueue(targetChatId);
+            return;
+          }
+          // If the backend took longer than 600ms to unwind an in-flight LLM call,
+          // do one follow-up sync so the settled card replaces any running state.
+          const stillRunning = messagesRef.current.some(m =>
+            Array.isArray(m.parts) && m.parts.some((p: any) => p?.type === 'task' && p.task?.status === 'running'),
+          );
+          if (stillRunning) {
+            await new Promise(r => setTimeout(r, 2500));
+            if (activeIdRef.current === targetChatId) void reloadPlain(targetChatId);
+          }
+        })();
       }
       toast.info('Stopped ✋');
       return;
@@ -3801,6 +4257,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       const r = await codingApi.stopRun(activeSession.id);
       if (!r.stopping) {
         esRef.current?.close();
+        liveRunningRef.current = false;
         setLive(l => ({ parts: [], pendingApproval: null, running: false, context: l.context, processes: l.processes }));
         setRunning(activeSession.id, false);
         reloadSession(activeSession.id);
@@ -3812,68 +4269,88 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   };
 
   /**
-   * "Send now" for a plain chat (ticket ea04454c): PROMOTE the just-queued row
-   * to the head, then STOP the live run so the finishing run's drain delivers it
-   * immediately. Promoted first, stopped second — reversing the order would let
-   * the drain pick a DIFFERENT row in the gap between the two calls.
+   * "Send now" for a plain chat (ticket ea04454c + Wave 9C Bug 5.1): PROMOTE
+   * the just-queued row to the head (passing `{ interrupt: true }` for atomic
+   * server promote-and-stop, falling back to `stopAgentRun`), then hold the
+   * handover state until Turn 1 exits and Turn 2 attaches cleanly.
    *
    * Fail-open by design: if the promote fails the message is still queued (it
    * will run when this turn finishes — exactly today's behaviour), so the
    * person never loses the text; they just keep waiting.
    */
   const promoteThenStop = async (sid: string, pendingId: string) => {
+    const prePersistedUserCount = countPersistedUserMessages(messagesRef.current);
+    let alreadyInterrupted = false;
     try {
-      const promoted = await digbyApi.promoteChatQueueItem(sid, pendingId);
+      const res = await digbyApi.promoteChatQueueItemDetailed(sid, pendingId, { interrupt: true });
       if (activeIdRef.current !== sid) return;
-      setQueueItems(withPositions(promoted));
+      setQueueItems(withPositions(res.queue));
+      alreadyInterrupted = res.interrupted;
     } catch {
       toast.error('Could not move that message to the front — it stays queued.');
       return;
     }
     toast.message('Sending now', { description: 'Stopping the current answer so your new message runs next.' });
-    await stopRun();
+    await handoverToNextPlainTurn(sid, {
+      targetPendingId: pendingId,
+      prePersistedUserCount,
+      alreadyInterrupted,
+    });
   };
 
   /**
-   * "Send now" on a CODING run (ticket ea04454c): stop the live run, wait for it
-   * to actually settle, then start the typed message as its own turn.
-   *
-   * ORDER AND THE SETTLE WAIT BOTH MATTER (adversarial review, blocking #1):
-   *  - sending first would simply STEER the run we are about to cancel, and the
-   *    text dies with it;
-   *  - sending immediately after the stop is refused too: stopRun only sets a
-   *    cooperative cancel flag, so the session row is still `running` and
-   *    queueAgentRun's ready→running gate answers 409 "A run is already in
-   *    progress" — the run dies AND the message is never sent (the worst of
-   *    both). So poll the session until it reports ready, bounded.
-   *
-   * Fail-safe: the draft is only cleared by send() when it SUCCEEDS, so if the
-   * wait times out the person's text is still in the composer, with an honest
-   * note that it was not sent.
+   * "Send now" on a CODING run (ticket ea04454c + Wave 9C Bug 5.2): stop the
+   * live run, wait for it to actually settle, then start the typed message as
+   * its own turn. Guarded by `interruptingRef` so double-clicks never launch
+   * parallel settle loops, and clears composer/images/uploads once send lands.
    */
   const interruptWithMessage = async () => {
+    if (interruptingRef.current) return;
     const message = (composerRef.current?.getValue() ?? '').trim();
     const images = pendingImages.slice();
     const uploads = pendingUploads.slice();
     if (!message && !images.length && !uploads.length) return;
     const sid = activeSession?.id;
     if (!sid) return;
-    await stopRun().catch(() => {});
-    // Bounded settle wait (~24 s): the worker polls its cancel flag every 2 s.
-    let settled = false;
-    for (let i = 0; i < 12 && !settled; i += 1) {
-      await new Promise((r) => setTimeout(r, 2000));
-      if (activeIdRef.current !== sid) return; // chat switched mid-wait
-      const s = await codingApi.getSession(sid, { messageLimit: 1 }).catch(() => null);
-      settled = !!s && (s as any).status === 'ready';
-    }
-    if (!settled) {
-      toast.error('Could not stop the run in time — your message was kept in the composer, not sent.', {
-        description: 'Send it again once the run has stopped.',
+    interruptingRef.current = true;
+    try {
+      await stopRun().catch(() => {});
+      // Bounded settle wait (~24 s): the worker polls its cancel flag every 2 s.
+      let settled = false;
+      for (let i = 0; i < 12 && !settled; i += 1) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (activeIdRef.current !== sid) return; // chat switched mid-wait
+        const s = await codingApi.getSession(sid, { messageLimit: 1 }).catch(() => null);
+        settled = !!s && (s as any).status === 'ready';
+      }
+      if (!settled) {
+        toast.error('Could not stop the run in time — your message was kept in the composer, not sent.', {
+          description: 'Send it again once the run has stopped.',
+        });
+        return;
+      }
+      lastCodingSendSucceededRef.current = false;
+      await send(message, images.length ? images : undefined, {
+        bypassRunningGuard: true,
+        overrideUploads: uploads.length ? uploads : undefined,
       });
-      return;
+      if (lastCodingSendSucceededRef.current && activeIdRef.current === sid) {
+        const cur = (composerRef.current?.getValue() ?? '').trim();
+        if (!cur || cur === message) composerRef.current?.clear();
+        voice.discardRecording();
+        if (images.length) {
+          const sentDatas = new Set(images.map(i => i.data));
+          setPendingImages(prev => prev.filter(i => !sentDatas.has(i.data)));
+        }
+        if (uploads.length) {
+          const sentUploadIds = new Set(uploads.map(u => u.uploadId));
+          setPendingUploads(prev => prev.filter(u => !sentUploadIds.has(u.uploadId)));
+        }
+        setImageNote(null);
+      }
+    } finally {
+      interruptingRef.current = false;
     }
-    await send(message, images.length ? images : undefined, { bypassRunningGuard: true, overrideUploads: uploads.length ? uploads : undefined });
   };
 
   // Publish send() into the markdown body for inline stat-card action buttons.
@@ -3893,18 +4370,29 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     setLive(l => ({ ...l, pendingApproval: null }));
   };
 
-  // ── Queued-message controls (ticket ea04454c) ──────────────────────────────
+  // ── Queued-message controls (ticket ea04454c + Wave 9C Bug 3.2) ────────────
   // Refresh the caller's own queue from the server (drain order is server truth;
-  // the panel never invents an order). Cheap: one indexed read, only called
-  // while a run is live or right after a control action.
+  // the panel never invents an order). When the queue signature changes mid-run
+  // (e.g. another device queued, reordered, or cancelled an item), reconcile
+  // the transcript via reloadPlain so queued bubbles stay in sync across devices.
   const refreshQueue = useCallback(async (sid: string | null) => {
-    if (!sid) { setQueueItems([]); return; }
+    if (!sid) {
+      lastQueueSigRef.current = null;
+      setQueueItems([]);
+      return;
+    }
     try {
       const items = await digbyApi.listChatQueue(sid);
       if (activeIdRef.current !== sid) return;
+      const nextSig = items.map(i => `${i.id}:${i.position}`).join(',');
+      const prevSig = lastQueueSigRef.current;
+      lastQueueSigRef.current = nextSig;
       setQueueItems(items);
+      if (prevSig !== null && prevSig !== nextSig && plainRef.current && !plainRef.current.guest) {
+        void reloadPlain(sid);
+      }
     } catch { /* the panel keeps its last known order; controls still work */ }
-  }, []);
+  }, [reloadPlain]);
   refreshQueueRef.current = refreshQueue;
 
   /** Shared wrapper: run a control call, adopt whatever queue it returns, and
@@ -3960,17 +4448,21 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   };
 
   /**
-   * "Run now" on a queued message: PROMOTE it to the head and STOP the live run
-   * so the drain picks it up immediately. Two ordered steps, because the drain
-   * only reads the queue when the current run's finally fires — promoting alone
-   * would just make it next whenever the person's current answer ends.
+   * "Run now" on a queued message (ea04454c + Wave 9C Bug 5.1): PROMOTE it to
+   * the head with `{ interrupt: true }` (falling back to stopAgentRun) and
+   * transition seamlessly into Turn 2's SSE stream via handoverToNextPlainTurn.
    */
   const runQueuedNow = async (pendingId: string) => {
     if (!chatId) return;
+    const targetSid = chatId;
+    const prePersistedUserCount = countPersistedUserMessages(messagesRef.current);
     setQueueBusy(true);
+    let alreadyInterrupted = false;
     try {
-      const promoted = await digbyApi.promoteChatQueueItem(chatId, pendingId);
-      setQueueItems(withPositions(promoted));
+      const res = await digbyApi.promoteChatQueueItemDetailed(targetSid, pendingId, { interrupt: true });
+      if (activeIdRef.current !== targetSid) return;
+      setQueueItems(withPositions(res.queue));
+      alreadyInterrupted = res.interrupted;
     } catch (err: any) {
       const fresh = queueFromError(err);
       if (fresh) setQueueItems(withPositions(fresh));
@@ -3979,26 +4471,34 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       return;
     }
     setQueueBusy(false);
-    // Now end the live run so the promoted row is delivered (the same cancel
-    // path the Stop button uses — never a second, parallel stop mechanism).
-    await stopRun();
+    await handoverToNextPlainTurn(targetSid, {
+      targetPendingId: pendingId,
+      prePersistedUserCount,
+      alreadyInterrupted,
+    });
   };
 
   /**
-   * Keep the queued-message panel truthful (ticket ea04454c): reload it when a
-   * run starts or ends and while anything is still queued. The server owns the
-   * order — the panel never guesses — so this one read is what makes a promote,
-   * cancel or reorder look right after a drain.
+   * Keep the queued-message panel truthful (ticket ea04454c + Wave 9C Bug 3.2):
+   * reload on run/idle transitions AND poll periodically (~4s, visible tabs
+   * only) while a plain run is active so queues added/cancelled on another
+   * device appear in real time.
    */
   useEffect(() => {
     if (!chatId) { setQueueItems([]); return; }
     // Idle with nothing queued: nothing to show, no request.
     if (!live.running && queueItems.length === 0) return;
     void refreshQueue(chatId);
+    if (!live.running || !plain || plain.guest) return;
+    const iv = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void refreshQueue(chatId);
+    }, 4000);
+    return () => { clearInterval(iv); };
     // queueItems is deliberately NOT a dependency (this effect feeds it); the
     // run/idle transition is the trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatId, live.running, refreshQueue]);
+  }, [chatId, live.running, plain?.guest, refreshQueue]);
 
   // Live countdown for a pending question's soft deadline. expiresAt is an
   // ABSOLUTE epoch — a throttled background interval just recomputes the true
@@ -4025,18 +4525,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   useEffect(() => {
     if (!chatId || plainRef.current?.guest) return;
     const ac = new AbortController();
-    void confirmationsApi.getPending({ signal: ac.signal })
-      .then((rows) => {
-        if (ac.signal.aborted || activeIdRef.current !== chatId) return;
-        const match = rows.find((r) => r.chatId === chatId && r.kind === 'question');
-        if (!match) return;
-        const hydrated = pendingQuestionFromConfirmation(match);
-        if (!hydrated.questionId) return;
-        setLive((l) => (l.pendingQuestion?.questionId === hydrated.questionId ? l : { ...l, pendingQuestion: hydrated }));
-      })
-      .catch(() => undefined);
+    void reconcilePendingQuestion(chatId, ac.signal);
     return () => ac.abort();
-  }, [chatId]);
+  }, [chatId, reconcilePendingQuestion]);
 
   const answerQuestion = async (payload: StructuredQuestionSubmit) => {
     const q = live.pendingQuestion;
@@ -4120,7 +4611,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     // the live run (coding). Interrupting is its own small button
     // (onInterrupt below), so the circle never changes meaning
     // between sends.
-    if (live.running) {
+    if (live.running || liveRunningRef.current) {
       if (plain) void send(spoken);
       else void steer();
       return;
@@ -4304,6 +4795,16 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 (owner: the finished deck lived only in the Files tab). Coding
                 sessions only; hidden while a run is live. */}
             {sessionResult && <TaskResultSection task={sessionResult} />}
+            {/* Card-to-Chat: sticky status & 1-tap resolution bar for chats opened from Waiting on You */}
+            {plain && (() => {
+              const fc = messages.find((m) => m.plainMeta?.kind === 'finding_context' && m.plainMeta?.findingContext)?.plainMeta?.findingContext;
+              return fc ? (
+                <FindingContextBar
+                  meta={fc}
+                  refreshKey={`${plainTurnCompletedCount}:${assistantMessageCount}`}
+                />
+              ) : null;
+            })()}
             {messages.length === 0 && !live.running && (
               <div className="h-full min-h-[40vh] flex flex-col items-center justify-center text-center text-muted-foreground gap-2 px-6">
                 {plain && chatAssistant ? (
@@ -5368,8 +5869,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               },
             }}
             topContent={plain ? (
-              // CHAT-15: the notes attached to this chat ride above the upload chips (signed-in adults' own chats).
-              plain.guest || isKid || !chatId ? (plain.attachmentsBar ?? undefined) : <><AttachedNotesBar chatId={chatId} refreshSignal={live.running} />{plain.attachmentsBar}</>
+              // CHAT-15 + StepCard: pinned step card & attached notes ride above upload chips (signed-in adults' own chats).
+              plain.guest || isKid || !chatId ? (plain.attachmentsBar ?? undefined) : <><StepCard chatId={chatId} /><AttachedNotesBar chatId={chatId} refreshSignal={live.running} />{plain.attachmentsBar}</>
             ) : pendingImages.length > 0 || pendingUploads.length > 0 || imageNote ? (
               <>
                 {pendingImages.length > 0 && (
@@ -5408,20 +5909,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   callers (optionalAuthenticate → ownerUserId null) and the
                   chatless /stream send carries uploadId params, so nothing
                   about the posture was backend-enforced. */}
-              <button type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className={COMPOSER_ATTACH_BTN}
-                title={plain ? tComposer('addFiles') : tComposer('addFilesCoding')}
-                aria-label={tComposer('attachFiles')}>
-                <Plus className="size-[17px]" strokeWidth={1.75} />
-              </button>
-              <button type="button"
-                onClick={() => folderInputRef.current?.click()}
-                className={COMPOSER_TOOL_BTN}
-                title={tComposer('addFolder')}
-                aria-label={tComposer('attachFolder')}>
-                <FolderUp className="size-[16px]" strokeWidth={1.75} />
-              </button>
+              {/* ONE attach control opening the shared menu (Upload files ·
+                  Upload folder) — no separate folder icon in the toolbar;
+                  drag-and-drop folders/ZIP still work. */}
+              <ComposerAttachMenu
+                onPickFiles={() => fileInputRef.current?.click()}
+                onPickFolder={() => folderInputRef.current?.click()}
+                filesTitle={plain ? tComposer('addFiles') : tComposer('addFilesCoding')}
+              />
               {/* Ghost mode (2026-10-22) — the ONE ghost toggle beside the
                   composer (integ/ghost-composer: #1897's signed-in toggle and
                   the feat/ghost-composer-toggle branch merged into this one
@@ -5533,7 +6028,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           id: 'browser',
           label: WORKSPACE_SECTION_LABELS.browser,
           icon: <Globe className="size-3.5" />,
-          node: <BrowserActivityView activity={browserActivity} live={live.running} />,
+          node: <BrowserActivityView activity={browserActivity} live={live.running} panelMaximized={panelMaximized} onTogglePanelMaximize={togglePanelMaximize} panelMaximizeUnavailable={panelAction === 'none'} />,
         };
         return <>
         {panelOpen && (
@@ -5585,9 +6080,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           {/* Resize handle — md+ only (below md the panel is a fixed-width
               slide-over drawer, so the handle hides with the media query). */}
           <ResizeHandle
-            onPointerDown={panelRail.startResize}
-            onReset={panelRail.reset}
-            onNudge={panelRail.nudge}
+            onPointerDown={(e) => { setPanelZoomPrev(null); panelRail.startResize(e, panelRenderedWidth()); }}
+            onReset={() => { setPanelZoomPrev(null); panelRail.reset(); }}
+            onNudge={(dx) => { setPanelZoomPrev(null); panelRail.nudge(dx, panelRenderedWidth()); }}
             label="Resize workspace panel"
             className="hidden md:flex absolute left-0 top-0 h-full w-2.5 -ml-1.5 z-(--z-raised)"
           />

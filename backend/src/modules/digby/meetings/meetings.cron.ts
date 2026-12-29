@@ -15,6 +15,7 @@
  * transcripts still expire.
  */
 
+import { sweepStaleLocalMeetings } from './local-meeting.service';
 import { runMeetingsAutoJoinOnce } from './meeting-calendar';
 import { resumeOrphanedPumps } from './meeting-pump';
 import { runMeetingRetentionOnce } from './meeting-transcript';
@@ -30,6 +31,12 @@ export async function runMeetingsCronOnce(now = new Date()): Promise<string> {
   const parts: string[] = [];
   parts.push(await runMeetingsAutoJoinOnce(now).catch((e) => `auto-join failed: ${String(e?.message ?? e)}`));
   parts.push(await runPreCallDossiersOnce(now).catch((e) => `pre-call failed: ${String(e?.message ?? e)}`));
+  try {
+    const swept = await sweepStaleLocalMeetings(now);
+    if (swept) parts.push(`swept ${swept} local meeting(s)`);
+  } catch (e: any) {
+    parts.push(`local sweep failed: ${String(e?.message ?? e).slice(0, 60)}`);
+  }
   try {
     const n = await resumeOrphanedPumps(now);
     if (n) parts.push(`resumed ${n} pump(s)`);

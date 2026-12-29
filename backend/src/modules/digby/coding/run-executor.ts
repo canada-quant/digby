@@ -100,7 +100,7 @@ import {
 import type { CodingSessionShape } from './coding-data.service';
 import {
   acquireSessionRunLock, refreshSessionRunLock, releaseSessionRunLock, runLockOwnerToken,
-  takeRunCancelRequest, drainSteerMessages, drainResolutions, readRunCancelActor,
+  takeRunCancelRequest, clearRunCancel, drainSteerMessages, drainResolutions, readRunCancelActor,
 } from './session-run-lock';
 import { hookAlarmCauseAwareDisabled, terminalRunCauseExtra } from '../platform/alarm-cause';
 import { applyApprovalResolution, denyPendingForSession } from './approval-registry';
@@ -455,8 +455,13 @@ async function ensureRunnable(session: CodingSessionShape, userId: string, resto
     // legacy short-circuit.
     const provider = session.project?.provider;
     if (!provider || provider === 'blank') return { error: null, reprovisioned: false };
-    const { isUsableWorktree } = await import('./workspace.service');
-    if (await isUsableWorktree(session.worktreePath!)) return { error: null, reprovisioned: false };
+    const ws = await import('./workspace.service');
+    if (await ws.isUsableWorktree(session.worktreePath!)) {
+      if (typeof ws.ensureWorktreeLocked === 'function') {
+        await ws.ensureWorktreeLocked(session.worktreePath!).catch(() => {});
+      }
+      return { error: null, reprovisioned: false };
+    }
     logger.warn(`coding workspace: session ${session.id} worktree exists but is not a usable git repo — re-provisioning from the mirror (#142)`);
   }
   const project = session.project;
@@ -751,6 +756,14 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   // process has, so an older in-process write cannot outrank it before the
   // first poll tick below (a write committed after the read began is kept).
   primePermissionMode(id, session.permissionMode, sessionReadStartedAt);
+
+  // Foreground priority: immediately preempt any in-flight post-turn self-improvement
+  // review for this coding chat when a new live human turn begins.
+  if (triggerKind === 'user' && id) {
+    void import('../skills/background-review.service')
+      .then((m) => m.cancelForLiveTurn(id))
+      .catch(() => {});
+  }
 
   // ── Project-level coding agent override (owner ask 2026-09-04): the
   // project's codingModel setting (side-panel picker, folder-inherited) WINS
@@ -1166,7 +1179,9 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   // see coalesced frames. Ordering is preserved: any non-delta event flushes
   // the buffer first, and 'complete'/'error' (below) flush via the same path.
   // accumulate() stays per-delta — the persisted transcript is lossless.
-  const coalescer = createDeltaCoalescer((kind, delta) => pushRunEvent(id, kind, { delta }));
+  const coalescer = createDeltaCoalescer((kind, delta, workerHandle) =>
+    pushRunEvent(id, kind, workerHandle ? { delta, handle: workerHandle } : { delta }),
+  );
   // Review 2026-09-13 issue 10: coalesce subagent deltas too. Workers stream
   // 'subagent:text'/'subagent:reasoning' per provider chunk in the SAME
   // {delta} shape, and they bypassed the coalescer — 89% of a day's ~2.5M
@@ -1195,10 +1210,8 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   const emit = (type: string, data: any) => {
     if (type === 'context' && typeof data?.usage?.totalCostUsd === 'number' && Number.isFinite(data.usage.totalCostUsd)) runSpendUsd = data.usage.totalCostUsd;
     if (COALESCED_DELTA_KINDS.has(type)) {
-      // Review 2026-09-13 issue 10: the coalescer compares kinds by equality
-      // only; its DeltaKind type predates the subagent kinds (widening it is a
-      // delta-coalescer.ts follow-up), hence the cast.
-      coalescer.push(type as DeltaKind, data?.delta || '');
+      const workerHandle = typeof data?.handle === 'string' && data.handle ? data.handle : undefined;
+      coalescer.push(type as DeltaKind, data?.delta || '', workerHandle);
     } else {
       coalescer.flush();
       pushRunEvent(id, type, data);
@@ -1510,30 +1523,46 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   // A Stop ALSO releases any pending approval/question wait immediately —
   // otherwise a run parked inside awaitApproval/awaitAnswer sits out the
   // 14-min/60-min registry timeout before finalizing (LEG 2c).
+  // Non-reentrant latch prevents overlapping polls during slow Redis/DB ticks,
+  // and Postgres refreshPermissionMode is throttled to once per 15 s (~87% DB
+  // query reduction while still catching permission mode switches promptly).
+  const PERMISSION_REFRESH_INTERVAL_MS = 15_000;
+  let cancelPollInFlight = false;
+  let lastPermissionRefreshAt = 0;
   const cancelPoll = setInterval(() => {
-    void takeRunCancelRequest(id).then(requested => {
-      if (!requested) return;
-      cancelRun(id);
-      denyPendingForSession(id);   // parked approval waits → 'deny' now
-      resolvePendingForSession(id); // parked ask_user waits → null now
-      emit('stopped', {}); // attached UIs show "Stopping…" (parity with the controller's stopRun) — routed through emit so buffered deltas flush FIRST (0c158104 review F1: coalesced text must not land after 'stopped')
-    }).catch(() => {});
-    // Approval/question resolutions arrive cross-process (the web endpoints
-    // RPUSH the session's mailbox — LEG 2c); apply each to the process-local
-    // registries. Unknown/expired ids → false — a late click is a no-op.
-    void drainResolutions(id).then(entries => {
-      for (const e of entries) {
-        if (e.kind === 'approval') applyApprovalResolution(e.id, e.decision as 'allow' | 'always' | 'deny');
-        else applyQuestionResolution(e.id, e.answer);
-      }
-    }).catch(() => {});
-    // Live permission mode: a mode change made by ANOTHER process (the web
-    // side panel while this worker executes) cannot reach this process's
-    // in-process publish, so re-read the column on the same tick; the agent
-    // loop resolves it (narrow-only — never wider than the run's start mode)
-    // before its next tool call. Fail-safe: a failed read leaves the last
-    // known mode in place.
-    void refreshPermissionMode(id).catch(() => {});
+    if (cancelPollInFlight) return;
+    cancelPollInFlight = true;
+    const nowMs = Date.now();
+    const shouldRefreshPerm = nowMs - lastPermissionRefreshAt >= PERMISSION_REFRESH_INTERVAL_MS;
+    if (shouldRefreshPerm) lastPermissionRefreshAt = nowMs;
+    const tasks: Promise<unknown>[] = [
+      takeRunCancelRequest(id, claimed.id).then(requested => {
+        if (!requested) return;
+        cancelRun(id);
+        denyPendingForSession(id);   // parked approval waits → 'deny' now
+        resolvePendingForSession(id); // parked ask_user waits → null now
+        emit('stopped', {}); // attached UIs show "Stopping…" (parity with the controller's stopRun) — routed through emit so buffered deltas flush FIRST (0c158104 review F1: coalesced text must not land after 'stopped')
+      }).catch(() => {}),
+      // Approval/question resolutions arrive cross-process (the web endpoints
+      // RPUSH the session's mailbox — LEG 2c); apply each to the process-local
+      // registries. Unknown/expired ids → false — a late click is a no-op.
+      drainResolutions(id).then(entries => {
+        for (const e of entries) {
+          if (e.kind === 'approval') applyApprovalResolution(e.id, e.decision as 'allow' | 'always' | 'deny');
+          else applyQuestionResolution(e.id, e.answer);
+        }
+      }).catch(() => {}),
+    ];
+    if (shouldRefreshPerm) {
+      // Live permission mode: a mode change made by ANOTHER process (the web
+      // side panel while this worker executes) cannot reach this process's
+      // in-process publish, so re-read the column on a 15 s cadence; the agent
+      // loop resolves it (narrow-only — never wider than the run's start mode)
+      // before its next tool call. Fail-safe: a failed read leaves the last
+      // known mode in place.
+      tasks.push(refreshPermissionMode(id).catch(() => {}));
+    }
+    void Promise.allSettled(tasks).finally(() => { cancelPollInFlight = false; });
   }, 2_000);
   cancelPoll.unref?.();
 
@@ -3346,6 +3375,9 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
         : undefined;
       const finalStatus = runError ? 'failed' : isRunCancelled(id) ? 'cancelled' : providerKilledCause ? 'failed' : 'completed';
       await finalizeAgentRun(claimed.id, finalStatus, causeChain ?? providerKilledCause).catch(() => {});
+      // Wave 9B Class 2.2: clear any unconsumed run-scoped cancel key after
+      // terminal finalize so stale stop requests cannot linger in Redis.
+      await clearRunCancel(id, claimed.id).catch(() => {});
       // Ticket ff262da5 (todo 4ecfd309, 2026-10-16): the shared dev container
       // outlives sessions, so this run's untracked background processes would
       // survive it forever (the 2026-10-16 census: 54 session daemons, 311
@@ -3646,7 +3678,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
                 const isSup = chatFlags?.isSupervisor === true || chatFlags?.isProjectSupervisor === true;
                 const ownerWatchTurn = !humanTyped && claimed.input?.origin === 'schedule' && !isSup;
                 if (!humanTyped && !ownerWatchTurn) return;
-                m.scheduleSelfImprovementReview({
+                return m.runSelfImprovementReview({
                   userId,
                   chatId: id,
                   assistantMessageId: assistId,

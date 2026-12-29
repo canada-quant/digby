@@ -30,8 +30,15 @@ import {
   upsertProceduralLearning,
 } from '../memory/procedural-learnings.service';
 import { redactInboundSecrets } from '../platform/secret-scan';
-import { scanSkill, type ScanVerdict } from './skill-scan';
+import { foldLine, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md';
+import {
+  hasUnsafeAutoApproveFinding,
+  scanSkill,
+  UNSAFE_AUTO_APPROVE_CATEGORIES,
+  type ScanVerdict,
+} from './skill-scan';
 import { SkillScanError, blockedMessage, scanResultDto } from './skill-scan-records';
+import { createSuggestionFromRun } from './skill-suggestions.service';
 import { deleteUserSkill } from './user-skills.service';
 
 export const SKILL_ROI_NAMESPACE_PREFIX = 'skill-roi' as const;
@@ -177,9 +184,11 @@ export interface CaptureLearningResult {
   title: string;
   instruction: string;
   triggerHint: string;
-  status: 'proposed';
+  status: 'approved' | 'proposed';
   secretsRedacted: boolean;
   deduplicated?: boolean;
+  suggestionId?: string;
+  skillId?: string;
   scan?: { verdict: ScanVerdict; warnings: number };
   roi: SkillRoiScore;
 }
@@ -655,14 +664,28 @@ export async function applySkillCuratorAction(
   const namespace = skillRoiNamespace(input.userId);
   const existing = await storeGet<SkillRoiRecord>(namespace, skillKey);
 
-  let ownedSkill: { id: string; name: string; createdAt: Date; updatedAt: Date } | null = null;
+  let ownedSkill: { id: string; name: string; description?: string; body?: string; createdAt: Date; updatedAt: Date } | null = null;
   if (typeof prisma?.userSkill?.findFirst === 'function') {
-    ownedSkill = await prisma.userSkill
-      .findFirst({
-        where: { userId: input.userId, name: skillKey },
-        select: { id: true, name: true, createdAt: true, updatedAt: true },
-      })
-      .catch(() => null);
+    if (existing?.skillId) {
+      ownedSkill = await prisma.userSkill
+        .findFirst({
+          where: { id: existing.skillId, userId: input.userId },
+          select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
+        })
+        .catch(() => null);
+    } else if (!existing || existing.source !== 'procedural_learning') {
+      // Only fall back to name lookup (including hyphenated slug) when no unlinked
+      // procedural_learning ROI row exists — avoids touching an unrelated hand-written
+      // UserSkill whose name collided with a /learn mirror.
+      const hyphenKey = skillKey.replace(/_/g, '-');
+      const nameMatch = hyphenKey !== skillKey ? { in: [skillKey, hyphenKey] } : skillKey;
+      ownedSkill = await prisma.userSkill
+        .findFirst({
+          where: { userId: input.userId, name: nameMatch },
+          select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
+        })
+        .catch(() => null);
+    }
   }
 
   const resolvedSkillId = existing?.skillId ?? ownedSkill?.id ?? null;
@@ -734,6 +757,36 @@ export async function applySkillCuratorAction(
     await setProceduralLearningStatus('user', input.userId, resolvedLearningId, 'rejected').catch(() => undefined);
   }
   if (resolvedSkillId) {
+    // Fail-closed SHA-256 safety backup (including attached references) BEFORE removing an owned skill.
+    const toBackup = ownedSkill?.body !== undefined
+      ? ownedSkill
+      : (typeof prisma?.userSkill?.findFirst === 'function'
+          ? await prisma.userSkill.findFirst({
+              where: { id: resolvedSkillId, userId: input.userId },
+              select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
+            }).catch(() => null)
+          : null);
+    if (toBackup && typeof toBackup.body === 'string') {
+      const [{ recordSkillRevision }, { listUserSkillReferences, toReferenceMap }] = await Promise.all([
+        import('./skill-ledger.service'),
+        import('./skill-references.service'),
+      ]);
+      const refRows = await listUserSkillReferences(input.userId, toBackup.id).catch(() => []);
+      const refMap = refRows.length > 0 ? toReferenceMap(refRows) : null;
+      await recordSkillRevision({
+        userId: input.userId,
+        skillName: toBackup.name,
+        skillId: toBackup.id,
+        previousDescription: toBackup.description ?? '',
+        nextDescription: toBackup.description ?? '',
+        previousBody: toBackup.body,
+        nextBody: toBackup.body,
+        references: refMap,
+        previousReferences: refMap,
+        reason: 'Safety backup before archiving via Skill Curator',
+        source: 'pre_rollback',
+      });
+    }
     try {
       await deleteUserSkill(input.userId, resolvedSkillId);
       deletedSkillId = resolvedSkillId;
@@ -766,9 +819,11 @@ export async function applySkillCuratorAction(
  * `/learn` quick-capture helper:
  *  1. Redacts inbound credentials/secrets (`redactInboundSecrets`) across title,
  *     instruction, and triggerHint BEFORE deriving keys or storing anything.
- *  2. Runs `skill-scan.ts` safety checks (refusing blocking findings with 422).
- *  3. Stores a governed `proposed` user-scope procedural learning candidate
- *     (never auto-approved into prompts until reviewed).
+ *  2. Runs fail-closed `skill-scan.ts` safety checks (refusing blocking findings
+ *     and unsafe prompt-injection/safety-bypass/exfiltration/hidden-unicode
+ *     categories with 422).
+ *  3. Saves and auto-approves the user-scope procedural learning and mirrors it
+ *     to a live `UserSkill` (with SHA-256 revision rollback) so it activates right away.
  *  4. Initializes (or links, preserving counters) a durable ROI baseline entry
  *     in `context-store.ts` (`['skill-roi', 'user', userId]`).
  */
@@ -811,14 +866,20 @@ export async function captureLearningFromChat(
 
   const derivedKey = normalizeLearningKey(cleanTitle);
 
-  // Safety scan via skill-scan.ts (blocks hidden bidi unicode or any surviving credential).
+  // Safety scan via skill-scan.ts on redacted raw text before sanitization (blocks hidden bidi unicode,
+  // surviving credentials, prompt injection, safety bypass, and exfiltration patterns).
   const scan = scanSkill({
     name: derivedKey || cleanTitle,
-    description: cleanTrigger,
-    body: cleanInstruction,
+    description: redactedTrigger || redactedTitle,
+    body: redactedInstruction,
   });
-  if (scan.verdict === 'block') {
-    throw new SkillScanError(scanResultDto(scan), blockedMessage(scan, 'The captured skill'));
+  if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) {
+    const firstUnsafe = scan.findings.find((f) => UNSAFE_AUTO_APPROVE_CATEGORIES.has(f.category));
+    const msg =
+      scan.verdict === 'block'
+        ? blockedMessage(scan, 'The captured skill')
+        : `The captured skill was not saved: the safety scan flagged an unsafe instruction (${firstUnsafe?.message ?? 'unsafe pattern'}).`;
+    throw new SkillScanError(scanResultDto(scan), msg);
   }
 
   const saved = await upsertProceduralLearning({
@@ -829,7 +890,7 @@ export async function captureLearningFromChat(
     rule: cleanInstruction,
     source: 'user',
     sourceChatId: input.sourceChatId ?? null,
-    autoApprove: false,
+    autoApprove: true,
   });
 
   if (!saved.ok) {
@@ -877,15 +938,76 @@ export async function captureLearningFromChat(
 
   await storePut(namespace, roiKey, roiRecord as unknown as Record<string, unknown>);
 
+  // Best-effort mirror to a live UserSkill + accepted skill_suggestions audit row
+  // so /learn activates immediately with SHA-256 rollback anytime in Account → Skills.
+  let suggestionId: string | undefined;
+  let skillId: string | undefined;
+  const suggestionName = (roiKey || cleanTitle)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  const suggestionDelegate = (prisma as any)?.skillSuggestion;
+  const userSkillDelegate = (prisma as any)?.userSkill;
+  const scanDelegate = (prisma as any)?.skillScan;
+  if (
+    SKILL_NAME_RE.test(suggestionName) &&
+    typeof suggestionDelegate?.create === 'function' &&
+    typeof suggestionDelegate?.findFirst === 'function' &&
+    typeof suggestionDelegate?.count === 'function' &&
+    typeof scanDelegate?.create === 'function'
+  ) {
+    try {
+      const description = foldLine(cleanTrigger || cleanTitle).slice(0, SKILL_LIMITS.descriptionMax);
+      if (description) {
+        const canAutoApproveSkill = typeof userSkillDelegate?.create === 'function';
+        const outcome = await createSuggestionFromRun(
+          {
+            userId: input.userId,
+            sourceChatId: input.sourceChatId ?? null,
+            agent: null,
+          },
+          {
+            name: suggestionName,
+            description,
+            body: saved.learning.rule,
+            rationale: input.sourceChatId
+              ? 'Captured from chat via /learn.'
+              : 'Captured via Account → Skills → Teach.',
+            trigger: 'user_request',
+          },
+          { autoApprove: canAutoApproveSkill },
+        );
+        if (outcome.ok) {
+          suggestionId = outcome.suggestionId;
+          if (outcome.skillId) {
+            skillId = outcome.skillId;
+            await storePut(namespace, roiKey, {
+              ...roiRecord,
+              source: 'user_skill',
+              skillId: outcome.skillId,
+              updatedAt: nowIso,
+            } as unknown as Record<string, unknown>).catch(() => undefined);
+          }
+        }
+      }
+    } catch {
+      // Best-effort mirror: approved procedural learning + ROI baseline are already persisted.
+    }
+  }
+
   return {
     id: saved.learning.id,
     key: roiKey,
     title: cleanTitle,
     instruction: saved.learning.rule,
     triggerHint: saved.learning.trigger,
-    status: 'proposed',
+    status: saved.learning.status === 'approved' ? 'approved' : 'proposed',
     secretsRedacted,
     ...(saved.deduplicated ? { deduplicated: true } : {}),
+    ...(suggestionId ? { suggestionId } : {}),
+    ...(skillId ? { skillId } : {}),
     scan: { verdict: scan.verdict, warnings: scan.counts.warn },
     roi: computeSkillRoiScore(roiRecord, now),
   };

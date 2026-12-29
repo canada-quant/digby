@@ -28,6 +28,7 @@ import {
   type SelfImprovementActionReceipt,
   type SelfImprovementReviewEntry,
 } from '@/lib/api/skills';
+import { memoryStudioApi } from '@/lib/api/memory-studio';
 
 export interface SelfImprovementReviewsPillProps {
   reviews?: ReadonlyArray<SelfImprovementReviewEntry> | null;
@@ -39,6 +40,13 @@ export interface SelfImprovementReviewsPillProps {
 }
 
 const SKILLS_HREF = '/account?tab=skills';
+const LEARNINGS_HREF = '/account?tab=memory';
+
+function undoKeyFor(action: SelfImprovementActionReceipt): string | null {
+  if (action.revId) return `rev:${action.revId}`;
+  if (action.kind === 'procedural_learning' && action.learningId) return `lrn:${action.learningId}`;
+  return null;
+}
 
 export function SelfImprovementReviewsPill({
   reviews,
@@ -62,25 +70,49 @@ export function SelfImprovementReviewsPill({
   const isMulti = validReviews.length >= 2;
 
   const handleUndo = async (action: SelfImprovementActionReceipt) => {
-    const revId = action.revId;
-    if (!revId || readOnly || reverting[revId] || reverted[revId]) return;
-    setReverting((cur) => ({ ...cur, [revId]: true }));
+    const key = undoKeyFor(action);
+    if (!key || readOnly || reverting[key] || reverted[key]) return;
+    setReverting((cur) => ({ ...cur, [key]: true }));
     try {
-      await skillsApi.rollbackRevision(revId);
-      setReverted((cur) => ({ ...cur, [revId]: true }));
-      toast.success(t('selfImprovementRevertedToast'));
+      if (action.revId) {
+        await skillsApi.rollbackRevision(action.revId);
+        setReverted((cur) => ({ ...cur, [key]: true }));
+        toast.success(t('selfImprovementRevertedToast'));
+      } else if (action.learningId) {
+        await memoryStudioApi.patchLearning(action.learningId, {
+          status: 'archived',
+          ...(action.learningScopeType ? { scopeType: action.learningScopeType } : {}),
+          ...(action.learningScopeId ? { scopeId: action.learningScopeId } : {}),
+        });
+        setReverted((cur) => ({ ...cur, [key]: true }));
+        toast.success(t('selfImprovementLearningRevertedToast'));
+      }
     } catch (err) {
-      toast.error(skillApiErrorMessage(err, t('selfImprovementRevertFailed')));
+      const fallback = action.revId
+        ? t('selfImprovementRevertFailed')
+        : t('selfImprovementLearningRevertFailed');
+      toast.error(skillApiErrorMessage(err, fallback));
     } finally {
       setReverting((cur) => {
         const next = { ...cur };
-        delete next[revId];
+        delete next[key];
         return next;
       });
     }
   };
 
   const renderActionLabel = (action: SelfImprovementActionReceipt) => {
+    if (!readOnly && action.kind === 'procedural_learning' && action.learningId) {
+      return (
+        <a
+          href={LEARNINGS_HREF}
+          data-self-improvement-learning-link
+          className="text-ink underline decoration-line-2 underline-offset-[2px] transition-colors hover:decoration-ink"
+        >
+          {action.label}
+        </a>
+      );
+    }
     if (!readOnly && action.skillId && action.skillName) {
       const idx = action.label.indexOf(action.skillName);
       if (idx >= 0) {
@@ -117,10 +149,10 @@ export function SelfImprovementReviewsPill({
   };
 
   const renderUndoControl = (action: SelfImprovementActionReceipt) => {
-    const revId = action.revId;
-    if (readOnly || !revId) return null;
-    const isBusy = !!reverting[revId];
-    const isDone = !!reverted[revId];
+    const key = undoKeyFor(action);
+    if (readOnly || !key) return null;
+    const isBusy = !!reverting[key];
+    const isDone = !!reverted[key];
     if (isDone) {
       return (
         <span
@@ -203,7 +235,7 @@ export function SelfImprovementReviewsPill({
         >
           {isMulti ? (
             validReviews.map((review) => {
-              const actionsWithDetails = review.actions.filter((a) => (!readOnly && !!a.revId) || !!a.reason);
+              const actionsWithDetails = review.actions.filter((a) => (!readOnly && !!undoKeyFor(a)) || !!a.reason);
               return (
                 <div key={review.id} data-self-improvement-review-row className="space-y-1">
                   <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[12px]">

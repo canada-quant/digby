@@ -7,6 +7,8 @@
  * workspace (or a server session take a client binding).
  */
 
+import { readFileSync } from 'node:fs';
+import * as path from 'node:path';
 import {
   ClientWorkspace, ClientOpError, clientWorkspaceGate, deliverClientOpReply, parseClientWorkspaceBinding,
   registerClientPresence, readClientPresence, releaseClientPresence, CLIENT_UNAVAILABLE_TOOLS,
@@ -276,5 +278,41 @@ describe('binding validation', () => {
     expect(parseClientWorkspaceBinding({ ...binding(), root: '' })).toBeNull();
     expect(parseClientWorkspaceBinding({ ...binding(), opTimeoutMs: 10 ** 9 })?.opTimeoutMs).toBe(600_000);
     expect(parseClientWorkspaceBinding({ ...binding(), opTimeoutMs: undefined })?.opTimeoutMs).toBe(300_000);
+  });
+
+  it('accepts every guide and skill-root hint the CLI probes, and drops anything else', () => {
+    const b = parseClientWorkspaceBinding({
+      ...binding(),
+      localHints: {
+        guideFiles: [
+          'AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.gemini/GEMINI.md',
+          '.github/copilot-instructions.md', '.digby/notes/learnings.md', '.digby/rules', '../etc/passwd',
+        ],
+        skillRoots: [
+          '.digby/skills', '.claude/skills', '.agents/skills', '.gemini/skills', '.cursor/skills',
+          '.codex/skills', '.opencode/skills', '.windsurf/skills', '.github/skills', '../../root/skills',
+        ],
+      },
+    });
+    expect(b?.localHints?.guideFiles).toEqual([
+      'AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.gemini/GEMINI.md',
+      '.github/copilot-instructions.md', '.digby/notes/learnings.md', '.digby/rules',
+    ]);
+    expect(b?.localHints?.skillRoots).toEqual([
+      '.digby/skills', '.claude/skills', '.agents/skills', '.gemini/skills', '.cursor/skills',
+      '.codex/skills', '.opencode/skills', '.windsurf/skills', '.github/skills',
+    ]);
+  });
+
+  it('stays in parity with the CLI local-hints probe lists', () => {
+    const hintsSrc = readFileSync(path.resolve(__dirname, '../../../../../packages/digby-cli/src/local/hints.ts'), 'utf8');
+    for (const m of hintsSrc.matchAll(/rel:\s*'([^']+)'/g)) {
+      expect(parseClientWorkspaceBinding({ ...binding(), localHints: { guideFiles: [m[1]] } })?.localHints?.guideFiles).toEqual([m[1]]);
+    }
+    const skillBlock = hintsSrc.match(/SKILL_ROOT_CANDIDATES[^[]*\[([\s\S]*?)\]/);
+    expect(skillBlock).not.toBeNull();
+    for (const m of skillBlock![1].matchAll(/'([^']+)'/g)) {
+      expect(parseClientWorkspaceBinding({ ...binding(), localHints: { skillRoots: [m[1]] } })?.localHints?.skillRoots).toEqual([m[1]]);
+    }
   });
 });

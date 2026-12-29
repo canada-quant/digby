@@ -150,6 +150,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             let deployBtn = (body["enableDeployButton"] as? Bool) ?? true
             let autoUpd = (body["enableAutoUpdate"] as? Bool) ?? true
             let stt = (body["enableLocalSTT"] as? Bool) ?? false
+            let browser = (body["enableLocalBrowser"] as? Bool) ?? false
             let refreshCompose = (body["refreshCompose"] as? Bool) ?? true
 
             let opts = SelfHostManager.InstallOptions(
@@ -160,6 +161,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
                 enableDeployButton: deployBtn,
                 enableAutoUpdate: autoUpd,
                 enableLocalSTT: stt,
+                enableLocalBrowser: browser,
                 refreshCompose: refreshCompose
             )
             SelfHostManager.shared.installOrUpdate(
@@ -238,6 +240,32 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             let cmd = (body["command"] as? String) ?? ""
             let dir = body["installDir"] as? String
             SelfHostManager.shared.controlStack(action: cmd, installDir: dir) { [weak self] result in
+                switch result {
+                case .success(let msg):
+                    self?.sendToUI(type: "toast", payload: ["message": msg, "kind": "ok"])
+                case .failure(let err):
+                    self?.sendToUI(type: "toast", payload: ["message": err.localizedDescription, "kind": "error"])
+                }
+                self?.refreshStatus(installDir: dir)
+            }
+
+        case "toggleAutoUpdate":
+            let enabled = (body["enabled"] as? Bool) ?? true
+            let dir = body["installDir"] as? String
+            SelfHostManager.shared.setAutoUpdateEnabled(enabled, installDir: dir) { [weak self] result in
+                switch result {
+                case .success(let msg):
+                    self?.sendToUI(type: "toast", payload: ["message": msg, "kind": "ok"])
+                case .failure(let err):
+                    self?.sendToUI(type: "toast", payload: ["message": err.localizedDescription, "kind": "error"])
+                }
+                self?.refreshStatus(installDir: dir)
+            }
+
+        case "toggleDeployButton":
+            let enabled = (body["enabled"] as? Bool) ?? true
+            let dir = body["installDir"] as? String
+            SelfHostManager.shared.setDeployButtonEnabled(enabled, installDir: dir) { [weak self] result in
                 switch result {
                 case .success(let msg):
                     self?.sendToUI(type: "toast", payload: ["message": msg, "kind": "ok"])
@@ -531,6 +559,10 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             <input type="checkbox" id="chkSTT" />
             <span id="sttLabel">Include optional local CPU Speech-to-Text (~3–4 GB Docker RAM).</span>
           </label>
+          <label class="check" id="browserRow">
+            <input type="checkbox" id="chkBrowser" />
+            <span id="browserLabel"><strong>Include local container browser</strong> — runs a self-hosted Chromium container (<code>--profile browser</code>) for background/headless browser tasks when the Mac sidebar browser is closed.</span>
+          </label>
         </div>
 
         <div class="actions">
@@ -571,6 +603,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         const $ = (id) => document.getElementById(id);
         let latestStatus = null;
         let pendingFocusAdminRecovery = false;
+        let optionalChecksHydrated = false;
 
         function showToast(message, kind) {
           const t = $('toast');
@@ -629,6 +662,18 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             btns.appendChild(b1); btns.appendChild(b2);
           }
 
+          const installed = !!(s.composeInstalled && s.envInstalled);
+          if (!optionalChecksHydrated) {
+            optionalChecksHydrated = true;
+            if (s.sttEnabled) $('chkSTT').checked = true;
+            if (s.browserEnabled) $('chkBrowser').checked = true;
+          }
+          if (installed && !s.isBusy) {
+            $('chkDeployBtn').checked = !!s.deployButtonEnabled;
+            $('chkAutoUpdate').checked = !!s.autoUpdateEnabled;
+          }
+          $('chkDeployBtn').disabled = !!s.isBusy;
+          $('chkAutoUpdate').disabled = !!s.isBusy;
           if (s.dockerMemoryGB > 0 && s.dockerMemoryGB < 4) {
             $('chkSTT').checked = false;
             $('chkSTT').disabled = true;
@@ -637,7 +682,6 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             $('chkSTT').disabled = false;
           }
 
-          const installed = !!(s.composeInstalled && s.envInstalled);
           const needsAdminRecovery = !!(s.stackHealthy && s.adminKnown && !s.hasAdmin);
           $('adminRecoveryCard').classList.toggle('hidden', !needsAdminRecovery);
           if (needsAdminRecovery) {
@@ -717,6 +761,20 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
 
         $('chooseFolderBtn').onclick = () => post({ action: 'chooseFolder' });
         $('openFolderBtn').onclick = () => post({ action: 'openFolder', installDir: $('installDir').value });
+        $('chkAutoUpdate').onchange = () => {
+          const installed = !!(latestStatus && latestStatus.composeInstalled && latestStatus.envInstalled);
+          if (!installed) return;
+          clearToast();
+          $('chkAutoUpdate').disabled = true;
+          post({ action: 'toggleAutoUpdate', enabled: $('chkAutoUpdate').checked, installDir: $('installDir').value });
+        };
+        $('chkDeployBtn').onchange = () => {
+          const installed = !!(latestStatus && latestStatus.composeInstalled && latestStatus.envInstalled);
+          if (!installed) return;
+          clearToast();
+          $('chkDeployBtn').disabled = true;
+          post({ action: 'toggleDeployButton', enabled: $('chkDeployBtn').checked, installDir: $('installDir').value });
+        };
         $('primaryBtn').onclick = () => {
           clearToast();
           const installed = !!(latestStatus && latestStatus.composeInstalled && latestStatus.envInstalled);
@@ -749,6 +807,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             enableDeployButton: $('chkDeployBtn').checked,
             enableAutoUpdate: $('chkAutoUpdate').checked,
             enableLocalSTT: $('chkSTT').checked,
+            enableLocalBrowser: $('chkBrowser').checked,
             refreshCompose: true,
           });
         };

@@ -42,8 +42,28 @@
  * rows are ordinary distributed wrong-password traffic, and the detector —
  * not the ticket queue — is the mechanism that acts on a real spike.
  */
+jest.mock('../../config/database', () => ({ __esModule: true, default: {} }));
+jest.mock('../../config/redis', () => ({ __esModule: true, default: {} }));
+jest.mock('../../utils/logger', () => ({
+  __esModule: true,
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), log: jest.fn() },
+}));
+jest.mock('./platform/loop-metrics.service', () => ({
+  __esModule: true,
+  recordLoopMetric: jest.fn(),
+  LOOP_METRIC_KINDS: { LOG_SIGNAL_SWEEP: 'log_signal_sweep' },
+}));
+
 import fs from 'fs';
 import path from 'path';
+import { logSignalMetricContext, normalizeLogMessage } from './fleet/log-signal-sweep.service';
+import {
+  AUTOFILER_DEFAULT_METRIC_SOURCE,
+  HAND_AUTHORED_METRIC_SOURCE,
+  designedAlarmOfMetric,
+  designedObservabilityOfFingerprint,
+  fingerprintOfLogSignalTitle,
+} from './feedback/acceptance-metric-defaults';
 
 const BACKEND_SRC = path.join(__dirname, '..', '..');
 function read(rel: string): string {
@@ -92,5 +112,84 @@ describe('bba09037 — a failed LOGIN stays a warn: it is the attack-recall sign
     // on account deletion's confirm dialog.
     expect(throws.length).toBe(3);
     expect(auth).toContain('const isValidPassword = await comparePassword(data.password, user.password);');
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// DESIGNED-OBSERVABILITY REGISTRY PIN (ticket bba09037). The failed-login 401
+// warn (`Invalid credentials`) is registered in DESIGNED_OBSERVABILITY_SIGNATURES
+// so the auto-filer mints no unattainable `app_error_log_count <= 2 / 24 h` bar
+// and any stored auto-filer/markerless volume bar retires at read time.
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe('bba09037 — designed-observability registry & lookalike precision', () => {
+  const CLASS_ID = 'login-failed-401-invalid-credentials';
+  const ROW = 'Invalid credentials';
+  const FP = 'invalid credentials';
+
+  const STORED_METRIC = {
+    probe: 'app_error_log_count' as const,
+    params: {
+      level: 'warn',
+      source: 'error-handler',
+      messagePattern: 'invalid credentials',
+      excludeLogClass: 'external',
+    },
+    operator: '<=' as const,
+    target: 2,
+    windowHours: 24,
+  };
+
+  it('normalizes the live error-handler message to the exact registered fingerprint', () => {
+    expect(normalizeLogMessage(ROW)).toBe(FP);
+    expect(fingerprintOfLogSignalTitle(`log-signal: ${FP}`)).toBe(FP);
+    const hit = designedObservabilityOfFingerprint(FP, ROW);
+    expect(hit).not.toBeNull();
+    expect(hit?.id).toBe(CLASS_ID);
+  });
+
+  it('auto-filer mints NO default volume bar for the failed-login 401 class', () => {
+    const ctx = logSignalMetricContext({
+      fingerprint: FP,
+      levels: ['warn'],
+      sources: ['error-handler'],
+      exampleMessage: ROW,
+    });
+    expect(ctx).toEqual({
+      acceptanceMetricMissing: true,
+      acceptanceMetricDesignedObservability: CLASS_ID,
+    });
+    expect((ctx as any).acceptanceMetric).toBeUndefined();
+  });
+
+  it('stored autofiler-default and markerless volume bars classify as designed-observability (read-time retirement)', () => {
+    const autoHit = designedAlarmOfMetric(STORED_METRIC, AUTOFILER_DEFAULT_METRIC_SOURCE);
+    expect(autoHit?.id).toBe(CLASS_ID);
+    expect(autoHit?.class).toBe('designed-observability');
+
+    const markerlessHit = designedAlarmOfMetric(STORED_METRIC, undefined);
+    expect(markerlessHit?.id).toBe(CLASS_ID);
+    expect(markerlessHit?.class).toBe('designed-observability');
+
+    // Explicit hand-authored lane metrics stay enforced (escape hatch preserved).
+    expect(designedAlarmOfMetric(STORED_METRIC, HAND_AUTHORED_METRIC_SOURCE)).toBeNull();
+  });
+
+  it('stays strictly anchored — never swallows lookalike provider/token errors', () => {
+    for (const lookalike of [
+      'OAuth: Invalid credentials',
+      'Invalid credentials from upstream gateway',
+      'Invalid refresh token',
+      'User not found',
+      'invalid signature',
+    ]) {
+      expect(designedObservabilityOfFingerprint(lookalike, lookalike)).toBeNull();
+      expect(
+        designedAlarmOfMetric(
+          { ...STORED_METRIC, params: { ...STORED_METRIC.params, messagePattern: lookalike } },
+          AUTOFILER_DEFAULT_METRIC_SOURCE,
+        ),
+      ).toBeNull();
+    }
   });
 });

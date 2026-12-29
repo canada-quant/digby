@@ -186,20 +186,16 @@ RUN npm run build
 # DIGBY_INSTANCE=selfhost as a build arg (same ARG is already declared above for
 # lib/site/instance.ts, so no new knob). Empty / 'prod' = production.
 #
-# ALL SIX artifacts are pruned, including digby-imessage-agent.tar.gz. An
-# earlier revision kept that one, arguing it is a SOURCE tarball the self-host
-# serves from its own origin (the Mac-agent one-liner in
-# frontend/lib/instance-setup.ts). That is a real consequence: a self-hosted
-# operator who wants the Your-Mac card's install one-liner to work must publish
-# their own tarball at /digby-imessage-agent.tar.gz (NEXT_PUBLIC_IMESSAGE_* /
-# their own build — see docs/SELF_HOST.md). The release-audit requirement names
-# it explicitly, so the literal instruction wins; the trade-off is documented
-# rather than silently decided in-lane.
+# FIVE Cloud-only production artifacts are pruned (the signed desktop apps and
+# the two digby.ai update feeds). `digby-imessage-agent.tar.gz` is DELIBERATELY
+# KEPT: it is a pure MIT TypeScript source tarball built from `agents/macos/`
+# with no digby.ai lock-in — `install-digby-agent.sh` and the Your-Mac card's
+# install/update one-liners fetch it from THIS instance's own origin and pair it
+# against `DIGBY_API_URL` (and HTTPS self-hosts advertise it for self-updates).
 RUN if [ -n "${DIGBY_INSTANCE:-}" ] && [ "${DIGBY_INSTANCE}" != "prod" ]; then \
       rm -f public/Digby.dmg \
             public/Digby-Setup.exe \
             public/DigbyAgent.pkg \
-            public/digby-imessage-agent.tar.gz \
             public/desktop-latest.json \
             public/windows-latest.json; \
       rm -rf .next/standalone/public .next/standalone/*/public; \

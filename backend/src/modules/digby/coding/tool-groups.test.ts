@@ -37,6 +37,7 @@ import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS, PLATFORM_TOOL_NAMES } fro
 import { INTEGRATION_TOOL_NAMES, GOOGLE_WRITE_TOOL_NAMES, CONNECTOR_WRITE_TOOL_NAMES } from './integration-tool-schema';
 import { isAccountTool } from '../platform/account-tools';
 import { MEMORY_TOOL_NAMES, isMemoryTool } from '../platform/memory-tools';
+import { LOCAL_FILE_TOOL_NAMES, isLocalFileTool } from '../platform/local-files-tools';
 import { SUPERVISOR_ONLY_TOOLS, TRIAGE_TOOLS } from './tool-scope';
 import { NON_EVIDENCE_TOOLS } from './evidence-tools';
 import { isReadOnlyToolName } from './run-read-cache';
@@ -84,8 +85,9 @@ describe('grouping is total, deterministic and consistent with the sibling leave
     expect(groupForTool('imessage_send')).toBe('connector_imessage');
     for (const n of INTEGRATION_TOOL_NAMES) expect(groupForTool(n)).toMatch(/^connector_/);
     for (const n of MEMORY_TOOL_NAMES) expect(groupForTool(n)).toBe('memory');
-    for (const n of PLATFORM_READ_TOOLS) if (!CORE_TOOL_NAMES.includes(n) && !isAccountTool(n) && !isMemoryTool(n) && !TRIAGE_TOOLS.has(n) && !SUPERVISOR_ONLY_TOOLS.has(n)) expect(groupForTool(n)).toBe('platform_reads');
-    for (const n of PLATFORM_MUTATING_TOOLS) if (!CORE_TOOL_NAMES.includes(n) && !isAccountTool(n) && !isMemoryTool(n) && !TRIAGE_TOOLS.has(n) && !SUPERVISOR_ONLY_TOOLS.has(n)) expect(groupForTool(n)).toBe('platform_actions');
+    for (const n of LOCAL_FILE_TOOL_NAMES) expect(groupForTool(n)).toBe('local_files');
+    for (const n of PLATFORM_READ_TOOLS) if (!CORE_TOOL_NAMES.includes(n) && !isAccountTool(n) && !isMemoryTool(n) && !isLocalFileTool(n) && !TRIAGE_TOOLS.has(n) && !SUPERVISOR_ONLY_TOOLS.has(n)) expect(groupForTool(n)).toBe('platform_reads');
+    for (const n of PLATFORM_MUTATING_TOOLS) if (!CORE_TOOL_NAMES.includes(n) && !isAccountTool(n) && !isMemoryTool(n) && !isLocalFileTool(n) && !TRIAGE_TOOLS.has(n) && !SUPERVISOR_ONLY_TOOLS.has(n)) expect(groupForTool(n)).toBe('platform_actions');
   });
   it('every group has a description; the gateway pair is core, non-evidence and in the trim pin list', () => {
     for (const id of TOOL_GROUP_IDS) expect(TOOL_GROUP_DESCRIPTIONS[id].length).toBeGreaterThan(20);
@@ -115,6 +117,14 @@ describe('prompt hints (deterministic keyword → group)', () => {
     expect(hintGroupsForText('[TICKET DISPATCH] work the feedback tickets')).toEqual(['triage']);
     expect(hintGroupsForText('')).toEqual([]);
     expect(hintGroupsForText('fix the failing unit test in agent.ts')).toEqual([]);
+    // Deep memory / proactive triage & skills hints preload their groups
+    expect(hintGroupsForText('What is waiting on me right now?')).toContain('memory');
+    expect(hintGroupsForText('Show my open commitments')).toContain('memory');
+    expect(hintGroupsForText('Search my past chats for the Q3 estimate')).toContain('memory');
+    expect(hintGroupsForText('Review my procedural learnings')).toContain('memory');
+    expect(hintGroupsForText('Check the knowledge graph for Acme')).toContain('memory');
+    expect(hintGroupsForText('Show me the document outline')).toContain('memory');
+    expect(hintGroupsForText('Follow the deploy runbook skill')).toContain('skills');
   });
   it('a tool named verbatim counts only when THIS run carries it; never "core"; first mention wins, no duplicates', () => {
     expect(hintGroupsForText('call gmail_search then drive_get_doc', ['gmail_search', 'drive_get_doc', 'read_file'])).toEqual(['connector_google']);

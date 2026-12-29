@@ -17,6 +17,7 @@ import { randomBytes } from 'crypto';
 import axios from 'axios';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
+import { stashOAuthReturnTo, takeOAuthReturnTo, withConnectedMarker, oauthSuccessRedirect } from '../integrations/oauth-return';
 import { encryptWith, EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
 import logger from '../../../utils/logger';
@@ -160,6 +161,7 @@ export class SlackOAuthController {
       const { redirectUri } = getConfig();
       const state = randomBytes(32).toString('hex');
       await storeOAuthState(state, userId);
+      await stashOAuthReturnTo('slack', state, req.query.returnTo, userId);
 
       const params = new URLSearchParams({
         client_id:    clientId,
@@ -285,6 +287,11 @@ export class SlackOAuthController {
 
       await invalidateIntegrationStatusCache(userId); // surface the new connection immediately (don't wait for TTL)
       logger.info(`Slack OAuth: connected userId=${userId}, team=${teamName || 'unknown'}`);
+      const chatReturn = await takeOAuthReturnTo('slack', state);
+      if (chatReturn) {
+        res.redirect(oauthSuccessRedirect(frontendUrl, withConnectedMarker(chatReturn, 'slack'), ''));
+        return;
+      }
       res.redirect(`${frontendUrl}/account?tab=integrations&slack=connected`);
     } catch (error: any) {
       const detail = error.response?.data ? JSON.stringify(error.response.data) : error.message;

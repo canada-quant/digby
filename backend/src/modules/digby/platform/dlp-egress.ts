@@ -344,6 +344,21 @@ export function applyDlpToMessages<T extends { role?: string; content?: unknown 
 
 const DLP_NS_PREFIX = 'org-dlp-policy';
 const DLP_CONFIG_KEY = 'config';
+const ORG_DLP_USER_CACHE_TTL_MS = 30_000;
+const ORG_DLP_USER_CACHE_MAX_ENTRIES = 2_048;
+
+interface CachedUserOrgDlp {
+  orgId: string | null;
+  policy: OrgDlpPolicy;
+  expiresAt: number;
+}
+
+const orgDlpUserCache = new Map<string, CachedUserOrgDlp>();
+
+/** Test seam: clear the per-user org DLP TTL cache. */
+export function __resetOrgDlpCacheForTests(): void {
+  orgDlpUserCache.clear();
+}
 
 export function validateOrgDlpPolicyInput(raw: any): { ok: true; policy: OrgDlpPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object') return { ok: false, error: 'DLP policy body must be a JSON object.' };
@@ -405,14 +420,25 @@ export async function resolveUserOrgDlpPolicy(
   if (typeof findFirst !== 'function') {
     return { orgId: null, policy: defaultOrgDlpPolicy() };
   }
+  const now = Date.now();
+  const cached = orgDlpUserCache.get(userId);
+  if (cached && cached.expiresAt > now) {
+    return { orgId: cached.orgId, policy: cached.policy };
+  }
   const membership = await prisma.membership.findFirst({
     where: { userId },
     select: { organizationId: true },
     orderBy: { createdAt: 'asc' },
   });
-  if (!membership?.organizationId) return { orgId: null, policy: defaultOrgDlpPolicy() };
-  const policy = await getOrgDlpPolicy(membership.organizationId);
-  return { orgId: membership.organizationId, policy };
+  const result = !membership?.organizationId
+    ? { orgId: null, policy: defaultOrgDlpPolicy() }
+    : { orgId: membership.organizationId, policy: await getOrgDlpPolicy(membership.organizationId) };
+  if (orgDlpUserCache.size >= ORG_DLP_USER_CACHE_MAX_ENTRIES) {
+    const oldestKey = orgDlpUserCache.keys().next().value;
+    if (oldestKey !== undefined) orgDlpUserCache.delete(oldestKey);
+  }
+  orgDlpUserCache.set(userId, { ...result, expiresAt: now + ORG_DLP_USER_CACHE_TTL_MS });
+  return result;
 }
 
 export async function saveOrgDlpPolicy(
@@ -426,5 +452,7 @@ export async function saveOrgDlpPolicy(
     updatedBy: updatedBy ?? null,
   };
   await storePut([DLP_NS_PREFIX, orgId], DLP_CONFIG_KEY, next as unknown as Record<string, unknown>);
+  // Invalidate cached per-user org DLP entries so policy updates take effect immediately.
+  orgDlpUserCache.clear();
   return next;
 }

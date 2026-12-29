@@ -66,6 +66,34 @@ const opReplySchema = z.object({
   code: z.string().max(40).optional(),
 });
 
+const createSkillSchema = z.object({
+  name: z.string().trim().min(1).max(64).refine((s) => !s.includes('\u0000'), 'invalid character'),
+  description: z.string().trim().min(1).max(1024).refine((s) => !s.includes('\u0000'), 'invalid character'),
+  body: z.string().trim().min(1).max(64 * 1024).refine((s) => !s.includes('\u0000'), 'invalid character'),
+}).strict();
+
+const patchSkillSchema = z.object({
+  name: z.string().trim().min(1).max(64).refine((s) => !s.includes('\u0000'), 'invalid character').optional(),
+  description: z.string().trim().min(1).max(1024).refine((s) => !s.includes('\u0000'), 'invalid character').optional(),
+  body: z.string().trim().min(1).max(64 * 1024).refine((s) => !s.includes('\u0000'), 'invalid character').optional(),
+}).strict().refine((b) => b.name !== undefined || b.description !== undefined || b.body !== undefined, 'Nothing to update');
+
+const cliImportSkillSchema = z.object({
+  content: z.string().min(1).max(64 * 1024),
+  name: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional(),
+});
+
+const cliImportSkillUrlSchema = z.object({
+  url: z.string().trim().min(1).max(1024),
+  name: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional(),
+});
+
+const cliAcceptSuggestionSchema = z.object({
+  name: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/).optional(),
+  description: z.string().trim().min(1).max(1024).optional(),
+  body: z.string().min(1).max(64 * 1024).optional(),
+});
+
 const uid = (req: PlatformRequest): string | null => req.user?.id ?? null;
 
 function bad(res: Response, err: z.ZodError): Response {
@@ -417,6 +445,168 @@ class CodeCliController {
     if (!s) return res.status(404).json({ error: 'Session not found' });
     await releaseClientPresence(s.id, clientId, 0);
     return res.status(204).end();
+  }
+
+  /** GET /code/skills — list user skills, built-in library, and pending suggestion count. */
+  async listSkills(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { skillsDisabled, skillLibraryDisabled } = await import('../skills/skill-tool-names');
+    if (skillsDisabled()) return res.status(503).json({ error: 'Skills are turned off on this Digby right now.' });
+    const [{ listUserSkills, USER_SKILL_LIMITS }, { countPendingSuggestions }] = await Promise.all([
+      import('../skills/user-skills.service'),
+      import('../skills/skill-suggestions.service'),
+    ]);
+    const library = skillLibraryDisabled()
+      ? []
+      : await import('../skills/skill-library.service').then((m) => m.listLibraryForUser(userId)).catch(() => []);
+    return res.json({
+      skills: await listUserSkills(userId),
+      library,
+      pendingSuggestions: await countPendingSuggestions(userId).catch(() => 0),
+      limit: USER_SKILL_LIMITS.maxPerUser,
+    });
+  }
+
+  /** POST /code/skills — create a user skill (governed by createUserSkill: scanSkill + 50-skill cap). */
+  async createSkill(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const parsed = createSkillSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return bad(res, parsed.error);
+    try {
+      const { createUserSkill } = await import('../skills/user-skills.service');
+      const created = await createUserSkill(userId, parsed.data);
+      await audit(userId, 'skill.create', { skillId: created.id, name: created.name, via: 'cli' });
+      return res.status(201).json(created);
+    } catch (err: any) {
+      if (typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) {
+        return res.status(err.statusCode).json({ error: err.message, ...(err?.scan ? { scan: err.scan } : {}) });
+      }
+      throw err;
+    }
+  }
+
+  /** PATCH /code/skills/:id — update an existing user skill (governed by updateUserSkill: scanSkill + ownership + revision ledger). */
+  async updateSkill(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const skillId = String(req.params.id || '').trim();
+    if (!skillId) return res.status(400).json({ error: 'Skill ID required' });
+    const parsed = patchSkillSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return bad(res, parsed.error);
+    try {
+      const { updateUserSkill } = await import('../skills/user-skills.service');
+      const updated = await updateUserSkill(userId, skillId, parsed.data);
+      await audit(userId, 'skill.update', { skillId: updated.id, name: updated.name, via: 'cli' });
+      return res.json(updated);
+    } catch (err: any) {
+      if (typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 500) {
+        return res.status(err.statusCode).json({ error: err.message, ...(err?.scan ? { scan: err.scan } : {}) });
+      }
+      throw err;
+    }
+  }
+
+  /** POST /code/skills/import — import raw SKILL.md content into the caller's personal skills. */
+  async importSkill(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const parsed = cliImportSkillSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return bad(res, parsed.error);
+    try {
+      const { importUserSkill } = await import('../skills/user-skills.service');
+      const { skill, ignoredKeys } = await importUserSkill(userId, parsed.data.content, { name: parsed.data.name });
+      await audit(userId, 'cli.skill.import', { skillId: skill.id, name: skill.name });
+      return res.status(201).json({ ...skill, ignoredKeys });
+    } catch (err: any) {
+      const { sendScanError } = await import('../skills/skill-scan-records');
+      if (sendScanError(res, err)) return;
+      if (typeof err?.statusCode === 'number' && err.statusCode < 500) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      logger.warn(`code-cli importSkill failed: ${err?.message ?? err}`);
+      return res.status(500).json({ error: 'Failed to import skill' });
+    }
+  }
+
+  /** POST /code/skills/import-url — fetch, scan, and save a remote SKILL.md (agentskills.io / GitHub). */
+  async importSkillFromUrl(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const parsed = cliImportSkillUrlSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return bad(res, parsed.error);
+    try {
+      const [{ fetchAndVerifySkillFromUrl }, { importUserSkill }] = await Promise.all([
+        import('../skills/skill-url-import'),
+        import('../skills/user-skills.service'),
+      ]);
+      const fetched = await fetchAndVerifySkillFromUrl(parsed.data.url);
+      const { skill, ignoredKeys } = await importUserSkill(userId, fetched.content, { name: parsed.data.name });
+      await audit(userId, 'cli.skill.import_url', { skillId: skill.id, name: skill.name, sourceUrl: fetched.sourceUrl });
+      return res.status(201).json({
+        ...skill,
+        ignoredKeys,
+        sourceUrl: fetched.sourceUrl,
+        resolvedUrl: fetched.resolvedUrl,
+      });
+    } catch (err: any) {
+      const { sendScanError } = await import('../skills/skill-scan-records');
+      if (sendScanError(res, err)) return;
+      if (typeof err?.statusCode === 'number' && err.statusCode < 500) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      logger.warn(`code-cli importSkillFromUrl failed: ${err?.message ?? err}`);
+      return res.status(502).json({ error: 'Failed to import skill from URL' });
+    }
+  }
+
+  /** GET /code/skills/suggestions — list pending & recent skill suggestions for CLI review. */
+  async listSkillSuggestions(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const { listSuggestions } = await import('../skills/skill-suggestions.service');
+    return res.json(await listSuggestions(userId));
+  }
+
+  /** POST /code/skills/suggestions/:id/accept — accept a pending proposed skill into user skills. */
+  async acceptSkillSuggestion(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    const parsed = cliAcceptSuggestionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return bad(res, parsed.error);
+    try {
+      const { acceptSuggestion } = await import('../skills/skill-suggestions.service');
+      const result = await acceptSuggestion(userId, String(req.params.id), parsed.data);
+      await audit(userId, 'cli.skill.suggestion.accept', { suggestionId: result.suggestion.id, skillId: result.skill.id });
+      return res.json(result);
+    } catch (err: any) {
+      const { sendScanError } = await import('../skills/skill-scan-records');
+      if (sendScanError(res, err)) return;
+      if (typeof err?.statusCode === 'number' && err.statusCode < 500) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      logger.warn(`code-cli acceptSkillSuggestion failed: ${err?.message ?? err}`);
+      return res.status(500).json({ error: 'Failed to accept skill suggestion' });
+    }
+  }
+
+  /** POST /code/skills/suggestions/:id/reject — reject a pending proposed skill. */
+  async rejectSkillSuggestion(req: PlatformRequest, res: Response) {
+    const userId = uid(req);
+    if (!userId) return res.status(401).json({ error: 'Authentication required' });
+    try {
+      const { rejectSuggestion } = await import('../skills/skill-suggestions.service');
+      const suggestion = await rejectSuggestion(userId, String(req.params.id));
+      await audit(userId, 'cli.skill.suggestion.reject', { suggestionId: suggestion.id });
+      return res.json({ suggestion });
+    } catch (err: any) {
+      if (typeof err?.statusCode === 'number' && err.statusCode < 500) {
+        return res.status(err.statusCode).json({ error: err.message });
+      }
+      logger.warn(`code-cli rejectSkillSuggestion failed: ${err?.message ?? err}`);
+      return res.status(500).json({ error: 'Failed to reject skill suggestion' });
+    }
   }
 }
 

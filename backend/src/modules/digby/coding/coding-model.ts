@@ -36,6 +36,7 @@ import { noteRegistryPrice } from './cost';
 import { traceModelCall } from '../../../utils/telemetry/telemetry';
 import { servingPlanApply, servingPlanLastLeg, servingPlanNoteRequest, servingPlanRegistryDirectLeg, planSpecEnvKeyOf } from './serving-plans-hook';
 import { providerCooldownUntil, providerCooldownIsQuotaHold } from './provider-cooldown';
+import { executeWithProviderKeyPool } from './provider-key-pool';
 import { hoistSystemMessages, isSystemOrderRejection, latchSystemFirst, systemFirstLatched, systemFirstNormalizeDisabled, ensureSystemFirstLatchHydrated } from './system-first';
 import { effortLatchReadAll, effortLatchWrite } from './effort-latch';
 import { resolveToolCallSlot, appendArgumentsFragment, argumentFragmentLength, unreadArgumentFragmentLength, uniqueToolCallId, mergeOrphanContinuations, diagnoseToolCallFinalize, UNRESOLVABLE_SLOT, DUPLICATE_FRAGMENT, type ToolCallSlot } from './tool-arguments'; // ticket 5bdbb126: index/id-aware slotting; 3b75ba8e: finished-slot closure; efdb3d31: fold an orphaned continuation slot back into its call, + the GATEWAY-OR-OURS received-byte rule (incl. the unread-shape counter that voids a false gateway verdict)
@@ -719,12 +720,23 @@ export function isClearThinkingRejection(detail: string): boolean {
  */
 const PRESERVED_FALLBACK_PARAM_RE = /\b(?:param(?:eter)?s?|fields?|argument|attribute|propert(?:y|ies)|schema|format|invalid|unsupported|unrecognized|unknown|not (?:allowed|permitted|supported)|extra)\b|\b121[0-4]\b|参数|非法/i;
 const PRESERVED_FALLBACK_EXCLUDE_RE = /context.?length|too many tokens|maximum context|too large|too long|reduce the (?:length|size)|exceed|max[_ ]?(?:completion[_ ]?)?tokens|rate.?limit|quota|balance|insufficient|\b1261\b|\b1301\b|sensitive|content (?:filter|policy|management)|tools?\b[^\n]{0,40}(?:limit|maximum)|超长|超出|超过/i;
+/**
+ * Generic unsupported-feature capability statement (e.g. OpenAI-compatible
+ * gateways answering "Only text messages and function tools are supported by
+ * this model." when rejecting a proprietary top-level field such as
+ * `thinking.clear_thinking`). Mentioning "function tools" in that prose is
+ * NOT a complaint about the `tools` parameter — it is rejecting the extra
+ * non-standard field on the request.
+ */
+const PRESERVED_FALLBACK_GENERIC_ONLY_SUPPORTED_RE = /\bonly\b[^\n]{0,80}\bare supported\b/i;
 /** A 400 that NAMES some other request field is about that field, never the replay. */
 const PRESERVED_FALLBACK_OTHER_FIELD_RE = /\b(?:reasoning_effort|max_(?:completion_)?tokens|temperature|top_p|tool_choice|tools?|functions?|stream_options|response_format|prompt_cache_key|cache_control|image_url)\b/i;
-export function isPreservedThinkingSuspect400(detail: string): boolean {
+export function isPreservedThinkingSuspect400(detail: string, customEndpoint = false): boolean {
   const d = String(detail ?? '');
-  if (!d.trim() || !PRESERVED_FALLBACK_PARAM_RE.test(d) || PRESERVED_FALLBACK_EXCLUDE_RE.test(d) || PRESERVED_FALLBACK_OTHER_FIELD_RE.test(d)) return false;
+  if (!d.trim() || PRESERVED_FALLBACK_EXCLUDE_RE.test(d)) return false;
   if (isReasoningPassbackDemand(d) || REASONING_CONTENT_REQUIRED_RE.test(d)) return false; // stripping would worsen these
+  if (customEndpoint && PRESERVED_FALLBACK_GENERIC_ONLY_SUPPORTED_RE.test(d)) return true;
+  if (!PRESERVED_FALLBACK_PARAM_RE.test(d) || PRESERVED_FALLBACK_OTHER_FIELD_RE.test(d)) return false;
   return true;
 }
 /** A 400 body that REJECTS the replayed reasoning field (an unknown / extra / forbidden field) —
@@ -1844,13 +1856,13 @@ export function __resetReasoningEffortLatchForTests(): void {
 }
 /** The exact provider phrasing (shared with seat-invalid-request.ts's classifier).
  *  Includes Google Gemini's per-model thinking-level rejection ("Thinking level XHIGH is not supported for this model"). */
-export const REASONING_EFFORT_REJECTION_RE = /reasoning[_ -]?effort[^.]{0,160}(not supported|unsupported|not allowed|invalid|unknown)|(not supported|unsupported|unknown|unrecognized|invalid)[^.]{0,80}reasoning[_ -]?effort|thinking[_ -]?level[^.]{0,120}(not supported|unsupported|not allowed|invalid)|use \/v1\/responses or set reasoning[_ -]?effort/i;
+export const REASONING_EFFORT_REJECTION_RE = /reasoning[_ -]?effort[^.]{0,160}(not supported|unsupported|not allowed|invalid|unknown|not a valid|does not support|must be|input should be|permitted|expected one of)|(not supported|unsupported|unknown|unrecognized|invalid|does not support)[^.]{0,80}reasoning[_ -]?effort|thinking[_ -]?level[^.]{0,120}(not supported|unsupported|not allowed|invalid)|use \/v1\/responses or set reasoning[_ -]?effort/i;
 /** Effort cannot ride WITH function tools at all (gpt-6-astra via LiteLLM) → 'none'. */
 const EFFORT_WITH_TOOLS_RE = /use \/v1\/responses or set reasoning[_ -]?effort|function tools with reasoning[_ -]?effort|reasoning[_ -]?effort[^.]{0,80}\b(?:with|and)\s+(?:function\s+)?tools/i;
 /** The server does not know the parameter at all → 'omit'. */
 const EFFORT_PARAM_UNKNOWN_RE = /(?:unrecognized|unknown|unexpected|extra)[^.]{0,60}(?:argument|parameter|field|input|key)s?[^.]{0,80}reasoning[_ -]?effort|reasoning[_ -]?effort[^.]{0,60}(?:not permitted|extra inputs|unexpected|unknown (?:parameter|field|argument))/i;
-/** A value-level rejection that names the allowed levels without the param name (ZAI: "please use low, high, or max"). */
-const EFFORT_VALUE_LIST_RE = /please use\s+(?:low|medium|high|max|xhigh)\b|(?:supported|valid|allowed|one of)[^.]{0,40}\b(?:low|medium|high|max|xhigh)\b/i;
+/** A value-level rejection that names the allowed levels without the param name (ZAI / Pydantic / vLLM). */
+const EFFORT_VALUE_LIST_RE = /(?:please use|input should be|must be one of|expected one of|permitted:?)\s*['"]?(?:low|medium|high|max|xhigh)\b|(?:supported|valid|allowed|one of)[^.]{0,40}\b(?:low|medium|high|max|xhigh)\b/i;
 
 /** The lower of two effort levels (a latched rung caps a higher request; a caller's lower pick stays). */
 function lowerEffort(a: string, b: ReasoningEffortLatch): string {
@@ -1994,7 +2006,7 @@ const OUTPUT_CAP_RES: ReadonlyArray<RegExp> = [
   /\[\s*1\s*,\s*(\d{3,8})\s*\][^\n]{0,60}max[_ ]?tokens/i,
   /(?:supports at most|at most|no more than|less than or equal to|<=)\s*(\d{3,8})\s*(?:completion |output )?tokens?/i,
   /max[_ ]?(?:completion[_ ]?)?tokens:?\s*\d{3,9}\s*>\s*(\d{3,8})/i,               // Anthropic via LiteLLM: "max_tokens: 200000 > 128000"
-  /max[_ ]?(?:completion[_ ]?)?tokens(?![^\n]{0,80}context)[^\n]{0,80}?(?:<=|cannot exceed|must not exceed|exceeds? (?:the )?(?:max(?:imum)?|limit)(?: of)?|maximum(?: allowed)?(?: value)?(?: is|:)?|between \d+ and)\s*(\d{3,8})\b/i,
+  /max[_ ]?(?:completion[_ ]?)?tokens(?![^\n]{0,80}context)[^\n]{0,80}?(?:<=|cannot exceed|must not exceed|exceeds? (?:the )?(?:max(?:imum)?|limit)(?: of)?|maximum(?: allowed)?(?: value)?(?: is|:)?|between \d+ and|from \d+ to)\s*(\d{3,8})\b/i,
 ];
 const CONTEXT_MARGIN_TOKENS = 1_024;
 
@@ -2053,6 +2065,25 @@ export function latchMaxCompletionTokens(p: Pick<ProviderConfig, 'url' | 'model'
 }
 export function __resetMaxCompletionTokensLatchForTests(): void {
   maxCompletionTokensModels.clear();
+}
+
+// ── stream_options latch (custom OpenAI-compatible gateways) ─────────────────
+// Some OpenAI-compatible gateways / proxies reject `stream_options: { include_usage: true }`
+// with HTTP 400. Latch off per (url, model) on the first rejection so every later turn
+// succeeds on the first request.
+const streamOptionsOffModels = new Set<string>();
+const streamOptionsKey = (p: Pick<ProviderConfig, 'url' | 'model'>) => `${String(p.url ?? '').toLowerCase()}::${p.model}`;
+export function streamOptionsLatchedOff(p: Pick<ProviderConfig, 'url' | 'model'>): boolean {
+  return streamOptionsOffModels.has(streamOptionsKey(p));
+}
+export function latchStreamOptionsOff(p: Pick<ProviderConfig, 'url' | 'model'>): void {
+  streamOptionsOffModels.add(streamOptionsKey(p));
+}
+export function __resetStreamOptionsLatchForTests(): void {
+  streamOptionsOffModels.clear();
+}
+export function isStreamOptionsRejection(detail: string): boolean {
+  return /stream[_ -]?options|include[_ -]?usage/i.test(String(detail ?? ''));
 }
 
 /** Strip / pin the reasoning params on a custom-endpoint payload. Mutates `payload`. Pure otherwise. */
@@ -2249,8 +2280,8 @@ export function buildTurnPayload(provider: ProviderConfig, sanitized: any[], too
     stream: true,
     // Ask for token usage on the final stream chunk (OpenAI-compatible).
     // ZAI sends usage unconditionally and tolerates the flag; providers that
-    // reject it can strip it via omitParams.
-    stream_options: { include_usage: true },
+    // reject it strip it via omitParams or the stream_options 400 latch.
+    ...(streamOptionsLatchedOff(provider) ? {} : { stream_options: { include_usage: true } }),
     ...provider.extra,
   };
   for (const k of provider.omitParams ?? []) delete payload[k];
@@ -2704,21 +2735,35 @@ async function runModelTurnUntraced(
   }
 
   const codingHttpAgents = getCodingHttpAgents();
+  const poolId = `${provider.url}::${provider.envKey || provider.label}`;
   const postTurn = (body: any) => {
     assertSovereignProviderAllowed(provider, 'runModelTurn');
     // Pre-turn sweep of dead / half-closed CLOSE-WAIT sockets before pool reuse.
     codingHttpAgents.sweep();
-    return axios.post(provider.url, body, {
-      // Keyless custom endpoints (Ollama, llama.cpp) get NO Authorization
-      // header — "Bearer undefined" can trip servers that do check auth.
-      headers: { ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}), 'Content-Type': 'application/json' },
-      // Stall mode: the wait for the headers is a stall too (no token yet) — never shorter than today's bound.
-      timeout: stallMs !== undefined ? Math.max(timeoutMs, stallMs) : timeoutMs,
-      responseType: 'stream',
-      signal: abort.signal,
-      httpAgent: codingHttpAgents.httpAgent,
-      httpsAgent: codingHttpAgents.httpsAgent,
-    });
+    return executeWithProviderKeyPool(
+      {
+        poolId,
+        rawKeys: provider.apiKey,
+        parseRetryAfter: (err) => parseRetryAfterHeader(err?.response?.headers?.['retry-after']),
+        onFailover: ({ fingerprint, status }) => {
+          logHandled(
+            `coding-model: key ${fingerprint} returned ${status} on ${provider.label}; failing over to next key in pool`,
+            { source: 'coding-model', status, provider: provider.label },
+          );
+        },
+      },
+      (key) => axios.post(provider.url, body, {
+        // Keyless custom endpoints (Ollama, llama.cpp) get NO Authorization
+        // header — "Bearer undefined" can trip servers that do check auth.
+        headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), 'Content-Type': 'application/json' },
+        // Stall mode: the wait for the headers is a stall too (no token yet) — never shorter than today's bound.
+        timeout: stallMs !== undefined ? Math.max(timeoutMs, stallMs) : timeoutMs,
+        responseType: 'stream',
+        signal: abort.signal,
+        httpAgent: codingHttpAgents.httpAgent,
+        httpsAgent: codingHttpAgents.httpsAgent,
+      }),
+    );
   };
 
   let response;
@@ -2763,6 +2808,7 @@ async function runModelTurnUntraced(
     }
     let maxCompletionTokensRetried = false;
     let swapToCompletionTokens = false;
+    let dropStreamOptions = false;
     const thinkingSessionKey = opts?.sessionKey || `${provider.url}::${provider.model}`;
     let anthropicThinkingRetried = false;
     let stripAnthropicThinking = defaultRejectedThinkingTracker.hasRejected(thinkingSessionKey);
@@ -2796,9 +2842,14 @@ async function runModelTurnUntraced(
         );
         if (stripped.removed > 0) b.messages = stripped.messages;
       }
+      if (dropStreamOptions) delete b.stream_options;
       if (dropClearThinking && b.thinking && typeof b.thinking === 'object' && 'clear_thinking' in b.thinking) {
-        const { clear_thinking: _ct, ...restThinking } = b.thinking;
-        b.thinking = restThinking;
+        if (provider.extra?.thinking === undefined) {
+          delete b.thinking;
+        } else {
+          const { clear_thinking: _ct, ...restThinking } = b.thinking;
+          b.thinking = restThinking;
+        }
       }
       // Ticket d38d7f7f: the passback-demand retry runs the turn thinking-OFF
       // (probe-verified 200 where the thinking-on shape 400s). Pre-emptive on
@@ -3002,7 +3053,9 @@ async function runModelTurnUntraced(
         }
 
         // Effort rejected (2026-09-27 'none' rule; 2026-09-29 value ladder).
-        if (effortFixes < 2 && isCustomEndpointProvider(provider)) {
+        // Allow up to 6 steps so the full ladder (max → xhigh → high → medium → low → omit)
+        // can complete in 0 ms backoff instead of stopping early at 'high'.
+        if (effortFixes < 6 && isCustomEndpointProvider(provider)) {
           const sent = bodyNow().reasoning_effort as string | undefined;
           const next = nextReasoningEffortAfterRejection(sent, detail);
           if (next && next !== (sent ?? 'omit')) {
@@ -3012,6 +3065,13 @@ async function runModelTurnUntraced(
             logger.warn(`runModelTurn: ${provider.model} (${provider.label}) rejected reasoning_effort=${sent ?? '(proxy-injected)'} (HTTP 400) — retrying once with ${next === 'omit' ? 'no reasoning_effort' : `reasoning_effort:'${next}'`} and latching it for this model${next === 'none' ? ". LiteLLM fix: add `reasoning_effort: none` under litellm_params for this model group, or route it via /v1/responses" : ''}.`, { source: 'run-model-turn' });
             continue;
           }
+        }
+        // Stream usage options rejected by a custom OpenAI-compatible gateway.
+        if (!dropStreamOptions && isCustomEndpointProvider(provider) && bodyNow().stream_options !== undefined && isStreamOptionsRejection(detail)) {
+          dropStreamOptions = true;
+          latchStreamOptionsOff(provider);
+          logHandled(`runModelTurn: ${provider.model} (${provider.label}) rejected stream_options (HTTP 400) — retrying once without stream_options and latching it off for this model.`, { source: 'run-model-turn' });
+          continue;
         }
         // OpenAI GPT-5+ / o-series reject `max_tokens` asking for `max_completion_tokens`
         // (must run BEFORE outputBudgetFixForRejection, whose regex also matches `max_completion_tokens`).
@@ -3065,7 +3125,7 @@ async function runModelTurnUntraced(
         //    parameter" body). Retry ONCE without both; latch only when that
         //    retry succeeds (see the success branch above). A size / quota /
         //    content / passback 400 never takes this rung.
-        if (!preservedFallbackTried && glmPortOn && isGlmMinimaxReplayFamily(provider.model) && isPreservedThinkingSuspect400(detail)) {
+        if (!preservedFallbackTried && glmPortOn && isGlmMinimaxReplayFamily(provider.model) && isPreservedThinkingSuspect400(detail, isCustomEndpointProvider(provider))) {
           const sentBody = bodyNow();
           const carriesReasoning = (sentBody.messages ?? []).some((m: any) => m && typeof m === 'object' && 'reasoning_content' in m);
           const carriesClearThinking = !!sentBody.thinking && typeof sentBody.thinking === 'object' && sentBody.thinking.clear_thinking === false;

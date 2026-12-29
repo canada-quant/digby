@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils';
 import { Check, Copy } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 import { isMermaidFenceLanguage } from '@/lib/mermaid-fence';
+import { highlightFor, type HighlightValue } from '@/lib/stream-highlight';
 import { MermaidDiagram } from './mermaid-diagram';
 
 // shiki loads DYNAMICALLY (issue #73, same treatment mermaid got in ticket
@@ -101,13 +102,19 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   const shikiLang = KNOWN_LANGS.has(lang) ? lang : 'text';
   // Seed from the highlight cache — a remount (chat switch) renders highlighted
   // code on the FIRST paint instead of flashing the plain <pre> for a beat.
-  const [html, setHtml] = useState<string | null>(() => (isDiagram ? null : shikiCacheGet(shikiLang, code)));
+  // Pair the rendered html with the exact source string it was produced from so
+  // an in-flight async shiki pass never paints a stale chunk while streaming.
+  const [highlight, setHighlight] = useState<HighlightValue | null>(() => {
+    if (isDiagram) return null;
+    const cached = shikiCacheGet(shikiLang, code);
+    return cached ? { code, html: cached } : null;
+  });
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (isDiagram) return;
     const cached = shikiCacheGet(shikiLang, code);
-    if (cached) { setHtml(cached); return; }
+    if (cached) { setHighlight({ code, html: cached }); return; }
     let cancelled = false;
     (async () => {
       try {
@@ -121,13 +128,16 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
           defaultColor: false,
         });
         shikiCacheSet(shikiLang, code, out);
-        if (!cancelled) setHtml(out);
+        if (!cancelled) setHighlight({ code, html: out });
       } catch {
-        if (!cancelled) setHtml(null);
+        if (!cancelled) setHighlight(null);
       }
     })();
     return () => { cancelled = true; };
   }, [code, shikiLang]);
+
+  // Only ever paint markup that belongs to the code currently on screen.
+  const html = highlightFor(highlight, code);
 
   const copy = async () => {
     try {

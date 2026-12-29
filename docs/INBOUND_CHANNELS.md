@@ -239,6 +239,43 @@ Discord expects an answer within 3 seconds:
 Server-channel answers are public and go through the content check. Outgoing
 messages never ping anyone (`allowed_mentions: { parse: [] }`).
 
+### Optional self-hosted Discord Gateway mode
+
+On a single-replica self-hosted deployment, setting `DISCORD_GATEWAY_BOT_TOKEN`
+(with Message Content intent enabled in the Discord Developer Portal) starts a
+lightweight WebSocket listener inside the worker so you can DM the bot directly
+or mention `@Digby` in server channels without typing `/digby`. Optionally
+restrict servers with `DISCORD_GATEWAY_GUILD_ALLOWLIST` (comma-separated guild
+IDs).
+
+## Signal
+
+Connect Signal on a self-hosted instance using [`signal-cli-rest-api`](https://github.com/bbernhard/signal-cli-rest-api):
+
+1. Run `signal-cli-rest-api` alongside Digby and register/link your bot phone number.
+2. Set `SIGNAL_API_URL` (for example `http://signal-api:8080`) and `SIGNAL_NUMBER` (E.164 format, e.g. `+15551234567`).
+3. **Zero-ingress polling (default):** leave `SIGNAL_WEBHOOK_SECRET` unset and the worker polls `GET /v1/receive/{SIGNAL_NUMBER}` every 30 seconds.
+4. **Push webhook mode:** set `SIGNAL_WEBHOOK_SECRET` and point your bridge at `POST /api/digby/inbound/signal/webhook` with `Authorization: Bearer <secret>` or `X-Signal-Signature: sha256=<hex>`.
+5. In Signal groups, Digby only responds when addressed (`Digby, …`, `Hey Digby, …`, or `@digby`) and optionally restricts groups via `SIGNAL_GROUP_ALLOWLIST`.
+
+## Matrix
+
+Connect any Matrix Client-Server API v3 homeserver (Synapse, Conduit, Dendrite, Tuwunel):
+
+1. Create a bot account (for example `@digby:example.com`) and obtain an access token.
+2. Set `MATRIX_HOMESERVER_URL`, `MATRIX_ACCESS_TOKEN`, and `MATRIX_USER_ID`.
+3. **Zero-ingress `/sync` (default):** leave `MATRIX_WEBHOOK_SECRET` unset and the worker runs a `/_matrix/client/v3/sync` long-poll loop (skipping historical backlog on startup).
+4. **Push / Appservice webhook mode:** set `MATRIX_WEBHOOK_SECRET` and POST events to `/api/digby/inbound/matrix/events` with `Authorization: Bearer <secret>` or `?access_token=<secret>`.
+5. In multi-user rooms, Digby requires an explicit mention and optionally restricts rooms via `MATRIX_ROOM_ALLOWLIST`.
+
+## Home Assistant
+
+Connect Home Assistant Assist or automations bidirectionally:
+
+1. Create a Long-Lived Access Token in Home Assistant and set `HOME_ASSISTANT_URL`, `HOME_ASSISTANT_TOKEN`, and `HOME_ASSISTANT_WEBHOOK_TOKEN`.
+2. POST `{ "prompt": "…", "user_id": "owner", "conversation_id": "kitchen" }` to `POST /api/digby/inbound/homeassistant/webhook` with `Authorization: Bearer <HOME_ASSISTANT_WEBHOOK_TOKEN>` or `X-Digby-HA-Token`.
+3. Pair once by sending `{ "prompt": "pair <CODE>" }`. Digby posts answers back to Home Assistant via `persistent_notification.create`.
+
 ## WhatsApp
 
 WhatsApp uses the Meta WhatsApp Cloud API.

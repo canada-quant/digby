@@ -13,21 +13,25 @@
  * not answer / not configured — instead of '' (which the coding executor turned
  * into "No result from Asana … may not be connected … or nothing matched").
  * Not-connected and genuinely-empty results keep the '' contract; WRITES keep
- * returning the raw MCP text or null. INTEGRATION_ERROR_SURFACE_DISABLED=1
- * restores the old silent '' for reads.
+ * returning the raw MCP text or null. (RSW-1 tranche 9b retired the
+ * INTEGRATION_ERROR_SURFACE_DISABLED switch: reads always surface.)
  */
 
 import axios from 'axios';
 import logger from '../../../utils/logger';
+import { stripPgUnsafe } from '../memory/text-utils';
+const sanitizeExtractedDocumentText = (s: string) => stripPgUnsafe(String(s ?? '')).replace(/[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/gu, '');
+const sanitizeSingleLineLabel = (s: string) => sanitizeExtractedDocumentText(s).replace(/[\r\n]+/g, ' ').trim();
 import { getValidToken, hasAsanaConnected } from './token-manager';
 import {
-  IntegrationApiError, INTEGRATION_SERVICES, integrationErrorSurfaceDisabled, surfacedOrEmpty,
+  IntegrationApiError, INTEGRATION_SERVICES, surfacedOrEmpty,
   connectorTransportError, mcpOperationLabel, isErrorShapedText, classifyUpstreamErrorText, stripErrorPrefix,
 } from '../integrations/integration-error';
+import {
+  parseAsanaGid, parseAsanaDueOn, parseAsanaAssignee, parseAsanaText,
+} from './asana-validation';
 
 const SERVICE = INTEGRATION_SERVICES.asana;
-/** Reads run strict (a failure throws IntegrationApiError) unless the kill switch is set. */
-const strictRead = () => !integrationErrorSurfaceDisabled();
 
 const ASANA_MCP_URL     = process.env.ASANA_MCP_URL || 'http://asana-mcp-prod:8000/mcp';
 const ASANA_MCP_API_KEY = process.env.ASANA_MCP_API_KEY;
@@ -40,7 +44,7 @@ const ASANA_MCP_API_KEY = process.env.ASANA_MCP_API_KEY;
  * a missing server key (not_configured), a connected user whose token is
  * unusable (no_token), and a provider error the container returned as
  * "Error …" text that classifies as auth / rate-limited / down. Non-strict
- * (writes, and reads under the kill switch) is byte-identical to before.
+ * (writes) is byte-identical to before.
  */
 async function callAsanaMcpTool(
   userId: string,
@@ -167,57 +171,132 @@ async function callAsanaMcpTool(
 
 /** WRITES (capability gap #26, 2026-09-24): raw MCP text or null — the executor builds the envelope. */
 export async function createTask(userId: string, input: { name: string; notes?: string; project?: string; workspace?: string; dueOn?: string; assignee?: string }): Promise<string | null> {
-  return callAsanaMcpTool(userId, 'asana_create_task', { ...input });
+  const tool = 'asana_create_task';
+  const name = parseAsanaText(input?.name, 'name', tool);
+  if (!name.ok) return name.error;
+  if (input?.notes !== undefined && typeof input.notes !== 'string') return `Tool ${tool} failed: notes must be a string.`;
+  const project = parseAsanaGid(input?.project, 'project', tool, false);
+  if (!project.ok) return project.error;
+  const workspace = parseAsanaGid(input?.workspace, 'workspace', tool, false);
+  if (!workspace.ok) return workspace.error;
+  const dueOn = parseAsanaDueOn(input?.dueOn, tool, false);
+  if (!dueOn.ok) return dueOn.error;
+  const assignee = parseAsanaAssignee(input?.assignee, tool);
+  if (!assignee.ok) return assignee.error;
+  return callAsanaMcpTool(userId, 'asana_create_task', {
+    name: name.value,
+    ...(input.notes !== undefined ? { notes: input.notes } : {}),
+    ...(project.value ? { project: project.value } : {}),
+    ...(workspace.value ? { workspace: workspace.value } : {}),
+    ...(dueOn.value ? { dueOn: dueOn.value } : {}),
+    ...(assignee.value ? { assignee: assignee.value } : {}),
+  });
 }
 export async function updateTask(userId: string, taskId: string, input: { name?: string; notes?: string; completed?: boolean; dueOn?: string | null }): Promise<string | null> {
-  return callAsanaMcpTool(userId, 'asana_update_task', { taskId, ...input });
+  const tool = 'asana_update_task';
+  const id = parseAsanaGid(taskId, 'taskId', tool, true);
+  if (!id.ok) return id.error;
+  if (input?.name !== undefined) {
+    const n = parseAsanaText(input.name, 'name', tool);
+    if (!n.ok) return n.error;
+  }
+  if (input?.notes !== undefined && typeof input.notes !== 'string') return `Tool ${tool} failed: notes must be a string.`;
+  if (input?.completed !== undefined && typeof input.completed !== 'boolean') return `Tool ${tool} failed: completed must be a boolean.`;
+  const dueOn = parseAsanaDueOn(input?.dueOn, tool, true);
+  if (!dueOn.ok) return dueOn.error;
+  const payload: Record<string, unknown> = {};
+  if (input?.name !== undefined) payload.name = input.name;
+  if (input?.notes !== undefined) payload.notes = input.notes;
+  if (input?.completed !== undefined) payload.completed = input.completed;
+  if (dueOn.value !== undefined) payload.dueOn = dueOn.value;
+  if (Object.keys(payload).length === 0) {
+    return `Tool ${tool} failed: provide at least one field to update (name, notes, completed, or dueOn).`;
+  }
+  return callAsanaMcpTool(userId, 'asana_update_task', { taskId: id.value, ...payload });
 }
 
-export async function listMyTasks(userId: string): Promise<string> {
+export async function listMyTasks(
+  userId: string,
+  workspace?: string,
+  opts?: { project?: string; includeCompleted?: boolean },
+): Promise<string> {
+  const tool = 'asana_list_tasks';
+  const ws = parseAsanaGid(workspace, 'workspace', tool, false);
+  if (!ws.ok) return ws.error;
+  const proj = parseAsanaGid(opts?.project, 'project', tool, false);
+  if (!proj.ok) return proj.error;
   try {
-    const result = await callAsanaMcpTool(userId, 'asana_list_my_tasks', {}, strictRead());
+    const result = await callAsanaMcpTool(
+      userId,
+      'asana_list_my_tasks',
+      {
+        ...(ws.value ? { workspace: ws.value } : {}),
+        ...(proj.value ? { project: proj.value } : {}),
+        ...(opts?.includeCompleted === true ? { includeCompleted: true } : {}),
+      },
+      true,
+    );
     if (!result) return '';
-    return `[Asana — My Tasks]\n${result}`;
+    return `[Asana — My Tasks]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
-export async function listProjects(userId: string): Promise<string> {
+export async function listProjects(userId: string, workspace?: string): Promise<string> {
+  const ws = parseAsanaGid(workspace, 'workspace', 'asana_list_projects', false);
+  if (!ws.ok) return ws.error;
   try {
-    const result = await callAsanaMcpTool(userId, 'asana_list_projects', {}, strictRead());
+    const result = await callAsanaMcpTool(
+      userId,
+      'asana_list_projects',
+      { ...(ws.value ? { workspace: ws.value } : {}) },
+      true,
+    );
     if (!result) return '';
-    return `[Asana — Projects]\n${result}`;
+    return `[Asana — Projects]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
-export async function searchTasks(userId: string, text: string): Promise<string> {
+export async function searchTasks(userId: string, text: string, workspace?: string): Promise<string> {
+  const tool = 'asana_search';
+  const q = parseAsanaText(text, 'query', tool);
+  if (!q.ok) return q.error;
+  const ws = parseAsanaGid(workspace, 'workspace', tool, false);
+  if (!ws.ok) return ws.error;
   try {
-    const result = await callAsanaMcpTool(userId, 'asana_search_tasks', { text }, strictRead());
+    const result = await callAsanaMcpTool(
+      userId,
+      'asana_search_tasks',
+      { text: q.value, ...(ws.value ? { workspace: ws.value } : {}) },
+      true,
+    );
     if (!result) return '';
-    return `[Asana — Task Search]\n${result}`;
+    return `[Asana — Task Search]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
 /** Read a single Asana task by gid (read-only — used for post-write read-back verification). */
 export async function getTask(userId: string, taskId: string): Promise<string> {
+  const id = parseAsanaGid(taskId, 'taskId', 'asana_list_tasks', true);
+  if (!id.ok) return id.error;
   try {
-    const result = await callAsanaMcpTool(userId, 'asana_get_task', { taskId }, strictRead());
+    const result = await callAsanaMcpTool(userId, 'asana_get_task', { taskId: id.value }, true);
     if (!result) return '';
-    return `[Asana — Task]\n${result}`;
+    return `[Asana — Task]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
 export async function listWorkspaces(userId: string): Promise<string> {
   try {
-    const result = await callAsanaMcpTool(userId, 'asana_list_workspaces', {}, strictRead());
+    const result = await callAsanaMcpTool(userId, 'asana_list_workspaces', {}, true);
     if (!result) return '';
-    return `[Asana — Workspaces]\n${result}`;
+    return `[Asana — Workspaces]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
 export async function getUser(userId: string): Promise<string> {
   try {
-    const result = await callAsanaMcpTool(userId, 'asana_get_user', {}, strictRead());
+    const result = await callAsanaMcpTool(userId, 'asana_get_user', {}, true);
     if (!result) return '';
-    return `[Asana — User]\n${result}`;
+    return `[Asana — User]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }

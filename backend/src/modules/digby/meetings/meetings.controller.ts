@@ -10,6 +10,9 @@ import {
   getMeeting, getMeetingSettings, leaveMeeting, listMeetings, meetingsMeta, setMeetingsAdmin, startMeeting, updateMeetingSettings,
   upcomingMeetings, type MeetingViewer,
 } from './meetings.service';
+import {
+  appendLocalMeetingLines, finishLocalMeeting, startLocalMeeting,
+} from './local-meeting.service';
 
 const viewerOf = (req: AuthRequest): MeetingViewer => ({
   id: req.user!.id,
@@ -72,4 +75,19 @@ export const get = handle(async (req, res) => {
 /** POST /meetings/:meetingId/leave — { postSummary? } */
 export const leave = handle(async (req, res) => {
   res.json({ success: true, data: await leaveMeeting(viewerOf(req), String(req.params.meetingId), req.body ?? {}) });
+});
+
+/** POST /meetings/local/start — { title?, chatId?, agentId?, participants? } → 201 with session + whispers. */
+export const localStart = handle(async (req, res) => {
+  res.status(201).json({ success: true, data: await startLocalMeeting(viewerOf(req), req.body ?? {}) });
+});
+
+/** POST /meetings/local/:id/lines — { lines: [{ speaker?, text, spokenAt? }] } */
+export const localLines = handle(async (req, res) => {
+  res.json({ success: true, data: await appendLocalMeetingLines(viewerOf(req), String(req.params.id), req.body) });
+});
+
+/** POST /meetings/local/:id/finish */
+export const localFinish = handle(async (req, res) => {
+  res.json({ success: true, data: await finishLocalMeeting(viewerOf(req), String(req.params.id)) });
 });

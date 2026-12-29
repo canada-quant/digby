@@ -38,8 +38,9 @@ BUNDLE_ID="${BUNDLE_ID:-ai.digby.desktop}"
 # window.open to an external host opens the default browser instead of
 # replacing the app's only web view.
 # Pass VERSION=<release> (e.g. VERSION=1.3.2) when packaging a release DMG.
-VERSION="${VERSION:-0.1.14}"
+VERSION="${VERSION:-0.2.18}"
 NODE_VERSION="${NODE_VERSION:-v24.22.3}"
+TRANSCRIBE_CPP_VERSION="${TRANSCRIBE_CPP_VERSION:-0.4.2}"
 APP_IDENTITY="${APP_IDENTITY:-}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-digby-notary}"
 SIGN_MODE="${SIGN_MODE:-auto}"       # auto | developer-id | adhoc
@@ -66,8 +67,44 @@ SRCS=(
   "$HERE/Sources/Digby/DigbyServerConfig.swift"
   "$HERE/Sources/Digby/SelfHostManager.swift"
   "$HERE/Sources/Digby/SelfHostSetupWindow.swift"
+  "$HERE/Sources/Digby/DesktopSafety.swift"
+  "$HERE/Sources/Digby/KeyboardLayout.swift"
+  "$HERE/Sources/Digby/SecureFieldMask.swift"
+  "$HERE/Sources/Digby/PermissionHelper.swift"
+  "$HERE/Sources/Digby/FrameGate.swift"
+  "$HERE/Sources/Digby/AccessibilityEngine.swift"
+  "$HERE/Sources/Digby/ScreenStream.swift"
+  "$HERE/Sources/Digby/DesktopActuator.swift"
+  "$HERE/Sources/Digby/AnnotationLayout.swift"
+  "$HERE/Sources/Digby/AnnotationOverlay.swift"
+  "$HERE/Sources/Digby/DigbyLiveHUD.swift"
+  "$HERE/Sources/Digby/ApprovalCard.swift"
+  "$HERE/Sources/Digby/TakeoverMonitor.swift"
+  "$HERE/Sources/Digby/InstantCommandRouter.swift"
+  "$HERE/Sources/Digby/CrossAppTeachRecorder.swift"
+  "$HERE/Sources/Digby/LocalMCPServer.swift"
+  "$HERE/Sources/Digby/Notifications.swift"
+  "$HERE/Sources/Digby/LatencyTrace.swift"
+  "$HERE/Sources/Digby/LiveTransport.swift"
+  "$HERE/Sources/Digby/SidebarBrowser.swift"
+  "$HERE/Sources/Digby/VoiceSettings.swift"
+  "$HERE/Sources/Digby/CalendarBridge.swift"
+  "$HERE/Sources/Digby/AudioCaptureSession.swift"
+  "$HERE/Sources/Digby/VoiceProcessingAECSession.swift"
+  "$HERE/Sources/Digby/SpeechBoundary.swift"
+  "$HERE/Sources/Digby/LocalKokoroTTS.swift"
+  "$HERE/Sources/Digby/NativeTTSPlayer.swift"
+  "$HERE/Sources/Digby/LocalGroundingBridge.swift"
+  "$HERE/Sources/Digby/LocalMeetingCapture.swift"
+  "$HERE/Sources/Digby/SystemDictation.swift"
+  "$HERE/Sources/Digby/VoiceCommandRewriter.swift"
+  "$HERE/Sources/Digby/TranscribeEngine.swift"
+  "$HERE/Sources/Digby/TranscriptCorrection.swift"
+  "$HERE/Sources/Digby/DictationHUD.swift"
+  "$HERE/Sources/Digby/VoiceSettingsWindow.swift"
   "$HERE/Sources/Digby/VoiceMode.swift"
 )
+TRANSCRIBE_HEADER="$HERE/Vendor/transcribe/transcribe.h"
 BUILD="$(mktemp -d)"
 APP="$BUILD/Digby.app"
 OUT_DMG="${OUT_DMG:-$ROOT/Digby.dmg}"
@@ -124,9 +161,35 @@ echo "  Bundled agent $AGENT_TREE_VERSION matches the release manifest ✓"
 
 echo "▶ Compiling (universal: arm64 + x86_64)…"
 # Deployment target is macOS 12.0 — WKDownloadDelegate (native in-app downloads)
-# requires 11.3+, and 12.0 is a safe modern floor.
-swiftc -O -target arm64-apple-macos12.0 "${SRCS[@]}" -o "$BUILD/Digby-arm64" -framework Cocoa -framework WebKit -framework Speech -framework AVFoundation -framework Security
-if swiftc -O -target x86_64-apple-macos12.0 "${SRCS[@]}" -o "$BUILD/Digby-x86_64" -framework Cocoa -framework WebKit -framework Speech -framework AVFoundation -framework Security 2>/dev/null; then
+# requires 11.3+, and 12.0 is a safe modern floor. ScreenCaptureKit is weak-linked
+# so macOS 13+ local meeting capture lights up automatically while macOS 12 still boots.
+SWIFT_FRAMEWORKS=(
+  -framework Cocoa
+  -framework WebKit
+  -framework AuthenticationServices
+  -framework Speech
+  -framework AVFoundation
+  -framework Accelerate
+  -framework CoreMedia
+  -framework SwiftUI
+  -framework CoreAudio
+  -framework AudioToolbox
+  -framework CoreImage
+  -framework ImageIO
+  -framework UniformTypeIdentifiers
+  -framework QuartzCore
+  -framework Vision
+  -framework UserNotifications
+  -framework Security
+  -Xlinker -weak_framework -Xlinker ScreenCaptureKit
+  -framework EventKit
+  -framework ApplicationServices
+  -framework Carbon
+  -framework CryptoKit
+  -Xlinker -rpath -Xlinker @executable_path/../Frameworks
+)
+swiftc -O -target arm64-apple-macos12.0 -import-objc-header "$TRANSCRIBE_HEADER" "${SRCS[@]}" -o "$BUILD/Digby-arm64" "${SWIFT_FRAMEWORKS[@]}"
+if swiftc -O -target x86_64-apple-macos12.0 -import-objc-header "$TRANSCRIBE_HEADER" "${SRCS[@]}" -o "$BUILD/Digby-x86_64" "${SWIFT_FRAMEWORKS[@]}" 2>/dev/null; then
   UNIVERSAL=1
 else
   echo "  (x86_64 cross-compile unavailable — building arm64-only)"
@@ -134,7 +197,22 @@ else
 fi
 
 echo "▶ Assembling Digby.app…"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
+
+# ── Bundle transcribe.cpp Metal/CPU runtime (on-device local ASR engine) ─────
+echo "▶ Fetching transcribe.cpp v${TRANSCRIBE_CPP_VERSION}…"
+TC_ARCHIVE="$BUILD/transcribe-native.tgz"
+TC_STAGE="$BUILD/transcribe-native"
+mkdir -p "$TC_STAGE"
+case "$(uname -m)" in
+  arm64)  TC_TARBALL="transcribe-native-${TRANSCRIBE_CPP_VERSION}-macos-arm64-metal.tar.gz" ;;
+  x86_64) TC_TARBALL="transcribe-native-${TRANSCRIBE_CPP_VERSION}-macos-x86_64-cpu.tar.gz" ;;
+  *) echo "✗ Unsupported arch $(uname -m)"; exit 1 ;;
+esac
+curl -fsSL "https://github.com/handy-computer/transcribe.cpp/releases/download/v${TRANSCRIBE_CPP_VERSION}/${TC_TARBALL}" -o "$TC_ARCHIVE"
+tar -xzf "$TC_ARCHIVE" -C "$TC_STAGE"
+find "$TC_STAGE" -name '*.dylib' -type f -exec cp {} "$APP/Contents/Frameworks/" \;
+echo "  Bundled transcribe.cpp dylibs into Contents/Frameworks/ ✓"
 if [ "$UNIVERSAL" = "1" ]; then
   lipo -create "$BUILD/Digby-arm64" "$BUILD/Digby-x86_64" -output "$APP/Contents/MacOS/Digby"
 else
@@ -228,6 +306,9 @@ cat > "$NODE_ENT" <<'ENT'
 ENT
 
 if [ "$SIGN_MODE" = "developer-id" ]; then
+  while IFS= read -r -d '' f; do
+    codesign --force --options runtime --timestamp --sign "$APP_HASH" "$f"
+  done < <(find "$APP/Contents/Frameworks" -name '*.dylib' -type f -print0)
   if [ "$SKIP_AGENT" != "1" ]; then
     while IFS= read -r -d '' f; do
       codesign --force --options runtime --timestamp --sign "$APP_HASH" "$f"
@@ -237,6 +318,9 @@ if [ "$SIGN_MODE" = "developer-id" ]; then
   fi
   codesign --force --options runtime --timestamp --entitlements "$HERE/Digby.entitlements" --sign "$APP_HASH" "$APP"
 else
+  while IFS= read -r -d '' f; do
+    codesign --force --sign - "$f"
+  done < <(find "$APP/Contents/Frameworks" -name '*.dylib' -type f -print0)
   if [ "$SKIP_AGENT" != "1" ]; then
     while IFS= read -r -d '' f; do
       codesign --force --sign - "$f"
@@ -246,11 +330,14 @@ else
   fi
   codesign --force --entitlements "$HERE/Digby.entitlements" --sign - "$APP"
 fi
-# Prove the entitlement actually landed in the signature (ticket 61823826).
+# Prove both microphone and calendars entitlements landed in the signature.
 ENT_DUMP="$(codesign -d --entitlements :- "$APP" 2>/dev/null || true)"
 echo "$ENT_DUMP" | grep -q "com.apple.security.device.audio-input" \
   || { echo "✗ App signature lacks com.apple.security.device.audio-input — mic would auto-deny (ticket 61823826)."; exit 1; }
 echo "  App entitlement com.apple.security.device.audio-input present ✓"
+echo "$ENT_DUMP" | grep -q "com.apple.security.personal-information.calendars" \
+  || { echo "✗ App signature lacks com.apple.security.personal-information.calendars — EventKit would auto-deny."; exit 1; }
+echo "  App entitlement com.apple.security.personal-information.calendars present ✓"
 codesign --verify --strict --verbose=2 "$APP"
 
 # Store Apple ID + app-specific password into an ephemeral keychain profile via PTY

@@ -53,6 +53,7 @@ final class SelfHostManager {
         var enableDeployButton: Bool
         var enableAutoUpdate: Bool
         var enableLocalSTT: Bool
+        var enableLocalBrowser: Bool
         var refreshCompose: Bool
     }
 
@@ -117,6 +118,7 @@ final class SelfHostManager {
         let deployButtonEnabled: Bool
         let autoUpdateEnabled: Bool
         let sttEnabled: Bool
+        let browserEnabled: Bool
         let latestReleaseTag: String?
         let isBusy: Bool
         let adminKnown: Bool
@@ -142,6 +144,7 @@ final class SelfHostManager {
                 "deployButtonEnabled": deployButtonEnabled,
                 "autoUpdateEnabled": autoUpdateEnabled,
                 "sttEnabled": sttEnabled,
+                "browserEnabled": browserEnabled,
                 "isBusy": isBusy,
                 "adminKnown": adminKnown,
                 "hasAdmin": hasAdmin,
@@ -351,6 +354,8 @@ final class SelfHostManager {
         let deployEnvOn = readEnvKey("DEPLOY_ENABLED", envPath: envPath) == "1"
         let sttURL = readEnvKey("STT_BASE_URL", envPath: envPath) ?? ""
         let sttEnabled = sttURL.hasPrefix("http://stt:") || sttURL.hasPrefix("http://stt/")
+        let browserEnabled = readEnvKey("BROWSER_SERVICE_ENABLED", envPath: envPath) == "1"
+            && !(readEnvKey("BROWSER_SERVICE_SECRET", envPath: envPath) ?? "").isEmpty
 
         let home = fm.homeDirectoryForCurrentUser.path
         let laDir = "\(home)/Library/LaunchAgents"
@@ -385,6 +390,7 @@ final class SelfHostManager {
             deployButtonEnabled: deployEnvOn && watchPlistExists,
             autoUpdateEnabled: autoPlistExists,
             sttEnabled: sttEnabled,
+            browserEnabled: browserEnabled,
             latestReleaseTag: latestTag,
             isBusy: isBusy,
             adminKnown: adminProbe.known,
@@ -1096,6 +1102,15 @@ final class SelfHostManager {
                         try self.setEnvKey("STT_BASE_URL", value: "http://stt:5092/v1", envPath: envPath)
                     }
                 }
+                if options.enableLocalBrowser {
+                    if (self.readEnvKey("BROWSER_SERVICE_SECRET", envPath: envPath) ?? "").isEmpty {
+                        try self.setEnvKey("BROWSER_SERVICE_SECRET", value: try self.randomHex(byteCount: 32), envPath: envPath)
+                    }
+                    try self.setEnvKey("BROWSER_SERVICE_ENABLED", value: "1", envPath: envPath)
+                    if (self.readEnvKey("BROWSER_SERVICE_URL", envPath: envPath) ?? "").isEmpty {
+                        try self.setEnvKey("BROWSER_SERVICE_URL", value: "http://browser-service:3100", envPath: envPath)
+                    }
+                }
 
                 // Step 4: Configure 1-click UI Update watcher & nightly auto-updates (macOS LaunchAgents)
                 emit(4, "Enabling 1-click updates & LaunchAgents", "Setting up native macOS background updater", nil)
@@ -1112,19 +1127,28 @@ final class SelfHostManager {
                 }
 
                 if options.enableAutoUpdate {
-                    _ = self.runCommand("/bin/sh", arguments: [updatePath, "--enable-auto"], cwd: dir, extraEnv: updaterEnv) { line in
+                    let autoRes = self.runCommand("/bin/sh", arguments: [updatePath, "--enable-auto"], cwd: dir, extraEnv: updaterEnv) { line in
                         emit(4, "Enabling 1-click updates & LaunchAgents", nil, line)
                     }
+                    if autoRes.exitCode != 0 {
+                        emit(4, "Enabling 1-click updates & LaunchAgents", nil, "Note: auto-update setup exited \(autoRes.exitCode)")
+                    }
                 } else {
-                    _ = self.runCommand("/bin/sh", arguments: [updatePath, "--disable-auto"], cwd: dir, extraEnv: updaterEnv)
+                    let autoRes = self.runCommand("/bin/sh", arguments: [updatePath, "--disable-auto"], cwd: dir, extraEnv: updaterEnv)
+                    if autoRes.exitCode != 0 {
+                        emit(4, "Enabling 1-click updates & LaunchAgents", nil, "Note: auto-update disable exited \(autoRes.exitCode)")
+                    }
                 }
 
                 // Step 5: Pull published multi-arch images
                 emit(5, "Downloading Digby container images", "Pulling latest Apple Silicon / Intel images from GHCR…", nil)
                 let sttURL = self.readEnvKey("STT_BASE_URL", envPath: envPath) ?? ""
                 let useSTT = sttURL.hasPrefix("http://stt:") || sttURL.hasPrefix("http://stt/")
+                let useBrowser = self.readEnvKey("BROWSER_SERVICE_ENABLED", envPath: envPath) == "1"
+                    && !(self.readEnvKey("BROWSER_SERVICE_SECRET", envPath: envPath) ?? "").isEmpty
                 var baseArgs = ["compose", "-f", Self.composeFilename]
                 if useSTT { baseArgs += ["--profile", "stt"] }
+                if useBrowser { baseArgs += ["--profile", "browser"] }
 
                 let pullRes = self.runCommand(dockerBin, arguments: baseArgs + ["pull"], cwd: dir) { line in
                     emit(5, "Downloading Digby container images", nil, line)
@@ -1245,8 +1269,11 @@ final class SelfHostManager {
             let envPath = "\(dir)/.env"
             let sttURL = self.readEnvKey("STT_BASE_URL", envPath: envPath) ?? ""
             let useSTT = sttURL.hasPrefix("http://stt:") || sttURL.hasPrefix("http://stt/")
+            let useBrowser = self.readEnvKey("BROWSER_SERVICE_ENABLED", envPath: envPath) == "1"
+                && !(self.readEnvKey("BROWSER_SERVICE_SECRET", envPath: envPath) ?? "").isEmpty
             var args = ["compose", "-f", Self.composeFilename]
             if useSTT { args += ["--profile", "stt"] }
+            if useBrowser { args += ["--profile", "browser"] }
             switch action {
             case "start": args += ["up", "-d"]
             case "stop": args += ["stop"]
@@ -1266,6 +1293,93 @@ final class SelfHostManager {
                 } else {
                     completion(.failure(NSError(domain: "DigbySelfHost", code: Int(res.exitCode), userInfo: [
                         NSLocalizedDescriptionKey: res.output.isEmpty ? "docker compose \(action) failed." : String(res.output.suffix(400))
+                    ])))
+                }
+            }
+        }
+    }
+
+    func setAutoUpdateEnabled(
+        _ enabled: Bool,
+        installDir rawDir: String? = nil,
+        completion: @escaping (Result<String, Error>) -> Void
+    ) {
+        setAutomationFlag(
+            flag: enabled ? "--enable-auto" : "--disable-auto",
+            successMessage: enabled
+                ? "Automatic nightly updates enabled (4:00 AM via macOS LaunchAgent)."
+                : "Automatic nightly updates disabled.",
+            installDir: rawDir,
+            completion: completion
+        )
+    }
+
+    func setDeployButtonEnabled(
+        _ enabled: Bool,
+        installDir rawDir: String? = nil,
+        completion: @escaping (Result<String, Error>) -> Void
+    ) {
+        setAutomationFlag(
+            flag: enabled ? "--enable-deploy-button" : "--disable-deploy-button",
+            successMessage: enabled
+                ? "1-click in-app updates enabled (macOS LaunchAgent watcher installed)."
+                : "1-click in-app updates disabled.",
+            installDir: rawDir,
+            completion: completion
+        )
+    }
+
+    private func setAutomationFlag(
+        flag: String,
+        successMessage: String,
+        installDir rawDir: String? = nil,
+        completion: @escaping (Result<String, Error>) -> Void
+    ) {
+        let dir = ((rawDir ?? DigbyServerConfig.shared.localInstallDirectory) as NSString).expandingTildeInPath
+        guard beginBusy() else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "DigbySelfHost", code: 10, userInfo: [
+                    NSLocalizedDescriptionKey: "Another server operation is already running."
+                ])))
+            }
+            return
+        }
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            defer { self.endBusy() }
+            let fm = FileManager.default
+            guard fm.fileExists(atPath: dir) else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "DigbySelfHost", code: 21, userInfo: [
+                        NSLocalizedDescriptionKey: "Install folder not found at \(dir). Install Digby first."
+                    ])))
+                }
+                return
+            }
+            let updatePath = "\(dir)/update.sh"
+            if !fm.fileExists(atPath: updatePath) {
+                do {
+                    try self.downloadAtomically(
+                        from: "\(Self.rawBase)/scripts/selfhost/update.sh",
+                        to: updatePath,
+                        mode: 0o755
+                    )
+                } catch {
+                    DispatchQueue.main.async { completion(.failure(error)) }
+                    return
+                }
+            }
+            let updaterEnv = ["DIGBY_DIR": dir, "DIGBY_SKIP_DOCKER_RELOAD": "1"]
+            let res = self.runCommand("/bin/sh", arguments: [updatePath, flag], cwd: dir, extraEnv: updaterEnv)
+            DispatchQueue.main.async {
+                if res.exitCode == 0 {
+                    completion(.success(successMessage))
+                } else {
+                    let detail = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    completion(.failure(NSError(domain: "DigbySelfHost", code: Int(res.exitCode), userInfo: [
+                        NSLocalizedDescriptionKey: detail.isEmpty
+                            ? "update.sh \(flag) failed (exit \(res.exitCode))."
+                            : String(detail.suffix(400))
                     ])))
                 }
             }

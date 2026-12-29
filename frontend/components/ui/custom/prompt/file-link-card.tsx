@@ -765,10 +765,24 @@ export function imageActionsFor(
  * placeholder — a reserved min-height keeps the stream from jumping when the
  * image resolves.
  */
+/**
+ * May this client-only preview URL be painted as an instant loading fallback
+ * inside `AuthedFileImage` while the durable `fileId` bytes fetch? Strictly
+ * local object/data raster URLs (never remote http/javascript, never SVG —
+ * preserves the B1 inline-rendering security invariant). Pure.
+ */
+export function isSafeLocalPreviewSrc(src: string | null | undefined): src is string {
+  if (typeof src !== 'string' || !src) return false;
+  if (src.startsWith('blob:')) return true;
+  if (/^data:image\/(?!svg\+xml)[a-z0-9.+-]+;base64,/i.test(src)) return true;
+  return false;
+}
+
 export function AuthedFileImage({
   target,
   alt,
   className,
+  fallbackSrc,
 }: {
   /** A chat-file byte route, or a generated file's INLINE route (2026-09-24 —
    *  generated images; the server 415s non-images there, so the same fetched-
@@ -777,6 +791,9 @@ export function AuthedFileImage({
   alt?: string;
   /** Overrides the default `max-w-full h-auto rounded-lg` image sizing. */
   className?: string;
+  /** Optional client-only `localPreview` blob/data URL painted continuously
+   *  while the durable `fileId` fetches so photo bubbles never flash blank. */
+  fallbackSrc?: string;
 }) {
   const { id, route, kind } = target;
   const [state, setState] = useState<AuthedImageState>({ status: 'loading' });
@@ -873,6 +890,17 @@ export function AuthedFileImage({
   }
   if (state.status === 'error') {
     return <FileLinkCard filename={alt?.trim() || 'Attached file'} target={target} />;
+  }
+  if (isSafeLocalPreviewSrc(fallbackSrc)) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={fallbackSrc}
+        alt={alt || ''}
+        data-authed-file-image="fallback"
+        className={className ?? 'max-w-full h-auto rounded-lg my-3'}
+      />
+    );
   }
   return (
     <span

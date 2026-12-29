@@ -183,7 +183,8 @@ export function McpServerCard(p: McpServerCardProps) {
             <McpHealthBadge status={s.health.status} enabled={s.enabled} />
             {s.kind === 'local' && <Badge variant="outline" data-mcp-kind="local" className="text-[10px] h-5 px-1.5">{tc('kindLocal')}</Badge>}
             {s.kind === 'bridge' && <Badge variant="outline" data-mcp-kind="bridge" className="text-[10px] h-5 px-1.5">{tc('kindBridge')}</Badge>}
-            {s.hasAuth && <Badge variant="outline" className="text-[10px] h-5 px-1.5">{s.authPreview ? tc('mcpTokenBadge', { preview: s.authPreview }) : tc('mcpTokenBadgeSet')}</Badge>}
+            {s.hasAuth && <Badge variant="outline" className="text-[10px] h-5 px-1.5">{s.authCredentialRef ? tc('mcpVaultBadge', { envKey: s.authCredentialRef.envKey }) : s.authPreview ? tc('mcpTokenBadge', { preview: s.authPreview }) : tc('mcpTokenBadgeSet')}</Badge>}
+            {s.extraHeaders && s.extraHeaders.length > 0 && <Badge variant="outline" className="text-[10px] h-5 px-1.5">{tc('mcpExtraHeadersBadge', { count: s.extraHeaders.length })}</Badge>}
           </div>
           <p className="text-[10px] text-muted-foreground font-mono truncate" title={s.url || s.bridge?.baseUrl || ''}>{s.bridge?.baseUrl || s.url || [s.command, ...(s.args ?? [])].filter(Boolean).join(' ')}</p>
         </div>

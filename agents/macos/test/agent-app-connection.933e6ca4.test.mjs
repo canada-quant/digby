@@ -1,6 +1,6 @@
 /**
  * Ticket 933e6ca4 — "installer update breaks Mac desktop app UI connection;
- * agent/app duality unclear" (owner report, examplelabtenant-mbp-1, 2026-10-16).
+ * agent/app duality unclear" (owner report, mac-host, 2026-10-16).
  *
  * Four linked defects, four fix pins in this suite:
  *
@@ -255,7 +255,7 @@ test('933e6ca4 reviewer B1: the bundled helper NEVER retires its own job (identi
   // .pkg paths do not.
   assert.equal(runningIsBundledHelper('/Applications/Digby.app/Contents/Resources/imessage-agent/DigbyHelper'), true);
   assert.equal(runningIsBundledHelper('/Library/Digby/imessage-agent/DigbyAgent'), false);
-  assert.equal(runningIsBundledHelper('/Users/example/Library/Application Support/Digby/bin/DigbyAgent'), false);
+  assert.equal(runningIsBundledHelper('/Users/x/Library/Application Support/Digby/bin/DigbyAgent'), false);
   // And the startup wiring logs the self case instead of retiring (the source
   // escapes the apostrophe: app\'s).
   const idx = read('src/index.ts');
@@ -395,8 +395,14 @@ test('933e6ca4 reviewer MAJOR: corroboration is required before a conviction (ne
   const src = read('src/computer.ts');
   assert.match(src, /async function corroboratingCapture/);
   assert.match(src, /caffeinate', \['-u', '-t', '2'\]/);
-  assert.match(src, /convictAfterCorroboration\(first, second\)/);
-  assert.match(src, /convictAfterCorroboration\(solidCapture, second\)/);
+  assert.match(src, /if \(convictAfterCorroboration\(first, second\)\) \{[\s\S]{0,600}?displayAsleepNow\(\)[\s\S]{0,700}?noteCaptureResult\(false\);\s*\n\s*return false;/);
+  // conductor review on upstream: the capture path decides through solidFrameAfterWake,
+  // whose 'convict' verdict is convictAfterCorroboration(true, second) — the
+  // corroboration rule itself is unchanged.
+  assert.match(src, /if \(decision === 'convict'\) \{\s*\n\s*noteCaptureResult\(false\);\s*\n\s*return permissionBlock\(\['screen'\], \{ solidCapture: true \}\);/);
+  assert.match(src, /if \(!convictAfterCorroboration\(true, second\)\) return 'serve';/);
+  // 0.9.45 (9b5d318e): the conviction is withheld ONLY when a live app tree is readable.
+  assert.match(src, /return axLive === true \? 'unverified' : 'convict';/);
 });
 
 test('933e6ca4: pngSolidPlaceholder exonerates a real frame and refuses to guess', () => {
@@ -450,11 +456,15 @@ test('933e6ca4: the probe and the live capture both gate on the detector (wiring
   // probeScreenRecording: exit-0 + solid black (corroborated) ⇒ NOT granted
   // (the card must stop advertising ✓ while blind).
   assert.match(src, /try \{ first = pngSolidPlaceholder\(readFileSync\(tmp\)\); \} catch \{ first = null; \}/);
-  assert.match(src, /if \(convictAfterCorroboration\(first, second\)\) \{\s*\n\s*noteCaptureResult\(false\);\s*\n\s*return false;/);
+  // 9b5d318e: the probe path reads the display power state before convicting.
+  assert.match(src, /if \(convictAfterCorroboration\(first, second\)\) \{[\s\S]{0,600}?displayAsleepNow\(\)[\s\S]{0,700}?noteCaptureResult\(false\);\s*\n\s*return false;/);
   // The live screenshot path: corroborated solid black ⇒ the honest permission
   // block, carrying the replaced-binary explanation (not a black "observation").
   assert.match(src, /try \{ solidCapture = pngSolidPlaceholder\(readFileSync\(png\)\); \} catch \{ solidCapture = null; \}/);
-  assert.match(src, /if \(convictAfterCorroboration\(solidCapture, second\)\) \{\s*\n\s*noteCaptureResult\(false\);\s*\n\s*return permissionBlock\(\['screen'\], \{ solidCapture: true \}\);/);
+  // 9b5d318e: the live path now re-captures after the wake nudge and reads the
+  // display power state before convicting — the conviction block itself is
+  // unchanged and sits in the else branch.
+  assert.match(src, /if \(decision === 'convict'\) \{[\s\S]{0,200}?noteCaptureResult\(false\);\s*\n\s*return permissionBlock\(\['screen'\], \{ solidCapture: true \}\);/);
 });
 
 test('933e6ca4: the permission hint names the REAL binary and explains grant orphaning', () => {
@@ -494,8 +504,8 @@ test('933e6ca4: the frontend hint distinguishes app vs agent (wiring pins)', () 
 
 test('933e6ca4 → 405927c9: the fix is stamped — tree current (single-agent-convergence line 0.9.x)', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '0.9.25');
-  assert.match(read('src/config.ts'), /AGENT_VERSION = '0\.9\.25'/);
+  assert.equal(pkg.version, '0.9.47');
+  assert.match(read('src/config.ts'), /AGENT_VERSION = '0\.9\.47'/);
   assert.match(read('src/config.ts'), /933e6ca4/);
   assert.match(read('src/config.ts'), /405927c9/);
 });

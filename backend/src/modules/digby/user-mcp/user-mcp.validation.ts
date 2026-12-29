@@ -11,12 +11,15 @@ import { uuidString } from '../../../utils/zod-uuid';
 
 const transport = z.enum(['auto', 'streamable_http', 'sse', 'stdio']);
 
+const extraHeadersSchema = z.record(z.string().min(1).max(100), z.string().max(8192)).refine((m) => Object.keys(m).length <= 10, 'At most 10 extra headers').optional();
+
 const serverFields = {
   name: z.string().max(200),
   url: z.string().max(2048),
   transport: transport.optional(),
   authHeader: z.string().max(100).optional(),
   authValue: z.string().max(8192).optional(),
+  extraHeaders: extraHeadersSchema,
   enabled: z.boolean().optional(),
   machineWrites: z.boolean().optional(),
   templateId: z.string().max(64).nullable().optional(),
@@ -50,6 +53,7 @@ export const updateUserMcpServerSchema = z.object({
     transport: serverFields.transport,
     authHeader: serverFields.authHeader,
     authValue: serverFields.authValue,
+    extraHeaders: serverFields.extraHeaders,
     enabled: serverFields.enabled,
     machineWrites: serverFields.machineWrites,
     command: serverFields.command,
@@ -72,6 +76,7 @@ export const testDraftUserMcpServerSchema = z.object({
     transport: serverFields.transport,
     authHeader: serverFields.authHeader,
     authValue: serverFields.authValue,
+    extraHeaders: serverFields.extraHeaders,
     command: serverFields.command,
     args: serverFields.args,
     templateId: serverFields.templateId,
@@ -83,6 +88,17 @@ export const testDraftUserMcpServerSchema = z.object({
 
 export const userMcpServerIdSchema = z.object({
   params: z.object({ id: uuidString() }),
+});
+
+export const testSavedUserMcpServerSchema = z.object({
+  params: z.object({ id: uuidString() }),
+  body: z.object({
+    transport: serverFields.transport,
+    authHeader: serverFields.authHeader,
+    authValue: serverFields.authValue,
+    extraHeaders: serverFields.extraHeaders,
+    saveIfOk: z.boolean().optional(),
+  }).strict().optional(),
 });
 
 export const startMcpOAuthSchema = z.object({

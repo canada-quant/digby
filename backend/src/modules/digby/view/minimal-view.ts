@@ -61,6 +61,8 @@ const OWNER_FACING_KINDS = new Set([
   // SUP-4 meetings (public 8d484ac): what an agent noted in a meeting is the owner's record — the
   // transcript checkpoints, the summary and the notices (meetings/meeting-ops.ts postChatNote).
   'meeting_transcript', 'meeting_summary', 'meeting_notice', 'meeting_answer',
+  // Card-to-Chat: seeded briefing card opening a dedicated finding chat.
+  'finding_context',
 ]);
 const OWNER_FACING_ORIGINS = new Set(['deliverable_handoff', 'project_status', 'session_status']);
 

@@ -241,6 +241,8 @@ export async function finishCronJob(id: string, ok: boolean, status: string, wor
 
 export interface CronLoopHandle {
   stop: () => void;
+  /** Stop claiming new jobs and await in-flight cron handlers up to `timeoutMs` (default 30s). */
+  stopAndDrain?: (timeoutMs?: number) => Promise<void>;
 }
 
 /**
@@ -249,17 +251,21 @@ export interface CronLoopHandle {
  * deploy churn could otherwise drop a job's row for good and its sweep would
  * silently never fire again (the failure mode Phase 3 exists to fix).
  * registerCronJob is upsert-shaped and its update touches ONLY intervalSec, so
- * re-registration never re-arms a job or erases its fire history. At the
- * default 5 s tick this fires every 12th tick.
+ * re-registration never re-arms a job or erases its fire history. Throttled to
+ * 15 min so workers don't run redundant serial upserts every minute.
  */
-export const CRON_REREGISTER_MS = 60_000;
+export const CRON_REREGISTER_MS = 15 * 60_000;
+
+/** Default bounded concurrency for executing due durable cron handlers. */
+export const CRON_MAX_CONCURRENT_DEFAULT = 4;
 
 /**
- * The worker-side loop: every tick claim ONE due job and run its handler
- * (awaited, so a long sweep naturally spans ticks — `ticking` blocks
- * re-entrancy). A throwing handler marks the job failed (its nextRunAt still
- * advances) and NEVER kills the loop; a claimed id with no handler is marked
- * failed 'no handler' (defends the jobs/handlers tables drifting apart).
+ * The worker-side loop: every tick claims due jobs up to `maxConcurrent`
+ * (default 4) and runs their handlers concurrently while tracking them in
+ * `inFlight` (so one slow sweep never head-of-line blocks unrelated crons).
+ * A throwing handler marks the job failed (its nextRunAt still advances) and
+ * NEVER kills the loop; a claimed id with no handler is marked failed 'no
+ * handler' (defends the jobs/handlers tables drifting apart).
  * Every CRON_REREGISTER_MS the tick first re-registers every job in `jobs`
  * (best-effort, per-job) so the table self-heals after a failed boot
  * registration (H2).
@@ -278,58 +284,24 @@ export function startCronLoop(
      * code). The worker passes its claim-drain guard here.
      */
     shouldClaim?: () => boolean;
+    /** Max concurrent in-flight cron handlers on this worker (default 4). */
+    maxConcurrent?: number;
   },
 ): CronLoopHandle {
   let stopped = false;
   let ticking = false;
   const safeTickMs = Number.isFinite(tickMs) && tickMs > 0 ? Math.min(Math.floor(tickMs), 2_147_483_647) : 5_000;
+  const maxConcurrent = opts?.maxConcurrent !== undefined && Number.isFinite(opts.maxConcurrent) && opts.maxConcurrent >= 1
+    ? Math.floor(opts.maxConcurrent)
+    : CRON_MAX_CONCURRENT_DEFAULT;
   const jobIds = jobs.map(j => j.id); // the claim scope — this worker's own list, nothing else
   // The clock (not a tick count) decides re-registration, so any tickMs —
-  // including the tiny ticks tests use — re-registers on the same 60 s cadence.
+  // including the tiny ticks tests use — re-registers on the same cadence.
   let lastRegister = Date.now();
+  const inFlight = new Set<Promise<void>>();
+  let activeTickPromise: Promise<void> | null = null;
 
-  const tick = async (): Promise<void> => {
-    if (stopped) return;
-    // H2: self-healing registration. lastRegister advances BEFORE the upserts
-    // so a failing database is retried on the NEXT INTERVAL rather than
-    // hammered every tick; each job's upsert is individually best-effort.
-    if (Date.now() - lastRegister >= CRON_REREGISTER_MS) {
-      lastRegister = Date.now();
-      for (const job of jobs) {
-        if (stopped) return;
-        await registerCronJob(job.id, job.intervalSec)
-          .catch(err => logger.warn(`cron loop ${workerId}: re-register '${job.id}' failed (retrying next interval): ${errMsg(err)}`));
-      }
-    }
-
-    if (stopped) return;
-    // Claim-side drain gate (ticket 41b65cc8): a retired worker takes ZERO
-    // new firings here too. The re-registration above stays UNGATED on
-    // purpose — it upserts intervalSec only (re-arms nothing), so the table
-    // keeps self-healing while the healthy workers claim.
-    if (opts?.shouldClaim && !opts.shouldClaim()) return;
-
-    let job: CronJobRow | null = null;
-    try {
-      // Claim ONLY the jobs in this worker's list — see claimDueCronJob's
-      // onlyIds note (a 0-slot worker must never claim workspace-bound jobs).
-      job = await claimDueCronJob(workerId, jobIds);
-    } catch (err: any) {
-      // DB hiccup: end this tick — the loop stays alive and retries next tick.
-      logger.error(`cron loop ${workerId}: claim failed (retrying next tick): ${errMsg(err)}`);
-      return;
-    }
-    if (!job) return;
-
-    // Ticket 41b65cc8 race-tightening — also covers stop() called mid-claim.
-    if (stopped || (opts?.shouldClaim && !opts.shouldClaim())) {
-      logger.warn(`cron loop ${workerId}: job '${job.id}' claimed while ${stopped ? 'stopping' : 'retiring'} — lease released for a healthy worker (ticket 41b65cc8)`);
-      await prisma.cronJob.update({
-        where: { id: job.id },
-        data: { leaseExpiresAt: null, workerId: null },
-      }).catch(err => logger.warn(`cron loop ${workerId}: lease release for '${job.id}' failed (${errMsg(err)}) — its 10-min expiry re-arms it`));
-      return;
-    }
+  const runClaimedJob = async (job: CronJobRow): Promise<void> => {
 
     const handler = Object.prototype.hasOwnProperty.call(handlers, job.id) ? handlers[job.id] : undefined;
     if (typeof handler !== 'function') {
@@ -358,25 +330,107 @@ export function startCronLoop(
     }
   };
 
-  const fire = () => {
-    if (ticking || stopped) return; // no re-entrant ticks (a long sweep spans ticks)
-    ticking = true;
-    void tick()
-      .catch(err => logger.error(`cron loop ${workerId}: unexpected tick error: ${errMsg(err)}`))
-      .finally(() => { ticking = false; });
+  const tick = async (): Promise<void> => {
+    if (stopped) return;
+    // H2: self-healing registration. lastRegister advances BEFORE the upserts
+    // so a failing database is retried on the NEXT INTERVAL rather than
+    // hammered every tick; each job's upsert is individually best-effort.
+    if (Date.now() - lastRegister >= CRON_REREGISTER_MS) {
+      lastRegister = Date.now();
+      for (const job of jobs) {
+        if (stopped) return;
+        await registerCronJob(job.id, job.intervalSec)
+          .catch(err => logger.warn(`cron loop ${workerId}: re-register '${job.id}' failed (retrying next interval): ${errMsg(err)}`));
+      }
+    }
+
+    while (!stopped && inFlight.size < maxConcurrent) {
+      // Claim-side drain gate (ticket 41b65cc8): a retired worker takes ZERO
+      // new firings here too. The re-registration above stays UNGATED on
+      // purpose — it upserts intervalSec only (re-arms nothing), so the table
+      // keeps self-healing while the healthy workers claim.
+      if (opts?.shouldClaim && !opts.shouldClaim()) return;
+
+      let job: CronJobRow | null = null;
+      try {
+        // Claim ONLY the jobs in this worker's list — see claimDueCronJob's
+        // onlyIds note (a 0-slot worker must never claim workspace-bound jobs).
+        job = await claimDueCronJob(workerId, jobIds);
+      } catch (err: any) {
+        // DB hiccup: end this tick — the loop stays alive and retries next tick.
+        logger.error(`cron loop ${workerId}: claim failed (retrying next tick): ${errMsg(err)}`);
+        return;
+      }
+      if (!job) return;
+
+      // Ticket 41b65cc8 race-tightening — also covers stop() called mid-claim.
+      if (stopped || (opts?.shouldClaim && !opts.shouldClaim())) {
+        logger.warn(`cron loop ${workerId}: job '${job.id}' claimed while ${stopped ? 'stopping' : 'retiring'} — lease released for a healthy worker (ticket 41b65cc8)`);
+        await prisma.cronJob.update({
+          where: { id: job.id },
+          data: { leaseExpiresAt: null, workerId: null },
+        }).catch(err => logger.warn(`cron loop ${workerId}: lease release for '${job.id}' failed (${errMsg(err)}) — its 10-min expiry re-arms it`));
+        return;
+      }
+
+      const claimedJob = job;
+      const task: Promise<void> = runClaimedJob(claimedJob)
+        .catch(err => {
+          logger.error(`cron loop ${workerId}: unexpected handler error for '${claimedJob.id}': ${errMsg(err)}`);
+        })
+        .finally(() => { inFlight.delete(task); });
+      inFlight.add(task);
+    }
   };
 
-  logger.info(`cron loop ${workerId} started (${Object.keys(handlers).length} jobs, tick ${safeTickMs}ms)`);
+  const fire = () => {
+    if (ticking || stopped) return; // no re-entrant claim ticks
+    ticking = true;
+    const p: Promise<void> = tick()
+      .catch(err => {
+        logger.error(`cron loop ${workerId}: unexpected tick error: ${errMsg(err)}`);
+      })
+      .finally(() => {
+        ticking = false;
+        if (activeTickPromise === p) activeTickPromise = null;
+      });
+    activeTickPromise = p;
+  };
+
+  logger.info(`cron loop ${workerId} started (${Object.keys(handlers).length} jobs, tick ${safeTickMs}ms, maxConcurrent ${maxConcurrent})`);
   fire(); // claim immediately — a due job (e.g. post-deploy catch-up) shouldn't wait
   const timer = setInterval(fire, safeTickMs);
   (timer as any).unref?.();
 
-  return {
-    stop: () => {
-      stopped = true;
-      clearInterval(timer);
-      // A handler in flight finishes on its own; if the process exits first the
-      // 10-min lease makes the job re-claimable by any live worker.
-    },
+  const stop = () => {
+    stopped = true;
+    clearInterval(timer);
+    // A handler in flight finishes on its own; use stopAndDrain() on graceful
+    // shutdown to wait for in-flight handlers before exiting.
   };
+
+  const stopAndDrain = async (timeoutMs = 30_000): Promise<void> => {
+    stop();
+    const pending: Promise<void>[] = [...inFlight];
+    if (activeTickPromise) pending.push(activeTickPromise);
+    if (pending.length === 0) return;
+    const bound = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? Math.floor(timeoutMs) : 30_000;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(pending).then(async () => {
+          // If activeTickPromise launched a job right before stopped flipped, wait for it too.
+          if (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+        }),
+        new Promise<void>((resolve) => {
+          drainTimer = setTimeout(resolve, bound);
+          (drainTimer as any).unref?.();
+        }),
+      ]);
+    } finally {
+      if (drainTimer) clearTimeout(drainTimer);
+    }
+  };
+
+  return { stop, stopAndDrain };
 }

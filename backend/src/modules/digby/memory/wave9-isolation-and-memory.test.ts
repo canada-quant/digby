@@ -55,8 +55,8 @@ beforeEach(() => {
   mockPrisma.crossModelChat.findMany.mockResolvedValue([]);
   mockPrisma.projectMember.findMany.mockResolvedValue([]);
   mockPrisma.contextStoreEntry.findMany.mockResolvedValue([]);
-  mockPrisma.$queryRawUnsafe.mockResolvedValue([]);
-  mockPrisma.$executeRawUnsafe.mockResolvedValue(1);
+  mockPrisma.$queryRawUnsafe.mockReset().mockResolvedValue([]);
+  mockPrisma.$executeRawUnsafe.mockReset().mockResolvedValue(1);
   mockEmbeddingsBackendConfigured.mockResolvedValue(true);
   mockAuthoritativeEmbedTargetSpec.mockResolvedValue('dashscope:text-embedding-v4');
   mockEmbedTextsForSpec.mockResolvedValue([[0.1, 0.2, 0.3]]);
@@ -174,18 +174,14 @@ describe('Wave-9 F5 — embed-backfill SQL cooldown exclusion, non-negative 429 
 
   it('excludes cooled poison IDs in SQL on the next tick and hoists authoritativeEmbedTargetSpec()', async () => {
     const reject400 = Object.assign(new Error('400'), { response: { status: 400, data: { code: 'DataInspectionFailed', message: 'bad' } } });
-    // Tick 1: poison row fails with 400 → enters rejectCooldown
-    mockPrisma.$queryRawUnsafe
-      .mockResolvedValueOnce([row('poison-1')])
-      .mockResolvedValueOnce([{ nulls: 10, total: 100 }]);
+    // Tick 1: poison row fails with 400 → enters rejectCooldown (rows.length < limit skips count(*))
+    mockPrisma.$queryRawUnsafe.mockResolvedValueOnce([row('poison-1')]);
     mockEmbedTextsForSpec.mockRejectedValueOnce(reject400);
     await runMemoryEmbedBackfillOnce({ now: NOW });
 
     // Tick 2: SQL MUST exclude 'poison-1' via AND NOT (id = ANY($4::text[]))
     mockPrisma.$queryRawUnsafe.mockReset();
-    mockPrisma.$queryRawUnsafe
-      .mockResolvedValueOnce([row('good-1'), row('good-2'), row('good-3')])
-      .mockResolvedValueOnce([{ nulls: 7, total: 100 }]);
+    mockPrisma.$queryRawUnsafe.mockResolvedValueOnce([row('good-1'), row('good-2'), row('good-3')]);
     mockAuthoritativeEmbedTargetSpec.mockClear();
     mockEmbedTextsForSpec.mockResolvedValue([[0.1, 0.2, 0.3]]);
 
@@ -202,10 +198,8 @@ describe('Wave-9 F5 — embed-backfill SQL cooldown exclusion, non-negative 429 
     const reject400 = Object.assign(new Error('400'), { response: { status: 400, data: { code: 'DataInspectionFailed', message: 'bad' } } });
     const err429 = Object.assign(new Error('429'), { response: { status: 429, data: { code: 'Throttling', message: 'rate limit' } } });
 
-    // Put 2 rows on cooldown (sub-batch fails → per-row isolation rejects both)
-    mockPrisma.$queryRawUnsafe
-      .mockResolvedValueOnce([row('p1'), row('p2')])
-      .mockResolvedValueOnce([{ nulls: 5, total: 50 }]);
+    // Put 2 rows on cooldown (sub-batch fails → per-row isolation rejects both; rows.length < limit skips count(*))
+    mockPrisma.$queryRawUnsafe.mockResolvedValueOnce([row('p1'), row('p2')]);
     mockEmbedTextsForSpec
       .mockRejectedValueOnce(reject400)
       .mockRejectedValueOnce(reject400)
@@ -213,9 +207,7 @@ describe('Wave-9 F5 — embed-backfill SQL cooldown exclusion, non-negative 429 
     await runMemoryEmbedBackfillOnce({ now: NOW });
 
     // Next tick: mock returns the 2 cooled rows + 2 fresh rows; fresh sub-batch 429s
-    mockPrisma.$queryRawUnsafe
-      .mockResolvedValueOnce([row('p1'), row('p2'), row('f1'), row('f2')])
-      .mockResolvedValueOnce([{ nulls: 5, total: 50 }]);
+    mockPrisma.$queryRawUnsafe.mockResolvedValueOnce([row('p1'), row('p2'), row('f1'), row('f2')]);
     mockEmbedTextsForSpec.mockRejectedValueOnce(err429);
 
     const summary = await runMemoryEmbedBackfillOnce({ now: new Date(NOW.getTime() + 5 * 60_000) });

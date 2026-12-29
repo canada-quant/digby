@@ -166,7 +166,7 @@ test('4258335e: the safety rails guard type() and click() in attached mode', () 
 });
 
 test('4258335e (C4 pin): the visible-text click FALLBACK is rail-inspected before clicking in attached mode', () => {
-  // C4 review finding (PR #978 adversarial review): click()'s getByText
+  // C4 review finding (upstream change adversarial review): click()'s getByText
   // fallback resolves an element the CSS-path rail never saw, so a
   // schema-advertised text selector like "Sign in" could submit a form in the
   // owner's real Chrome. The fallback element must be inspected — and refused
@@ -201,6 +201,6 @@ test('4258335e: agent version is 0.5.0 (backend gates attach dispatches on it)',
   // 2f646c10 (2026-09-25): the version floor moved to 0.6.0 — the backend's
   // CDP-attach gate compares agentVersion ≥ 0.5.0, and every 0.6.0 agent
   // satisfies it, so the lockstep pin tracks the CURRENT version.
-  assert.match(configSrc, /AGENT_VERSION = '0\.9\.25'/, 'config.ts AGENT_VERSION must be 0.9.25');
-  assert.equal(pkg.version, '0.9.25', 'package.json version must match AGENT_VERSION');
+  assert.match(configSrc, /AGENT_VERSION = '0\.9\.47'/, 'config.ts AGENT_VERSION must be 0.9.47');
+  assert.equal(pkg.version, '0.9.47', 'package.json version must match AGENT_VERSION');
 });

@@ -64,6 +64,21 @@ export function SavedLoginsTab() {
     }
   };
 
+  const toggleUnattended = async (l: SavedLogin, allow: boolean) => {
+    setBusy(l.id);
+    try {
+      await browserAgentApi.setUnattended(l.id, allow);
+      setLogins((cur) => (cur ?? []).map((x) => (x.id === l.id ? { ...x, allowUnattended: allow } : x)));
+      toast.message(allow
+        ? `Scheduled and background runs may now sign in to ${l.host}`
+        : `Scheduled and background runs will not sign in to ${l.host}`);
+    } catch (err) {
+      toast.error(browserAgentErrorMessage(err, 'Could not change that setting.'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const askEveryTime = async (l: SavedLogin) => {
     setBusy(l.id);
     try {
@@ -92,6 +107,7 @@ export function SavedLoginsTab() {
         <p className="text-xs text-muted-foreground">
           Sign-ins you chose to keep when Digby&apos;s browser asked you to sign in (&ldquo;Save this login&rdquo;). Passwords are
           encrypted and never shown again. Digby asks before it uses one, unless you picked &ldquo;Always for this site&rdquo;.
+          A task Digby runs on its own (a schedule or background task) only uses a login you allowed for unattended runs.
           Logins are never saved from a ghost chat.
         </p>
       </div>
@@ -127,6 +143,17 @@ export function SavedLoginsTab() {
                   <Trash2 className="size-3.5" />
                 </button>
               </div>
+              <label className="mt-1.5 flex items-center gap-2 text-[11.5px] text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={l.allowUnattended === true}
+                  disabled={busy === l.id}
+                  onChange={(e) => void toggleUnattended(l, e.target.checked)}
+                  className="accent-brand-accent"
+                  aria-label={`Use the saved login for ${l.host} on unattended runs`}
+                />
+                <span>Use on unattended runs (schedules and background tasks) — off: Digby never signs in here without you</span>
+              </label>
               {confirmingDelete === l.id && (
                 <div role="group" aria-label={`Confirm deleting the saved login for ${l.host}`} className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-2.5 py-2 text-xs">
                   <span>Delete the saved login for {l.host}? Digby will ask you to sign in next time.</span>

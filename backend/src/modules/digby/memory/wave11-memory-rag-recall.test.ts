@@ -81,6 +81,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: { USER_MEMORY_MUTATION: 'user_memory_mutation', MEMORY_EXTRACTION: 'memory_extraction' },
 }));
 jest.mock('../platform/secret-scan', () => ({
+  ...jest.requireActual('../platform/secret-scan'),
   redactInboundSecrets: (s: string) => s,
   redactSecrets: (s: string) => s,
 }));

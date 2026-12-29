@@ -258,4 +258,14 @@ describe('ENG-6 skills × the agent loop', () => {
       expect(systemOf(c)).not.toContain('## Skills');
     }
   });
+
+  it('skips gatherSessionCredentialEnv on non-workspace CHAT runs and calls it on workspace CODING runs', async () => {
+    const { gatherSessionCredentialEnv } = require('./session-credentials');
+    script([]);
+    await runCodingAgent(makeInput({ profile: CHAT, sessionId: 'chat-no-creds' }));
+    expect(gatherSessionCredentialEnv).not.toHaveBeenCalled();
+
+    await runCodingAgent(makeInput({ profile: CODING, sessionId: 'code-with-creds' }));
+    expect(gatherSessionCredentialEnv).toHaveBeenCalledTimes(1);
+  });
 });

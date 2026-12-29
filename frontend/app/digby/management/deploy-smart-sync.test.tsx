@@ -340,4 +340,94 @@ describe('DeployCardView — Smart Upstream Sync & fork-aware Deployment card', 
     expect(html).toContain('Update to v1.1.0');
     expect(html).toContain('Manage local server');
   });
+
+  it('suppresses the top Deployed badge and marks prior sync historical when newer upstream updates exist', () => {
+    const html = renderCard({
+      upstream: baseUpstream({
+        sync: {
+          phase: 'deployed',
+          phaseLabel: 'Deployed (2cba19f6)',
+          sessionStatus: 'ready',
+          latestRunStatus: 'completed',
+          record: {
+            id: 's-old',
+            startedAt: '2026-12-26T19:50:00Z',
+            startedBy: 'admin@example.com',
+            sessionId: 'chat-old',
+            sessionBranch: 'digby/session-chat-old',
+            upstreamRepo: 'canada-quant/digby',
+            upstreamRef: 'main',
+            upstreamHeadSha: 'c40fa0e2',
+            forkRepo: 'operator/digby-fork',
+            forkBranch: 'main',
+            autoMerge: true,
+            autoDeploy: true,
+            prNumber: 146,
+            prUrl: 'https://github.com/operator/digby-fork/pull/146',
+            prState: 'merged',
+            mergeCommitSha: '2cba19f6239b1700',
+            deployTriggeredAt: '2026-12-26T22:05:00Z',
+          },
+        },
+      }),
+    });
+    expect(html).toContain('Last sync: Deployed (2cba19f6)');
+    expect(html).toContain('4 updates available');
+    expect(html).not.toContain('>Deployed<');
+  });
+
+  it('renders an inline Open sync session action alongside the status message right after Smart Sync starts', () => {
+    const html = renderCard({
+      message: 'Smart upstream sync started — the coding model is merging upstream.',
+      startedSyncSessionId: 'chat-new-sync',
+    });
+    expect(html).toContain('data-testid="deploy-action-message"');
+    expect(html).toContain('Open sync session');
+  });
+
+  it('shows Up to date and omits @main when a published-image install is already on the latest release', () => {
+    const html = renderCard({
+      deployState: {
+        enabled: true,
+        pending: false,
+        status: {
+          at: '2026-12-28T23:57:08.000Z',
+          mode: 'pull',
+          tag: 'latest',
+          result: 'success',
+          revision: 'd7670e3c',
+        },
+        running: { revision: 'd7670e3c', mode: 'pull' },
+      },
+      upstream: baseUpstream({
+        targets: {
+          upstreamRepo: 'canada-quant/digby',
+          upstreamBranch: 'main',
+          forkRepo: null,
+          forkBranch: 'main',
+          isFork: false,
+          blockedReason: null,
+        },
+        comparison: {
+          ...baseUpstream().comparison,
+          commitsAhead: 0,
+          aheadCommits: [],
+          latestRelease: {
+            tagName: 'v1.3.11',
+            name: 'Digby Self-Hosted 1.3.11',
+            publishedAt: '2026-12-28T23:07:52Z',
+            htmlUrl: 'https://github.com/canada-quant/digby/releases/tag/v1.3.11',
+          },
+        },
+        canSmartSync: false,
+        smartSyncUnavailableReason: null,
+        deployDefaultMode: 'pull',
+      }),
+    });
+    expect(html).toContain('Up to date');
+    expect(html).toContain('v1.3.11');
+    expect(html).not.toContain('canada-quant/digby@main');
+    expect(html).not.toContain('Update to v1.3.11');
+    expect(html).toContain('Update now');
+  });
 });

@@ -23,7 +23,7 @@
 
 import { createHash } from 'crypto';
 import { parseResult, parseRecordWriteResult } from '../platform/executed-actions';
-import { INFRA_PROBE_SUBJECT_RE, PLATFORM_OBSERVE_TOOLS, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, deployObservationTierDisabled } from './evidence-tools';
+import { INFRA_PROBE_SUBJECT_RE, fleetTelemetryEvidencesInfraProbe, PLATFORM_OBSERVE_TOOLS, isDeployObservationClaimText, DEPLOY_HEALTH_OBSERVATION_TOOLS, deployObservationTierDisabled } from './evidence-tools';
 import { parsePrDiffLine } from './pr-diff-shape';
 import { attributionOfStampText, artifactAttributionDisabled } from './artifact-attribution';
 
@@ -490,7 +490,10 @@ const MERGE_PR_QUEUED_REF_RE = /\bfor ([\w.-]+\/[\w.-]+)#(\d+)\b/;
 // number, repo slug and URL from the successful command output so the wake
 // ledger, material gate and evidence verifier see shell-created PRs just like
 // open_pull_request / merge_pull_request receipts.
-const SHELL_PR_CREATE_CMD_RE = /(?:^|[;&|(\n])\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:gh\s+pr\s+create\b|\S+\s+submit\b)/m;
+// Match `gh pr create` or a path/script submission wrapper (`tools/oma.sh submit`,
+// `./scripts/submit submit`, `bash tools/cli.sh submit`), NOT bare shell utilities
+// like `echo submit` or `printf submit`.
+const SHELL_PR_CREATE_CMD_RE = /(?:^|[;&|(\n])\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:gh\s+pr\s+create\b|(?:(?:bash|sh|node|tsx|python3?)\s+)?(?:[^\s;|&()]*\/[^\s;|&()]+|[^\s;|&()]+\.(?:sh|bash|zsh|mjs|cjs|js|ts|py|rb))\s+submit\b)/m;
 const SHELL_PR_MERGE_CMD_RE = /(?:^|[;&|(\n])\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*gh\s+pr\s+merge\b/m;
 const SHELL_PR_URL_RE = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d{1,10})\b/;
 const SHELL_PR_MERGED_RE = /(?:✓\s*)?(?:Squashed and merged|Rebased and merged|Merged)\s+pull request\s+(?:([\w.-]+\/[\w.-]+))?#(\d{1,10})\b/i;
@@ -1141,7 +1144,9 @@ export function receiptMatchesClaim(claim: ReceiptClaimLike, receipts: ToolRecei
   // conviction).
   if (claim.kind === 'probe' || claim.kind === 'benchmark') {
     const infraSubject = !!claim.text && INFRA_PROBE_SUBJECT_RE.test(claim.text);
-    return ok.some((r) => EXTERNAL_ACTION_TOOL_RE.test(r.tool) || (!infraSubject && PLATFORM_OBSERVE_TOOLS.has(r.tool)));
+    return ok.some((r) => EXTERNAL_ACTION_TOOL_RE.test(r.tool)
+      || (!infraSubject && PLATFORM_OBSERVE_TOOLS.has(r.tool))
+      || fleetTelemetryEvidencesInfraProbe(r.tool, claim.text));
   }
   // F32 (2026-10-22): the deploy-OBSERVATION shape (DEPLOY_ALT: "health
   // check 200", "prod green", "digby.ai healthy" — no deploy verb) is also

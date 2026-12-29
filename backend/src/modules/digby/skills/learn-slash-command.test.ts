@@ -19,6 +19,8 @@ interface StoreRow {
 
 let storeRows = new Map<string, StoreRow>();
 let chatMessages: Array<{ chatId: string; role: string; content: string; createdAt: Date }> = [];
+let suggestionRows: Array<Record<string, any>> = [];
+let suggestionSeq = 0;
 
 const mapKey = (ns: string, key: string) => `${ns}::${key}`;
 
@@ -62,6 +64,27 @@ const mockPrisma: any = {
     }),
   },
   userSkill: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+  skillSuggestion: {
+    findFirst: jest.fn(async ({ where }: any) =>
+      suggestionRows.find(
+        (r) =>
+          r.userId === where.userId &&
+          (!where.name || r.name === where.name) &&
+          (!where.status || r.status === where.status),
+      ) ?? null,
+    ),
+    count: jest.fn(async ({ where }: any) =>
+      suggestionRows.filter(
+        (r) => r.userId === where.userId && (!where.status || r.status === where.status),
+      ).length,
+    ),
+    create: jest.fn(async ({ data }: any) => {
+      const row = { id: `sug-${++suggestionSeq}`, status: 'pending', createdAt: new Date(), ...data };
+      suggestionRows.push(row);
+      return { id: row.id };
+    }),
+  },
+  skillScan: { create: jest.fn(async () => ({})) },
 };
 
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
@@ -85,6 +108,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   storeRows = new Map();
   chatMessages = [];
+  suggestionRows = [];
+  suggestionSeq = 0;
   clearProceduralLearningsCache();
 });
 
@@ -135,8 +160,8 @@ describe('executeLearnSlashCommand — adult capture, secret scrubbing, scan saf
 
     expect(res.ok).toBe(true);
     expect(res.captured?.title).toBe('Weekly release notes');
-    expect(res.captured?.status).toBe('proposed');
-    expect(res.reply).toContain('Saved skill draft **Weekly release notes**');
+    expect(res.captured?.status).toBe('approved');
+    expect(res.reply).toContain('Saved and activated **Weekly release notes**');
     expect(res.reply).toContain('Account → Skills');
     // Clean human-facing reply invariants: no raw UUIDs, no internal IDs, no harness narration, no H2 headers.
     expect(res.reply).not.toMatch(UUID_RE);
@@ -144,6 +169,16 @@ describe('executeLearnSlashCommand — adult capture, secret scrubbing, scan saf
     expect(res.reply).not.toMatch(/returned ok:|ACTIONS TAKEN|^## /m);
     expect(mockPrisma.crossModelMessage.findMany).toHaveBeenCalledTimes(1);
     expect(storeRows.size).toBeGreaterThanOrEqual(2);
+    // Also lands in Account → Skills → Suggested
+    expect(res.captured?.suggestionId).toBeDefined();
+    expect(suggestionRows).toHaveLength(1);
+    expect(suggestionRows[0]).toMatchObject({
+      userId: ALICE,
+      name: 'weekly-release-notes',
+      trigger: 'user_request',
+      sourceChatId: CHAT_ID,
+      status: 'pending',
+    });
   });
 
   it('uses explicit /learn Title: instructions and scrubs embedded secrets before storage and reply', async () => {
@@ -157,7 +192,7 @@ describe('executeLearnSlashCommand — adult capture, secret scrubbing, scan saf
 
     expect(res.ok).toBe(true);
     expect(res.captured?.secretsRedacted).toBe(true);
-    expect(res.reply).toContain('Saved skill draft **Deploy verify**');
+    expect(res.reply).toContain('Saved and activated **Deploy verify**');
     expect(res.reply).toContain('Sensitive credentials were automatically scrubbed');
     expect(res.reply).not.toContain(fakePat);
     expect(res.reply).not.toMatch(UUID_RE);

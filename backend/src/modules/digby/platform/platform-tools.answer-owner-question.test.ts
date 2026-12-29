@@ -225,6 +225,19 @@ describe('answer_owner_question — scope + dispatch', () => {
     expect(metrics.recordLoopMetric).not.toHaveBeenCalled();
   });
 
+  it('maps the owner_only_class refusal (audit 96fb2f25 / Wave 10B F3): explicitly forbids answering held-ticket / owner-only cards and tells supervisor to leave open for human owner', async () => {
+    supStateSvc.isSupervisorChat.mockResolvedValue(true);
+    oq.answerOwnerQuestion.mockResolvedValue('owner_only_class' as any);
+    const refused = JSON.parse(await executePlatformTool(makeCtx({ sessionId: 'sup-1' }), 'answer_owner_question', { questionId: 'oq_7a4974e7', answer: 'approve' }));
+    expect(refused).toMatchObject({ ok: false, reason: 'owner_only_class', questionId: 'oq_7a4974e7' });
+    expect(refused.message).toMatch(/^REFUSED — owner-only class/);
+    expect(refused.message).toContain('held-ticket');
+    expect(refused.message).toContain('leave the row open');
+    expect(refused.message).toContain('human owner');
+    expect(refused.message).toContain('do NOT dismiss');
+    expect(metrics.recordLoopMetric).not.toHaveBeenCalled();
+  });
+
   it('maps service outcomes: not_found / not_open → ok:false with the reason; missing args → invalid', async () => {
     supStateSvc.isSupervisorChat.mockResolvedValue(true);
     const ctx = makeCtx({ sessionId: 'sup-1' });

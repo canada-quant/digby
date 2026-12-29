@@ -320,11 +320,6 @@ describe('runBrowserAgentSession — the banner only when the read-only limit BI
     tool_calls: [{ id, function: { name, arguments: JSON.stringify(args) } }],
   });
   const LOCAL_STATUS = 'not connected — no Digby Mac agent is paired';
-  const SAVED = process.env.BROWSER_READONLY_BANNER_ON_NEED_DISABLED;
-  afterEach(() => {
-    if (SAVED === undefined) delete process.env.BROWSER_READONLY_BANNER_ON_NEED_DISABLED;
-    else process.env.BROWSER_READONLY_BANNER_ON_NEED_DISABLED = SAVED;
-  });
 
   async function run(script: Array<ReturnType<typeof turn> | { content: string }>, maxSteps = 5) {
     mockCallMcpTool.mockImplementation(async (tool: string) => (tool === 'scrape_as_markdown' ? '# Example Domain\nThis domain is for use in documentation examples.' : null));
@@ -404,16 +399,6 @@ describe('runBrowserAgentSession — the banner only when the read-only limit BI
     ], 2);
     expect(result.finalResponse).toBe('Wrapped report.');
     expect(result.capabilityNotice).toContain('READ-ONLY');
-  });
-
-  it('kill switch BROWSER_READONLY_BANNER_ON_NEED_DISABLED=1: every read-only cloud session carries the banner (old behaviour)', async () => {
-    process.env.BROWSER_READONLY_BANNER_ON_NEED_DISABLED = '1';
-    const { result } = await run([
-      turn('t1', 'navigate', { url: 'https://example.com' }),
-      turn('t2', 'done', { message: 'The heading is "Example Domain".' }),
-    ]);
-    expect(result.capabilityNotice).toContain('READ-ONLY');
-    expect(result.readOnlyNote).toBeUndefined();
   });
 });
 

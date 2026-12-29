@@ -277,21 +277,23 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
     ? Math.round(((now.getTime() - new Date(rows[0].createdAt).getTime()) / 3_600_000) * 10) / 10
     : null;
   // COUNT FROM THE DATABASE, never from the logs (2026-11-01): the emit is a
-  // once-per-process warn, so app_error_logs understates the real loss. This is
-  // the honest backlog number — how many rows are still keyword-only — and it
-  // is what tells an operator whether the repair is converging.
+  // once-per-process warn, so app_error_logs understates the real loss. Only
+  // pay for the full-table count when this tick returned a full batch (`rows.length >= limit`)
+  // — when fewer than `limit` rows were eligible, skip the full-table seqscan.
   let remainingNull: number | null = null;
   let totalRows: number | null = null;
-  try {
-    const counts = await prisma.$queryRawUnsafe<Array<{ nulls: bigint | number; total: bigint | number }>>(
-      `SELECT count(*) FILTER (WHERE embedding IS NULL) AS nulls, count(*) AS total FROM digby_memory`,
-    );
-    const c = counts?.[0];
-    if (c) {
-      remainingNull = Number(c.nulls);
-      totalRows = Number(c.total);
-    }
-  } catch { /* count is diagnostic — never fail the tick for it */ }
+  if (rows.length >= limit) {
+    try {
+      const counts = await prisma.$queryRawUnsafe<Array<{ nulls: bigint | number; total: bigint | number }>>(
+        `SELECT count(*) FILTER (WHERE embedding IS NULL) AS nulls, count(*) AS total FROM digby_memory`,
+      );
+      const c = counts?.[0];
+      if (c) {
+        remainingNull = Number(c.nulls);
+        totalRows = Number(c.total);
+      }
+    } catch { /* count is diagnostic — never fail the tick for it */ }
+  }
   const summary = `${SOURCE}: scanned ${rows.length} embedded ${embedded} failed ${failed} cooldown ${cooled}${deadlineStopped ? ` stopped ${deadlineStopped}` : ''}${oldestHours !== null ? ` oldest ${oldestHours}h` : ''}${remainingNull !== null ? ` remaining ${remainingNull}` : ''}`.slice(0, 200);
   logger.info(summary);
   void import('../platform/loop-metrics.service')

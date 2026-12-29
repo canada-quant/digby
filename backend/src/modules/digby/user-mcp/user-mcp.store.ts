@@ -64,6 +64,12 @@ export interface StoredMcpServer {
   authEnc: string | null;
   /** "••••abcd" — the last 4 chars of the token. */
   authPreview: string | null;
+  /** Optional live reference to an encrypted CodingCredential (resolves on call/probe so rotation & deletion stay atomic). */
+  authCredentialRef?: { envKey: string; label?: string } | null;
+  /** Optional additional custom request headers (encrypted values at rest). */
+  extraHeadersEnc?: Record<string, string> | null;
+  /** Masked previews for `extraHeadersEnc` (safe to expose in views, never raw values). */
+  extraHeadersPreview?: Record<string, string | null> | null;
   /** Encrypted MCP OAuth 2.1 tokens & client metadata (mcp-oauth.service.ts). */
   oauth?: StoredMcpOAuthState | null;
   enabled: boolean;

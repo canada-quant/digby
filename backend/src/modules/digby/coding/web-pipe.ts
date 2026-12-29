@@ -741,7 +741,189 @@ async function qwenSummarize(prompt: string, timeoutMs = 60_000, sessionId?: str
   return { text: r.text, model: r.model, attribution: r.attribution };
 }
 
-const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((r) => {
+  if (signal?.aborted || ms <= 0) { r(); return; }
+  const onAbort = () => { clearTimeout(t); r(); };
+  const t = setTimeout(() => {
+    signal?.removeEventListener('abort', onAbort);
+    r();
+  }, ms);
+  (t as any).unref?.();
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
+
+/**
+ * Abort-aware shared per-host gate (Wave 9B Class 4.1 & 4.2).
+ * Shared process-wide across standalone AND batched `web_pipe` calls so 6
+ * parallel `web_pipe` tool invocations in one turn still serialize same-host
+ * scrapes politely, and aborted waiters (straggler/deadline cut) exit
+ * immediately without holding or leaking host slots.
+ */
+interface HostGateWaiter {
+  resolve: () => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+  aborted: boolean;
+}
+
+class SharedHostGate {
+  private readonly active = new Set<string>();
+  private readonly queues = new Map<string, HostGateWaiter[]>();
+  private readonly lastEndByHost = new Map<string, number>();
+  private readonly lastEndBySessionHost = new Map<string, number>();
+
+  async acquire(host: string, minGapMs = 0, signal?: AbortSignal, sessionKey?: string | null): Promise<(() => void) | null> {
+    if (signal?.aborted) return null;
+    let wasQueued = false;
+    if (this.active.has(host)) {
+      wasQueued = true;
+      const granted = await new Promise<boolean>((resolve) => {
+        const waiter: HostGateWaiter = {
+          resolve: () => resolve(true),
+          signal,
+          aborted: false,
+        };
+        if (signal) {
+          const onAbort = () => {
+            waiter.aborted = true;
+            const q = this.queues.get(host);
+            if (q) {
+              const idx = q.indexOf(waiter);
+              if (idx >= 0) q.splice(idx, 1);
+              if (q.length === 0) this.queues.delete(host);
+            }
+            resolve(false);
+          };
+          waiter.onAbort = onAbort;
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        const q = this.queues.get(host) ?? [];
+        q.push(waiter);
+        this.queues.set(host, q);
+      });
+      if (!granted || signal?.aborted) {
+        if (granted) this.releaseHost(host, false, sessionKey);
+        return null;
+      }
+    } else {
+      this.active.add(host);
+    }
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.releaseHost(host, true, sessionKey);
+    };
+
+    const sessHostKey = sessionKey ? `${sessionKey}\0${host}` : null;
+    const lastEnded = wasQueued
+      ? (this.lastEndByHost.get(host) ?? 0)
+      : (sessHostKey ? (this.lastEndBySessionHost.get(sessHostKey) ?? 0) : 0);
+    const earliest = lastEnded + Math.max(0, minGapMs);
+    const wait = earliest - Date.now();
+    if (wait > 0) {
+      await sleep(wait, signal);
+      if (signal?.aborted) {
+        released = true;
+        this.releaseHost(host, false, sessionKey);
+        return null;
+      }
+    }
+    return release;
+  }
+
+  private releaseHost(host: string, updateLastEnd: boolean, sessionKey?: string | null): void {
+    if (updateLastEnd) {
+      const now = Date.now();
+      this.lastEndByHost.set(host, now);
+      if (sessionKey) {
+        this.lastEndBySessionHost.set(`${sessionKey}\0${host}`, now);
+        if (this.lastEndBySessionHost.size > 1024) {
+          const oldest = this.lastEndBySessionHost.keys().next().value;
+          if (oldest !== undefined) this.lastEndBySessionHost.delete(oldest);
+        }
+      }
+    }
+    const q = this.queues.get(host);
+    while (q && q.length > 0) {
+      const next = q.shift()!;
+      if (next.signal && next.onAbort) {
+        next.signal.removeEventListener('abort', next.onAbort);
+      }
+      if (next.aborted || next.signal?.aborted) continue;
+      if (q.length === 0) this.queues.delete(host);
+      next.resolve();
+      return;
+    }
+    if (q && q.length === 0) this.queues.delete(host);
+    this.active.delete(host);
+    if (this.lastEndByHost.size > 1024) {
+      const oldest = this.lastEndByHost.keys().next().value;
+      if (oldest !== undefined) this.lastEndByHost.delete(oldest);
+    }
+  }
+
+  reset(): void {
+    this.active.clear();
+    this.queues.clear();
+    this.lastEndByHost.clear();
+    this.lastEndBySessionHost.clear();
+  }
+}
+
+const sharedWebPipeHostGate = new SharedHostGate();
+
+/** Test seam: reset the process-wide web_pipe host politeness gate. */
+export function __resetSharedWebPipeHostGateForTest(): void {
+  sharedWebPipeHostGate.reset();
+}
+
+function linkAbortSignals(a: AbortSignal, b?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
+  if (!b) return { signal: a, cleanup: () => {} };
+  const ctrl = new AbortController();
+  const abort = () => { if (!ctrl.signal.aborted) ctrl.abort(); };
+  if (a.aborted || b.aborted) {
+    ctrl.abort();
+    return { signal: ctrl.signal, cleanup: () => {} };
+  }
+  a.addEventListener('abort', abort, { once: true });
+  b.addEventListener('abort', abort, { once: true });
+  return {
+    signal: ctrl.signal,
+    cleanup: () => {
+      a.removeEventListener('abort', abort);
+      b.removeEventListener('abort', abort);
+    },
+  };
+}
+
+function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<{ aborted: true } | { aborted: false; value: T }> {
+  if (!signal) return work.then((value) => ({ aborted: false as const, value }));
+  if (signal.aborted) {
+    work.catch(() => {});
+    return Promise.resolve({ aborted: true as const });
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<{ aborted: true }>((resolve) => {
+    onAbort = () => resolve({ aborted: true as const });
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([
+    work.then((value) => ({ aborted: false as const, value })),
+    abortPromise,
+  ]).then(
+    (res) => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+      if (res.aborted) work.catch(() => {});
+      return res;
+    },
+    (err) => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+      throw err;
+    },
+  );
+}
 
 /** Next same-host gap after a scrape (ticket e72d9def): double (to the cap)
  *  on a thin/failed scrape — the host is signalling — reset to base on a good
@@ -751,19 +933,36 @@ export function nextSameHostGap(currentGapMs: number, scrapedChars: number, base
 }
 
 /** Scrape ONE target: MCP scrape → PDF extraction → raw-text direct-fetch
- *  fallback → JS-shell detection → per-URL failure classification. */
-async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSource> {
+ *  fallback → JS-shell detection → per-URL failure classification. Honors
+ *  `signal` so straggler/deadline cuts abort losing scrapes cleanly and release
+ *  the shared HostGate immediately. */
+async function scrapeOne(t: { url: string; title?: string }, signal?: AbortSignal): Promise<ScrapedSource> {
+  if (signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
   const diag: { status?: number } = {};
   const htmlFallbackOff = webPipeHtmlDirectFallbackDisabled();
-  const fast = await scrapeWithPlainHttpFastPath(
-    t.url,
-    (signal) => callMcpTool('scrape_as_markdown', { url: t.url }, SCRAPE_TIMEOUT_MS, { signal }).catch(() => null),
-    {
-      minBrightDataUsableChars: MIN_GOOD_CHARS + 1,
-      minFallbackChars: MIN_GOOD_CHARS + 1,
-      disabled: htmlFallbackOff,
-    },
+  const fastRace = await raceWithAbort(
+    scrapeWithPlainHttpFastPath(
+      t.url,
+      (bdSignal) => {
+        const linked = linkAbortSignals(bdSignal, signal);
+        const p = callMcpTool('scrape_as_markdown', { url: t.url }, SCRAPE_TIMEOUT_MS, { signal: linked.signal }).catch(() => null);
+        if (p && typeof (p as Promise<unknown>).then === 'function') {
+          void (p as Promise<unknown>).then(linked.cleanup, linked.cleanup);
+        } else {
+          linked.cleanup();
+        }
+        return p;
+      },
+      {
+        minBrightDataUsableChars: MIN_GOOD_CHARS + 1,
+        minFallbackChars: MIN_GOOD_CHARS + 1,
+        disabled: htmlFallbackOff,
+      },
+    ),
+    signal,
   );
+  if (fastRace.aborted || signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
+  const fast = fastRace.value;
   if (fast.plainHttpStatus !== undefined) diag.status = fast.plainHttpStatus;
   const md = fast.brightDataRaw;
   const mcpElapsedMs = fast.brightDataElapsedMs;
@@ -804,8 +1003,10 @@ async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSou
 
     // PDF bytes (ticket bf4e0629): callMcpTool extracts PDFs itself, but a raw
     // %PDF- body can still slip through (gateway tier) — extract, never store binary.
-    if (text.trimStart().startsWith('%PDF-')) {
-      text = (await extractPdfTextFromUrl(t.url).catch(() => null)) || '';
+    if (text.trimStart().startsWith('%PDF-') && !signal?.aborted) {
+      const pdfRace = await raceWithAbort(extractPdfTextFromUrl(t.url).catch(() => null), signal);
+      if (pdfRace.aborted || signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
+      text = pdfRace.value || '';
       if (!text) note = 'PDF — text extraction failed';
     }
 
@@ -832,9 +1033,10 @@ async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSou
     }
 
     // Raw-text fallback (ticket 41631647): text-like URLs when plain-HTTP wasn't yet tried.
-    if (!note && !triedDirect && text.length <= MIN_GOOD_CHARS && isTextLikeUrl(t.url)) {
+    if (!note && !triedDirect && !signal?.aborted && text.length <= MIN_GOOD_CHARS && isTextLikeUrl(t.url)) {
       triedDirect = true;
-      const direct = await directFetchText(t.url, diag);
+      const direct = await directFetchText(t.url, diag, signal ? { signal } : undefined);
+      if (signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
       if (direct && !isScrapeErrorResult(direct)) {
         text = direct;
         note = undefined;
@@ -843,9 +1045,10 @@ async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSou
 
     // JS-shell detection (ticket 7f236c00): ONE alternate direct fetch if not yet tried.
     if (text && looksLikeJsShell(text)) {
-      if (!triedDirect) {
+      if (!triedDirect && !signal?.aborted) {
         triedDirect = true;
-        const direct = await directFetchText(t.url, diag);
+        const direct = await directFetchText(t.url, diag, signal ? { signal } : undefined);
+        if (signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
         if (direct && direct.length > MIN_GOOD_CHARS && !looksLikeJsShell(direct)) {
           text = direct;
         } else {
@@ -860,9 +1063,10 @@ async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSou
 
     // Provider-independent HTML fallback (2026-11-05): when plain-HTTP wasn't yet tried,
     // allow one bounded fallback read unless disabled by WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED=1.
-    if (!note && !triedDirect && text.length <= MIN_GOOD_CHARS && !htmlFallbackOff) {
+    if (!note && !triedDirect && !signal?.aborted && text.length <= MIN_GOOD_CHARS && !htmlFallbackOff) {
       triedDirect = true;
-      const read = await directFetchReadableText(t.url, diag);
+      const read = await directFetchReadableText(t.url, diag, signal ? { signal } : undefined);
+      if (signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
       if (read.kind === 'text' && read.text.length > text.length) {
         text = read.text;
         note = read.html && read.text.length > MIN_GOOD_CHARS ? HTML_DIRECT_NOTE : undefined;
@@ -1263,14 +1467,18 @@ async function runWebPipeInner(
     let providerError = serp ? serpProviderErrorDetail(String(serp)) : null;
     if (providerError && providerError.retryable) {
       const retryMs = opts?.serpRetryMs ?? serpErrRetryMs();
+      const remainingBeforeRetryMs = opts?.deadlineMs != null && Number.isFinite(opts.deadlineMs)
+        ? opts.deadlineMs - Date.now()
+        : Infinity;
       // Stated-wait respect (review MINOR-2): for the query-ban codes the
       // vendor documents a 15 s floor ("banned for 15 seconds and immediate
       // retries fail as well") and x-brd-rate-limit-period-ms carries the
       // period on rate-limit responses — an in-band retry before that wait
       // just re-burns a request against a limit the provider already refused.
-      // Skip the in-band retry then (the failure text below names the wait);
-      // otherwise one bounded backoff retry.
-      if ((providerError.minWaitMs ?? 0) > retryMs) {
+      // Also skip the 3 s retry when less than 5 s remains on the caller's deadline.
+      if (remainingBeforeRetryMs < 5_000) {
+        logger.warn(`web_pipe: SERP provider error (x-brd-error-code=${providerError.code ?? 'unknown'}${providerError.status ? `, HTTP ${providerError.status}` : ''}) — remaining deadline ${Math.max(0, Math.round(remainingBeforeRetryMs))}ms < 5000ms; skipping in-band retry`);
+      } else if ((providerError.minWaitMs ?? 0) > retryMs) {
         logger.warn(`web_pipe: SERP provider error (x-brd-error-code=${providerError.code ?? 'unknown'}${providerError.status ? `, HTTP ${providerError.status}` : ''}) — provider states a ${Math.round((providerError.minWaitMs ?? 0) / 1000)} s minimum wait; skipping the in-band retry (ticket 9b944f30): ${providerError.snippet}`);
       } else {
         logger.warn(`web_pipe: SERP provider error (x-brd-error-code=${providerError.code ?? 'unknown'}${providerError.status ? `, HTTP ${providerError.status}` : ''}${providerError.reqId ? `, req_id=${providerError.reqId}` : ''}) — one backoff retry (ticket 9b944f30): ${providerError.snippet}`);
@@ -1592,6 +1800,7 @@ async function runWebPipeInner(
   const queueState = groups.map(() => ({ inflightSince: undefined as number | undefined, inflightProtected: false, finished: false }));
   let goodSoFar = 0;
   let cut = false;
+  const scrapeAbort = new AbortController();
   let enoughResolve: () => void = () => {};
   const enough = new Promise<void>((resolve) => { enoughResolve = resolve; });
   const countsTowardEnough = (src: ScrapedSource): boolean =>
@@ -1600,34 +1809,48 @@ async function runWebPipeInner(
     const q = queueState[g];
     let gap = baseGap;
     for (let k = 0; k < group.length; k++) {
-      if (cut) return;
+      if (cut || scrapeAbort.signal.aborted) return;
       // Polite gap before same-host scrape #k (k>0); gap 0 skips the sleep
       // entirely (tests inject 0) — never sleep on jitter alone.
-      if (k > 0 && gap > 0) await sleep(gap + Math.floor(Math.random() * SAME_HOST_JITTER_MS));
-      if (cut) return;
+      if (k > 0 && gap > 0) await sleep(gap + Math.floor(Math.random() * SAME_HOST_JITTER_MS), scrapeAbort.signal);
+      if (cut || scrapeAbort.signal.aborted) return;
       const target = group[k];
-      // Batch gate (ticket b2cdf1a6): one scrape per hostname across the WHOLE
-      // batch — acquire before scrapeOne, release after it settles (in finally,
-      // so a thrown scrape can never wedge the queue). Same-host gap above is
-      // the IN-pipe politeness; this is the cross-sub-pipe floor, at least as
-      // wide as the in-pipe base gap. started/inflightSince are set only AFTER
-      // the gate grants the turn (review finding N1): a page merely QUEUED
-      // behind another sub-pipe's same-host scrape is waiting on US, not
-      // loading — it must not look in-flight to the straggler cut, and a cut
-      // must label it not-started, never a straggler.
-      const gateRelease = batchGate ? await batchGate.acquire(host, Math.max(gap, 0)) : undefined;
+      // Shared per-host politeness gate across BOTH standalone and batched
+      // `web_pipe` calls (Wave 9B Class 4.1 + ticket b2cdf1a6): never two
+      // concurrent scrapes on the same hostname across parallel tool calls.
+      const sharedRelease = await sharedWebPipeHostGate.acquire(host, Math.max(gap, 0), scrapeAbort.signal, sessionId);
+      if (!sharedRelease || cut || scrapeAbort.signal.aborted) {
+        sharedRelease?.();
+        return;
+      }
+      let batchRelease: (() => void) | undefined;
+      if (batchGate) {
+        const batchAcquireP = batchGate.acquire(host, Math.max(gap, 0));
+        const batchAcquire = await raceWithAbort(batchAcquireP, scrapeAbort.signal);
+        if (batchAcquire.aborted || cut || scrapeAbort.signal.aborted) {
+          sharedRelease();
+          if (!batchAcquire.aborted) batchAcquire.value();
+          else void batchAcquireP.then((rel) => rel(), () => {});
+          return;
+        }
+        batchRelease = batchAcquire.value;
+      }
+      const gateRelease = () => {
+        batchRelease?.();
+        sharedRelease();
+      };
       started[target.i] = true;
       q.inflightSince = Date.now();
       // The top search result and PDFs (slower by nature, often the primary source) get the longer in-flight floor.
       q.inflightProtected = target.i === 0 || looksLikePdfUrl(target.url);
       let s: ScrapedSource;
       try {
-        s = await scrapeOne(target);
+        s = await scrapeOne(target, scrapeAbort.signal);
       } finally {
-        gateRelease?.();
+        gateRelease();
       }
       q.inflightSince = undefined;
-      if (cut) return; // the pipe already moved on — never write into a snapshot it is digesting
+      if (cut || scrapeAbort.signal.aborted) return; // the pipe already moved on — never write into a snapshot it is digesting
       scraped[target.i] = s; // write by ORIGINAL index — order survives grouping
       gap = nextSameHostGap(gap, s.chars, baseGap);
       if (countsTowardEnough(s) && ++goodSoFar >= EARLY_EXIT_MIN_GOOD) enoughResolve();
@@ -1656,8 +1879,8 @@ async function runWebPipeInner(
     while (!allDone) {
       const now = Date.now();
       // Foreground deadline: the ABSOLUTE bound — no straggler precondition, no grace wait, GIVEN urls included.
-      if (deadlineBounded && now >= scrapeCutAt) { cut = true; deadlineCut = true; break; }
-      if (cutEligible && cutDue(now)) { cut = true; break; }
+      if (deadlineBounded && now >= scrapeCutAt) { cut = true; deadlineCut = true; scrapeAbort.abort(); break; }
+      if (cutEligible && cutDue(now)) { cut = true; scrapeAbort.abort(); break; }
       let pollTimer: NodeJS.Timeout | undefined;
       const poll = new Promise<void>((resolve) => { pollTimer = setTimeout(resolve, CUT_POLL_MS); });
       await Promise.race(enoughFired ? [allScraped, poll] : [allScraped, poll, enough]);
@@ -1756,10 +1979,13 @@ async function runWebPipeInner(
       if (!pastDigestDeadline) {
         onProgress?.('Digesting search snippets…');
         const tDigest = Date.now();
+        const snippetDigestTimeoutMs = opts?.deadlineMs != null && Number.isFinite(opts.deadlineMs)
+          ? Math.max(5_000, Math.min(60_000, opts.deadlineMs - Date.now() - 1_000))
+          : undefined;
         try {
           const digest = await qwenSummarize(
             `Full page scrapes were blocked or unreadable for these results. Digest ONLY the facts, prices, and figures explicitly present in these search engine snippets in at most ${DIGEST_WORD_TARGET} words:\n1. A tight summary of the key facts/figures from the snippets (cite which source URL).\n2. Do NOT claim the full pages were read.${focusLine}\n\n${snippetCorpus}`,
-            undefined,
+            snippetDigestTimeoutMs,
             sessionId,
             fastDigest ? FAST_DIGEST_MAX_TOKENS : undefined,
           );
@@ -1855,11 +2081,14 @@ async function runWebPipeInner(
     const ragItem = fastDigest
       ? (ragHintsAsked ? `\n3. Last, a line "${RAG_QUERIES_MARKER}" followed by 2-3 suggested search_memory queries for retrieving stored detail.` : '')
       : (stored > 0 ? '\n3. 2-3 suggested search_memory queries for retrieving stored detail.' : '');
+    const mainDigestTimeoutMs = opts?.deadlineMs != null && Number.isFinite(opts.deadlineMs)
+      ? Math.max(5_000, Math.min(60_000, opts.deadlineMs - Date.now() - 1_000))
+      : undefined;
     const digest = await qwenSummarize(
       fastDigest
         ? `Digest these web sources in at most ${DIGEST_WORD_TARGET} words in total:\n1. A tight summary of the key facts/figures (cite which source).\n2. One short line per source: what it contains.${ragItem}${focusLine}\n\n${corpus}`
         : `Digest these web sources into:\n1. A tight summary of the key facts/figures (cite which source).\n2. One line per source: what it contains.${ragItem}${focusLine}\n\n${corpus}`,
-      undefined,
+      mainDigestTimeoutMs,
       sessionId,
       fastDigest ? FAST_DIGEST_MAX_TOKENS : undefined,
     );

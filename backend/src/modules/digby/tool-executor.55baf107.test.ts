@@ -40,7 +40,7 @@ describe('turn-continuation user presence provenance', () => {
     expect(budget.deadlineMs).toBe(240_000);
     const cold = resolveBrowserTaskBudget({ machineTriggered: effectiveMachineTriggered({ machineTriggered: true }) });
     expect(cold.attended).toBe(false);
-    expect(cold.maxSteps).toBe(6);
+    expect(cold.maxSteps).toBe(8);
     expect(cold.deadlineMs).toBe(120_000);
   });
 

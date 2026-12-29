@@ -838,6 +838,23 @@ sub-resources), and the frontend points the iframe at the preview host with
 `allow-same-origin`. HMR websockets still need the dev server to accept the proxied
 host; that remains best-effort.
 
+### Harness git subprocess hardening (`harness-git.ts`)
+
+Worker-process `git` invocations (`workspace.service.ts`, `tools.ts`, `code-index.service.ts`,
+`deliverable-handoff.ts`, `unpushed-commits.ts`, `secret-path-guard.ts`, `worktree-files.ts`,
+and `worktree-snapshot.service.ts`) operate on repositories writable by the coding session.
+Every harness call runs with a minimal scrubbed environment via `harnessGitEnv` / `harnessGitConfigEnv`:
+
+- Repository hooks, fsmonitor, custom ssh commands, credential helpers, signing, external diff/textconv
+  drivers, `.gitattributes` filters, merge drivers, proxies, and `ext::` protocols are disabled last via
+  `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` (and `--no-ext-diff --no-textconv` on
+  diff-family commands).
+- Repository discovery ceiling respects `GIT_CEILING_DIRECTORIES` so probes never ascend out of the
+  workspace or test fixture root.
+- Remote pushes and fetches (`harnessGitRemoteInvocation` / `gitRemote`) keep credentials out of URLs
+  and `.git/config`, passing them exclusively via host-scoped `http.<origin>.extraHeader` while
+  blocking hostile `url.*.insteadOf` / `pushInsteadOf` rewrites.
+
 ---
 
 ## Extending Digby Code
