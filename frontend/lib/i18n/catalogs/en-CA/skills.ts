@@ -296,7 +296,7 @@ const skills = {
   pinAria: 'Pin {name} to protect from curator',
   unpinAria: 'Unpin {name}',
   pinnedBadge: 'Pinned',
-  pinnedToast: 'Pinned {name} — protected from retirement and merging',
+  pinnedToast: 'Pinned {name} — protected from retirement; never removed by a merge',
   unpinnedToast: 'Unpinned {name}',
   pinFailed: 'Could not update pin state. Try again.',
   curatorMergeHeading: 'Overlapping skills',
@@ -307,6 +307,12 @@ const skills = {
   curatorMergedToast: 'Merged {secondary} into {primary} (backups saved in History)',
   curatorDismissedToast: 'Keeping both {primary} and {secondary}',
   curatorMergeFailed: 'Could not merge those skills. Try again.',
+  curatorArchiveConfirmPrompt: 'Remove {name} from My skills? (A safety backup is saved in Removed backups.)',
+  curatorArchiveConfirmBtn: 'Confirm archive',
+  removedBackupsHeading: 'Removed & merged backups',
+  removedBackupsHelp: 'Skills removed by a merge or archive keep a SHA-256 backup you can restore in one click.',
+  removedBackupRestore: 'Restore skill',
+  removedBackupRestoredToast: 'Restored {name} to My skills',
 
   // Public Skills Hub & URL import (Discover tab)
   hubIntro: 'Browse vetted open-standard SKILL.md workflows or preview any allowlisted HTTPS URL (agentskills.io or GitHub) with a full security scan before installing.',

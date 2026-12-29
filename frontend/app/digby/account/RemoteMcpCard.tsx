@@ -78,7 +78,9 @@ export function RemoteMcpCard({ onCreateBotToken }: { onCreateBotToken: () => vo
       <p className="text-xs text-muted-foreground">
         Point any remote MCP client (Grok Bot, Claude, Cursor, or your own agent) at this instance&apos;s
         StreamableHTTP endpoint with a scoped <code className="font-mono">dgt_…</code> token. External bots can send
-        messages, check run status, and read transcripts/receipts strictly within the scopes you grant.
+        messages, check run status, and read transcripts/receipts strictly within the scopes you grant. On self-hosted
+        installs, start <code className="font-mono">digby-mcp</code> (<code className="font-mono">--profile mcp-platform</code>)
+        and proxy <code className="font-mono">/mcp</code> through your TLS reverse proxy.
       </p>
       <CopyBox label="Remote MCP endpoint (StreamableHTTP)" value={endpoint} />
       <CopyBox label="MCP client config" value={configSnippet} multiline />

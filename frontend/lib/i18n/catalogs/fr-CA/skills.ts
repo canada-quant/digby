@@ -288,7 +288,7 @@ const skills: NamespaceTranslation<typeof en> = {
   pinAria: 'Épingler {name} pour la protéger du conservateur',
   unpinAria: 'Désépingler {name}',
   pinnedBadge: 'Épinglée',
-  pinnedToast: '{name} épinglée — protégée contre le retrait et la fusion',
+  pinnedToast: '{name} épinglée — protégée contre le retrait et jamais supprimée lors d’une fusion',
   unpinnedToast: '{name} désépinglée',
   pinFailed: 'Impossible de modifier l’épinglage. Réessayez.',
   curatorMergeHeading: 'Compétences redondantes',
@@ -299,6 +299,12 @@ const skills: NamespaceTranslation<typeof en> = {
   curatorMergedToast: '{secondary} fusionnée dans {primary} (sauvegardes dans Historique)',
   curatorDismissedToast: '{primary} et {secondary} conservées séparément',
   curatorMergeFailed: 'Impossible de fusionner ces compétences. Réessayez.',
+  curatorArchiveConfirmPrompt: 'Retirer {name} de Mes compétences\u00A0? (Une copie de sécurité reste restaurable ci-dessous.)',
+  curatorArchiveConfirmBtn: 'Confirmer l’archivage',
+  removedBackupsHeading: 'Sauvegardes des compétences retirées et fusionnées',
+  removedBackupsHelp: 'Les compétences retirées par une fusion ou un archivage conservent une copie SHA-256 restaurable en un clic.',
+  removedBackupRestore: 'Restaurer la compétence',
+  removedBackupRestoredToast: '{name} restaurée dans Mes compétences',
 
   // Catalogue public de compétences et importation par URL (onglet Découvrir)
   hubIntro: 'Parcourez des modèles SKILL.md vérifiés ou prévisualisez toute URL HTTPS autorisée (agentskills.io ou GitHub) avec analyse de sécurité avant installation.',

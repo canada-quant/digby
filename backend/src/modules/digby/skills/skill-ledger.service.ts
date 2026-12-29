@@ -27,12 +27,15 @@ import { storeDelete, storeGet, storeListNamespace, storePut, storePutTx } from 
 import { redactInboundSecrets } from '../platform/secret-scan';
 import { scanSkill } from './skill-scan';
 import { SkillScanError, blockedMessage, scanResultDto, scanRowData, type ScanSummaryDto } from './skill-scan-records';
+import { hasInstalledRegistrySkillNamed } from './skill-registry.service';
 import {
   listUserSkillReferences,
   prepareSkillReferencesForRestore,
   replaceUserSkillReferencesTx,
   toReferenceMap,
 } from './skill-references.service';
+
+const MAX_USER_SKILLS_CAP = 50;
 
 export const SKILL_LEDGER_NAMESPACE_PREFIX = 'skill-ledger' as const;
 
@@ -398,44 +401,55 @@ export async function rollbackSkillRevision(
 
   if (!current) {
     // Skill was previously deleted (e.g. removed as the secondary skill during a
-    // Skill Curator merge) — restore it atomically from its verified SHA-256 backup.
-    const createdSkill = await prisma.$transaction(async (tx) => {
-      if (typeof (tx as any).$executeRawUnsafe === 'function') {
-        await (tx as any).$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', `user_skills:${userId}`);
-      }
-      if (typeof (tx as any)?.userSkill?.count === 'function') {
-        const count = await tx.userSkill.count({ where: { userId } });
-        if (count >= 50) {
-          throw new AppError(400, 'You can keep up to 50 skills. Delete one before restoring this backup.');
+    // Skill Curator merge or archived) — restore it atomically from its verified SHA-256 backup.
+    if (await hasInstalledRegistrySkillNamed(userId, rev.skillName).catch(() => false)) {
+      throw new AppError(409, `You installed the registry skill ${rev.skillName}. Uninstall it in the Registry section before restoring this backup.`);
+    }
+    let createdSkill: { created: { id: string; name: string; description: string; body: string; createdAt: Date; updatedAt: Date }; restoreRecord: SkillRevisionRecord };
+    try {
+      createdSkill = await prisma.$transaction(async (tx) => {
+        if (typeof (tx as any).$executeRawUnsafe === 'function') {
+          await (tx as any).$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', `user_skills:${userId}`);
         }
-      }
-      const created = await tx.userSkill.create({
-        data: { userId, name: rev.skillName, description: restoredDescription, body: targetBody },
-        select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
+        if (typeof (tx as any)?.userSkill?.count === 'function') {
+          const count = await tx.userSkill.count({ where: { userId } });
+          if (count >= MAX_USER_SKILLS_CAP) {
+            throw new AppError(400, `You can keep up to ${MAX_USER_SKILLS_CAP} skills. Delete one before restoring this backup.`);
+          }
+        }
+        const created = await tx.userSkill.create({
+          data: { userId, name: rev.skillName, description: restoredDescription, body: targetBody },
+          select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
+        });
+        if (touchesReferences && preparedTargetRefs.length > 0) {
+          await replaceUserSkillReferencesTx(tx, userId, created.id, preparedTargetRefs);
+        }
+        const restoreRecord = buildRevisionRecord(
+          {
+            userId,
+            skillName: created.name,
+            skillId: created.id,
+            previousDescription: null,
+            nextDescription: restoredDescription,
+            previousBody: null,
+            nextBody: targetBody,
+            references: targetReferences ?? null,
+            previousReferences: null,
+            reason: opts.reason || `Restored deleted skill ${rev.skillName} (${mode} ${revId})`,
+            source: 'rollback',
+            rollbackOfRevId: revId,
+          },
+          rollbackNow,
+        );
+        await storePutTx(tx, ns, restoreRecord.revId, restoreRecord as unknown as Record<string, unknown>);
+        return { created, restoreRecord };
       });
-      if (touchesReferences && preparedTargetRefs.length > 0) {
-        await replaceUserSkillReferencesTx(tx, userId, created.id, preparedTargetRefs);
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        throw new AppError(409, `A skill named "${rev.skillName}" already exists.`);
       }
-      const restoreRecord = buildRevisionRecord(
-        {
-          userId,
-          skillName: created.name,
-          skillId: created.id,
-          previousDescription: null,
-          nextDescription: restoredDescription,
-          previousBody: null,
-          nextBody: targetBody,
-          references: targetReferences ?? null,
-          previousReferences: null,
-          reason: opts.reason || `Restored deleted skill ${rev.skillName} (${mode} ${revId})`,
-          source: 'rollback',
-          rollbackOfRevId: revId,
-        },
-        rollbackNow,
-      );
-      await storePutTx(tx, ns, restoreRecord.revId, restoreRecord as unknown as Record<string, unknown>);
-      return { created, restoreRecord };
-    });
+      throw err;
+    }
 
     try {
       if (typeof (prisma as any)?.skillScan?.upsert === 'function') {

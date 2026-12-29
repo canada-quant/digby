@@ -513,7 +513,7 @@ describe('Skill ROI badges, 90-Day Curator & Teach / Capture form (Wave 1B · B5
     expect(roiApi.curatorAction).toHaveBeenCalledWith('standup', 'keep');
     expect(mockToast.success).toHaveBeenCalledWith('Kept standup active for another 90 days');
 
-    // Archive removes the owned UserSkill from My skills immediately when deletedSkillId is returned
+    // Archive requires inline confirmation before removing an owned UserSkill
     roiApi.curatorAction.mockResolvedValueOnce({
       skillKey: 'standup', action: 'archive', archived: true, deletedSkillId: STANDUP.id,
       stats: SAMPLE_REPORT.skills[1].stats,
@@ -521,6 +521,8 @@ describe('Skill ROI badges, 90-Day Curator & Teach / Capture form (Wave 1B · B5
     });
     roiApi.getCurator.mockResolvedValueOnce(EMPTY_CURATOR_REPORT);
     await click($('[data-curator-archive="standup"]'));
+    expect(roiApi.curatorAction).not.toHaveBeenCalledWith('standup', 'archive');
+    await click($('[data-curator-archive-confirm="standup"]'));
     expect(roiApi.curatorAction).toHaveBeenCalledWith('standup', 'archive');
     expect(mockToast.success).toHaveBeenCalledWith('Archived standup');
     expect(rows()).toEqual(['review']);
@@ -791,5 +793,52 @@ describe('Skill Curator Pinning, Overlap Merge & Discover Hub', () => {
     expect($('[data-hub-preview]')!.textContent).toContain('release-check');
     await click($('[data-hub-install-preview]'));
     expect(api.importFromUrl).toHaveBeenCalledWith('https://raw.githubusercontent.com/example/repo/main/SKILL.md');
+  });
+
+  it('surfaces backups for merged/removed skills via listAllRevisions and restores them in one click', async () => {
+    window.history.replaceState({}, '', '/account?tab=skills');
+    api.listAllRevisions.mockResolvedValue({
+      revisions: [
+        {
+          revId: 'rev-removed-1',
+          sha256: 'abc123',
+          skillName: 'merged-secondary',
+          skillId: '00000000-0000-4000-8000-000000000055',
+          previousDescription: 'Secondary skill',
+          nextDescription: 'Secondary skill',
+          previousBody: '# Secondary',
+          nextBody: '# Secondary',
+          references: null,
+          previousReferences: null,
+          reason: 'Safety backup before merging into "review" via Skill Curator',
+          createdAt: '2026-12-29T00:00:00.000Z',
+          source: 'pre_rollback',
+          rollbackOfRevId: null,
+        },
+      ],
+    });
+    api.rollbackRevision.mockResolvedValueOnce({
+      rolledBackRevId: 'rev-removed-1',
+      mode: 'restore',
+      safetyRevId: 'rev-restore-2',
+      rollbackRevId: 'rev-restore-2',
+      skill: {
+        id: '00000000-0000-4000-8000-000000000056',
+        name: 'merged-secondary',
+        description: 'Secondary skill',
+        body: '# Secondary',
+        createdAt: '',
+        updatedAt: '',
+        scan: null,
+      },
+      revision: { revId: 'rev-restore-2' },
+    });
+
+    await mount();
+    expect($('[data-removed-skill-backups]')).not.toBeNull();
+    expect($('[data-removed-backup-row="merged-secondary"]')).not.toBeNull();
+    await click($('[data-restore-removed-skill="merged-secondary"]'));
+    expect(api.rollbackRevision).toHaveBeenCalledWith('rev-removed-1', 'restore_next');
+    expect(rows()).toContain('merged-secondary');
   });
 });

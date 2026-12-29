@@ -17,17 +17,14 @@
  *
  * ENG-20: sections — My skills (each with its scan badge; a save the scan
  * blocks shows the findings in the form, warnings save and are shown),
- * Built-in (Digby's built-in skill library — browse, hide, "Make it mine";
- * skills/SkillLibraryBrowser.tsx, a private addition), Suggested (skills Digby
- * proposed, skills/SkillSuggestions.tsx) and Registry (the signed instance
- * registry, skills/SkillRegistryBrowser.tsx). Deep link:
- * ?tab=skills&section=builtin|suggested|registry.
+ * Built-in (Digby's built-in skill library — browse, hide, "Make it mine"),
+ * Discover (Public Skills Hub & remote URL preview/import), Suggested (skills
+ * Digby proposed, skills/SkillSuggestions.tsx) and Registry (the signed
+ * instance registry, skills/SkillRegistryBrowser.tsx). Deep link:
+ * ?tab=skills&section=builtin|discover|suggested|registry.
  *
- * Ported from the public repo (canada-quant/digby b9dda22, PR #90 — ENG-6;
- * 3a57e9c, PR #132 — ENG-20); styled with private's Frontier tokens (brand-*
- * are re-pointed at the Frontier palette in globals.css — no raw palette
- * classes). Every string comes from the `skills` catalog (public 8ad9e0c,
- * PR #136); the English is word for word what this tab said before.
+ * Styled with Frontier tokens (brand-* mapped in globals.css — no raw palette
+ * classes). Every string comes from the `skills` i18n catalog.
  */
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -357,7 +354,7 @@ export function RoiBadge({ roi }: { roi: SkillRoiScore }) {
   );
 }
 
-/** Quick-capture "Teach / Capture skill" form backed by POST /api/crossmodel/skills/learn. */
+/** Quick-capture "Teach / Capture skill" form backed by POST /api/digby/skills/learn. */
 export function SkillLearnForm({
   onLearn,
   onCancel,
@@ -497,6 +494,7 @@ export function SkillCuratorCard({
   onDismissOverlap?: (pair: SkillOverlapProposal) => Promise<void>;
 }) {
   const t = useT('skills');
+  const [confirmArchiveKey, setConfirmArchiveKey] = useState<string | null>(null);
   const mergeProposals = report?.proposeMerge ?? [];
   const actionableCount = (report?.proposeRetire.length ?? 0) + (report?.proposeEdit.length ?? 0) + mergeProposals.length;
   const highRoiCount = report?.summary.highRoiCount ?? 0;
@@ -509,6 +507,7 @@ export function SkillCuratorCard({
         <ul className="space-y-1.5">
           {items.map((item) => {
             const busy = busyKey === item.skillKey;
+            const confirming = confirmArchiveKey === item.skillKey;
             return (
               <li
                 key={item.skillKey}
@@ -529,7 +528,7 @@ export function SkillCuratorCard({
                     data-curator-keep={item.skillKey}
                     aria-label={t('curatorKeepAria', { name: item.title })}
                     disabled={busy}
-                    onClick={() => void onAction(item, 'keep')}
+                    onClick={() => { setConfirmArchiveKey(null); void onAction(item, 'keep'); }}
                     className={BTN_GHOST}
                   >
                     {busy ? <Loader2 className="size-3 animate-spin" aria-hidden="true" /> : <Check className="size-3" aria-hidden="true" />}
@@ -539,8 +538,9 @@ export function SkillCuratorCard({
                     type="button"
                     data-curator-archive={item.skillKey}
                     aria-label={t('curatorArchiveAria', { name: item.title })}
+                    aria-expanded={confirming}
                     disabled={busy}
-                    onClick={() => void onAction(item, 'archive')}
+                    onClick={() => setConfirmArchiveKey(confirming ? null : item.skillKey)}
                     className={cn(BTN_GHOST, 'hover:border-destructive/40 hover:text-destructive')}
                   >
                     <Archive className="size-3" aria-hidden="true" />
@@ -548,6 +548,33 @@ export function SkillCuratorCard({
                   </button>
                 </div>
                 <p className="mt-1 break-words text-[11.5px] text-muted-foreground">{item.recommendation}</p>
+                {confirming && (
+                  <div
+                    role="group"
+                    aria-label={t('curatorArchiveAria', { name: item.title })}
+                    className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-2.5 py-2 text-xs"
+                  >
+                    <span className="min-w-0 break-words">{t('curatorArchiveConfirmPrompt', { name: item.title })}</span>
+                    <span className="flex-1" />
+                    <button
+                      type="button"
+                      data-curator-archive-confirm={item.skillKey}
+                      disabled={busy}
+                      onClick={() => { setConfirmArchiveKey(null); void onAction(item, 'archive'); }}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-destructive px-2.5 py-1 text-xs text-destructive-foreground disabled:opacity-40"
+                    >
+                      {busy && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
+                      {t('curatorArchiveConfirmBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmArchiveKey(null)}
+                      className={BTN_GHOST}
+                    >
+                      {t('cancel')}
+                    </button>
+                  </div>
+                )}
               </li>
             );
           })}
@@ -940,6 +967,8 @@ export function SkillsTab() {
   const [historyReferences, setHistoryReferences] = useState<SkillReferenceFile[]>([]);
   const [selectedRefPath, setSelectedRefPath] = useState<string | null>(null);
   const [restoringRevId, setRestoringRevId] = useState<string | null>(null);
+  const [allRevisions, setAllRevisions] = useState<SkillRevisionRecord[]>([]);
+  const [restoringRemovedRevId, setRestoringRemovedRevId] = useState<string | null>(null);
   const historyReqRef = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -952,6 +981,14 @@ export function SkillsTab() {
       .catch(() => undefined);
   }, []);
 
+  const loadAllRevisions = useCallback(() => {
+    if (typeof skillsApi.listAllRevisions !== 'function') return;
+    const req = skillsApi.listAllRevisions({ limit: 50 });
+    if (req && typeof req.then === 'function') {
+      req.then((r) => setAllRevisions(Array.isArray(r?.revisions) ? r.revisions : [])).catch(() => undefined);
+    }
+  }, []);
+
   const loadCurator = useCallback(() => {
     setCuratorLoading(true);
     setCuratorError(false);
@@ -959,7 +996,8 @@ export function SkillsTab() {
       .then((r) => setRoiReport(r))
       .catch(() => setCuratorError(true))
       .finally(() => setCuratorLoading(false));
-  }, []);
+    loadAllRevisions();
+  }, [loadAllRevisions]);
 
   const loadHistory = useCallback((skillId: string) => {
     const seq = ++historyReqRef.current;
@@ -1028,6 +1066,7 @@ export function SkillsTab() {
       .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
     loadRoi();
+    loadAllRevisions();
   };
   useEffect(() => { load(); }, []);
   // The Suggested badge: one light read at mount (a failure just hides the count).
@@ -1139,6 +1178,36 @@ export function SkillsTab() {
     setCuratorOpen(next);
     if (next) loadCurator();
   };
+
+  const handleRestoreRemovedSkill = async (rev: SkillRevisionRecord) => {
+    setRestoringRemovedRevId(rev.revId);
+    try {
+      const res = await skillsApi.rollbackRevision(rev.revId, 'restore_next');
+      const restored = res.skill;
+      if (restored) {
+        setSkills((cur) => sortByName([...(cur ?? []).filter((x) => x.id !== restored.id), summary(restored)]));
+      }
+      toast.success(t('removedBackupRestoredToast', { name: restored?.name ?? rev.skillName }));
+      loadRoi();
+      loadAllRevisions();
+    } catch (err) {
+      toast.error(skillApiErrorMessage(err, t('historyRestoreFailed')));
+    } finally {
+      setRestoringRemovedRevId(null);
+    }
+  };
+
+  const removedBackups = useMemo(() => {
+    const activeNames = new Set((skills ?? []).map((s) => s.name));
+    const seen = new Set<string>();
+    const out: SkillRevisionRecord[] = [];
+    for (const rev of allRevisions) {
+      if (!rev.skillName || activeNames.has(rev.skillName) || seen.has(rev.skillName)) continue;
+      seen.add(rev.skillName);
+      out.push(rev);
+    }
+    return out.slice(0, 10);
+  }, [allRevisions, skills]);
 
   const handleCuratorAction = async (item: CuratedSkillItem, action: SkillCuratorDecision) => {
     setCuratorBusyKey(item.skillKey);
@@ -1435,6 +1504,43 @@ export function SkillsTab() {
             onMergeOverlap={handleMergeOverlap}
             onDismissOverlap={handleDismissOverlap}
           />
+
+          {removedBackups.length > 0 && (
+            <section data-removed-skill-backups className="rounded-xl border border-border bg-muted/20 px-3 py-2.5 space-y-2">
+              <div>
+                <h3 className="text-xs font-semibold text-foreground">{t('removedBackupsHeading')}</h3>
+                <p className="text-[11.5px] text-muted-foreground">{t('removedBackupsHelp')}</p>
+              </div>
+              <ul className="space-y-1.5">
+                {removedBackups.map((rev) => {
+                  const busy = restoringRemovedRevId === rev.revId;
+                  return (
+                    <li
+                      key={rev.revId}
+                      data-removed-backup-row={rev.skillName}
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/60 px-3 py-2"
+                    >
+                      <code className="font-mono text-xs font-medium text-foreground">{rev.skillName}</code>
+                      {rev.reason && (
+                        <span className="min-w-0 truncate text-[11px] text-muted-foreground">{rev.reason}</span>
+                      )}
+                      <span className="flex-1" />
+                      <button
+                        type="button"
+                        data-restore-removed-skill={rev.skillName}
+                        disabled={busy}
+                        onClick={() => void handleRestoreRemovedSkill(rev)}
+                        className={BTN_GHOST}
+                      >
+                        {busy ? <Loader2 className="size-3 animate-spin" aria-hidden="true" /> : <RotateCcw className="size-3" aria-hidden="true" />}
+                        {busy ? t('historyRestoring') : t('removedBackupRestore')}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
           </>
           )}
         </div>

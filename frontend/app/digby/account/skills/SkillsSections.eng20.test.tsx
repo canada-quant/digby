@@ -10,10 +10,9 @@
  * (grouped by kind, coding-only marker, view, hide / show, "Make it mine",
  * switched off on the server).
  *
- * Ported from the public repo (canada-quant/digby 3a57e9c, PR #132 — ENG-20);
- * private had no i18n catalogs then (the fr-CA render was dropped) — it has
- * them now (lane P3), so the fr-CA leg is back (PR #136 follow-up); no named
- * agents (the agent label case is dropped); the Built-in cases are private.
+ * Covers all sections (My skills / Built-in / Discover / Suggested / Registry),
+ * deep links, scan badges, suggestion review, registry installs, built-in
+ * library actions, and en-CA / fr-CA rendering.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
