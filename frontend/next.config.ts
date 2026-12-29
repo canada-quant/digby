@@ -58,7 +58,7 @@ const nextConfig: NextConfig = {
           // (use-voice-composer.ts getUserMedia, Firefox + the Mac app) needs it;
           // the old empty allowlist hard-blocked getUserMedia app-wide.
           // Cross-origin frames stay denied. (audit Phase 0, 2026-09-07)
-          { key: 'Permissions-Policy', value: 'geolocation=(), microphone=(self), camera=(), payment=()' },
+          { key: 'Permissions-Policy', value: 'geolocation=(self), microphone=(self), camera=(), payment=()' },
           { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; base-uri 'self'; object-src 'none'" },
         ],
       },

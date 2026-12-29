@@ -42,6 +42,7 @@ import { buildReactCanvasHtml, isReactCanvas } from '@/lib/react-canvas-runtime'
 import { TYPE_ICONS, TYPE_LABELS, getFileExtension, sanitizeFilename } from './canvas-meta';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { rehypeSafeUnderline } from '@/lib/rehype-safe-underline';
 import { toast } from 'sonner';
 import { markdownTableComponents } from '@/components/ui/custom/prompt/markdown-table';
 import { MermaidDiagram } from '@/components/ui/custom/prompt/mermaid-diagram';
@@ -53,6 +54,7 @@ import { MermaidDiagram } from '@/components/ui/custom/prompt/mermaid-diagram';
 const CanvasMarkdownContent = ({ children }: { children: string }) => (
   <ReactMarkdown
     remarkPlugins={[remarkGfm]}
+    rehypePlugins={[rehypeSafeUnderline]}
     components={{
       // Digby Frontier (2026-10-06): document prose in Newsreader 17/1.65
       // ink-2; headings in Geist 15/600 (h1 stays serif); hairline tables.

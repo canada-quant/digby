@@ -85,6 +85,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
+import { greetingName } from '@/lib/home-greeting-name';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
 import { childrenApi } from '@/lib/api/children';
 import { useRouter } from 'next/navigation';
@@ -5258,7 +5259,7 @@ export default function DigbyPage() {
                 (() => {
                   const hour = new Date().getHours();
                   const greeting = hour < 12 ? tHome('greetingMorning') : hour < 17 ? tHome('greetingAfternoon') : tHome('greetingEvening');
-                  const firstName = (user.firstName || '').trim();
+                  const firstName = greetingName(user);
                   const w = homeWeather;
                   // US users read °F; everyone else °C
                   const useF = w?.location?.country === 'United States';
