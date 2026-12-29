@@ -77,12 +77,13 @@ class UserMcpController {
     } catch (error) { next(error); }
   }
 
-  /** POST /mcp-servers/:id/test — live probe of a saved server (records health, refreshes the tool list). */
+  /** POST /mcp-servers/:id/test — live probe of a saved server (or non-persistent override test). */
   async test(req: AuthRequest, res: Response, next: NextFunction) {
     const userId = userIdOf(req, res); if (!userId) return;
     try {
       const { testServer } = await svc();
-      const out = await testServer(userId, String(req.params.id));
+      const body = req.body && typeof req.body === 'object' && Object.keys(req.body).length > 0 ? req.body : undefined;
+      const out = await testServer(userId, String(req.params.id), body);
       if (!out) { res.status(404).json({ error: 'MCP server not found' }); return; }
       res.json({ success: true, data: out });
     } catch (error) { next(error); }

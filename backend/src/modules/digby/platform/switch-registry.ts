@@ -725,6 +725,7 @@ export const SWITCHES: readonly SwitchSpec[] = [
   { name: 'UNPUSHED_PUSHED_SHAS_DISABLED', area: 'coding', kind: 'release', added: '2026-10-08', expires: '2026-11-20' },
   { name: 'UNVERIFIED_GATE_ENFORCE', area: 'coding', kind: 'opt-in', added: '2026-09-10', notForwarded: NF_INERT_OPT_IN },
   { name: 'UPDATE_PLAN_STATUS_KEY_SHORTHAND_DISABLED', area: 'coding', kind: 'release', added: '2026-10-21', expires: '2026-12-04' },
+  { name: 'USER_CUSTOM_TOOLS_DISABLED', area: 'custom-tools', kind: 'ops', added: '2026-12-29', notForwarded: 'permanent admin kill switch read by custom-tool-names.ts; forwarding in docker-compose*.yml deferred to a dedicated compose PR so feature PRs stay ordinary' },
   { name: 'USER_MCP_DISABLED', area: 'user-mcp', kind: 'ops', added: '2026-10-06' },
   { name: 'USER_MCP_HEALTH_DISABLED', area: 'worker', kind: 'ops', added: '2026-10-06' },
   { name: 'USER_SPACE_CHAT_ISOLATION_DISABLED', area: 'platform', kind: 'release', added: '2026-10-20', expires: '2026-12-04' },
@@ -1075,6 +1076,7 @@ export const SWITCH_COUNT_LEDGER: readonly SwitchCountLine[] = [
   { on: '2026-12-28', count: 619, why: 'added RUN_COMMAND_READ_ONLY_DENY_ENFORCE (coding, opt-in): arms strict default-deny enforcement on run_command for read-only coding workers (coding/run-command-readonly-allow.ts); unset keeps observe-only self-correction notices and guard_strike telemetry. Carries notForwarded so this ordinary PR does not touch security-sensitive docker-compose*.yml; documented in selfhost.env.example. Count 618 + 1 = 619.' },
 
   { on: '2026-12-28', count: 620, why: 'added REPO_WORKER_ROLES_DISABLED (coding, release, expires 2027-01-24): emergency env rollback switch for repository-defined worker roles (.digby/roles/*.md and .digby/agents/*.md in coding/roles/repo-roles.ts); setting =1 skips worktree role discovery completely. Carries notForwarded so this ordinary PR does not touch security-sensitive docker-compose*.yml; documented in selfhost.env.example. Count 619 + 1 = 620.' },
+  { on: '2026-12-29', count: 621, why: 'added USER_CUSTOM_TOOLS_DISABLED (custom-tools, ops): permanent admin kill switch withdrawing user-defined non-MCP custom tools (HTTP, isolated Python, isolated Worker+VM JavaScript) across /api/digby/custom-tools routes, loadUserCustomRunTools, list_custom_tools, and manage_custom_tool without a deploy (parallels USER_MCP_DISABLED). Carries notForwarded so this ordinary PR does not touch security-sensitive docker-compose*.yml; documented in selfhost.env.example. Count 620 + 1 = 621.' },
 ];
 
 // ── pure checks ──────────────────────────────────────────────────────────────────────────────────────────────────────────────

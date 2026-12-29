@@ -107,6 +107,8 @@ export interface McpServer {
   authHeader: string;
   hasAuth: boolean;
   authPreview: string | null;
+  authCredentialRef?: { envKey: string; label?: string } | null;
+  extraHeaders?: Array<{ name: string; preview: string | null }>;
   authUnreadable: boolean;
   enabled: boolean;
   machineWrites: boolean;
@@ -146,6 +148,7 @@ export interface McpServerInput {
   authHeader?: string;
   /** Full header value; '' clears; omitted keeps (update). */
   authValue?: string;
+  extraHeaders?: Record<string, string>;
   enabled?: boolean;
   machineWrites?: boolean;
   disabledTools?: string[];
@@ -215,8 +218,8 @@ export const mcpServersApi = {
     (await apiClient.post('/digby/mcp-servers/test', input)).data.data.probe,
   update: async (id: string, patch: McpServerInput): Promise<{ server: McpServer; probe: McpProbe | null }> =>
     (await apiClient.patch(`/digby/mcp-servers/${id}`, patch)).data.data,
-  test: async (id: string): Promise<{ server: McpServer; probe: McpProbe }> =>
-    (await apiClient.post(`/digby/mcp-servers/${id}/test`)).data.data,
+  test: async (id: string, override?: { transport?: McpTransportPref; authHeader?: string; authValue?: string; extraHeaders?: Record<string, string>; saveIfOk?: boolean }): Promise<{ server: McpServer; probe: McpProbe; saved?: boolean }> =>
+    (await apiClient.post(`/digby/mcp-servers/${id}/test`, override ?? {})).data.data,
   remove: async (id: string): Promise<void> => { await apiClient.delete(`/digby/mcp-servers/${id}`); },
   /** MCP 2026: list readable resources (including `ui://` MCP Apps). */
   listResources: async (id: string): Promise<{ resources: McpResourceDef[]; truncated: boolean }> =>

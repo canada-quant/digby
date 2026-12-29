@@ -49,6 +49,7 @@ describe('shared-tools policy', () => {
       'recall_past_chats',
       'local_read_file',
       'list_chats',
+      'ctool_internal_api',
       'load_skill',
     ]) {
       expect(sharedPolicyAllowsTool(forbidden, safe)).toBe(false);

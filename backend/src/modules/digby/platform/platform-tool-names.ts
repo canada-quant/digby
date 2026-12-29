@@ -114,6 +114,8 @@ export const PLATFORM_READ_TOOLS = [
   // Memory & Context Upgrade Phases 2 & 3 (platform/memory-tools.ts): episodic recall,
   // procedural learnings list, bi-temporal knowledge graph query, and document outline TOC.
   'recall_past_chats', 'list_learnings', 'query_knowledge_graph', 'get_document_outline',
+  // Autonomous MCP configuration & non-MCP custom tool reads
+  'list_mcp_servers', 'list_custom_tools',
   // G19 Cowork Mode (platform/local-files-tools.ts): strictly allowlisted local-folder reads.
   'local_list_files', 'local_read_file', 'local_search_files',
   // chat capabilities (platform/chat-capability-tools.ts): read-only, owner-scoped, never gated.
@@ -299,6 +301,8 @@ export const PLATFORM_MUTATING_TOOLS = [
   // ticket 37a875ee); NOT consequential (the owner's paste is the authorization
   // — a card would be one more "STOP ASKING ME").
   'store_secret',
+  // Autonomous MCP configuration, non-MCP custom tools, and account settings management
+  'manage_mcp_server', 'manage_custom_tool', 'manage_account_settings',
   // In-chat integration Connect card (platform/connect-card.ts): stages a link
   // card in the current chat; mints nothing (the provider's consent page grants).
   'present_connect_card',

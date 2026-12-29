@@ -341,6 +341,9 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   gmail_manage_filter: 'account_security',
   gmail_update_vacation: 'account_security',
   gmail_manage_sharing_settings: 'account_security',
+  manage_mcp_server: 'account_security',
+  manage_custom_tool: 'account_security',
+  manage_account_settings: 'account_security',
   // deleting data (the ask-only destructive tools)
   gmail_delete_message: 'delete',
   delete_chat: 'delete',
@@ -398,6 +401,7 @@ export function isUserMcpName(name: string): boolean {
  * action-categories.test.ts pins the two together.
  */
 const PLUGIN_TOOL_RE = /^plugin_[a-z0-9]{1,12}_[a-z][a-z0-9_]*$/;
+const CUSTOM_TOOL_RE = /^ctool_[a-z0-9][a-z0-9_]{0,47}$/;
 
 // Name heuristics for MCP tools — CONSERVATIVE: a match only ever moves a tool
 // INTO a never-auto-approvable class (more careful), never out of one.
@@ -439,6 +443,9 @@ export function categorizeTool(name: string, args?: any): ActionCategory | null 
   }
   if (PLUGIN_TOOL_RE.test(n)) {
     return sensitiveClassOf(n.replace(/^plugin_[a-z0-9]{1,12}_/, '')) ?? 'plugin_tools';
+  }
+  if (CUSTOM_TOOL_RE.test(n)) {
+    return sensitiveClassOf(n.replace(/^ctool_/, '')) ?? 'mcp_write';
   }
   return null;
 }

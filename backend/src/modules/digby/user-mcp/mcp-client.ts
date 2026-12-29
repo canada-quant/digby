@@ -290,13 +290,20 @@ function readBody(res: http.IncomingMessage, deadline: number, maxBytes = MCP_MA
  * error. The automation bridge's REST adapters use it; nothing else should
  * reach a user-supplied URL another way.
  */
-export async function guardedHttpRequest(rawUrl: string, init: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; headers?: Record<string, string>; json?: unknown; timeoutMs: number; maxBytes?: number }): Promise<{ status: number; contentType: string; text: string }> {
+export async function guardedHttpRequest(rawUrl: string, init: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; headers?: Record<string, string>; json?: unknown; body?: string; contentType?: string; timeoutMs: number; maxBytes?: number }): Promise<{ status: number; contentType: string; text: string }> {
   let url: URL;
   try { url = assertUserMcpUrl(rawUrl); } catch (err) { throw netErrorToMcp(err); }
   const deadline = Date.now() + Math.max(500, init.timeoutMs);
   const headers: Record<string, string> = { accept: 'application/json, text/plain;q=0.9, */*;q=0.5', ...safeExtraHeaders(init.headers) };
   let body: string | undefined;
-  if (init.json !== undefined) { body = JSON.stringify(init.json); headers['content-type'] = 'application/json'; }
+  if (init.json !== undefined) {
+    body = JSON.stringify(init.json);
+    headers['content-type'] = 'application/json';
+  } else if (init.body !== undefined) {
+    body = init.body;
+    const ct = typeof init.contentType === 'string' && !/[\r\n]/.test(init.contentType) ? init.contentType.trim() : '';
+    headers['content-type'] = ct || 'text/plain; charset=utf-8';
+  }
   const raw = await sendRequest(url, { method: init.method ?? (body !== undefined ? 'POST' : 'GET'), headers, body, deadline });
   if (raw.status >= 300 && raw.status < 400) {
     raw.res.destroy();

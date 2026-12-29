@@ -412,6 +412,13 @@ async function executeConfirmedCard(
     if (!mcp || !mcp.names.has(row.tool)) throw new Error(`${row.tool} is no longer offered by any of your MCP servers (Account → Integrations → MCP servers)`);
     return mcp.execute(row.tool, row.args, { userTurnAt: new Date(), machineTriggered: false, sessionId: row.chatId, runId: null });
   }
+  const { isUserCustomToolName } = await import('./custom-tools/custom-tool-names');
+  if (isUserCustomToolName(row.tool)) {
+    const { loadUserCustomRunTools } = await import('./custom-tools/custom-tools.service');
+    const custom = await loadUserCustomRunTools(userId, { machine: false });
+    if (!custom || !custom.names.has(row.tool)) throw new Error(`${row.tool} is no longer offered by any of your custom tools (Account → Integrations → Custom tools)`);
+    return custom.execute(row.tool, row.args, { userTurnAt: new Date(), machineTriggered: false, sessionId: row.chatId, runId: null });
+  }
   const { isPluginToolName } = await import('./plugins/plugin-tool-names');
   if (isPluginToolName(row.tool)) {
     const { loadRunPlugins } = await import('./plugins/run-plugins');

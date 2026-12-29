@@ -235,6 +235,8 @@ import { microsoftGraphToolsEnabled } from './integration-tool-schema'; // AGT-3
 // SUP-1: the user's approval rules (allow / ask / hand-off + custom rules + the public-post content check) at the write seams.
 import { gateIntegrationWrite, evaluateActionRules, buildHandoffEnvelope, isMachineRun } from '../action-rules/action-gate';
 import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '../user-mcp/user-mcp-tools';
+import { isUserCustomToolName, isUserCustomToolsDisabled } from '../custom-tools/custom-tool-names';
+import type { UserCustomRunTools } from '../custom-tools/custom-tools.service';
 import type { UserMcpRunTools } from '../user-mcp/user-mcp.service';
 import { isSkillToolName } from '../skills/skill-tool-names';
 import type { RunSkills } from '../skills/run-skills';
@@ -2153,6 +2155,19 @@ async function runToolUntraced(
       ...(ctx.emit ? { emit: ctx.emit } : {}),
     });
   }
+  if (isUserCustomToolName(tc.name)) {
+    if (!ctx.userCustomTools) return JSON.stringify({ ok: false, tool: tc.name, reason: 'not_available', message: `Custom tool ${tc.name} is not available on this run (use list_custom_tools / manage_custom_tool to inspect or create custom tools).` });
+    if (ctx.userCustomTools.isReadOnly?.(tc.name) === false) {
+      const refusal = await externalChangeGate(ctx, tc.name, args, "through the user's custom tool");
+      if (refusal !== null) return refusal;
+    }
+    return ctx.userCustomTools.execute(tc.name, args, {
+      userTurnAt: ctx.userTurnAt,
+      machineTriggered: ctx.machineTriggered,
+      sessionId: ctx.sessionId,
+      runId: ctx.runId ?? null,
+    });
+  }
   // SKILL.md skills (ENG-6): load_skill / read_skill_file route to the run's
   // skill executor (skills/run-skills.ts). It only ever RETURNS TEXT — a
   // repository skill fenced as repository-provided instructions, an owner skill
@@ -2729,6 +2744,7 @@ async function agentLoopBody(
   // below in the exact same deterministic order. Every fail-closed guard stays
   // identical.
   const shouldLoadUserMcp = (!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && !!input.userId && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp');
+  const shouldLoadUserCustomTools = (!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && !!input.userId && !isUserCustomToolsDisabled() && !input.sharedToolPolicy && assistantGroupKept(input, 'connector_mcp');
   const shouldLoadRunSkills = (!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && !!input.userId && assistantGroupKept(input, 'skills');
   const shouldLoadPlugins = pluginsConfigured();
   const shouldLoadUserHooks = !(input as any).clientWorkspace && profile.kind === 'coding' && !!input.worktree;
@@ -2769,6 +2785,7 @@ async function agentLoopBody(
   const [
     codeInterpreterOffered,
     userMcpLoaded,
+    userCustomToolsLoaded,
     runSkillsLoaded,
     runPluginsLoaded,
     notesOffered,
@@ -2795,6 +2812,18 @@ async function agentLoopBody(
           return null as UserMcpRunTools | null;
         })
       : Promise.resolve(null as UserMcpRunTools | null),
+    // User-defined custom non-MCP tools (`ctool_*`)
+    shouldLoadUserCustomTools
+      ? import('../custom-tools/custom-tools.service')
+        .then(({ loadUserCustomRunTools }) => loadUserCustomRunTools(input.userId!, {
+          machine: opts.peerResearch === true || input.machineTriggered === true || !input.userTurnAt,
+          ...(toolGroupsDisabled() ? { groupsHint: false } : {}),
+        }))
+        .catch((err: any) => {
+          logger.warn(`coding agent: user custom tools unavailable this run (non-fatal): ${err?.message || err}`);
+          return null as UserCustomRunTools | null;
+        })
+      : Promise.resolve(null as UserCustomRunTools | null),
     // SKILL.md skills (ENG-6 / ENG-20)
     shouldLoadRunSkills
       ? import('../skills/run-skills')
@@ -2859,7 +2888,7 @@ async function agentLoopBody(
   if (shouldCheckCodeInterpreter && !codeInterpreterOffered) {
     tools = tools.filter(t => t.function.name !== 'run_python');
   }
-  const userMcp: UserMcpRunTools | null = userMcpLoaded;
+  let userMcp: UserMcpRunTools | null = userMcpLoaded;
   if (userMcp) {
     const known = new Set(tools.map(t => t?.function?.name as string));
     let fresh = userMcp.schemas.filter(sc => !known.has(sc.function.name));
@@ -2874,7 +2903,19 @@ async function agentLoopBody(
     if (userMcp.doctrine && messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += userMcp.doctrine;
     for (const line of userMcp.statusLines) emit('progress', { message: line, stage: 'mcp' });
   }
-  const runSkills: RunSkills | null = runSkillsLoaded;
+  let userCustomTools: UserCustomRunTools | null = userCustomToolsLoaded;
+  if (userCustomTools) {
+    const known = new Set(tools.map(t => t?.function?.name as string));
+    let fresh = userCustomTools.schemas.filter(sc => !known.has(sc.function.name));
+    if (opts.peerResearch === true) {
+      const isReadOnly = userCustomTools.isReadOnly;
+      fresh = fresh.filter(sc => isReadOnly?.(sc.function.name) === true);
+    }
+    if (fresh.length) tools = [...tools, ...fresh];
+    if (userCustomTools.doctrine && messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += userCustomTools.doctrine;
+    for (const line of userCustomTools.statusLines) emit('progress', { message: line, stage: 'custom_tools' });
+  }
+  let runSkills: RunSkills | null = runSkillsLoaded;
   if (runSkills) {
     const known = new Set(tools.map(t => t?.function?.name as string));
     const fresh = runSkills.schemas.filter(sc => !known.has(sc.function.name));
@@ -2999,7 +3040,11 @@ async function agentLoopBody(
       const text = toolGroupsPromptText(input);
       // ENG-6: a run that carries skills starts with the `skills` group in view (its index is in the prompt).
       // ENG-9: a run offered plugin tools starts with the `plugins` group in view too.
-      const skillGroups: ToolGroupId[] = [...(runSkills ? ['skills' as const] : []), ...(runPlugins?.tools ? ['plugins' as const] : [])];
+      const skillGroups: ToolGroupId[] = [
+        ...(runSkills ? ['skills' as const] : []),
+        ...(runPlugins?.tools ? ['plugins' as const] : []),
+        ...(userCustomTools?.toolCount ? ['custom_tools' as const] : []),
+      ];
       const view = chatToolGroupsInitialView([...fullNames], {
         text, triage: runMentionsTicketWork(input),
         extraGroups: [...(userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp' as const] : []), ...skillGroups],
@@ -3816,6 +3861,7 @@ async function agentLoopBody(
     credentialEnvNames: Object.keys(shellCredEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
     extraTools: input.extraTools,
     ...(userMcp ? { userMcp } : {}),
+    ...(userCustomTools ? { userCustomTools } : {}),
     // ENG-6: the run's skill executor (load_skill / read_skill_file); absent ⇒ those names answer not_available.
     ...(runSkills ? { skills: runSkills } : {}),
     // ENG-9: the run's plugin-tool executor (plugin_<plugin>_<tool>); absent ⇒ those names answer not_available.
@@ -4640,6 +4686,107 @@ async function agentLoopBody(
   //    TOOL_GROUPS_ALWAYS=1); loaded-group state persists across steps; the
   //    live-run status line repeats only when the loaded set changes. ──
   let toolGroups: ToolGroupSession | null = null;
+  const hotReloadedGroups = new Set<ToolGroupId>();
+  const hotReloadedMcpSlugs = new Set<string>();
+  const hotReloadDynamicTools = async (toolName: string, rawResult: string): Promise<void> => {
+    if (opts.role || !input.userId || input.sessionId.startsWith('anon-') || input.sharedToolPolicy) return;
+    if (toolName !== 'manage_mcp_server' && toolName !== 'manage_custom_tool' && toolName !== 'manage_account_settings') return;
+    if (!rawResult || !rawResult.includes('"hotReloadHint"')) return;
+    let parsed: any;
+    try { parsed = JSON.parse(rawResult); } catch { return; }
+    const hint = parsed?.hotReloadHint;
+    if (hint !== 'mcp' && hint !== 'custom_tools' && hint !== 'skills') return;
+
+    const applyNarrowing = (list: typeof tools): typeof tools => {
+      let out = list;
+      if (input.assistantToolGroups) out = narrowToolSchemasForAssistant(out, input.assistantToolGroups);
+      if ((input as any).teamIdentity) out = narrowToolSchemasForTeamIdentity(out, (input as any).teamIdentity);
+      return out;
+    };
+
+    const syncToolGroups = (group: ToolGroupId, mcpSlug?: string) => {
+      hotReloadedGroups.add(group);
+      if (mcpSlug) hotReloadedMcpSlugs.add(mcpSlug);
+      if (!toolGroups) return;
+      const withMeta = [...tools.filter((t) => t?.function?.name !== LOAD_TOOL_GROUP_TOOL), LIST_TOOL_GROUPS_SCHEMA, LOAD_TOOLS_SCHEMA] as typeof tools;
+      const allNames = withMeta.map((t) => t?.function?.name as string).filter(Boolean);
+      toolGroups.setTools(allNames);
+      toolGroups.setToolSchemas(withMeta);
+      if (group === 'connector_mcp' && mcpSlug && userMcp && userMcp.toolCount > 24) {
+        toolGroups.load('connector_mcp', { server: mcpSlug });
+      } else {
+        toolGroups.load(group);
+      }
+    };
+
+    const machine = input.machineTriggered === true || !input.userTurnAt;
+    if (hint === 'mcp' && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp')) {
+      const nextMcp = await import('../user-mcp/user-mcp.service')
+        .then(({ loadUserMcpRunTools }) => loadUserMcpRunTools(input.userId!, {
+          machine,
+          ...(toolGroupsDisabled() ? { groupsHint: false } : {}),
+        }))
+        .catch(() => null);
+      userMcp = nextMcp;
+      if (nextMcp) ctx.userMcp = nextMcp; else delete ctx.userMcp;
+      const withoutMcp = tools.filter((t) => !isUserMcpToolName(t?.function?.name));
+      if (nextMcp?.schemas.length) {
+        const known = new Set(withoutMcp.map((t) => t?.function?.name as string));
+        const fresh = applyNarrowing(nextMcp.schemas.filter((sc) => !known.has(sc.function.name)) as typeof tools);
+        tools = [...withoutMcp, ...fresh];
+      } else {
+        tools = withoutMcp;
+      }
+      const slug = typeof parsed?.server?.slug === 'string' ? parsed.server.slug : undefined;
+      syncToolGroups('connector_mcp', slug);
+      emit('progress', { message: nextMcp?.toolCount ? `Hot-reloaded ${nextMcp.toolCount} MCP tool(s) into this run.` : 'Refreshed MCP tools (0 active tools).', stage: 'mcp' });
+    } else if (hint === 'custom_tools' && !isUserCustomToolsDisabled() && assistantGroupKept(input, 'connector_mcp')) {
+      const nextCustom = await import('../custom-tools/custom-tools.service')
+        .then(({ loadUserCustomRunTools }) => loadUserCustomRunTools(input.userId!, {
+          machine,
+          ...(toolGroupsDisabled() ? { groupsHint: false } : {}),
+        }))
+        .catch(() => null);
+      userCustomTools = nextCustom;
+      if (nextCustom) ctx.userCustomTools = nextCustom; else delete ctx.userCustomTools;
+      const withoutCustom = tools.filter((t) => !isUserCustomToolName(t?.function?.name));
+      if (nextCustom?.schemas.length) {
+        const known = new Set(withoutCustom.map((t) => t?.function?.name as string));
+        const fresh = applyNarrowing(nextCustom.schemas.filter((sc) => !known.has(sc.function.name)) as typeof tools);
+        tools = [...withoutCustom, ...fresh];
+      } else {
+        tools = withoutCustom;
+      }
+      syncToolGroups('custom_tools');
+      emit('progress', { message: nextCustom?.toolCount ? `Hot-reloaded ${nextCustom.toolCount} custom tool(s) into this run.` : 'Refreshed custom tools (0 active tools).', stage: 'custom_tools' });
+    } else if (hint === 'skills' && assistantGroupKept(input, 'skills')) {
+      const nextSkills = await import('../skills/run-skills')
+        .then(({ loadRunSkills }) => loadRunSkills({
+          userId: input.userId,
+          worktree: profile.workspaceTools ? input.worktree : null,
+          proposal: !opts.peerResearch && input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
+            ? {
+              sessionId: input.sessionId,
+              userTurnText: typeof input.userTurnText === 'string' ? input.userTurnText : input.userMessage,
+              toolCallNames: () => messages.flatMap((m: any) => (m?.role === 'assistant' && Array.isArray(m.tool_calls) ? m.tool_calls.map((tc: any) => String(tc?.function?.name ?? '')) : [])),
+            }
+            : null,
+        }))
+        .catch(() => null);
+      runSkills = nextSkills;
+      if (nextSkills) ctx.skills = nextSkills; else delete ctx.skills;
+      const withoutSkills = tools.filter((t) => !isSkillToolName(t?.function?.name));
+      if (nextSkills?.schemas.length) {
+        const known = new Set(withoutSkills.map((t) => t?.function?.name as string));
+        const fresh = applyNarrowing(nextSkills.schemas.filter((sc) => !known.has(sc.function.name)) as typeof tools);
+        tools = [...withoutSkills, ...fresh];
+      } else {
+        tools = withoutSkills;
+      }
+      syncToolGroups('skills');
+      emit('progress', { message: nextSkills ? `Hot-reloaded ${nextSkills.count} skill(s) into this run.` : 'Refreshed skills.', stage: 'skills' });
+    }
+  };
   // The tool SCHEMAS are the largest part of a request that compaction never
   // measures (~200 on a chat turn, ~200k chars). Latched for the rest of the
   // run (a) when a seat whose window is KNOWN would be filled past
@@ -5609,9 +5756,16 @@ async function agentLoopBody(
           // scheduler notice), then the lane's habitual groups. The legacy
           // account / triage flags are folded into the session from here on.
           const promptText = toolGroupsPromptText(input);
-          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools, skills: !!runSkills, plugins: !!runPlugins?.tools })) {
+          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools, skills: !!runSkills, plugins: !!runPlugins?.tools, customTools: !!userCustomTools?.toolCount })) {
             if (g === 'connector_mcp' && largeMcpCatalog) continue;
             toolGroups.load(g);
+          }
+          for (const g of hotReloadedGroups) {
+            if (g === 'connector_mcp' && largeMcpCatalog && hotReloadedMcpSlugs.size) {
+              for (const slug of hotReloadedMcpSlugs) toolGroups.load('connector_mcp', { server: slug });
+            } else {
+              toolGroups.load(g);
+            }
           }
           if (userMcp?.toolCount) {
             const matchedSlugs = (userMcp.offeredServers ?? [])
@@ -7899,7 +8053,7 @@ async function agentLoopBody(
         dispatchCalls.length > 1 &&
         !parallelReadToolsDisabled() &&
         !pluginDenials.size &&
-        dispatchCalls.every((tc) => isReadOnlyToolName(tc.name) || userMcp?.isReadOnly?.(tc.name) === true)
+        dispatchCalls.every((tc) => isReadOnlyToolName(tc.name) || userMcp?.isReadOnly?.(tc.name) === true || userCustomTools?.isReadOnly?.(tc.name) === true)
       ) {
         for (const tc of dispatchCalls) {
           let preArgs: any = {}; try { preArgs = JSON.parse(tc.arguments || '{}'); } catch { /* tolerate */ }
@@ -8489,6 +8643,9 @@ async function agentLoopBody(
           }
         }
         toolGroups?.noteUse(tc.name); // LRU: a used group is the last to be evicted
+        if (preflightResult === null && !asyncStarted && typeof result === 'string') {
+          await hotReloadDynamicTools(tc.name, result);
+        }
         // build 2026-10-08 F-1: get_run_receipts rows (relayed evidence) + email sends / file writes (executed tier);
         // build 2026-10-11 FA-1: + every READ tool (the read index a `verify` claim rests on); DL: a withheld resend never counts as executed.
         if (finishRun && preflightResult === null && !asyncStarted && finishRunObservesTool(tc.name)) finishRun.observeToolResult(tc.name, argsPreview, result, intentReplay !== 'withheld' && !looksLikeToolFailure(result || ''));
@@ -8772,7 +8929,8 @@ async function agentLoopBody(
           const isReadOnlyForHygiene =
             !MUTATING_TOOLS.has(tc.name) &&
             !INTEGRATION_WRITE_TOOL_NAMES.has(tc.name) &&
-            ctx.userMcp?.isReadOnly?.(tc.name) !== false;
+            ctx.userMcp?.isReadOnly?.(tc.name) !== false &&
+            ctx.userCustomTools?.isReadOnly?.(tc.name) !== false;
           const obs = loopHygiene.observe(tc.name, callArgsObj, rawStr, {
             ok: okForHygiene,
             isReadOnly: isReadOnlyForHygiene,
