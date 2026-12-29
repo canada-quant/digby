@@ -342,6 +342,8 @@ describe('MUTATING_TOOLS', () => {
         'subscribe_drive_watch', 'unsubscribe_drive_watch',
         // Authorized local folders (platform/local-files-tools.ts): allowlisted local file write
         'local_write_file',
+        // Chat capabilities (platform/chat-capability-tools.ts): one change tool, gated by kind
+        'set_chat_capability',
       ].sort()
     );
     // Read/search + planning + read-only monitor tools are never gated.

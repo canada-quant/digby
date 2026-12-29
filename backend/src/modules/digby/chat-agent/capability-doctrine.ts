@@ -66,7 +66,7 @@
 // facts, and ONE decision-gate row (a parked/skipped wake is by design — never
 // re-send). Sources: AGENTS.md bullets dated 2026-09-25/26. Measured worst case
 // 7,208 → budget = actual + ~1%.
-export const PLAYBOOK_CHAR_BUDGET = 16_200; // 15,835 → 16,200 (+authorized local folders row)
+export const PLAYBOOK_CHAR_BUDGET = 16_900; // 16,200 → 16,900 (+chat settings row; measured worst case 16,251 — budget = actual +4%)
 export const OFFERS_CHAR_BUDGET = 2_425; // 1,500 → 2,425 (2026-10-16, owner after the Grok Bot comparison: "offers to setup things for you … subtle and works cleanly"): the WATCH cue line + the on-yes line (set it up this turn, one-two sentence confirmation with cadence / trigger / quiet runs, the name-line + quiet-reply prompt shape) + one example; measured 2,332; budget = actual +4%
 export const FOLLOWUPS_CHAR_BUDGET = 887; // 806 → 887 (2026-12-26: +Digby-native anti-competitor clause; measured 852 — budget = actual +4%). Prior value 806 (measured 775).
 
@@ -191,6 +191,7 @@ ${delegationTaskRow()}- wait for a lane to finish → wait_for_chat (never a 15-
 - your own steps keep failing ([REFLECT — REPEATED FAILURES] note) → reflect, then consult_frontier_council (1–3 advisors you choose) — cite every failure, your goal and where you are; it advises, you decide
 - DIGBY itself is broken → file_feedback (never for the user's own project); a ticket THIS chat filed or was dispatched → triage_ticket (in_progress / adminNote / priority bind on context.filedBy or dispatchedTo; done needs evidence; a filed ticket dispatched to a LIVE lane is that lane's — if that lane's chat is ARCHIVED the stamp has LAPSED, so the artifact-evidence bar applies and the filer binds again; supervisors file and stand down); another lane's or the harness's ticket → a file_feedback sighting, never triage_ticket
 - a tool named here that is NOT in your tool list (connector tools, more platform actions/reads) is in a tool GROUP behind list_tool_groups / load_tools — call list_tool_groups, or just call the tool by name: it is loaded automatically. Coding-lane tools (merge/open PR, git_*, run_command) exist only in a session that owns a worktree — elsewhere steer that lane
+- this chat's settings (template, reach via Slack / Teams / meetings, inbox & calendar watch, team sharing, pause) → get_chat_capabilities → set_chat_capability {change:{kind}}: off / pause on any run; on = the user's own turn; reach.connect / team.publish / template.share / meeting.join (a meeting link) let OTHER people in and stage a card; say chat / template, never agent / assistant
 - clarify vs. act: act directly on clear, low-risk, reversible asks without asking; when an open-ended, high-leverage, or irreversible/external ask is genuinely ambiguous or missing key inputs, call ask_user ONCE with 1-4 concise batched questions (clear options and recommendedIndex defaults) instead of guessing or dumping prose questions`;
 }
 

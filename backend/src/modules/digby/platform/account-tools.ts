@@ -106,6 +106,7 @@ import { normalizeRemoteAccess, remoteAccessReadyFor, remoteAccessVerdict } from
 // reports `stale` here too — the /agents payload reads the same fold, because
 // two lane-facing surfaces disagreeing about readiness is the bug class.
 import { withBrokeredSessionWindow } from '../imessage/brokered-session.store';
+import { CHAT_CAPABILITY_TOOL_SCHEMA, executeChatCapabilityTool, stageChatCapabilityCard } from './chat-capability-tools';
 
 // ── Names ─────────────────────────────────────────────────────────────────────
 
@@ -125,6 +126,8 @@ const ACCOUNT_TOOL_NAMES = [
   'send_email_as_digby',
   // mutating + consequential
   'create_share_link',
+  // chat capabilities (chat-capability-tools.ts): read + conditionally gated setting change
+  'get_chat_capabilities', 'set_chat_capability',
 ] as const;
 
 const ACCOUNT_TOOL_SET = new Set<string>(ACCOUNT_TOOL_NAMES);
@@ -420,6 +423,8 @@ export const ACCOUNT_TOOL_SCHEMA = [
       parameters: { type: 'object', properties: {} },
     },
   },
+  // Chat capabilities: get_chat_capabilities / set_chat_capability.
+  ...CHAT_CAPABILITY_TOOL_SCHEMA,
 ];
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -602,6 +607,8 @@ export async function stageAccountTool(ctx: ToolContext, name: string, args: any
         const label = title ? `"${title.replace(/\s+/g, ' ').slice(0, 80)}" (${chatId})` : chatId;
         return { ok: true, args: staged, summary: `Create a PUBLIC read-only share link for chat ${label} (expires ${shareExpiryLabel(expiresInDays)}). Anyone with the URL can read the whole transcript.` };
       }
+      case 'set_chat_capability':
+        return stageChatCapabilityCard(ctx, args);
       default:
         return { ok: true, args, summary: baseSummary };
     }
@@ -1567,6 +1574,10 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         message: `Telegram connect: send the user to Account → Integrations → Connect Telegram (${connectPage}); the one-time link is minted in their browser.`,
       });
     }
+
+    case 'get_chat_capabilities':
+    case 'set_chat_capability':
+      return executeChatCapabilityTool(ctx, name, args);
 
     default:
       return `Unknown account tool: ${name}`;

@@ -116,6 +116,8 @@ export const PLATFORM_READ_TOOLS = [
   'recall_past_chats', 'list_learnings', 'query_knowledge_graph', 'get_document_outline',
   // G19 Cowork Mode (platform/local-files-tools.ts): strictly allowlisted local-folder reads.
   'local_list_files', 'local_read_file', 'local_search_files',
+  // chat capabilities (platform/chat-capability-tools.ts): read-only, owner-scoped, never gated.
+  'get_chat_capabilities',
 ] as const;
 
 /** Mutating platform tools — join MUTATING_TOOLS for auto/plan/ask gating. */
@@ -216,6 +218,8 @@ export const PLATFORM_MUTATING_TOOLS = [
   'manage_learning',
   // G19 Cowork Mode (platform/local-files-tools.ts): confirmed local-folder write (NEVER autonomous).
   'local_write_file',
+  // chat capabilities (platform/chat-capability-tools.ts): conditionally card-gated setting change.
+  'set_chat_capability',
   // email AS Digby (ticket 54f237bf): sends from the instance's OWN identity
   // (digby@digby.ai) via SMTP — machine-capable (a scheduled digest must be
   // able to send one), NON-consequential like notify_user but outbound to ANY
