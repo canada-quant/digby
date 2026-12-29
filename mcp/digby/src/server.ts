@@ -22,7 +22,7 @@
  *   accepted for local development / one-off debugging only.
  *
  * AUTH MODEL: per-user pass-through, NEVER shared-key. The token is forwarded
- * verbatim to ${DIGBY_API_URL:-http://localhost:4000}/api/crossmodel/platform/*.
+ * verbatim to ${DIGBY_API_URL:-http://localhost:4000}/api/digby/platform/*.
  * This server holds no credential of its own and contains no permission logic:
  * agent-token scope enforcement + owner/member scoping stay server-side in the
  * backend (middleware/agent-auth.ts). The mcp-gateway shared-MCP_API_KEY

@@ -46,6 +46,10 @@ async function getSkillLedgerMod() {
   return import('./skill-ledger.service');
 }
 
+async function getSkillReferencesMod() {
+  return import('./skill-references.service');
+}
+
 export const SKILL_CURATOR_OVERLAP_THRESHOLD = 0.4;
 export const SKILL_CURATOR_MAX_MERGE_PROPOSALS = 10;
 export const SKILL_CURATOR_SWEEP_MAX_USERS = 200;
@@ -421,8 +425,17 @@ export async function mergeOverlappingSkills(
   if (primaryId === secondaryId) {
     throw new AppError(400, 'Cannot merge a skill into itself.');
   }
-  const [{ getUserSkill, updateUserSkill, deleteUserSkill }, { recordSkillRevisionBestEffort }, { storeDelete }] =
-    await Promise.all([getUserSkillsMod(), getSkillLedgerMod(), getContextStore()]);
+  const [
+    { getUserSkill, updateUserSkill, deleteUserSkill },
+    { recordSkillRevision },
+    { listUserSkillReferences, toReferenceMap },
+    { storeDelete },
+  ] = await Promise.all([
+    getUserSkillsMod(),
+    getSkillLedgerMod(),
+    getSkillReferencesMod(),
+    getContextStore(),
+  ]);
   const [primary, secondary, pinnedNames] = await Promise.all([
     getUserSkill(userId, primaryId),
     getUserSkill(userId, secondaryId),
@@ -447,9 +460,14 @@ export async function mergeOverlappingSkills(
     throw new SkillScanError(scanResultDto(scan), blockedMessage(scan, 'The merged skill'));
   }
 
-  // Record SHA-256 snapshots of BOTH skills BEFORE mutating the database so
-  // either skill can be restored cleanly in one click.
-  await recordSkillRevisionBestEffort({
+  const secondaryRefRows = await listUserSkillReferences(userId, secondary.id);
+  const secondaryRefs = secondaryRefRows.length > 0 ? toReferenceMap(secondaryRefRows) : null;
+
+  // Fail-closed: persist SHA-256 snapshots of BOTH skills (including any attached
+  // references on the secondary skill) BEFORE mutating the database so a ledger
+  // failure aborts cleanly without touching either skill, and either skill can be
+  // restored in one click from History.
+  await recordSkillRevision({
     userId,
     skillName: secondary.name,
     skillId: secondary.id,
@@ -457,11 +475,13 @@ export async function mergeOverlappingSkills(
     nextDescription: secondary.description,
     previousBody: secondary.body,
     nextBody: secondary.body,
+    references: secondaryRefs,
+    previousReferences: secondaryRefs,
     reason: `Safety backup before merging into "${primary.name}" via Skill Curator`,
     source: 'pre_rollback',
   });
 
-  await recordSkillRevisionBestEffort({
+  await recordSkillRevision({
     userId,
     skillName: primary.name,
     skillId: primary.id,

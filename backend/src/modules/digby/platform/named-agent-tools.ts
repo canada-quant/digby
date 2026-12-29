@@ -264,6 +264,20 @@ export async function stageNamedAgentCard(
     return { ok: false, error: refuse(tool, 'forbidden', 'Dedicated agents are unavailable on this account.') };
   }
   const action = String(args?.action ?? '').trim().toLowerCase();
+  if (action === 'create') {
+    const agentName = typeof args?.name === 'string' ? args.name.trim().replace(/[\r\n]+/g, ' ') : '';
+    if (!agentName) {
+      return { ok: false, error: refuse(tool, 'invalid', 'create requires "name" (1–80 chars, single line). Nothing was staged.') };
+    }
+    if (agentName.length > NAMED_AGENT_LIMITS.nameMax) {
+      return { ok: false, error: refuse(tool, 'invalid', `Agent name must be at most ${NAMED_AGENT_LIMITS.nameMax} characters. Nothing was staged.`) };
+    }
+    return {
+      ok: true,
+      args: { ...(args ?? {}), action: 'create', name: agentName },
+      summary: `Create dedicated agent "${agentName}" with its own home session, standing instructions, and configured schedules/watches.`,
+    };
+  }
   const ref = String(args?.agent ?? '').trim();
   if (!ref) {
     return { ok: false, error: refuse(tool, 'invalid', `${action} requires "agent" (id or name from list_agents). Nothing was staged.`) };
@@ -276,72 +290,74 @@ export async function stageNamedAgentCard(
   const summary =
     action === 'archive'
       ? `Archive dedicated agent "${found.name}" — stops any active run, cancels its schedules, and archives its home conversation (transcript & memories are preserved).`
-      : `Stop dedicated agent "${found.name}" — cancels any active run, drops queued tasks, and leaves it stopped until resumed.`;
+      : action === 'stop'
+        ? `Stop dedicated agent "${found.name}" — cancels any active run, drops queued tasks, and leaves it stopped until resumed.`
+        : `Run "${action}" on dedicated agent "${found.name}".`;
   return { ok: true, args: staged, summary };
 }
 
 /** Execute `list_agents` or `manage_agent`. Never throws. */
 export async function executeNamedAgentTool(ctx: ToolContext, name: string, args: any): Promise<string> {
-  if (isAnonymous(ctx)) return refuse(name, 'anonymous', 'Sign in to inspect or create dedicated agents.');
-  const viewer = await loadViewer(ctx.userId);
-  if (!viewer || viewer.isChild) {
-    return refuse(name, 'forbidden', 'Dedicated agents are unavailable on this account.');
-  }
+  try {
+    if (isAnonymous(ctx)) return refuse(name, 'anonymous', 'Sign in to inspect or create dedicated agents.');
+    const viewer = await loadViewer(ctx.userId);
+    if (!viewer || viewer.isChild) {
+      return refuse(name, 'forbidden', 'Dedicated agents are unavailable on this account.');
+    }
 
-  const svc = await import('../named-agents/named-agents.service');
+    const svc = await import('../named-agents/named-agents.service');
 
-  if (name === 'list_agents') {
-    const ref = typeof args?.agent === 'string' ? args.agent.trim() : '';
-    if (ref) {
-      const found = await resolveAgentRef(viewer, ref);
-      if (!found) return refuse(name, 'not_found', `No agent matching "${ref}" was found.`);
-      const detail = await svc.getNamedAgent(viewer, found.id);
-      const { getProactive } = await import('../named-agents/proactive/proactive.service');
-      const proactive = await getProactive(viewer, found.id).catch(() => null);
+    if (name === 'list_agents') {
+      const ref = typeof args?.agent === 'string' ? args.agent.trim() : '';
+      if (ref) {
+        const found = await resolveAgentRef(viewer, ref);
+        if (!found) return refuse(name, 'not_found', `No agent matching "${ref}" was found.`);
+        const detail = await svc.getNamedAgent(viewer, found.id);
+        const { getProactive } = await import('../named-agents/proactive/proactive.service');
+        const proactive = await getProactive(viewer, found.id).catch(() => null);
+        return j({
+          ok: true,
+          tool: name,
+          agent: {
+            ...summarizeAgent(detail),
+            instructions: detail.instructions,
+            schedules: detail.schedules ?? [],
+            proactive: proactive
+              ? {
+                  enabled: proactive.enabled,
+                  cadenceHours: proactive.settings.cadenceHours,
+                  sources: proactive.settings.sources,
+                  available: proactive.available,
+                  nextPassAt: proactive.nextPassAt,
+                }
+              : null,
+          },
+        });
+      }
+      const listed = await svc.listNamedAgents(viewer);
+      const agents = (listed.agents ?? []).map(summarizeAgent);
+      const teamAgents = (listed.teamAgents ?? []).map(summarizeAgent);
       return j({
         ok: true,
         tool: name,
-        agent: {
-          ...summarizeAgent(detail),
-          instructions: detail.instructions,
-          schedules: detail.schedules ?? [],
-          proactive: proactive
-            ? {
-                enabled: proactive.enabled,
-                cadenceHours: proactive.settings.cadenceHours,
-                sources: proactive.settings.sources,
-                available: proactive.available,
-                nextPassAt: proactive.nextPassAt,
-              }
-            : null,
-        },
+        agents,
+        teamAgents,
+        limit: listed.limit ?? NAMED_AGENT_LIMITS.maxPerUser,
+        remaining: Math.max(0, (listed.limit ?? NAMED_AGENT_LIMITS.maxPerUser) - agents.length),
+        availableToolGroups: [...ASSISTANT_TOOL_GROUP_IDS],
       });
     }
-    const listed = await svc.listNamedAgents(viewer);
-    const agents = (listed.agents ?? []).map(summarizeAgent);
-    const teamAgents = (listed.teamAgents ?? []).map(summarizeAgent);
-    return j({
-      ok: true,
-      tool: name,
-      agents,
-      teamAgents,
-      limit: listed.limit ?? NAMED_AGENT_LIMITS.maxPerUser,
-      remaining: Math.max(0, (listed.limit ?? NAMED_AGENT_LIMITS.maxPerUser) - agents.length),
-      availableToolGroups: [...ASSISTANT_TOOL_GROUP_IDS],
-    });
-  }
 
-  // manage_agent — live owner turn only
-  if (!isOwnerLiveTurn(ctx)) {
-    return refuse(
-      name,
-      'live_user_turn_required',
-      'Creating or changing dedicated agents requires a live user turn (unattended machine runs cannot create or modify agents).',
-    );
-  }
+    // manage_agent — live owner turn only
+    if (!isOwnerLiveTurn(ctx)) {
+      return refuse(
+        name,
+        'live_user_turn_required',
+        'Creating or changing dedicated agents requires a live user turn (unattended machine runs cannot create or modify agents).',
+      );
+    }
 
-  const action = String(args?.action ?? '').trim().toLowerCase();
-  try {
+    const action = String(args?.action ?? '').trim().toLowerCase();
     switch (action) {
       case 'create': {
         const agentName = typeof args?.name === 'string' ? args.name.trim().replace(/[\r\n]+/g, ' ') : '';

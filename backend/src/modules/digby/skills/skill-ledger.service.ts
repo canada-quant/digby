@@ -376,12 +376,9 @@ export async function rollbackSkillRevision(
     where: { userId, name: rev.skillName },
     select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
   });
-  if (!current) {
-    throw new AppError(404, `Skill "${rev.skillName}" not found for rollback.`);
-  }
 
-  const restoredDescription = targetDescription ?? current.description;
-  const scan = scanSkill({ name: current.name, description: restoredDescription, body: targetBody });
+  const restoredDescription = (targetDescription ?? current?.description ?? rev.nextDescription ?? rev.skillName).trim();
+  const scan = scanSkill({ name: rev.skillName, description: restoredDescription, body: targetBody });
   if (scan.verdict === 'block') {
     throw new SkillScanError(scanResultDto(scan), blockedMessage(scan, 'This rollback'));
   }
@@ -392,12 +389,75 @@ export async function rollbackSkillRevision(
   const ns = skillLedgerNamespace(userId);
 
   const touchesReferences = rev.references !== null || rev.previousReferences !== null;
-  const currentReferences = touchesReferences
+  const currentReferences = current && touchesReferences
     ? toReferenceMap(await listUserSkillReferences(userId, current.id))
     : null;
   const preparedTargetRefs = touchesReferences
-    ? prepareSkillReferencesForRestore(current.name, targetReferences, rollbackNow)
+    ? prepareSkillReferencesForRestore(rev.skillName, targetReferences, rollbackNow)
     : [];
+
+  if (!current) {
+    // Skill was previously deleted (e.g. removed as the secondary skill during a
+    // Skill Curator merge) — restore it atomically from its verified SHA-256 backup.
+    const createdSkill = await prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$executeRawUnsafe === 'function') {
+        await (tx as any).$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', `user_skills:${userId}`);
+      }
+      if (typeof (tx as any)?.userSkill?.count === 'function') {
+        const count = await tx.userSkill.count({ where: { userId } });
+        if (count >= 50) {
+          throw new AppError(400, 'You can keep up to 50 skills. Delete one before restoring this backup.');
+        }
+      }
+      const created = await tx.userSkill.create({
+        data: { userId, name: rev.skillName, description: restoredDescription, body: targetBody },
+        select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
+      });
+      if (touchesReferences && preparedTargetRefs.length > 0) {
+        await replaceUserSkillReferencesTx(tx, userId, created.id, preparedTargetRefs);
+      }
+      const restoreRecord = buildRevisionRecord(
+        {
+          userId,
+          skillName: created.name,
+          skillId: created.id,
+          previousDescription: null,
+          nextDescription: restoredDescription,
+          previousBody: null,
+          nextBody: targetBody,
+          references: targetReferences ?? null,
+          previousReferences: null,
+          reason: opts.reason || `Restored deleted skill ${rev.skillName} (${mode} ${revId})`,
+          source: 'rollback',
+          rollbackOfRevId: revId,
+        },
+        rollbackNow,
+      );
+      await storePutTx(tx, ns, restoreRecord.revId, restoreRecord as unknown as Record<string, unknown>);
+      return { created, restoreRecord };
+    });
+
+    try {
+      if (typeof (prisma as any)?.skillScan?.upsert === 'function') {
+        await prisma.skillScan.upsert({
+          where: { userSkillId: createdSkill.created.id },
+          create: { subjectType: 'user_skill', userSkillId: createdSkill.created.id, ...scanRowData(scan) },
+          update: scanRowData(scan),
+        });
+      }
+    } catch (err: any) {
+      logger.warn(`skills: scan record not updated after restore (non-fatal): ${err?.code || err?.message || err}`);
+    }
+
+    return {
+      rolledBackRevId: revId,
+      mode,
+      safetyRevId: createdSkill.restoreRecord.revId,
+      rollbackRevId: createdSkill.restoreRecord.revId,
+      skill: { ...createdSkill.created, scan: scanResultDto(scan) },
+      revision: createdSkill.restoreRecord,
+    };
+  }
 
   const safetyRecord = buildRevisionRecord(
     {

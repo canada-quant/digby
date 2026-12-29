@@ -140,4 +140,24 @@ describe('skill-hub.service', () => {
       previewSkillFromUrl('https://raw.githubusercontent.com/example-org/skills/main/SKILL.md', { fetchFn: blockedFetch }),
     ).rejects.toMatchObject({ scan: expect.objectContaining({ verdict: 'block' }) });
   });
+
+  it('negatively caches failed live GitHub searches for 60s so repeated queries do not hammer upstream', async () => {
+    clearSkillHubCacheForTests();
+    const failFetch = jest.fn(async () => ({ ok: false, status: 403 })) as any;
+    let now = 1_700_000_000_000;
+    const first = await searchSkillHub({ query: 'docker', liveGitHub: true, fetchFn: failFetch, now: () => now });
+    expect(first.liveStatus).toBe('unavailable');
+    expect(failFetch).toHaveBeenCalledTimes(1);
+
+    // Within 60s negative TTL -> served from cache without another upstream fetch
+    now += 30_000;
+    const second = await searchSkillHub({ query: 'docker', liveGitHub: true, fetchFn: failFetch, now: () => now });
+    expect(second.liveStatus).toBe('unavailable');
+    expect(failFetch).toHaveBeenCalledTimes(1);
+
+    // After 60s -> retries upstream
+    now += 35_000;
+    await searchSkillHub({ query: 'docker', liveGitHub: true, fetchFn: failFetch, now: () => now });
+    expect(failFetch).toHaveBeenCalledTimes(2);
+  });
 });

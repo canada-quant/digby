@@ -201,6 +201,21 @@ describe('list_agents & manage_agent', () => {
       expect(staged.args.agent).toBe('agent-1');
       expect(staged.summary).toContain('Archive dedicated agent "CanadaBuys Scout"');
     }
+
+    // Custom user action rules can also stage `create` — must validate name instead of requiring `agent`.
+    const stagedCreate = await stageNamedAgentCard(makeCtx(), { action: 'create', name: 'Ops Watch' });
+    expect(stagedCreate.ok).toBe(true);
+    if (stagedCreate.ok) {
+      expect(stagedCreate.args.action).toBe('create');
+      expect(stagedCreate.args.name).toBe('Ops Watch');
+      expect(stagedCreate.summary).toContain('Create dedicated agent "Ops Watch"');
+    }
+
+    // list_agents must catch service errors instead of throwing.
+    mockNamedAgentsSvc.listNamedAgents.mockRejectedValueOnce(new Error('account inactive'));
+    const errOut = JSON.parse(await executeNamedAgentTool(makeCtx(), 'list_agents', {}));
+    expect(errOut.ok).toBe(false);
+    expect(errOut.message).toContain('account inactive');
   });
 
   it('fails closed on machine turns, anonymous users, Digby Kids, and shared chats', async () => {

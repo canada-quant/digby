@@ -318,9 +318,11 @@ export const CURATED_SKILL_HUB_CATALOG: readonly SkillHubEntry[] = Object.freeze
 interface CacheEntry {
   at: number;
   items: SkillHubEntry[];
+  ok: boolean;
 }
 
 const LIVE_CACHE_TTL_MS = 5 * 60 * 1000;
+const LIVE_NEGATIVE_CACHE_TTL_MS = 60 * 1000;
 const LIVE_CACHE_MAX_ENTRIES = 64;
 const liveSearchCache = new Map<string, CacheEntry>();
 
@@ -384,9 +386,20 @@ async function fetchLiveGitHubSkills(
 ): Promise<{ items: SkillHubEntry[]; ok: boolean }> {
   const cacheKey = query.trim().toLowerCase();
   const cached = liveSearchCache.get(cacheKey);
-  if (cached && nowMs - cached.at < LIVE_CACHE_TTL_MS) {
-    return { items: cached.items, ok: true };
+  if (cached) {
+    const ttl = cached.ok ? LIVE_CACHE_TTL_MS : LIVE_NEGATIVE_CACHE_TTL_MS;
+    if (nowMs - cached.at < ttl) {
+      return { items: cached.items, ok: cached.ok };
+    }
   }
+  const cacheResult = (items: SkillHubEntry[], ok: boolean) => {
+    if (liveSearchCache.size >= LIVE_CACHE_MAX_ENTRIES) {
+      const oldestKey = liveSearchCache.keys().next().value;
+      if (oldestKey !== undefined) liveSearchCache.delete(oldestKey);
+    }
+    liveSearchCache.set(cacheKey, { at: nowMs, items, ok });
+    return { items, ok };
+  };
 
   const ghQuery = `${query.trim()} SKILL.md in:name,description,readme`;
   const searchUrl = `https://api.github.com/search/repositories?q=${encodeURIComponent(ghQuery)}&sort=stars&order=desc&per_page=8`;
@@ -403,7 +416,7 @@ async function fetchLiveGitHubSkills(
         'User-Agent': 'digby-skills-hub/1.0',
       },
     });
-    if (!res.ok) return { items: [], ok: false };
+    if (!res.ok) return cacheResult([], false);
     const json = (await res.json()) as {
       items?: Array<{
         id?: number;
@@ -448,14 +461,9 @@ async function fetchLiveGitHubSkills(
       });
     }
 
-    if (liveSearchCache.size >= LIVE_CACHE_MAX_ENTRIES) {
-      const oldestKey = liveSearchCache.keys().next().value;
-      if (oldestKey !== undefined) liveSearchCache.delete(oldestKey);
-    }
-    liveSearchCache.set(cacheKey, { at: nowMs, items: out });
-    return { items: out, ok: true };
+    return cacheResult(out, true);
   } catch {
-    return { items: [], ok: false };
+    return cacheResult([], false);
   } finally {
     clearTimeout(timer);
   }
