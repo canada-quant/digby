@@ -1269,6 +1269,128 @@ describe('startSmartUpstreamSync & mergeSmartSyncPrAndDeploy', () => {
   });
 });
 
+  it('M1 regression: a successful deploy finished after startedAt but BEFORE the PR merged must NOT suppress the auto-deploy', async () => {
+    const tracked: UpstreamSyncRecord = {
+      id: 'sync-m1a',
+      startedAt: '2026-12-07T18:00:00Z',
+      startedBy: 'admin@example.com',
+      sessionId: 'sess-m1a',
+      sessionBranch: 'digby/session-sess-m1a',
+      upstreamRepo: 'canada-quant/digby',
+      upstreamRef: 'main',
+      upstreamHeadSha: 'c40fa0e211111111',
+      forkRepo: 'operator/digby-fork',
+      forkBranch: 'main',
+      autoMerge: true,
+      autoDeploy: true,
+      prNumber: 146,
+      prState: 'merged',
+      mergeCommitSha: '2cba19f6239b17000edfdd747ef5719b29d17347',
+      prMergedAt: '2026-12-07T19:00:00Z',
+      deployTriggeredAt: null,
+    };
+    mockStoreGet.mockResolvedValue(tracked);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue({ status: 'ready', branch: 'digby/session-sess-m1a', errorMessage: null });
+    mockPrisma.agentRun.findFirst.mockResolvedValue({ status: 'completed', error: null });
+    // A deploy that finished 30 min after sync start, but an hour BEFORE the merge.
+    mockReadDeployStatus.mockResolvedValue({ at: '2026-12-07T18:30:00Z', result: 'success', mode: 'fork', tag: '', revision: null });
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/releases/latest')) return { data: null } as any;
+      if (url.includes('/compare/')) {
+        return {
+          data: {
+            ahead_by: 0,
+            behind_by: 0,
+            base_commit: { sha: '1538f8091418ec5baf45a6ee9803ca993ea0137c' },
+            commits: [],
+            files: [],
+          },
+        } as any;
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+
+    const status = await getUpstreamSyncStatus({
+      callerUserId: 'u-admin',
+      refresh: true,
+      env: {
+        DIGBY_INSTANCE: 'selfhost',
+        SELF_REPO: 'operator/digby-fork',
+        DEPLOY_ENABLED: '1',
+        DEPLOY_DEFAULT_MODE: 'fork',
+        DEPLOY_SHA: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      } as any,
+    });
+
+    // The pre-merge deploy proves nothing about the merge commit: the fork
+    // deploy MUST fire and the phase must not report "Deployed".
+    expect(mockRequestDeploy).toHaveBeenCalledTimes(1);
+    expect(status.sync.phase).toBe('deploying');
+    expect(status.sync.record?.deployTriggeredAt).toBeTruthy();
+  });
+
+  it('M1 regression: a running fork head that GitHub says does NOT contain the merge commit is not "deployed past merge"', async () => {
+    const runningRev = '1538f8091418ec5baf45a6ee9803ca993ea0137c';
+    const mergeSha = '2cba19f6239b17000edfdd747ef5719b29d17347';
+    const tracked: UpstreamSyncRecord = {
+      id: 'sync-m1b',
+      startedAt: '2026-12-26T19:50:00Z',
+      startedBy: 'admin@example.com',
+      sessionId: 'sess-m1b',
+      sessionBranch: 'digby/session-sess-m1b',
+      upstreamRepo: 'canada-quant/digby',
+      upstreamRef: 'main',
+      upstreamHeadSha: 'c40fa0e211111111',
+      forkRepo: 'operator/digby-fork',
+      forkBranch: 'main',
+      autoMerge: true,
+      autoDeploy: true,
+      prNumber: 146,
+      prState: 'merged',
+      mergeCommitSha: mergeSha,
+      prMergedAt: '2026-12-26T20:00:00Z',
+      deployTriggeredAt: null,
+    };
+    mockStoreGet.mockResolvedValue(tracked);
+    mockPrisma.chatCodingState.findUnique.mockResolvedValue({ status: 'ready', branch: 'digby/session-sess-m1b', errorMessage: null });
+    mockPrisma.agentRun.findFirst.mockResolvedValue({ status: 'completed', error: null });
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/releases/latest')) return { data: null } as any;
+      if (url.includes('/compare/')) {
+        // The ancestry probe (merge...forkHead) says the fork head is BEHIND
+        // the merge commit; the ordinary fork compare keeps the same shape.
+        if (url.includes(mergeSha)) {
+          return { data: { status: 'behind', ahead_by: 0, behind_by: 7, commits: [], files: [] } } as any;
+        }
+        return {
+          data: {
+            ahead_by: 0,
+            behind_by: 0,
+            base_commit: { sha: runningRev },
+            commits: [],
+            files: [],
+          },
+        } as any;
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+
+    const status = await getUpstreamSyncStatus({
+      callerUserId: 'u-admin',
+      refresh: true,
+      env: {
+        DIGBY_INSTANCE: 'selfhost',
+        SELF_REPO: 'operator/digby-fork',
+        DEPLOY_ENABLED: '1',
+        DEPLOY_DEFAULT_MODE: 'fork',
+        DEPLOY_SHA: runningRev,
+      } as any,
+    });
+
+    expect(mockRequestDeploy).toHaveBeenCalledTimes(1);
+    expect(status.sync.phase).toBe('deploying');
+  });
+
 describe('deriveSmartSyncPhase', () => {
   const baseRecord = (over: Partial<UpstreamSyncRecord> = {}): UpstreamSyncRecord => ({
     id: 'sync-1',

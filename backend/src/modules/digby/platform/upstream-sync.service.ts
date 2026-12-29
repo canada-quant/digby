@@ -206,6 +206,8 @@ export interface UpstreamSyncRecord {
   prHeadSha?: string | null;
   prState?: 'open' | 'merged' | 'closed' | null;
   mergeCommitSha?: string | null;
+  /** GitHub `merged_at` of the Smart Sync PR — the earliest instant a deploy can be of the merge. */
+  prMergedAt?: string | null;
   deployTriggeredAt?: string | null;
   lastError?: string | null;
 }
@@ -916,17 +918,48 @@ export function buildSmartUpstreamSyncPrompt(args: {
 }
 
 /** Pure state derivation from stored record + live session/PR/deploy signals. */
+/**
+ * True ONLY when GitHub's compare API confirms `descendantSha` contains
+ * `ancestorSha` (status 'ahead' or 'identical', or behind_by === 0).
+ * Returns false when GitHub says the descendant does not contain the ancestor
+ * and null when the check could not be made — an unproven guess must never
+ * latch a "Deployed" phase.
+ */
+export async function commitDescendsFrom(
+  forkRepo: string,
+  token: string | null,
+  ancestorSha: string,
+  descendantSha: string,
+): Promise<boolean | null> {
+  if (!forkRepo || !ancestorSha || !descendantSha) return null;
+  try {
+    const resp = await axios.get(
+      `https://api.github.com/repos/${forkRepo}/compare/${encodeURIComponent(ancestorSha)}...${encodeURIComponent(descendantSha)}`,
+      { headers: ghHeaders(token), timeout: 8000 },
+    );
+    const status = resp.data?.status;
+    if (status === 'ahead' || status === 'identical') return true;
+    if (status === 'behind' || status === 'diverged') return false;
+    if (typeof resp.data?.behind_by === 'number') return resp.data.behind_by === 0;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function deriveSmartSyncPhase(args: {
   record: UpstreamSyncRecord | null;
   sessionStatus: string | null;
   latestRunStatus: string | null;
   runningRevision: string | null;
   forkHeadSha?: string | null;
+  /** Proven by GitHub ancestry (commitDescendsFrom): the running revision contains the merge commit. */
+  revContainsMerge?: boolean;
   deployPending: boolean;
   lastDeployAt: string | null;
   lastDeployResult: 'success' | 'failed' | null;
 }): { phase: SmartSyncPhase; phaseLabel: string } {
-  const { record, sessionStatus, latestRunStatus, runningRevision, forkHeadSha, deployPending, lastDeployAt, lastDeployResult } = args;
+  const { record, sessionStatus, latestRunStatus, runningRevision, forkHeadSha, revContainsMerge, deployPending, lastDeployAt, lastDeployResult } = args;
   if (!record) return { phase: 'idle', phaseLabel: 'No smart sync started yet' };
 
   const runActive = latestRunStatus === 'queued' || latestRunStatus === 'running';
@@ -941,10 +974,15 @@ export function deriveSmartSyncPhase(args: {
     // m3: compare full SHAs directly; only allow prefix matching when one side
     // is a shorter (≥12 hex) prefix of the other, preventing 8-hex collisions.
     const revMatchesMerge = shaMatchesFullOrLongPrefix(revNorm, mergeNorm);
+    // A newer fork build supersedes the merge ONLY when GitHub ancestry proves
+    // the running revision contains the merge commit — a stale pre-merge fork
+    // head shares the sha, not the ancestry (M1 review finding).
     const revDeployedPastMerge =
-      Boolean(revNorm && forkNorm && mergeNorm) &&
-      shaMatchesFullOrLongPrefix(revNorm, forkNorm) &&
-      !shaMatchesFullOrLongPrefix(forkNorm, mergeNorm);
+      revContainsMerge === true ||
+      (revContainsMerge === undefined &&
+        Boolean(revNorm && forkNorm && mergeNorm) &&
+        shaMatchesFullOrLongPrefix(revNorm, forkNorm) &&
+        !shaMatchesFullOrLongPrefix(forkNorm, mergeNorm));
     if (revMatchesMerge || revDeployedPastMerge) {
       return { phase: 'deployed', phaseLabel: `Deployed (${mergeNorm.slice(0, 8)})` };
     }
@@ -1487,11 +1525,13 @@ async function refreshSyncPrFromGithub(
         prHeadSha: pr?.head?.sha ?? record.prHeadSha ?? null,
         prState,
         mergeCommitSha: pr?.merge_commit_sha && pr?.merged ? String(pr.merge_commit_sha) : record.mergeCommitSha ?? null,
+        prMergedAt: pr?.merged_at ? String(pr.merged_at) : record.prMergedAt ?? null,
       };
       const changed =
         next.prState !== record.prState ||
         next.prHeadSha !== record.prHeadSha ||
-        next.mergeCommitSha !== record.mergeCommitSha;
+        next.mergeCommitSha !== record.mergeCommitSha ||
+        next.prMergedAt !== record.prMergedAt;
       return { record: next, changed };
     }
 
@@ -1518,6 +1558,7 @@ async function refreshSyncPrFromGithub(
       prHeadSha: pr.head?.sha ? String(pr.head.sha) : null,
       prState,
       mergeCommitSha: pr.merged_at && pr.merge_commit_sha ? String(pr.merge_commit_sha) : null,
+      prMergedAt: pr.merged_at ? String(pr.merged_at) : record.prMergedAt ?? null,
     };
     return { record: next, changed: true };
   } catch {
@@ -1611,6 +1652,8 @@ export async function getUpstreamSyncStatus(opts: {
   // never strands the UI in a permanent phantom "deploying" state.
   // Skip firing a redundant deploy when the merge commit is already live or
   // superseded by a newer externally-deployed fork build (e.g. deploy.yml).
+  let revIsForkHead = false;
+  let revContainsMerge = false;
   if (
     record?.sessionId &&
     record.autoDeploy &&
@@ -1618,19 +1661,42 @@ export async function getUpstreamSyncStatus(opts: {
     !record.deployTriggeredAt &&
     deployEnabled(env)
   ) {
+    // 1) running revision IS the merge commit.
+    // 2) running revision is a newer fork build that GitHub-confirmed CONTAINS
+    //    the merge commit (sha inequality alone proves nothing: a stale
+    //    pre-merge fork head shares the sha, not the ancestry).
+    // 3) a successful deploy completed AFTER the PR merged (record.startedAt
+    //    precedes the merge by the whole session, so any deploy finishing since
+    //    sync start would otherwise latch a false "Deployed"). When the deploy
+    //    recorded a revision, that revision must contain the merge commit too.
+    revIsForkHead =
+      Boolean(running.revision && comparison.forkHeadSha) &&
+      shaMatchesFullOrLongPrefix(running.revision, comparison.forkHeadSha) &&
+      !shaMatchesFullOrLongPrefix(comparison.forkHeadSha as string, record.mergeCommitSha);
+    revContainsMerge = revIsForkHead
+      ? (await commitDescendsFrom(record.forkRepo, token, record.mergeCommitSha, comparison.forkHeadSha as string)) === true
+      : false;
+    let postMergeDeploySucceeded = false;
+    if (
+      deployStatus?.result === 'success' &&
+      deployStatus.at &&
+      record.prMergedAt &&
+      deployStatus.at >= record.prMergedAt
+    ) {
+      const depRev = deployStatus.revision ?? null;
+      if (!depRev) {
+        postMergeDeploySucceeded = true;
+      } else if (shaMatchesFullOrLongPrefix(depRev, record.mergeCommitSha)) {
+        postMergeDeploySucceeded = true;
+      } else {
+        postMergeDeploySucceeded =
+          (await commitDescendsFrom(record.forkRepo, token, record.mergeCommitSha, depRev)) === true;
+      }
+    }
     const alreadyDeployed =
       shaMatchesFullOrLongPrefix(running.revision, record.mergeCommitSha) ||
-      Boolean(
-        running.revision &&
-          comparison.forkHeadSha &&
-          shaMatchesFullOrLongPrefix(running.revision, comparison.forkHeadSha) &&
-          !shaMatchesFullOrLongPrefix(comparison.forkHeadSha, record.mergeCommitSha),
-      ) ||
-      Boolean(
-        deployStatus?.result === 'success' &&
-          deployStatus.at &&
-          deployStatus.at >= record.startedAt,
-      );
+      revContainsMerge ||
+      postMergeDeploySucceeded;
     if (alreadyDeployed) {
       record = { ...record, deployTriggeredAt: deployStatus?.at ?? new Date().toISOString() };
       await writeUpstreamSyncRecord(record).catch(() => {});
@@ -1665,6 +1731,7 @@ export async function getUpstreamSyncStatus(opts: {
     latestRunStatus,
     runningRevision: running.revision,
     forkHeadSha: comparison.forkHeadSha,
+    revContainsMerge: revIsForkHead ? revContainsMerge : undefined,
     deployPending: isPending,
     lastDeployAt: deployStatus?.at ?? null,
     lastDeployResult: deployStatus?.result ?? null,
