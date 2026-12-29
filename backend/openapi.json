@@ -21232,6 +21232,31 @@
         "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/digby/usage/report": {
+      "get": {
+        "summary": "Returns the caller's token & usage breakdown by entity type, trigger source,",
+        "tags": [
+          "digby"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "project/folder, named agent/assistant, and individual session.\nChild sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/digby/migration/backup": {
       "get": {
         "summary": "Export the signed-in user's portable Digby workspace snapshot (no secrets, no ghost chats)",

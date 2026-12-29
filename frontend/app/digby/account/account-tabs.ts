@@ -11,6 +11,7 @@
 export type AccountTabId =
   | 'profile'
   | 'appearance'
+  | 'usage'
   | 'import'
   | 'memory'
   | 'prompts'
@@ -29,6 +30,7 @@ export type AccountTabId =
 export const PRIMARY_ACCOUNT_TABS: ReadonlySet<AccountTabId> = new Set<AccountTabId>([
   'profile',
   'appearance',
+  'usage',
   'memory',
   'routines',
   'integrations',
