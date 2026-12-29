@@ -8,20 +8,21 @@
  *
  * When active inside Digby.app:
  *   1. Maintains an authenticated SSE subscription to
- *      `/api/crossmodel/browser-agent/desktop-sidebar/stream` (registers live
+ *      `/api/digby/browser-agent/desktop-sidebar/stream` (registers live
  *      presence in Redis so the backend browser router prefers this native
  *      Safari/WebKit sidebar over cloud/hosted browsers).
  *   2. Forwards each agent command (`navigate`, `get_content`, `click`, `type`,
  *      `scroll`, `screenshot`, `set_agent_status`) to native Swift via
  *      `window.webkit.messageHandlers.digby.postMessage({ type: 'browserAgent', ... })`.
  *   3. Listens for `digby:sidebar-agent-result` events from Swift and POSTs
- *      results back to `/api/crossmodel/browser-agent/desktop-sidebar/result`.
+ *      results back to `/api/digby/browser-agent/desktop-sidebar/result`.
  *   4. Listens for `digby:sidebar-agent-control` events from the native sidebar
  *      banner buttons ("Take over" / "Hand back to Digby") and calls the
  *      existing takeover API endpoints.
  */
 
 import { useEffect } from 'react';
+import apiClient from '@/lib/api-client';
 import { browserAgentApi, type DesktopSidebarResultPayload } from '@/lib/api/browser-agent';
 
 export const SIDEBAR_AGENT_RESULT_EVENT = 'digby:sidebar-agent-result';
@@ -146,8 +147,23 @@ export default function DesktopSidebarAgentBridge() {
         (status) => {
           unsubscribe = null;
           if (disposed) return;
-          // If signed out (401/403), back off quietly until user signs in or focuses the window.
-          if (status === 401 || status === 403) {
+          // Raw fetch() SSE does not run Axios's 401 refresh interceptor: when an
+          // access token expires, probe /auth/me through apiClient so single-flight
+          // refresh rotates the token and the sidebar reconnects immediately.
+          if (status === 401) {
+            const before = (() => { try { return localStorage.getItem('accessToken'); } catch { return null; } })();
+            if (before) {
+              void apiClient.get('/auth/me').catch(() => {}).finally(() => {
+                if (disposed) return;
+                const after = (() => { try { return localStorage.getItem('accessToken'); } catch { return null; } })();
+                scheduleReconnect(after && after !== before ? 1000 : 15_000);
+              });
+              return;
+            }
+            scheduleReconnect(15_000);
+            return;
+          }
+          if (status === 403) {
             scheduleReconnect(15_000);
             return;
           }
