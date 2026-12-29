@@ -85,6 +85,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
+import { greetingName } from '@/lib/home-greeting-name';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
 import { childrenApi } from '@/lib/api/children';
 import { useRouter } from 'next/navigation';
@@ -1598,11 +1599,10 @@ export default function DigbyPage() {
   );
 
 
-  // Browser geolocation was REMOVED 2026-10-16 (site review): the app's own
-  // Permissions-Policy (`geolocation=()`, next.config.ts) blocks it, so both
-  // effects only logged a policy violation on every load — and a working one
-  // would have sent coordinates to OpenStreetMap, outside Canada. Guests and
-  // signed-in users get an approximate location from the server's IP lookup.
+  // Automatic background geolocation on page load remains removed (guests and
+  // signed-in users get an approximate location from the server's IP lookup;
+  // Permissions-Policy `geolocation=(self)` in next.config.ts only permits
+  // explicit user-initiated same-origin device-location requests).
 
   // Auth bootstrap (2026-10-09 Windows-shell hang fix): a transient /auth/me
   // failure used to fail SOFT (keep the token, console.warn, render the
@@ -5258,7 +5258,7 @@ export default function DigbyPage() {
                 (() => {
                   const hour = new Date().getHours();
                   const greeting = hour < 12 ? tHome('greetingMorning') : hour < 17 ? tHome('greetingAfternoon') : tHome('greetingEvening');
-                  const firstName = (user.firstName || '').trim();
+                  const firstName = greetingName(user);
                   const w = homeWeather;
                   // US users read °F; everyone else °C
                   const useF = w?.location?.country === 'United States';

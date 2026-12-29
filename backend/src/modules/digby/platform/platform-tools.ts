@@ -106,6 +106,7 @@ import { redactChatReadSecrets } from './secret-scan';
 import { scrubOutboundField, appendOutboundRedactionNote, recordOutboundRedaction } from './outbound-secret-scrub';
 // audit 2026-10-06 T2-3: the sanctioned owner-secret hand-off (store_secret) — light leaf; executor dynamic-imports.
 import { SECRET_HANDOFF_TOOL_SCHEMA, executeSecretHandoffTool, isSecretHandoffTool } from './secret-handoff-tools';
+import { CONNECT_CARD_TOOL_SCHEMA, executeConnectCardTool, isConnectCardTool } from './connect-card';
 // build 2026-10-11 DL-1: the delegation ledger's model-facing reads (task_get / task_list) — light leaf; executor dynamic-imports.
 import { DELEGATION_TASK_TOOL_SCHEMA, executeDelegationTaskTool, isDelegationTaskTool } from './delegation-task-tools';
 // Run/attention/schedule control tools (capability gap audit P0, 2026-09-24) — light leaf; executors dynamic-import.
@@ -1860,7 +1861,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
 ];
 
 /** Every platform tool the agents see: core + the 18 account tools (one registry, one dispatch). */
-export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...MEMORY_TOOL_SCHEMA, ...LOCAL_FILES_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
+export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...MEMORY_TOOL_SCHEMA, ...LOCAL_FILES_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...CONNECT_CARD_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
 
 // ── Consequential-tool confirmation gate (user-turn anchored) ─────────────────
 // These tools change the user's account/world in ways that are NOT
@@ -4128,6 +4129,8 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
   if (isSelfServiceTool(name)) return executeSelfServiceTool(ctx as any, name, args, { platform });
   // Owner-secret hand-off (audit 2026-10-06 T2-3) — secret-handoff-tools.ts.
   if (isSecretHandoffTool(name)) return executeSecretHandoffTool(ctx as any, name, args);
+  // In-chat integration Connect card — connect-card.ts.
+  if (isConnectCardTool(name)) return executeConnectCardTool(ctx as any, args);
   // Delegation ledger reads (build 2026-10-11 DL-1) — delegation-task-tools.ts.
   if (isDelegationTaskTool(name)) return executeDelegationTaskTool(ctx as any, name, args);
   const userId = ctx.userId;

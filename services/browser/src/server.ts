@@ -18,7 +18,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import { BrowserContextManager, createServer } from './core';
-import { chromium } from 'playwright';
+import { chromium, firefox } from 'playwright';
 import { MeetingManager } from './meeting/manager';
 import { meetingRoutes } from './meeting/http';
 
@@ -65,7 +65,7 @@ const mgr = new BrowserContextManager({
   dataDir: DATA_DIR,
   contextsMax: CONTEXTS_MAX,
   idleMs: IDLE_MS,
-  playwright: { chromium },
+  playwright: { chromium, firefox },
 });
 
 // SUP-4 meeting sessions (join Meet / Zoom / Teams as a guest, read captions + chat).

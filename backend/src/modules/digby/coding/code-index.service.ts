@@ -18,6 +18,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { harnessGitEnv } from './harness-git';
 import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
 import { storeGet, storePut, storeDelete } from '../memory/context-store';
 import { memReplaceRef, memSearch, enforceScopeCap, memListRefStats, memArchiveRefs, memPurgeArchivedRefs, memPurgeArchivedRefsExcept, memDeleteRefs, worthEmbedding, MemHit } from '../memory/unified-memory.service';
@@ -172,16 +173,9 @@ export function isTestPath(rel: string): boolean {
  * Exported for tests.
  */
 export async function readGitHead(root: string): Promise<{ sha?: string; branch?: string }> {
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(root)),
-    // Worktrees on the shared volume can be owned by a container user.
-    GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: 'safe.directory',
-    GIT_CONFIG_VALUE_0: '*',
-  };
+  // Worktrees on the shared volume can be owned by a container user (safe.directory);
+  // harness-git hardening rides every probe (harness-git.ts).
+  const env: NodeJS.ProcessEnv = gitProbeEnv(root);
   const run = async (args: string[]) => (await execFileAsync('git', args, { cwd: root, env, timeout: 5000 })).stdout.toString().trim();
   try {
     const sha = await run(['rev-parse', 'HEAD']);
@@ -257,16 +251,9 @@ export interface StaleBaseDecision {
  * is allowed fail-open. Reads never throw; every git failure is a decision.
  */
 export async function decideStaleBase(root: string, opts?: { baseBranch?: string | null; nowMs?: number }): Promise<StaleBaseDecision> {
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(root)),
-    // Worktrees on the shared volume can be owned by a container user.
-    GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: 'safe.directory',
-    GIT_CONFIG_VALUE_0: '*',
-  };
+  // Worktrees on the shared volume can be owned by a container user (safe.directory);
+  // harness-git hardening rides every probe (harness-git.ts).
+  const env: NodeJS.ProcessEnv = gitProbeEnv(root);
   const run = async (args: string[]): Promise<string | null> => {
     try {
       const { stdout } = await execFileAsync('git', args, { cwd: root, env, timeout: 5000 });
@@ -345,15 +332,7 @@ export async function decideStaleBase(root: string, opts?: { baseBranch?: string
 
 /** Shared read-only git env for provenance / staleness probes of a checkout (safe.directory for container-owned worktrees). */
 function gitProbeEnv(root: string): NodeJS.ProcessEnv {
-  return {
-    PATH: process.env.PATH,
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CEILING_DIRECTORIES: path.dirname(path.resolve(root)),
-    GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: 'safe.directory',
-    GIT_CONFIG_VALUE_0: '*',
-  };
+  return harnessGitEnv({ safeDirectory: true, ceiling: path.dirname(path.resolve(root)), cwd: root });
 }
 async function runGitProbe(args: string[], root: string): Promise<string | null> {
   try {

@@ -344,6 +344,8 @@ describe('MUTATING_TOOLS', () => {
         'local_write_file',
         // Chat capabilities (platform/chat-capability-tools.ts): one change tool, gated by kind
         'set_chat_capability',
+        // In-chat integration Connect card (platform/connect-card.ts): stages a link card; mints nothing
+        'present_connect_card',
         'manage_agent',
       ].sort()
     );
