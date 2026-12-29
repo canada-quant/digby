@@ -16,7 +16,7 @@
 
 import axios, { AxiosInstance } from 'axios';
 
-const BASE_URL = `${process.env.DIGBY_API_URL || 'http://localhost:4000'}/api/digby/platform`;
+export const BASE_URL = `${process.env.DIGBY_API_URL || 'http://localhost:4000'}/api/digby/platform`;
 
 function client(authorization: string): AxiosInstance {
   return axios.create({
@@ -86,6 +86,28 @@ export async function listChats(auth: string, params: ListChatsParams): Promise<
 export async function getChatStatus(auth: string, chatId: string): Promise<any> {
   return call(async () => {
     const { data } = await client(auth).get(`/chats/${chatId}/status`);
+    return data;
+  });
+}
+
+export async function getChatMessages(
+  auth: string,
+  chatId: string,
+  params: { limit?: number; before?: string } = {},
+): Promise<any> {
+  return call(async () => {
+    const { data } = await client(auth).get(`/chats/${chatId}/messages`, { params });
+    return data;
+  });
+}
+
+export async function getRunReceipts(
+  auth: string,
+  chatId: string,
+  params: { runId?: string; limit?: number } = {},
+): Promise<any> {
+  return call(async () => {
+    const { data } = await client(auth).get(`/chats/${chatId}/receipts`, { params });
     return data;
   });
 }
@@ -202,6 +224,44 @@ export async function listSchedules(auth: string): Promise<any> {
 export async function cancelSchedule(auth: string, scheduleId: string): Promise<any> {
   return call(async () => {
     const { data } = await client(auth).delete(`/schedules/${scheduleId}`);
+    return data;
+  });
+}
+
+// ── Generic platform pass-through ─────────────────────────────────────────────
+// Shared pass-through used by chat-capabilities.ts (and future platform tool
+// modules). Same contract as every function above: the caller's credential is
+// forwarded verbatim, ids are path-encoded, undefined query / body fields are
+// dropped, and failures surface through errMessage().
+
+type Method = 'get' | 'post' | 'patch' | 'delete';
+
+/** Drop undefined values so an omitted optional is never sent as `"undefined"`. */
+function defined<T extends Record<string, unknown>>(obj: T | undefined): Partial<T> | undefined {
+  if (!obj) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v;
+  return out as Partial<T>;
+}
+
+/** Tagged template for a platform path: every interpolated id is URI-encoded (`path\`/notes/${id}\``). */
+export function path(strings: TemplateStringsArray, ...ids: string[]): string {
+  return strings.reduce((acc, s, i) => acc + s + (i < ids.length ? encodeURIComponent(ids[i]) : ''), '');
+}
+
+export async function request(
+  auth: string,
+  method: Method,
+  path: string,
+  opts: { params?: Record<string, unknown>; body?: Record<string, unknown> } = {},
+): Promise<any> {
+  return call(async () => {
+    const { data } = await client(auth).request({
+      method,
+      url: path,
+      ...(opts.params ? { params: defined(opts.params) } : {}),
+      ...(opts.body ? { data: defined(opts.body) } : {}),
+    });
     return data;
   });
 }

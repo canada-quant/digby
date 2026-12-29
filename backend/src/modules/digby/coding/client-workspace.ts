@@ -73,6 +73,11 @@ export const CLIENT_OP_METHODS: readonly ClientOpMethod[] = ['exec', 'read', 'wr
  * What a CLI run binds the session to — persisted in RunInput.clientWorkspace
  * (agent_runs.input), so a deploy-resumed attempt rebuilds the same adapter.
  */
+export interface LocalWorkspaceHints {
+  guideFiles?: string[];
+  skillRoots?: string[];
+}
+
 export interface ClientWorkspaceBinding {
   v: 1;
   /** Random per CLI process; ops are addressed to it and results must carry it. */
@@ -89,6 +94,8 @@ export interface ClientWorkspaceBinding {
   permissionAck: PermissionMode;
   /** The CLI's own per-command cap (≤ CLIENT_OP_MAX_TIMEOUT_MS). */
   opTimeoutMs: number;
+  /** Optional allowlisted hints of present local guide/skill paths (avoids blind RPC probes). */
+  localHints?: LocalWorkspaceHints;
 }
 
 /** The durable session flag (context store) — what makes a session a client-workspace session. */
@@ -150,6 +157,28 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'plan', 'ask'];
 
+const ALLOWED_GUIDE_HINTS = new Set([
+  'AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.gemini/GEMINI.md',
+  '.github/copilot-instructions.md', '.digby/notes/learnings.md', '.digby/rules',
+]);
+const ALLOWED_SKILL_ROOT_HINTS = new Set([
+  '.digby/skills', '.claude/skills', '.agents/skills', '.gemini/skills', '.cursor/skills',
+  '.codex/skills', '.opencode/skills', '.windsurf/skills', '.github/skills',
+]);
+
+function parseLocalHints(raw: unknown): LocalWorkspaceHints | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const guideFiles = Array.isArray(o.guideFiles)
+    ? [...new Set(o.guideFiles.filter((x): x is string => typeof x === 'string' && ALLOWED_GUIDE_HINTS.has(x)))]
+    : [];
+  const skillRoots = Array.isArray(o.skillRoots)
+    ? [...new Set(o.skillRoots.filter((x): x is string => typeof x === 'string' && ALLOWED_SKILL_ROOT_HINTS.has(x)))]
+    : [];
+  if (!guideFiles.length && !skillRoots.length) return undefined;
+  return { ...(guideFiles.length ? { guideFiles } : {}), ...(skillRoots.length ? { skillRoots } : {}) };
+}
+
 /** Parse an untrusted binding (request body / persisted run input); null when malformed. */
 export function parseClientWorkspaceBinding(raw: unknown): ClientWorkspaceBinding | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -165,7 +194,8 @@ export function parseClientWorkspaceBinding(raw: unknown): ClientWorkspaceBindin
   const t = Number(r.opTimeoutMs);
   const opTimeoutMs = Number.isFinite(t) && t > 0 ? Math.min(Math.round(t), CLIENT_OP_MAX_TIMEOUT_MS) : CLIENT_OP_DEFAULT_TIMEOUT_MS;
   const shell = str(r.shell, 200) ?? undefined;
-  return { v: 1, clientId, root, name, platform, ...(shell ? { shell } : {}), permissionAck, opTimeoutMs };
+  const localHints = parseLocalHints(r.localHints);
+  return { v: 1, clientId, root, name, platform, ...(shell ? { shell } : {}), permissionAck, opTimeoutMs, ...(localHints ? { localHints } : {}) };
 }
 
 // ── Presence (web side writes, worker side reads) ────────────────────────────

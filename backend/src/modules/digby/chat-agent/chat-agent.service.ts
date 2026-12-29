@@ -26,6 +26,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { trackBackground } from '../../../utils/background-tasks';
 import { persistAssistantRowSafe, sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { randomUUID } from 'crypto';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
@@ -147,17 +148,20 @@ import type { TeamIdentityPolicy } from '../named-agents/team/team-identity';
 import { chatFileToolsFor } from '../shared-chats/chat-file-tools';
 import { notifyChatRoomActivity } from '../shared-chats/chat-room';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
-import { endLiveRun, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, runStartedAt, isRunShutdownInterrupted, type BoundLiveRun } from '../coding/live-runs';
+import { endLiveRun, abortLiveRun, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, runStartedAt, isRunShutdownInterrupted, type BoundLiveRun } from '../coding/live-runs';
 import { wrapInjectWithRetireNudge } from './retire-nudge';
 import { scheduledNotifyBackstopDisabled, scheduleMandatesTrailingNotify, modelAlreadyNotified, isQuietRunReply, buildScheduledNotifyMessage, parseNotifyOutcome } from './trailing-notify-backstop'; // ticket 8aa5688f
 import { resolveTerminalStepOutcome } from './terminal-step-brief'; // ticket 0973bdd7
-import { chatSessionRunKey, markGuestSessionRunLive, clearGuestSessionRunLive } from './guest-session-run';
+import { chatSessionRunKey, claimGuestSessionRunLive, markGuestSessionRunLive, clearGuestSessionRunLive } from './guest-session-run';
 import { isRetiring, retiringSinceIso } from '../coding/retiring';
-import { clearRunEventMirror, chatRunMirrorTap, guestMirrorId } from './run-event-mirror';
+import { clearRunEventMirror, chatRunMirrorTap, guestMirrorId, newRunMirrorMarker, type CoalescedEventTap } from './run-event-mirror';
 import { applyChatRerunTruncation } from './chat-rerun'; // CHAT-2 regenerate / edit-and-resend
 import { guestStreamAttachDisabled } from './stream-drops';
-import { claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun, takeChatRunStopRequest, LIVE_RUN_HEARTBEAT_MS } from './chat-busy';
-import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows, consumePendingUploads, countPending } from './message-queue.service';
+import {
+  claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun, consumeChatClaimRefusal,
+  takeChatRunStopRequest, LIVE_RUN_HEARTBEAT_MS, getOwnedChatLiveRunToken,
+} from './chat-busy';
+import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows, consumePendingUploads, countPending, peekOldest, isDrainCoolingDown, formatCoalescedAgentBatch } from './message-queue.service';
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import {
   classifyRunEnd, rewriteClosingText, armTurnContinuation, nextContinuationRound, planStepCounts,
@@ -204,7 +208,7 @@ import { isOwnerDispatchRun } from '../platform/agent-send-header';
 // decides "is this agent send my child reporting back?" on both sides.
 import { isChildSessionRelaySend } from '../platform/child-session-relay';
 import { humanTurnEffort, humanTurnProviderExtra, effortProviderExtra, leadEffortArm, resolveLowStakesEffortCap } from './human-turn-effort';
-import { evaluateQuickLaneEscalation, hasReplayUnsafeToolCall } from './quick-lane-escalation';
+import { evaluateQuickLaneEscalation, hasReplayUnsafeToolCall, resolveQuickEscalationTarget } from './quick-lane-escalation';
 import { buildIntentSteering } from './intent-steering';
 import { buildPlainToolFailureMeta, buildTurnToolSummary } from './tool-telemetry';
 import { isAnySupervisorChat } from '../platform/supervision-scope';
@@ -216,6 +220,7 @@ import { quickLaneBrief } from './quick-lane-note';
 // Self-host setup hardening (2026-10-20): the Quick lane brief must not order a search on an instance with none.
 import { webSearchMissingOnInstance } from '../platform/instance-setup';
 import { firstWordNote, quickFirstWordNote } from './first-word-note';
+import { freshnessDefaultNote, timeSensitiveQuestion } from './freshness-default';
 // Ticket e3113ec9 (2026-11-01): a video ask must disclose the gap in the FIRST
 // line, not after several turns of reference frames — a turn-scoped note, so it
 // costs nothing on any other turn.
@@ -401,6 +406,97 @@ export function machineOriginRun(args: Pick<ChatAgentRunArgs, 'messageOrigin' | 
   return !isOwnerDispatchRun({ origin: args.messageOrigin, ownerDispatch: args.ownerDispatch, userTurnAt: args.userTurnAt });
 }
 
+/** Cross-box stop & ask_user resolution poll cadence (1s, non-reentrant). */
+const LIVE_RUN_STOP_POLL_MS = 1_000;
+
+/** Tracks chats where pre-persist aborted because all peeked pending rows were cancelled/consumed while peeking. */
+const cancelledPreDrainChats = new Set<string>();
+
+/** Consume the cancelled-pre-drain flag for `chatId` (used by chat-queue-drain to immediately re-peek). */
+export function consumeCancelledPreDrainChat(chatId: string): boolean {
+  return cancelledPreDrainChats.delete(chatId);
+}
+
+/** Deduplicated bounded retry timers when a run's finalize drain returns false while rows remain queued (Wave 9A P0 #4). */
+const pendingDrainRetryTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+const FINALIZE_DRAIN_RETRY_DELAYS_MS = [3_000, 15_000, 65_000] as const;
+
+function clearPendingDrainRetries(chatId: string): void {
+  const timers = pendingDrainRetryTimers.get(chatId);
+  if (!timers) return;
+  pendingDrainRetryTimers.delete(chatId);
+  for (const t of timers) clearTimeout(t);
+}
+
+/** Test seam: clear any scheduled finalize drain retry timers between cases. */
+export function __clearPendingDrainRetriesForTests(): void {
+  for (const timers of pendingDrainRetryTimers.values()) {
+    for (const t of timers) clearTimeout(t);
+  }
+  pendingDrainRetryTimers.clear();
+}
+
+function scheduleBoundedDrainRetries(chatId: string, userId: string): void {
+  if (pendingDrainRetryTimers.has(chatId)) return;
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  FINALIZE_DRAIN_RETRY_DELAYS_MS.forEach((delay, idx) => {
+    const t = setTimeout(() => {
+      if (idx === FINALIZE_DRAIN_RETRY_DELAYS_MS.length - 1 && pendingDrainRetryTimers.get(chatId) === timers) {
+        pendingDrainRetryTimers.delete(chatId);
+      }
+      void drainChatQueue(chatId, userId).then((started) => {
+        if (started) clearPendingDrainRetries(chatId);
+      }).catch(() => {});
+    }, delay);
+    t.unref?.();
+    timers.push(t);
+  });
+  pendingDrainRetryTimers.set(chatId, timers);
+}
+
+export type DetachedChatRunRefusalReason =
+  | 'retiring'
+  | 'supervisor_off'
+  | 'agent_paused'
+  | 'org_quota'
+  | 'email_unverified'
+  | 'spend_cap'
+  | 'redis_claim_unavailable';
+
+const lastDetachedRefusalByChat = new Map<string, { reason: DetachedChatRunRefusalReason; at: number }>();
+
+function recordDetachedRefusal(chatId: string | null, reason: DetachedChatRunRefusalReason): void {
+  if (!chatId) return;
+  if (lastDetachedRefusalByChat.size > 500) {
+    const cutoff = Date.now() - 30_000;
+    for (const [k, v] of lastDetachedRefusalByChat) if (v.at < cutoff) lastDetachedRefusalByChat.delete(k);
+  }
+  lastDetachedRefusalByChat.set(chatId, { reason, at: Date.now() });
+}
+
+/** Consume the refusal reason from a just-failed startDetachedChatRun on `chatId`, if any. */
+export function takeLastDetachedRefusal(chatId: string): DetachedChatRunRefusalReason | null {
+  const entry = lastDetachedRefusalByChat.get(chatId);
+  if (!entry) return null;
+  lastDetachedRefusalByChat.delete(chatId);
+  return Date.now() - entry.at <= 15_000 ? entry.reason : null;
+}
+
+/** Peek the last refusal reason stamped for `chatId` WITHOUT consuming it (takeLastDetachedRefusal owns the consume). */
+export function peekLastDetachedRefusal(chatId: string): DetachedChatRunRefusalReason | null {
+  const entry = lastDetachedRefusalByChat.get(chatId);
+  if (!entry) return null;
+  return Date.now() - entry.at <= 15_000 ? entry.reason : null;
+}
+
+/** Refusals that mean "no run right now, retry soon" — every OTHER reason is durable (the wake cannot run until the condition is fixed). */
+export const TRANSIENT_DETACHED_REFUSALS: ReadonlySet<DetachedChatRunRefusalReason> = new Set(['retiring', 'redis_claim_unavailable']);
+
+function evictLiveRun(key: string): void {
+  if (typeof abortLiveRun === 'function') abortLiveRun(key);
+  else endLiveRun(key);
+}
+
 export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' | 'isCancelled'>): Promise<string | null> {
   const key = chatAgentRunKey(args);
   const chatId = args.chatId ?? null;
@@ -420,6 +516,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   if (machineTriggered && isRetiring()) {
     logger.info(`chat-agent: retiring colour (since ${retiringSinceIso()}) — not starting machine run for ${chatId ?? 'anonymous'} (origin ${String(args.messageOrigin ?? (args.machineWake ? 'machineWake' : 'unknown'))}); it parks for the new colour`, { source: 'chat-agent' });
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.MACHINE_START_DEFERRED_RETIRING, sessionId: chatId ?? undefined, meta: { origin: String(args.messageOrigin ?? (args.machineWake ? 'machineWake' : 'unknown')) } });
+    recordDetachedRefusal(chatId, 'retiring');
     return null;
   }
   // SUPERVISOR OFF SWITCH backstop (owner 2026-09-26; platform/supervisor-
@@ -433,6 +530,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
     const off = await supervisorWakeSkipById(chatId, `detached:${origin}`).catch(() => null);
     if (off) {
       logger.info(`chat-agent: ${off} supervisor switch is OFF — not starting machine run for ${chatId} (origin ${origin})`, { source: 'chat-agent' });
+      recordDetachedRefusal(chatId, 'supervisor_off');
       return null;
     }
   }
@@ -448,6 +546,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       .catch(() => null);
     if (agentHold) {
       logger.info(`chat-agent: named agent for chat ${chatId} is ${agentHold} — not starting a run (it waits for resume)`, { source: 'chat-agent' });
+      recordDetachedRefusal(chatId, 'agent_paused');
       return null;
     }
   }
@@ -474,6 +573,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
     } catch (quotaErr: any) {
       if (quotaErr?.name === 'OrgQuotaExceededError') {
         logger.info(`chat-agent: org quota exhausted — not starting machine run for ${chatId ?? 'anonymous'} (origin ${String(args.messageOrigin ?? (args.machineWake ? 'machineWake' : 'unknown'))}): ${quotaErr.message}`, { source: 'chat-agent' });
+        recordDetachedRefusal(chatId, 'org_quota');
         return null;
       }
       // A POLICY verdict, not an infra fault (ticket fdb4523f): an unverified
@@ -481,6 +581,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       // refusal — do not start the run, and do not mislabel it "proceeding".
       if (quotaErr?.name === 'EmailVerificationRequiredError') {
         logger.info(`chat-agent: email verification required — not starting machine run for ${chatId ?? 'anonymous'}: ${quotaErr.message}`, { source: 'chat-agent' });
+        recordDetachedRefusal(chatId, 'email_unverified');
         return null;
       }
       // The ONE usage limit (owner directive 2026-11-07T06:40Z): a hard lifetime
@@ -492,6 +593,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       // fail-open this guard exists to prevent.
       if (quotaErr?.name === 'SpendCapReachedError') {
         logger.info(`chat-agent: lifetime spend cap reached — not starting machine run for ${chatId ?? 'anonymous'}: ${quotaErr.message}`, { source: 'chat-agent' });
+        recordDetachedRefusal(chatId, 'spend_cap');
         return null;
       }
       // NOT a quota verdict — an infra error must not silently swallow a wake.
@@ -503,9 +605,28 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   // 2026-10-20): a council straggler that outlives the lead must not write into — or be stopped by — the next run
   // a queue drain starts on the same chat.
   const liveRun = bindLiveRun(key);
-  if (chatId && !(await claimChatLiveRun(chatId, { machineTriggered }))) {
-    endLiveRun(key); // release the local slot — another PROCESS owns this chat
+  const parkableClaim = machineTriggered
+    || !!args.recoveryForMessageId
+    || (Array.isArray(args.drainedPendingIds) && args.drainedPendingIds.length > 0)
+    || !!args.escalation;
+  if (chatId && !(await claimChatLiveRun(chatId, { machineTriggered, failClosed: parkableClaim }))) {
+    evictLiveRun(key); // zero-retention abort — another PROCESS owns this chat, or the Redis claim could not be made
+    if (parkableClaim && consumeChatClaimRefusal(chatId)) recordDetachedRefusal(chatId, 'redis_claim_unavailable');
     return null;
+  }
+  if (chatId) clearPendingDrainRetries(chatId);
+  const ownedRunToken = chatId && typeof getOwnedChatLiveRunToken === 'function'
+    ? getOwnedChatLiveRunToken(chatId)
+    : null;
+  // Guest (anonymous) cross-instance atomic claim (Wave 9A P1 #10): claim via
+  // Redis SET NX BEFORE touching the event mirror so a 20ms double-send across
+  // boxes never clobbers the active run's mirror or runs two concurrent turns.
+  const guestSessionId = !chatId && args.sessionId ? args.sessionId : null;
+  if (guestSessionId && typeof claimGuestSessionRunLive === 'function') {
+    if (!(await claimGuestSessionRunLive(guestSessionId))) {
+      evictLiveRun(key);
+      return null;
+    }
   }
   // CHAT-2 rerun (regenerate / edit-and-resend): the transcript change happens
   // HERE — after the claim is won, before anything of the run exists — so a
@@ -519,62 +640,64 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       ? await applyChatRerunTruncation({ chatId, userId: args.userId, rerun: args.rerun })
       : ({ ok: false, reason: 'message_gone' } as const);
     if (!applied.ok) {
-      endLiveRun(key);
+      evictLiveRun(key);
       if (chatId) await releaseChatLiveRun(chatId);
       return null;
     }
     args = { ...args, recoveryForMessageId: args.rerun.userMessageId };
   }
   if (chatId) noteChatRunStarted(chatId); // build 2026-10-08 D-1: this chat's submitted delegation tasks are now worked
+  let mirrorTap: CoalescedEventTap | null = null;
   if (chatId) {
     // Cross-instance SSE mirror (run-event-mirror.ts): a viewer whose attach
     // lands on the OTHER blue/green instance tails this capped Redis list.
-    // DEL first — a new run must never replay the previous run's events — and
-    // the DEL is awaited BEFORE the tap is wired so it can't race the run's
-    // first mirrored push. The tap only writes to Redis; local subscribers
-    // are untouched (no double-send on the local attach path).
-    await clearRunEventMirror(chatId);
-    setRunEventTap(key, chatRunMirrorTap(chatId));
+    // DEL + advance generation marker BEFORE the tap is wired so Turn 1's late
+    // rPush / 250ms coalescer flush can never poison Turn 2's mirror (Wave 9A P1 #8).
+    const runMarker = typeof newRunMirrorMarker === 'function' ? newRunMirrorMarker() : undefined;
+    await clearRunEventMirror(chatId, runMarker);
+    mirrorTap = chatRunMirrorTap(chatId, runMarker);
+    setRunEventTap(key, mirrorTap);
   }
   // Heartbeat (chat runs only): keeps the Redis liveness key fresh so peer
-  // instances see the run, and polls the cross-process stop flag — a Stop
-  // pressed against the OTHER instance cancels here, releasing any parked
-  // ask_user wait exactly like the local stop endpoint does.
+  // instances see the run. Stop flags and cross-box ask_user resolutions ride
+  // the 1s non-reentrant stopPoll below (Wave 9A P0 #3 + P1 #5).
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  let stopPoll: ReturnType<typeof setInterval> | null = null;
   if (chatId) {
     heartbeat = setInterval(() => {
       void refreshChatLiveRun(chatId, machineTriggered);
-      void takeChatRunStopRequest(chatId).then(async (stop) => {
-        if (!stop) return;
-        cancelRun(key);
-        const { resolvePendingForSession } = await import('../coding/question-registry');
-        resolvePendingForSession(chatId);
-      }).catch(() => {});
-      // ask_user answers arrive cross-process: when the POST lands on the peer
-      // web instance, the confirmations endpoint RPUSHes this chat's resolution
-      // mailbox — apply each entry to the process-local registry (mirror of
-      // run-executor's worker-side drain; chat runs never drained it before, so
-      // peer-instance answers were dropped and the wait ran to its timeout).
-      void (async () => {
-        const { drainResolutions } = await import('../coding/session-run-lock');
-        const entries = await drainResolutions(chatId);
-        if (!entries.length) return;
-        const { applyQuestionResolution } = await import('../coding/question-registry');
-        const { applyApprovalResolution } = await import('../coding/approval-registry');
-        for (const e of entries) {
-          if (e.kind === 'approval') applyApprovalResolution(e.id, e.decision as 'allow' | 'always' | 'deny');
-          else applyQuestionResolution(e.id, e.answer);
-        }
-      })().catch(() => {});
     }, LIVE_RUN_HEARTBEAT_MS);
     heartbeat.unref?.();
+    let polling = false;
+    stopPoll = setInterval(() => {
+      if (polling) return;
+      polling = true;
+      void (async () => {
+        const stop = await takeChatRunStopRequest(chatId, ownedRunToken ?? undefined).catch(() => false);
+        if (stop) {
+          cancelRun(key);
+          const { resolvePendingForSession } = await import('../coding/question-registry');
+          resolvePendingForSession(chatId);
+        }
+        const { drainResolutions } = await import('../coding/session-run-lock');
+        const entries = await drainResolutions(chatId);
+        if (entries.length) {
+          const { applyQuestionResolution } = await import('../coding/question-registry');
+          const { applyApprovalResolution } = await import('../coding/approval-registry');
+          for (const e of entries) {
+            if (e.kind === 'approval') applyApprovalResolution(e.id, e.decision as 'allow' | 'always' | 'deny');
+            else applyQuestionResolution(e.id, e.answer);
+          }
+        }
+      })().catch(() => {}).finally(() => { polling = false; });
+    }, LIVE_RUN_STOP_POLL_MS);
+    stopPoll.unref?.();
   }
   // Guest (anonymous) runs (owner report 2026-09-26 — a reload mid-answer lost
   // the turn): publish liveness cross-process (guest-session-run.ts) so a
   // reloaded guest tab, on EITHER blue/green instance, can tell "still
   // working" from "the run died" via GET /session/:id/state. Heartbeat-
   // refreshed like the chat marker above; cleared in the finally below.
-  const guestSessionId = !chatId && args.sessionId ? args.sessionId : null;
   if (guestSessionId) {
     // Stream drops (2026-10-20): mirror the guest run's events under its
     // session too (cm:runevents:session:<sid>, same DEL-then-tap discipline as
@@ -582,10 +705,14 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
     // from the OTHER box. GUEST_STREAM_ATTACH_DISABLED=1 ⇒ no guest mirror.
     if (!guestStreamAttachDisabled()) {
       const mirrorId = guestMirrorId(guestSessionId);
-      await clearRunEventMirror(mirrorId);
-      setRunEventTap(key, chatRunMirrorTap(mirrorId));
+      const guestRunMarker = typeof newRunMirrorMarker === 'function' ? newRunMirrorMarker() : undefined;
+      await clearRunEventMirror(mirrorId, guestRunMarker);
+      mirrorTap = chatRunMirrorTap(mirrorId, guestRunMarker);
+      setRunEventTap(key, mirrorTap);
     }
-    await markGuestSessionRunLive(guestSessionId);
+    if (typeof claimGuestSessionRunLive !== 'function') {
+      await markGuestSessionRunLive(guestSessionId);
+    }
     heartbeat = setInterval(() => { void markGuestSessionRunLive(guestSessionId); }, LIVE_RUN_HEARTBEAT_MS);
     heartbeat.unref?.();
   }
@@ -865,6 +992,10 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       ...(args.attachmentMeta?.length ? { attachments: args.attachmentMeta } : {}),
       ...(authorId ? { authorId } : {}),
     };
+    let prePersistCancelledOrConsumed = false;
+    let prePersistedMessageText = args.message;
+    let prePersistedMetadata: Record<string, unknown> = userMetadata;
+    let preClaimedUploadIds: string[] | undefined = args.queuedUploadIdsToConsume;
     const preUserRow = await (preDrainedPendingIds.length > 0
       ? createMessagesConsumingPending({
           messages: [{
@@ -874,7 +1005,36 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
             ...(Object.keys(userMetadata).length ? { metadata: userMetadata } : {}),
           }],
           pendingIds: preDrainedPendingIds,
-        }).then((rows) => rows[0] ?? null)
+          ...(args.drainedBatchItems?.length ? {
+            buildMessagesForClaimedIds: (claimedIds) => {
+              const claimedSet = new Set(claimedIds);
+              const surviving = args.drainedBatchItems!.filter((item) => claimedSet.has(item.id));
+              if (!surviving.length) return [];
+              const rebuilt = formatCoalescedAgentBatch(surviving).message;
+              const survivingUploadSet = new Set(surviving.flatMap((s) => s.uploadIds ?? []));
+              const nextMeta: Record<string, unknown> = { ...userMetadata };
+              if (Array.isArray(args.attachmentMeta)) {
+                const keptAtts = args.attachmentMeta.filter((a) => !a.uploadId || survivingUploadSet.has(a.uploadId));
+                if (keptAtts.length) nextMeta.attachments = keptAtts;
+                else delete nextMeta.attachments;
+              }
+              prePersistedMessageText = rebuilt;
+              prePersistedMetadata = nextMeta;
+              if (args.queuedUploadIdsToConsume?.length) {
+                preClaimedUploadIds = args.queuedUploadIdsToConsume.filter((id) => survivingUploadSet.has(id));
+              }
+              return [{
+                chatId,
+                role: 'user',
+                content: rebuilt,
+                ...(Object.keys(nextMeta).length ? { metadata: nextMeta } : {}),
+              }];
+            },
+          } : {}),
+        }).then((rows) => {
+          if (rows.length === 0) prePersistCancelledOrConsumed = true;
+          return rows[0] ?? null;
+        })
       : prisma.crossModelMessage.create({
           data: {
             chatId,
@@ -887,7 +1047,23 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       logger.warn(`chat-agent: atomic pre-persist user message failed (falling back to in-run persist): ${err?.message ?? err}`, { source: 'chat-agent' });
       return null;
     });
+    if (prePersistCancelledOrConsumed) {
+      // Wave 9A P0 #2: all peeked pending rows were cancelled or consumed
+      // concurrently before our transaction ran — abort cleanly (zero retention,
+      // clear timers, release Redis claim) so drainChatQueue re-peeks the next
+      // live row instead of executing a cancelled message.
+      if (heartbeat) clearInterval(heartbeat);
+      if (stopPoll) clearInterval(stopPoll);
+      mirrorTap?.cancel?.();
+      evictLiveRun(key);
+      await releaseChatLiveRun(chatId);
+      cancelledPreDrainChats.add(chatId);
+      return null;
+    }
     if (preUserRow !== null) {
+      if (prePersistedMessageText !== args.message) {
+        args = { ...args, message: prePersistedMessageText };
+      }
       prePersistedUserMessage = {
         id: typeof (preUserRow as any)?.id === 'string' ? String((preUserRow as any).id) : null,
         createdAt: (preUserRow as any)?.createdAt instanceof Date ? (preUserRow as any).createdAt : null,
@@ -895,13 +1071,13 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       };
       // Safe upload cleanup: Redis staging blobs are released ONLY once the
       // drained user row has durably committed to Postgres.
-      if (args.queuedUploadIdsToConsume?.length) {
-        await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
+      if (preClaimedUploadIds?.length) {
+        await consumePendingUploads(preClaimedUploadIds).catch(() => {});
       }
       // Buffered Turn-2 handover frame: attaching clients immediately
       // reconcile (pendingId → messageId) at t=0ms without waiting for a GET.
       if (preDrainedPendingIds.length > 0 && prePersistedUserMessage.id) {
-        let emittedMeta: Record<string, unknown> | undefined = Object.keys(userMetadata).length ? userMetadata : undefined;
+        let emittedMeta: Record<string, unknown> | undefined = Object.keys(prePersistedMetadata).length ? prePersistedMetadata : undefined;
         if (emittedMeta && Array.isArray((emittedMeta as { attachments?: unknown }).attachments) && (emittedMeta as { attachments: unknown[] }).attachments.length > 0) {
           try {
             const { injectChatFileIds } = await import('../chat-files.service');
@@ -915,7 +1091,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
           id: prePersistedUserMessage.id,
           pendingId: preDrainedPendingIds[0] ?? null,
           role: 'user',
-          content: sanitizePgText(args.message),
+          content: sanitizePgText(prePersistedMessageText),
           createdAt: (prePersistedUserMessage.createdAt ?? prePersistSentAt).toISOString(),
           ...(emittedMeta ? { metadata: emittedMeta } : {}),
         });
@@ -1018,6 +1194,8 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       }
     } finally {
       if (heartbeat) clearInterval(heartbeat);
+      if (stopPoll) clearInterval(stopPoll);
+      mirrorTap?.cancel?.({ flush: true });
       endLiveRun(key);
       // Release the cross-process claim BEFORE draining — the drain's fresh
       // start must be able to re-claim it.
@@ -1142,7 +1320,20 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
             // Nothing could start (cap / depth / undeliverable / retiring) — the queue proceeds.
           }
           const started = await drainChatQueue(chatId, userId);
-          if (!started) drainHooks();
+          if (!started) {
+            drainHooks();
+            // Wave 9A P0 #4: when rows remain queued after a declined drain
+            // (e.g. transient Redis blip or retiring-colour hand-off) and the
+            // head row is NOT in an escalated persist-failure cooldown,
+            // schedule bounded unref'd deduplicated retry nudges so queued work
+            // never sits stranded 5-7 min waiting for the periodic orphan sweeper.
+            if ((await countPending(chatId).catch(() => 0)) > 0) {
+              const head = await peekOldest(chatId).catch(() => null);
+              if (head && !isDrainCoolingDown(head.id)) {
+                scheduleBoundedDrainRetries(chatId, userId);
+              }
+            }
+          }
         })().catch(err => logger.warn(`chat-agent: finalize drain failed for ${chatId}: ${err?.message ?? err}`, { source: 'chat-agent' }));
       }
     }
@@ -1180,12 +1371,36 @@ export async function runChatAgentTurn(args: ChatAgentRunArgs): Promise<void> {
     // (the pure leaf's mark); fire-and-forget, never blocks or fails the turn.
     if (takeGhostPythonTurn(args.chatId)) {
       const ghostChatId = String(args.chatId);
-      void import('../coding/chat-python-sandbox').then((m) => m.removeChatPythonSandbox(ghostChatId)).catch(() => undefined);
+      void import('../code-interpreter').then((m) => m.removeChatPythonSandboxAnywhere(ghostChatId)).catch(() => undefined);
     }
   }
 }
 
 async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
+  // Single early chat-row read started concurrently with the org DLP check so
+  // both DB round trips overlap; shared across turnPlanPromise, supervisor
+  // checks, and buildChatQueryContext (preloadedChatRec).
+  const preloadedChatRowForTurn = (args as ChatAgentRunArgs & {
+    preloadedChatRowForTurn?: any;
+  }).preloadedChatRowForTurn;
+  const baseSupervisorSelect = { select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true, assistantId: true } } as const;
+  const earlyChatId = args.chatId;
+  const supervisorRowPromise = preloadedChatRowForTurn !== undefined
+    ? Promise.resolve(preloadedChatRowForTurn)
+    : earlyChatId
+      ? prisma.crossModelChat.findUnique({
+          where: { id: earlyChatId },
+          select: {
+            ...baseSupervisorSelect.select,
+            userId: true,
+            systemPrompt: true,
+            followUpsEnabled: true,
+            project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true, isPublic: true } },
+            user: { select: { userPreferences: { select: { followUpSuggestionsEnabled: true } } } },
+          },
+        }).catch(() => null)
+      : Promise.resolve(null);
+
   // ── Org DLP input guard (SOTA Phase 2C, fail-closed when org has a policy) ──
   let orgDlpPolicy: import('../platform/dlp-egress').OrgDlpPolicy | null = null;
   let orgDlpOrgId: string | null = null;
@@ -1223,7 +1438,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       return;
     }
   }
-  const { userId, chatId, message, send: rawSend } = args;
+  const { userId, chatId, send: rawSend } = args;
+  let message = args.message;
   // Foreground priority: immediately preempt any in-flight post-turn self-improvement
   // review for this chat when a new human turn arrives.
   if (chatId && !args.machineWake) {
@@ -1369,28 +1585,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     prePersistedUserMessage?: { id: string | null; createdAt: Date | null; sentAt: Date };
     preloadedChatRowForTurn?: any;
   }).prePersistedUserMessage;
-  const preloadedChatRowForTurn = (args as ChatAgentRunArgs & {
-    preloadedChatRowForTurn?: any;
-  }).preloadedChatRowForTurn;
   const effectiveExcludeMessageId = args.recoveryForMessageId ?? prePersistedUserMessage?.id ?? undefined;
-  // Single early chat-row read shared across turnPlanPromise, supervisor checks,
-  // and buildChatQueryContext (preloadedChatRec) to avoid duplicate findUnique queries.
-  const baseSupervisorSelect = { select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true, assistantId: true } } as const;
-  const supervisorRowPromise = preloadedChatRowForTurn !== undefined
-    ? Promise.resolve(preloadedChatRowForTurn)
-    : chatId
-      ? prisma.crossModelChat.findUnique({
-          where: { id: chatId },
-          select: {
-            ...baseSupervisorSelect.select,
-            userId: true,
-            systemPrompt: true,
-            followUpsEnabled: true,
-            project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true, isPublic: true } },
-            user: { select: { userPreferences: { select: { followUpSuggestionsEnabled: true } } } },
-          },
-        }).catch(() => null)
-      : Promise.resolve(null);
+  // supervisorRowPromise was already launched at the top of runChatAgentTurnInner
+  // concurrently with the org DLP check; start shared-chat turn resolution here.
   // Ticket 86e91b5e: start shared-chat turn resolution concurrently with
   // supervisorRowPromise (both depend only on chatId / userId / args — never on
   // supervisorRow), saving a serial DB RTT on every signed-in turn.
@@ -1645,6 +1842,46 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     ghostEndpoint.spec ? Promise.resolve('') : resolveRoleFallbackForRun('triple_checker'),
   ]);
   roleSeatsPromise.catch(() => undefined);
+  // Wave 10C: overlap seatUnservableReason(seatOrchestrator), turnPlanCanaryIncludes,
+  // and laneDepthFor with buildChatQueryContext so pre-model checks never sit serially
+  // on the TTFT critical path after context hydration.
+  const runIsMachineTriggered = args.machineWake === true || machineOriginRun(args);
+  const ghostSingleModel = ghostRun && !!ghostEndpoint.spec;
+  const ghostPinned = ghostSingleModel;
+  const isCouncilMode = !ghostSingleModel && (mode === 'deep_research' || mode === 'deep_research_all');
+  const laneTurn = !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !args.escalation;
+  const laneAccessPromise: Promise<LaneDepthAccess | null> = laneTurn
+    ? laneDepthFor(userId ?? null).catch(() => null)
+    : Promise.resolve(null);
+  const turnPlanCanaryPromise: Promise<boolean> = (
+    !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !isCouncilMode && !args.escalation && !ghostPinned
+    && decisionMode(TURN_PLAN_PURPOSE) !== 'act'
+  )
+    ? assistantLeadModelPromise
+      .then((picked) => {
+        const row = picked?.model && supervisorRow ? { ...supervisorRow, leadModel: picked.model } : supervisorRow;
+        if (chatLeadOverrideForRun(row)) return false;
+        return turnPlanCanaryIncludes(userId ?? null).catch(() => false);
+      })
+      .catch(() => false)
+    : Promise.resolve(false);
+  const orchestratorSeatProblemPromise: Promise<{ ok: true; problem: string | null } | { ok: false; err: unknown }> = Promise.all([
+    roleSeatsPromise,
+    assistantLeadModelPromise,
+  ])
+    .then(async ([seats, picked]) => {
+      const overrideRow = picked?.model && supervisorRow ? { ...supervisorRow, leadModel: picked.model } : supervisorRow;
+      const effectiveSeat = ghostEndpoint.spec
+        ? ghostEndpoint.spec
+        : (chatLeadOverrideForRun(overrideRow) ?? seats[0]);
+      try {
+        const problem = await seatUnservableReason(effectiveSeat, runUserId);
+        return { ok: true as const, problem };
+      } catch (err) {
+        return { ok: false as const, err };
+      }
+    })
+    .catch((err) => ({ ok: false as const, err }));
   const ctx = await buildChatQueryContext({
     userId, chatId, message, mode, modelSet: 'open_source',
     additionalContext,
@@ -1687,9 +1924,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // WI-G (2026-09-25): stamp what /drain-status reports per run — the deploy
   // drain's bounded retiring extension waits ONLY for supervisor-class machine
   // wakes that are still making tool calls. Same machine-flag expression the
-  // run-lock claim uses. Registry no-op for a key that is not registered
-  // (the interactive stream path runs this turn without a live-run slot).
-  const runIsMachineTriggered = args.machineWake === true || machineOriginRun(args);
+  // run-lock claim uses (`runIsMachineTriggered` hoisted above `buildChatQueryContext`).
   const phoneToolkit = await phoneToolkitPromise;
   // Hand-off polish (2026-09-28, audit CT-2 a): a HUMAN turn of a NON-supervisor
   // chat that STARTED a sub-session (a successful start_coding_session) ends
@@ -1707,8 +1942,11 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const ownerAf: OwnerAnswerFirstResolution | null = isSupervisorChat && chatId && userId && !runIsMachineTriggered && !args.escalation && !args.continuation
     && (!args.messageOrigin || args.messageOrigin === 'user') // owner-TYPED only (an owner-dispatch agent send has nobody waiting here)
     ? resolveOwnerAnswerFirst(chatId, process.env, { continuationAvailable: !turnContinuationDisabled() && continuationMaxRounds() > 0 }) : null;
+  // Wave 9B Class 1.2: exclude human-blocking ask_user / requestApproval waits
+  // from answer-first clocks so a human taking >45s to reply never burns the lookup window.
+  let humanWaitOffsetMs = 0;
   const ownerAfObserver: AnswerFirstObserver | null = ownerAf && ownerAf.mode !== 'off'
-    ? createAnswerFirstObserver({ act: ownerAf.mode === 'act', turnStartedAt: startedAt }) : null;
+    ? createAnswerFirstObserver({ act: ownerAf.mode === 'act', turnStartedAt: startedAt, now: () => Date.now() - humanWaitOffsetMs }) : null;
   const ownerAfAct = ownerAfObserver?.act === true;
   let spawnedSessionThisTurn: SpawnedSession | null = null;
   let spawnTurnEnded = false;
@@ -1937,12 +2175,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   let crossCheckers = [seatDoubleChecker];
   const councilModels: Record<CouncilSeat, string> = { double_checker: seatDoubleChecker, triple_checker: seatTripleChecker };
   const councilFallbacks: Record<CouncilSeat, string> = { double_checker: doubleCheckerFallback, triple_checker: tripleCheckerFallback };
-  // Non-image document/PDF text rides as a text block on the agent's user
-  // message (mirrors the legacy synthesizeNode doc injection); images go
-  // separately as userImages on the orchestrator.
-  const queryMessage = args.documentText
-    ? `${ctx.queryMessage}\n\n${args.documentText}`
-    : ctx.queryMessage;
+
 
   // Durability: persist the user's message BEFORE any long-running agent work —
   // a crashed/killed run must never swallow what the user typed.
@@ -1973,7 +2206,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       // original persist bumped it; the assistant persist bumps it again).
       if (args.userTurnAt) userTurnAt = args.userTurnAt;
       if (isSupervisorChat && (!args.messageOrigin || args.messageOrigin === 'user')) ownerTurnUserRowId = args.recoveryForMessageId;
-      await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+      void prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
     } else if (prePersistedUserMessage) {
       // Atomic pre-persist in startDetachedChatRun already committed the user
       // row before context/LLM work began — keep side-effect hooks without
@@ -1993,7 +2226,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
           .then((m) => m.labelReaskForChat({ chatId, authorId, sentAt: prePersistedUserMessage.sentAt, sessionId: runSessionId }))
           .catch(() => {});
       }
-      await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+      void prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
       if (isSupervisorChat && userId && (!args.messageOrigin || args.messageOrigin === 'user')) {
         const ownerRowId = prePersistedUserMessage.id;
         ownerTurnUserRowId = ownerRowId;
@@ -2033,7 +2266,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       if (args.queuedUploadIdsToConsume?.length) {
         await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
       }
-      await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+      void prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
     } else {
     // Fleet origin marking rides metadata.origin (machine wakes / agent turns
     // are distinguishable from the human's own messages in the fleet views).
@@ -2126,22 +2359,72 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // write. A kill before the commit leaves them queued (no loss); a kill
     // after leaves both effects exactly once (no duplication).
     const drainedPendingIds = Array.isArray(args.drainedPendingIds) ? args.drainedPendingIds.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+    let drainedBatchCancelled = false;
+    let rebuiltPartialMessage: string | null = null;
+    let claimedUploadIdsToConsume: string[] | undefined = args.queuedUploadIdsToConsume;
     const userRow = await (drainedPendingIds.length
       ? createMessagesConsumingPending({
           messages: [{ chatId, role: 'user', content: message, ...(Object.keys(userMetadata).length ? { metadata: userMetadata } : {}) }],
           pendingIds: drainedPendingIds,
-        }).then((rows) => rows[0] ?? null)
+          ...(args.drainedBatchItems?.length ? {
+            buildMessagesForClaimedIds: (claimedIds) => {
+              const claimedSet = new Set(claimedIds);
+              const surviving = args.drainedBatchItems!.filter((item) => claimedSet.has(item.id));
+              if (!surviving.length) return [];
+              const rebuilt = formatCoalescedAgentBatch(surviving).message;
+              const survivingSrc = surviving.find((s) => s.sourceChatId)?.sourceChatId;
+              const survivingUploadSet = new Set(surviving.flatMap((s) => s.uploadIds ?? []));
+              const rebuiltMeta: Record<string, unknown> = { ...userMetadata };
+              if (survivingSrc) rebuiltMeta.sourceChatId = survivingSrc;
+              else delete rebuiltMeta.sourceChatId;
+              if (Array.isArray(args.attachmentMeta)) {
+                const keptAtts = args.attachmentMeta.filter((a) => !a.uploadId || survivingUploadSet.has(a.uploadId));
+                if (keptAtts.length) rebuiltMeta.attachments = keptAtts;
+                else delete rebuiltMeta.attachments;
+              }
+              if (args.queuedUploadIdsToConsume?.length) {
+                claimedUploadIdsToConsume = args.queuedUploadIdsToConsume.filter((id) => survivingUploadSet.has(id));
+              }
+              rebuiltPartialMessage = rebuilt;
+              return [{
+                chatId,
+                role: 'user',
+                content: rebuilt,
+                ...(Object.keys(rebuiltMeta).length ? { metadata: rebuiltMeta } : {}),
+              }];
+            },
+          } : {}),
+        }).then((rows) => {
+          if (rows.length === 0) drainedBatchCancelled = true;
+          return rows[0] ?? null;
+        })
       : prisma.crossModelMessage.create({
           data: { chatId, role: 'user', content: sanitizePgText(message), metadata: Object.keys(userMetadata).length ? sanitizePgJson(userMetadata) as any : undefined },
         })
     ).catch((err: any) => { logger.warn(`chat-agent: user-message persist failed: ${err.message}`, { source: 'chat-agent' }); return null; });
+    if (drainedBatchCancelled) {
+      logger.info(`chat-agent: drained pending row(s) for ${chatId.slice(0, 8)} were cancelled before persist — aborting turn cleanly`, { source: 'chat-agent' });
+      send('complete', { finalText: '', interrupted: true });
+      return;
+    }
+    if (userRow && rebuiltPartialMessage !== null) {
+      const prevMessage = message;
+      message = rebuiltPartialMessage;
+      if (ctx.queryMessage === prevMessage) {
+        ctx.queryMessage = rebuiltPartialMessage;
+      } else if (prevMessage && ctx.queryMessage.includes(prevMessage)) {
+        ctx.queryMessage = ctx.queryMessage.replace(prevMessage, rebuiltPartialMessage);
+      } else {
+        ctx.queryMessage = rebuiltPartialMessage;
+      }
+    }
     userRowPersisted = !!userRow;
-    if (userRowPersisted && args.queuedUploadIdsToConsume?.length) {
-      await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
+    if (userRowPersisted && claimedUploadIdsToConsume?.length) {
+      await consumePendingUploads(claimedUploadIdsToConsume).catch(() => {});
     }
     if (typeof (userRow as any)?.id === 'string') intentAnchorRowId = String((userRow as any).id);
     if (args.userTurnAt) userTurnAt = userRow?.createdAt ?? args.userTurnAt;
-    await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+    void prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
     // Fleet-supervisor durable state (2026-08-22 rebuild): an OWNER message in
     // the supervisor chat is a DIRECTIVE — it must survive outside the 12-pair
     // transcript window the wakes reconstruct from. Machine/agent-originated
@@ -2160,6 +2443,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // user-turn anchor (the human's message triggered this run directly).
     userTurnAt = args.userTurnAt;
   }
+  // Non-image document/PDF text rides as a text block on the agent's user
+  // message (mirrors the legacy synthesizeNode doc injection); images go
+  // separately as userImages on the orchestrator.
+  const queryMessage = args.documentText
+    ? `${ctx.queryMessage}\n\n${args.documentText}`
+    : ctx.queryMessage;
   // CHAT-14: a PARTICIPANT's message is never a confirmation anchor. The run
   // executes as the owner, so an anchored turn would let the participant's
   // "yes, do it" consume a confirmation staged for the OWNER. Unanchored, every
@@ -2414,7 +2703,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       throw new SeatUnservableError(`This chat's lead-model override cannot run: ${leadPolicyRefusal} Change or clear it with the model picker in the composer — a cleared chat runs on the instance's Digby seat.`);
     }
   }
-  const orchestratorSeatProblem = await seatUnservableReason(seatOrchestrator, runUserId);
+  const orchestratorSeatOutcome = await orchestratorSeatProblemPromise;
+  if (!orchestratorSeatOutcome.ok) throw orchestratorSeatOutcome.err;
+  const orchestratorSeatProblem = orchestratorSeatOutcome.problem;
   if (orchestratorSeatProblem) {
     throw new SeatUnservableError(`This instance cannot run the lead "Digby" seat${chatLeadOverrideForRun(supervisorRow) ? ` (this chat's lead-model override "${chatLeadOverrideForRun(supervisorRow)}")` : ''}: ${orchestratorSeatProblem}. An admin can assign a custom endpoint model to the seat (Account → Admin → Endpoints → Model roles) or set that API key in the backend environment.`);
   }
@@ -2461,8 +2752,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // the gate (preset rails only). The `mode` a machine wake arrives with is
   // already its preset fallback (types.ts storedModeToPreset: a stored 'auto'
   // ⇒ the L2 preset; a legacy stored level ⇒ that level).
-  const ghostSingleModel = ghostRun && !!ghostEndpoint.spec;
-  const isCouncilMode = !ghostSingleModel && (mode === 'deep_research' || mode === 'deep_research_all');
+  // `ghostSingleModel` and `isCouncilMode` were hoisted above `buildChatQueryContext` (Wave 10C).
   // The owner's stakes bound (STAKES_WAIT_MS env, default 90 s) and the D0 ask
   // ceiling are read PER RUN from the real gate (Module A) — never a boot-time const.
   const STAKES_WAIT_MS = stakesWaitMs();
@@ -2537,13 +2827,10 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // A chat PINNED to a lead model (crossmodel_chats.leadModel — the user's / owner's explicit pick) never takes an
   // automatic swap: neither the Quick lane nor the per-turn model pick (2026-10-04; explicit choices win).
   const chatLeadPinned = !!chatLeadOverrideForRun(leadOverrideRow);
-  // Ghost mode (owner 2026-10-22): a ghost run with a LIVE designation is
-  // pinned to it — the Quick lane, per-turn model pick, role picks and lane
-  // checker never swap a leg off the designated model (they would re-route
-  // ghost content to a cloud model). Same rule as a chat lead pin.
-  const ghostPinned = ghostRun && !!ghostEndpoint.spec;
+  // `ghostPinned`, `laneTurn`, `turnPlanCanaryPromise`, and `laneAccessPromise` were
+  // hoisted above `buildChatQueryContext` (Wave 10C) to overlap context hydration.
   const turnPlanMayAct = !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !isCouncilMode && !args.escalation && !chatLeadPinned && !ghostPinned
-    && (decisionMode(TURN_PLAN_PURPOSE) === 'act' || await turnPlanCanaryIncludes(userId ?? null).catch(() => false));
+    && (decisionMode(TURN_PLAN_PURPOSE) === 'act' || await turnPlanCanaryPromise);
   // ── Lane depth (roster 2026-10-06 A-2 / A-4, platform/lane-depth.ts): on a human plain-chat turn the turn plan's LANE
   // may set the checker (standard ⇒ none, checked ⇒ one) and, with no usable answer, the lane fail-open runs "standard
   // on the seat". Per-feature store flags + the operator's configured canary (empty by default); every failure keeps
@@ -2552,9 +2839,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // to a lead model keeps its pin (the pin is the lead MODEL, never the depth).
   // laneTurn = a human plain-chat turn the lane_depth row describes (a research-routed council included);
   // laneEligible = one whose checker / fail-open the lane may set (never a council run).
-  const laneTurn = !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !args.escalation;
   const laneEligible = laneTurn && !isCouncilMode;
-  const laneAccess: LaneDepthAccess | null = laneTurn ? await laneDepthFor(userId ?? null).catch(() => null) : null;
+  const laneAccess: LaneDepthAccess | null = await laneAccessPromise;
   const laneAwait = laneEligible && !!laneAccess && (laneAccess.acts.checker || laneAccess.acts.failOpen);
   let laneDecision: LaneDepthRunDecision | null = null;
   if (turnPlanPromise && (turnPlanMayAct || laneAwait)) {
@@ -2616,6 +2902,11 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   let rolePicks: RolePickResult | null = null;
   // Checker fallback: the admin's custom fallback for the seat, or the SEAT itself once a picked checker runs.
   let checkerFallbackModel = doubleCheckerFallback;
+  // Wave 10C: overlap quickWebCapDecision with role-pick resolution / servability probes
+  // so store policy lookup never sits serially on the Quick-lane TTFT path.
+  const quickWebCapPromise = quickLaneModel
+    ? quickWebCapDecision(userId ?? null).catch(() => null)
+    : Promise.resolve(null);
   // Which harness pick replaced the seat checker this turn (role pick C-3 wins over the lane pool A-2); null = the seat.
   let checkerPickedBy: 'role' | 'lane' | null = null;
   if (!isSupervisorChat && !runIsMachineTriggered && !chatLeadPinned && !ghostPinned) {
@@ -2689,7 +2980,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   let quickWebCaps: WebToolCaps | null = null;
   let quickWebCapCanary = false;
   if (quickLaneModel) {
-    const d = await quickWebCapDecision(userId ?? null).catch(() => null);
+    const d = await quickWebCapPromise;
     if (d && d.mode !== 'off') { quickWebCaps = quickWebToolCaps(d.acts ? 'act' : 'shadow'); quickWebCapCanary = d.canary; }
   }
   if (quickLaneModel) {
@@ -2813,6 +3104,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // already says the checker is "a DIFFERENT frontier model" — the guard makes it true.
   // Decided AFTER the lead/checker picks so it sees what the turn will actually run.
   const leadSpecForChecker = quickLaneModel ?? pickedLeadModel ?? seatOrchestrator;
+  // Wave 10C: overlap adaptive-history provider context lookup with checker-pool resolution.
+  const useAdaptiveHistory = !isSupervisorChat && Array.isArray(ctx.untruncatedHistory) && ctx.untruncatedHistory.length > 0;
+  const prefetchedOrchestratorContextCharsPromise: Promise<number | null> | null = (useAdaptiveHistory && !args.userImages?.length)
+    ? resolveProviderForRun(leadSpecForChecker, runUserId)
+      .then((p) => (typeof p?.contextChars === 'number' ? p.contextChars : null))
+      .catch(() => null)
+    : null;
   // Autonomous checker architecture: resolve the admin-selected Checker models
   // pool (falling back to legacy double_checker + triple_checker seats when no
   // pool is stored). Automatic hardcoded parallel Double Checker spawning is
@@ -3586,8 +3884,17 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   });
   const messagingVoiceBlock = messagingChannel ? messagingChannelVoiceBlock(messagingChannel) : '';
   const voiceBlock = [baseVoiceBlock, messagingVoiceBlock].filter(Boolean).join('\n\n');
+  // Freshness by default: a human plain-chat turn whose question text carries a
+  // time-sensitive cue receives the turn-scoped freshness doctrine note (kept
+  // out of messages[0] when useKvCacheSplit is active so multi-turn KV prefix
+  // stays byte-stable).
+  const freshnessCue = !runIsMachineTriggered && !isSupervisorChat && !isCouncil && !args.escalation
+    && timeSensitiveQuestion(ctx.queryMessage);
+  const freshnessNote = freshnessCue
+    ? freshnessDefaultNote({ webSearchConfigured: !webSearchMissingOnInstance() })
+    : '';
   const buildVolatileTurnDoctrineNotes = () => (useKvCacheSplit
-    ? [videoNote, youtubeNote, deadlineNote].filter(Boolean).join('\n\n')
+    ? [freshnessNote, videoNote, youtubeNote, deadlineNote].filter(Boolean).join('\n\n')
     : '');
   const buildDoctrine = () => (isCouncil
     ? councilLeadDoctrine({
@@ -3596,7 +3903,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       autonomousStarted: isCouncil && councilPeers.length > 0,
       ...platformDoctrine,
     })
-    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', useKvCacheSplit ? '' : videoNote, useKvCacheSplit ? '' : youtubeNote, consultRow].filter(Boolean).join('\n\n'), deadlineNote: useKvCacheSplit ? '' : deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine }));
+    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', useKvCacheSplit ? '' : freshnessNote, useKvCacheSplit ? '' : videoNote, useKvCacheSplit ? '' : youtubeNote, consultRow].filter(Boolean).join('\n\n'), deadlineNote: useKvCacheSplit ? '' : deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine }));
   let doctrine = buildDoctrine();
 
   // Checker-draft injection (the forced-SERP handoff is gone — owner
@@ -4019,11 +4326,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // Memory/Context Phase 1: for non-supervisor chats with real loaded history, size
   // conversation history to the active orchestrator seat's real context window
   // (1M / 256k / standard) and carry volatile turn context + earlier-history pointer.
-  const useAdaptiveHistory = !isSupervisorChat && Array.isArray(ctx.untruncatedHistory) && ctx.untruncatedHistory.length > 0;
   const orchestratorContextChars = useAdaptiveHistory
-    ? await resolveProviderForRun(orchestratorModel, runUserId)
-      .then((p) => (typeof p?.contextChars === 'number' ? p.contextChars : null))
-      .catch(() => null)
+    ? (prefetchedOrchestratorContextCharsPromise && orchestratorModel === leadSpecForChecker
+        ? await prefetchedOrchestratorContextCharsPromise
+        : await resolveProviderForRun(orchestratorModel, runUserId)
+          .then((p) => (typeof p?.contextChars === 'number' ? p.contextChars : null))
+          .catch(() => null))
     : null;
   const adaptiveHistory = useAdaptiveHistory
     ? applyAdaptiveHistoryWindow(ctx.untruncatedHistory!, {
@@ -4245,6 +4553,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       adapter.handle(type, data);
     },
     isCancelled: args.isCancelled,
+    onHumanWaitMs: (ms: number) => {
+      if (Number.isFinite(ms) && ms > 0) humanWaitOffsetMs += ms;
+    },
     ...(spawnEndsTurn
       ? {
         endTurnAfterToolRound: () => {
@@ -4517,17 +4828,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       ? evaluateQuickLaneEscalation({ finalText: quickText, parts: quickParts, webCapRefused, replayUnsafeToolFired: false })
       : null;
     if (quickVerdict.escalate) {
-      const escalationTarget = await (async (): Promise<string | null> => {
-        if (seatOrchestrator && seatOrchestrator !== orchestratorModel
-          && !(await seatUnservableReason(seatOrchestrator, runUserId).catch(() => 'probe failed'))) return seatOrchestrator;
-        if (orchestratorCustomFallback && orchestratorCustomFallback !== orchestratorModel
-          && !(await seatUnservableReason(orchestratorCustomFallback, runUserId).catch(() => 'probe failed'))) return orchestratorCustomFallback;
-        for (const builtinCandidate of LEAD_BUILTIN_FALLBACK_ORDER) {
-          if (builtinCandidate === orchestratorModel) continue;
-          if (!(await seatUnservableReason(builtinCandidate, runUserId).catch(() => 'probe failed'))) return builtinCandidate;
-        }
-        return null;
-      })();
+      const escalationTarget = await resolveQuickEscalationTarget({
+        quickModel: orchestratorModel,
+        seatOrchestrator,
+        orchestratorCustomFallback,
+        builtinFallbackOrder: LEAD_BUILTIN_FALLBACK_ORDER,
+        unservableReason: (spec) => seatUnservableReason(spec, runUserId),
+      });
       if (escalationTarget) {
         const failedQuickSeat = orchestratorModel;
         const evidence = summarizeToolEvidence(result.parts);
@@ -4574,6 +4881,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
               model: failedQuickSeat,
               reason: quickVerdict.reason ?? 'unproductive_retrieval_shrug',
               escalated: escalatedOk,
+              escalationTarget,
+              sameModelUpgrade: escalationTarget === failedQuickSeat,
               webToolCalls,
               webCapRefused,
             },
@@ -8588,24 +8897,27 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
             .filter(Boolean),
         ));
         const ownerWatchTurn = machineRun && args.messageOrigin === 'schedule' && !isSupervisorChat;
-        void import('../skills/self-improvement-executor.service')
-          .then((m) => m.scheduleSelfImprovementReview({
-            userId,
-            chatId,
-            assistantMessageId: assistantRowId,
-            userMessage: args.machineWakeOriginalMessage ?? message,
-            assistantReply: finalText,
-            toolNames,
-            loadedSkills,
-            ghostMode: ghostRun,
-            sharedParticipantTurn,
-            readsUserMemory: !ownerMemoryRestricted,
-            untrustedExternalOrigin,
-            unattended: machineRun,
-            ownerWatchTurn,
-            projectId: ctx.projectId,
-          }))
-          .catch(() => {});
+        void trackBackground(
+          import('../skills/self-improvement-executor.service')
+            .then((m) => m.runSelfImprovementReview({
+              userId,
+              chatId,
+              assistantMessageId: assistantRowId,
+              userMessage: args.machineWakeOriginalMessage ?? message,
+              assistantReply: finalText,
+              toolNames,
+              loadedSkills,
+              ghostMode: ghostRun,
+              sharedParticipantTurn,
+              readsUserMemory: !ownerMemoryRestricted,
+              untrustedExternalOrigin,
+              unattended: machineRun,
+              ownerWatchTurn,
+              projectId: ctx.projectId,
+            }))
+            .catch(() => {}),
+          'self-improvement-review',
+        );
       }
     }
     }

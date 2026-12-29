@@ -1119,6 +1119,32 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const attachedNotesPromise = (chatId && userId && !ownerMemoryRestricted)
     ? Promise.resolve().then(() => attachedNotesBlockFor(chatId, userId)).then((v) => v || '').catch(() => '')
     : Promise.resolve('');
+  const findingBundlePromise: Promise<{ contextBlock: string; retrievalTerms: string | null }> = (chatId && userId && !ownerMemoryRestricted)
+    ? import('../task-board/finding-chat.service')
+        .then(async (m) => {
+          if (typeof m?.loadFindingChatBundle === 'function') {
+            return m.loadFindingChatBundle(userId, chatId);
+          }
+          const contextBlock = typeof m?.loadFindingChatContextBlock === 'function'
+            ? (await m.loadFindingChatContextBlock(userId, chatId)) || ''
+            : '';
+          return { contextBlock, retrievalTerms: null };
+        })
+        .catch(() => ({ contextBlock: '', retrievalTerms: null }))
+    : Promise.resolve({ contextBlock: '', retrievalTerms: '' });
+  const findingCtxPromise = findingBundlePromise.then((b) => b.contextBlock || '');
+  // Wave 10C: hoist t=0 independent supervisor reads above Step 1a so they
+  // overlap chat-row, folder-chain, and project-scope lookups.
+  const supervisorJournalPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_RUN_JOURNAL_DISABLED !== '1')
+    ? import('../coding/run-journal.service')
+        .then((m: any) => (typeof m?.buildSupervisorJournalBlock === 'function' ? m.buildSupervisorJournalBlock(chatId).catch(() => '') : ''))
+        .catch(() => '')
+    : Promise.resolve('');
+  const supervisorRecallPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_STATE_RECALL_DISABLED !== '1')
+    ? import('../platform/supervisor-state-memory')
+        .then((m: any) => (typeof m?.buildSupervisorStateRecallBlock === 'function' ? m.buildSupervisorStateRecallBlock(chatId, retrievalMessage, 5).catch(() => '') : ''))
+        .catch(() => '')
+    : Promise.resolve('');
 
   // 1a. Determine project context early (needed for RAG)
   let projectId: string | null = null;
@@ -1137,6 +1163,10 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // memory, personal integrations, and personal cross-project blends so private data
   // never leaks into a shared project transcript.
   let multiMemberProjectIsolated = false;
+  // Wave 10C: launch resolveProjectRetrievalScope concurrently inside Step 1a alongside
+  // shared-project / folder-prompt / workspace-ancestor reads instead of awaiting it serially after Step 1a.
+  type RawScopeOutcome = { ok: true; scope: ProjectRetrievalScope } | { ok: false; err: unknown };
+  let rawProjectScopePromise: Promise<RawScopeOutcome> | null = null;
   if (userId && chatId) {
     try {
       const chatRec = args.preloadedChatRec !== undefined
@@ -1168,6 +1198,15 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       }
       projectName = chatRec?.project?.name || null;
       let projectRepoUrl: string | null = (chatRec?.project as any)?.repoUrl || null;
+      if (projectId && !ownerMemoryRestricted) {
+        const pid = projectId;
+        rawProjectScopePromise = Promise.resolve()
+          .then(() => resolveProjectRetrievalScope(pid, userId))
+          .then(
+            (scope): RawScopeOutcome => ({ ok: true, scope }),
+            (err): RawScopeOutcome => ({ ok: false, err }),
+          );
+      }
       // Unified Session: a chat in a subfolder of a repo-backed folder inherits
       // its nearest workspace ancestor's repoUrl so [LINKED REPOSITORIES] is
       // always available across nested folders. Run concurrently with the
@@ -1219,45 +1258,12 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const trivialAck = !args.machineWake && !args.isSupervisorChat && !args.additionalContext && !!chatId && isTrivialAckMessage(retrievalMessage);
   const personalMemoryIsolated = ownerMemoryRestricted || multiMemberProjectIsolated;
 
-  let projectScopePromise: Promise<ProjectRetrievalScope> | null = null;
-  let resolvedCardScope: ProjectRetrievalScope | null = null;
-  let scopeFailed = false;
-  if (userId && chatId && projectId && projectName && !ownerMemoryRestricted) {
-    const pid = projectId;
-    projectScopePromise = resolveProjectRetrievalScope(pid, userId).then((scope) =>
-      multiMemberProjectIsolated ? { ...scope, crossProjectMemory: false, blendUserId: undefined } : scope,
-    );
-    projectScopePromise.catch(() => undefined);
-    try {
-      resolvedCardScope = await projectScopePromise;
-    } catch {
-      resolvedCardScope = null;
-      scopeFailed = true;
-    }
-  } else if (userId && chatId && !ownerMemoryRestricted && projectId) {
-    try {
-      resolvedCardScope = await resolveProjectRetrievalScope(projectId, userId);
-    } catch {
-      resolvedCardScope = null;
-      scopeFailed = true;
-    }
-  }
-
-  const retrievalQuery = retrievalMessage;
+  let retrievalQuery = retrievalMessage;
   const recallTimeoutMs = args.machineWake ? MACHINE_WAKE_CONTEXT_TIMEOUT_MS : INTERACTIVE_RECALL_CEILING_MS;
   const ragGhostOpt = chatGhostMode ? { ghostMode: true as const } : undefined;
-  const tocChainIds = projectId && !projectMemoryIsolated
-    ? (resolvedCardScope?.ragScopeIds ?? [projectId])
-    : [];
-  const tocSharedRestricted = ownerMemoryRestricted || !!args.sharedTurn;
-  const crossProjectMemory = multiMemberProjectIsolated || tocSharedRestricted
-    ? false
-    : projectId === null
-      ? true
-      : (resolvedCardScope ? resolvedCardScope.crossProjectMemory : false);
-  const skipEpisodicRecall = (!!projectScopePromise && !crossProjectMemory) || trivialAck;
 
-  // Kick off ALL remaining independent metadata reads & semantic recall legs IN PARALLEL.
+  // Wave 10C: kick off ALL scope-independent metadata reads IMMEDIATELY once
+  // `personalMemoryIsolated` is resolved — concurrently with project scope resolution.
   const fleetNoticePromise = (userId && !personalMemoryIsolated)
     ? Promise.resolve().then(() => fleetNoticeBlockFor(userId)).then((v) => v || '').catch(() => '')
     : Promise.resolve('');
@@ -1267,16 +1273,150 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const fallbackNotePromise = (args.isSupervisorChat || personalMemoryIsolated)
     ? Promise.resolve('')
     : Promise.resolve().then(() => connectorFallbackNoteFor(userId)).then((v) => v || '').catch(() => '');
-  const supervisorJournalPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_RUN_JOURNAL_DISABLED !== '1')
-    ? import('../coding/run-journal.service')
-        .then((m: any) => (typeof m?.buildSupervisorJournalBlock === 'function' ? m.buildSupervisorJournalBlock(chatId).catch(() => '') : ''))
-        .catch(() => '')
-    : Promise.resolve('');
-  const supervisorRecallPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_STATE_RECALL_DISABLED !== '1')
-    ? import('../platform/supervisor-state-memory')
-        .then((m: any) => (typeof m?.buildSupervisorStateRecallBlock === 'function' ? m.buildSupervisorStateRecallBlock(chatId, retrievalMessage, 5).catch(() => '') : ''))
-        .catch(() => '')
-    : Promise.resolve('');
+
+  type EnrichedLegOutcome = {
+    conversationHistory: ConversationMessage[];
+    rawFullHistory: ConversationMessage[];
+    memoryContext: string | undefined;
+    langGraphProjectStateBlock: string;
+    enrichedTopicShifted: boolean | undefined;
+  };
+  const startEnrichedLeg = (effectiveRetrievalQuery: string, skipEpisodic: boolean): Promise<EnrichedLegOutcome> => (async () => {
+    let conversationHistory: ConversationMessage[] = [];
+    let rawFullHistory: ConversationMessage[] = [];
+    let memoryContext: string | undefined;
+    let langGraphProjectStateBlock = '';
+    let enrichedTopicShifted: boolean | undefined;
+
+    if (userId) {
+      if (isCircuitBreakerOpen()) {
+        logger.info('Pipeline loadContext: circuit breaker OPEN — skipping getEnrichedContext, using direct DB load');
+        if (chatId) {
+          const ctx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
+          conversationHistory = ctx.conversationHistory;
+          rawFullHistory = ctx.fullHistory?.length ? ctx.fullHistory : ctx.conversationHistory;
+          memoryContext = ctx.userMemoryBlock || undefined;
+        }
+      } else {
+        const CONTEXT_TIMEOUT_MS = args.machineWake ? MACHINE_WAKE_CONTEXT_TIMEOUT_MS : USER_TURN_CONTEXT_TIMEOUT_MS;
+        try {
+          let contextTimer: NodeJS.Timeout | undefined;
+          const enrichedCtx = await Promise.race([
+            getEnrichedContext({
+              userId,
+              chatId: chatId || null,
+              projectId,
+              userMessage: effectiveRetrievalQuery,
+              deepHistory: args.machineWake,
+              excludeMessageId: args.excludeMessageId,
+              ...(args.historyBeforeDate ? { historyBeforeDate: args.historyBeforeDate } : {}),
+              ...(projectMemoryIsolated ? { skipProjectState: true } : {}),
+              ...(skipEpisodic ? { skipEpisodicRecall: true } : {}),
+              ...(chatGhostMode ? { ghostMode: true } : {}),
+            }),
+            new Promise<never>((_, reject) => {
+              contextTimer = setTimeout(() => reject(new Error(`getEnrichedContext timed out after ${CONTEXT_TIMEOUT_MS}ms`)), CONTEXT_TIMEOUT_MS);
+              contextTimer.unref?.();
+            }),
+          ]).finally(() => { if (contextTimer) clearTimeout(contextTimer); });
+          conversationHistory = enrichedCtx.conversationHistory;
+          rawFullHistory = enrichedCtx.fullHistory?.length ? enrichedCtx.fullHistory : enrichedCtx.conversationHistory;
+          memoryContext = enrichedCtx.userMemoryBlock || undefined;
+          langGraphProjectStateBlock = enrichedCtx.projectStateBlock;
+          if (typeof enrichedCtx.topicShifted === 'boolean') {
+            enrichedTopicShifted = enrichedCtx.topicShifted && isActiveSessionHistory(rawFullHistory)
+              ? false
+              : enrichedCtx.topicShifted;
+          }
+          recordContextSuccess();
+          logger.info(
+            `Pipeline loadContext: historyLen=${conversationHistory.length}, ` +
+            `hasUserMem=${!!memoryContext}, hasProjectState=${!!langGraphProjectStateBlock}`
+          );
+
+          // Only fall back to a second direct loadChatContext when the enriched load
+          // actually errored (or an untyped legacy mock omitted `historyLoadError`).
+          // On a clean Turn-1 new chat (`historyLoadError === false`), skip the duplicate DB query.
+          if (conversationHistory.length === 0 && chatId && enrichedCtx.historyLoadError !== false) {
+            const fallbackCtx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
+            if (fallbackCtx.conversationHistory.length > 0) {
+              conversationHistory = fallbackCtx.conversationHistory;
+              rawFullHistory = fallbackCtx.fullHistory?.length ? fallbackCtx.fullHistory : fallbackCtx.conversationHistory;
+              logger.warn(`Pipeline loadContext: memory pipeline returned empty history for chat ${chatId} but the DB holds ${conversationHistory.length} message(s) — recovered via direct DB load`);
+            } else {
+              logger.debug(`Pipeline loadContext: no prior messages for chat ${chatId} (first turn) — nothing to recover`);
+            }
+          }
+        } catch (err: any) {
+          recordContextFailure();
+          logger.warn(`Pipeline: memory context failed, using basic (chat ${chatId ? chatId.slice(0, 8) : '-'}, ${args.machineWake ? 'machine wake' : 'user turn'}, deadline ${CONTEXT_TIMEOUT_MS}ms): ${err?.message ?? err}`);
+          if (chatId) {
+            const ctx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
+            conversationHistory = ctx.conversationHistory;
+            rawFullHistory = ctx.fullHistory?.length ? ctx.fullHistory : ctx.conversationHistory;
+            memoryContext = ctx.userMemoryBlock || undefined;
+          }
+        }
+      }
+    } else if (sessionId) {
+      const anonCtx = await contextService.loadSessionContext(sessionId);
+      conversationHistory = anonCtx.conversationHistory;
+      rawFullHistory = anonCtx.fullHistory?.length ? anonCtx.fullHistory : anonCtx.conversationHistory;
+      memoryContext = anonCtx.userMemoryBlock || undefined;
+    }
+    return { conversationHistory, rawFullHistory, memoryContext, langGraphProjectStateBlock, enrichedTopicShifted };
+  })();
+
+  // Wave 10C: whenever Leg A does NOT depend on resolved project scope (anonymous,
+  // circuit-breaker-open, projectless, ownerMemoryRestricted, or multiMemberProjectIsolated),
+  // launch Leg A IMMEDIATELY in parallel with scope resolution.
+  const hasNamedProjectScope = Boolean(userId && chatId && projectId && projectName && !ownerMemoryRestricted);
+  const canStartEnrichedEarly = !userId || isCircuitBreakerOpen() || !projectId || ownerMemoryRestricted || multiMemberProjectIsolated;
+  let enrichedLegPromise: Promise<EnrichedLegOutcome> | null = canStartEnrichedEarly
+    ? startEnrichedLeg(retrievalQuery, (hasNamedProjectScope && multiMemberProjectIsolated) || trivialAck)
+    : null;
+
+  let resolvedCardScope: ProjectRetrievalScope | null = null;
+  let scopeFailed = false;
+  let scopeFailureErr: unknown = null;
+  if (userId && chatId && !ownerMemoryRestricted && projectId) {
+    const scopeRes = rawProjectScopePromise
+      ? await rawProjectScopePromise
+      : await resolveProjectRetrievalScope(projectId, userId).then(
+          (scope): RawScopeOutcome => ({ ok: true, scope }),
+          (err): RawScopeOutcome => ({ ok: false, err }),
+        );
+    if (scopeRes.ok) {
+      resolvedCardScope = multiMemberProjectIsolated
+        ? { ...scopeRes.scope, crossProjectMemory: false, blendUserId: undefined }
+        : scopeRes.scope;
+    } else {
+      resolvedCardScope = null;
+      scopeFailed = true;
+      scopeFailureErr = scopeRes.err;
+    }
+  }
+
+  const tocChainIds = projectId && !projectMemoryIsolated
+    ? (resolvedCardScope?.ragScopeIds ?? [projectId])
+    : [];
+  const tocSharedRestricted = ownerMemoryRestricted || !!args.sharedTurn;
+  const crossProjectMemory = multiMemberProjectIsolated || tocSharedRestricted
+    ? false
+    : projectId === null
+      ? true
+      : (resolvedCardScope ? resolvedCardScope.crossProjectMemory : false);
+  const skipEpisodicRecall = (hasNamedProjectScope && !crossProjectMemory) || trivialAck;
+  if (crossProjectMemory && userId && chatId) {
+    const bundle = await findingBundlePromise;
+    const cardTerms = bundle.retrievalTerms !== null
+      ? bundle.retrievalTerms
+      : await import('../task-board/finding-chat.service')
+          .then((m) => (typeof m?.loadFindingChatRetrievalTerms === 'function' ? m.loadFindingChatRetrievalTerms(userId, chatId) : ''))
+          .catch(() => '');
+    if (cardTerms) retrievalQuery = `${retrievalMessage}\n${cardTerms}`.trim();
+  }
+
   const unifiedBridgePromise = (userId && !ownerMemoryRestricted && !multiMemberProjectIsolated && !chatGhostMode)
     ? raceBounded(
         import('../memory/unified-context-bridge')
@@ -1322,88 +1462,9 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
         .catch(() => '')
     : Promise.resolve('');
 
-  const enrichedLegPromise = (async () => {
-    let conversationHistory: ConversationMessage[] = [];
-    let rawFullHistory: ConversationMessage[] = [];
-    let memoryContext: string | undefined;
-    let langGraphProjectStateBlock = '';
-    let enrichedTopicShifted: boolean | undefined;
-
-    if (userId) {
-      if (isCircuitBreakerOpen()) {
-        logger.info('Pipeline loadContext: circuit breaker OPEN — skipping getEnrichedContext, using direct DB load');
-        if (chatId) {
-          const ctx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
-          conversationHistory = ctx.conversationHistory;
-          rawFullHistory = ctx.fullHistory?.length ? ctx.fullHistory : ctx.conversationHistory;
-          memoryContext = ctx.userMemoryBlock || undefined;
-        }
-      } else {
-        const CONTEXT_TIMEOUT_MS = args.machineWake ? MACHINE_WAKE_CONTEXT_TIMEOUT_MS : USER_TURN_CONTEXT_TIMEOUT_MS;
-        try {
-          let contextTimer: NodeJS.Timeout | undefined;
-          const enrichedCtx = await Promise.race([
-            getEnrichedContext({
-              userId,
-              chatId: chatId || null,
-              projectId,
-              userMessage: retrievalQuery,
-              deepHistory: args.machineWake,
-              excludeMessageId: args.excludeMessageId,
-              ...(args.historyBeforeDate ? { historyBeforeDate: args.historyBeforeDate } : {}),
-              ...(projectMemoryIsolated ? { skipProjectState: true } : {}),
-              ...(skipEpisodicRecall ? { skipEpisodicRecall: true } : {}),
-              ...(chatGhostMode ? { ghostMode: true } : {}),
-            }),
-            new Promise<never>((_, reject) => {
-              contextTimer = setTimeout(() => reject(new Error(`getEnrichedContext timed out after ${CONTEXT_TIMEOUT_MS}ms`)), CONTEXT_TIMEOUT_MS);
-              contextTimer.unref?.();
-            }),
-          ]).finally(() => { if (contextTimer) clearTimeout(contextTimer); });
-          conversationHistory = enrichedCtx.conversationHistory;
-          rawFullHistory = enrichedCtx.fullHistory?.length ? enrichedCtx.fullHistory : enrichedCtx.conversationHistory;
-          memoryContext = enrichedCtx.userMemoryBlock || undefined;
-          langGraphProjectStateBlock = enrichedCtx.projectStateBlock;
-          if (typeof enrichedCtx.topicShifted === 'boolean') {
-            enrichedTopicShifted = enrichedCtx.topicShifted && isActiveSessionHistory(rawFullHistory)
-              ? false
-              : enrichedCtx.topicShifted;
-          }
-          recordContextSuccess();
-          logger.info(
-            `Pipeline loadContext: historyLen=${conversationHistory.length}, ` +
-            `hasUserMem=${!!memoryContext}, hasProjectState=${!!langGraphProjectStateBlock}`
-          );
-
-          if (conversationHistory.length === 0 && chatId) {
-            const fallbackCtx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
-            if (fallbackCtx.conversationHistory.length > 0) {
-              conversationHistory = fallbackCtx.conversationHistory;
-              rawFullHistory = fallbackCtx.fullHistory?.length ? fallbackCtx.fullHistory : fallbackCtx.conversationHistory;
-              logger.warn(`Pipeline loadContext: memory pipeline returned empty history for chat ${chatId} but the DB holds ${conversationHistory.length} message(s) — recovered via direct DB load`);
-            } else {
-              logger.debug(`Pipeline loadContext: no prior messages for chat ${chatId} (first turn) — nothing to recover`);
-            }
-          }
-        } catch (err: any) {
-          recordContextFailure();
-          logger.warn(`Pipeline: memory context failed, using basic (chat ${chatId ? chatId.slice(0, 8) : '-'}, ${args.machineWake ? 'machine wake' : 'user turn'}, deadline ${CONTEXT_TIMEOUT_MS}ms): ${err?.message ?? err}`);
-          if (chatId) {
-            const ctx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
-            conversationHistory = ctx.conversationHistory;
-            rawFullHistory = ctx.fullHistory?.length ? ctx.fullHistory : ctx.conversationHistory;
-            memoryContext = ctx.userMemoryBlock || undefined;
-          }
-        }
-      }
-    } else if (sessionId) {
-      const anonCtx = await contextService.loadSessionContext(sessionId);
-      conversationHistory = anonCtx.conversationHistory;
-      rawFullHistory = anonCtx.fullHistory?.length ? anonCtx.fullHistory : anonCtx.conversationHistory;
-      memoryContext = anonCtx.userMemoryBlock || undefined;
-    }
-    return { conversationHistory, rawFullHistory, memoryContext, langGraphProjectStateBlock, enrichedTopicShifted };
-  })();
+  if (!enrichedLegPromise) {
+    enrichedLegPromise = startEnrichedLeg(retrievalQuery, skipEpisodicRecall);
+  }
 
   type RagLearningsOutcome = {
     branch: 'project' | 'isolated_agent' | 'global' | 'none';
@@ -1423,7 +1484,8 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       if (trivialAck) return { ...empty, branch: 'project' };
       try {
         if (scopeFailed || !resolvedCardScope) {
-          await (projectScopePromise ?? resolveProjectRetrievalScope(projectId, userId));
+          if (scopeFailureErr !== null) throw scopeFailureErr;
+          await resolveProjectRetrievalScope(projectId, userId);
         }
         const resolvedScope = resolvedCardScope ?? await resolveProjectRetrievalScope(projectId, userId);
         const { ragScopeIds } = resolvedScope;
@@ -1582,6 +1644,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     ragOutcome,
     staticUnifiedBridgeBlock,
     staticMemoryTocBlock,
+    staticFindingContextBlock,
     volatileGraphBlock,
     supervisorJournalBlock,
     supervisorStateRecall,
@@ -1596,6 +1659,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     ragLearningsLegPromise,
     unifiedBridgePromise,
     memoryTocPromise,
+    findingCtxPromise,
     graphRecallPromise,
     supervisorJournalPromise,
     supervisorRecallPromise,
@@ -1763,6 +1827,10 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     }
   }
 
+  if (staticFindingContextBlock) {
+    systemContext = systemContext ? `${systemContext}\n\n${staticFindingContextBlock}` : staticFindingContextBlock;
+  }
+
   if (notesBlockResolved) {
     staticNotesBlock = notesBlockResolved;
     systemContext = `${systemContext}\n\n${notesBlockResolved}`;
@@ -1836,6 +1904,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       staticProjectStandingBlock || standingBlock,
       staticUnifiedBridgeBlock,
       staticMemoryTocBlock,
+      staticFindingContextBlock,
       staticUploadsBlock,
       staticNotesBlock,
       staticSharedBlock,

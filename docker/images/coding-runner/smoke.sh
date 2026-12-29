@@ -162,7 +162,8 @@ echo "language servers (uid 1001, no network): ok ($(run 'echo "typescript-langu
 echo "session (uid 1001, no network): ok ($(run 'echo "node $(node --version) npm $(npm --version) yarn $(yarn --version) corepack $(corepack --version) $(python3 --version) $(git --version | cut -d" " -f3 | sed "s/^/git /") $(g++ -dumpversion | sed "s/^/g++ /")"'))"
 
 # ── 4. the chat code interpreter's sandbox (run_python) ─────────────────────
-# chat-python-sandbox.ts chatPythonCreateArgs, flag for flag.
+# chat-python-sandbox.ts chatPythonCreateArgs, flag for flag (HARDENED_CREATE_ARGS
+# with the pid ceiling tightened to CHAT_PYTHON_LIMITS.pids, plus SANDBOX_ENV).
 docker run -d --name $n-py --label digby.chat.python=chat-py-smoke --label digby.chat.python.chat=smoke \
   --init --user 1001:1001 --network none --read-only \
   --tmpfs /work:rw,nosuid,nodev,size=1g,uid=1001,gid=1001,mode=0700 \
@@ -207,3 +208,30 @@ rc=$?
 set -e
 [ "$rc" = 124 ] || fail "wall-clock kill answered $rc, not 124"
 echo "chat code interpreter sandbox (no network, read-only root): ok ($(docker exec $n-py python3 -c 'import numpy, pandas, matplotlib, openpyxl, pyarrow; print(f"numpy {numpy.__version__} pandas {pandas.__version__} matplotlib {matplotlib.__version__} openpyxl {openpyxl.__version__} pyarrow {pyarrow.__version__}")'))"
+
+# ── 5. the LOCAL video-generation model seat (free/local, opt-in weights) ────
+# digby-video-serve must answer the OpenAI-Videos contract the backend's LOCAL
+# leg speaks (video-generate.ts DIGBY_VIDEO_LOCAL_URL) — with NO weights in the
+# image: the selftest proves the full job lifecycle against a stub engine, and
+# a live server on loopback (no external network) answers /health honestly,
+# 503s every submit with the install hint, and 404s unknown jobs. The weights
+# themselves are the operator's digby-video-install step (multi-GB, opt-in) —
+# never a build-time layer and never a paid provider.
+[ "$(sh_in "$IMG" 'digby-video-serve --selftest')" ] || fail 'video seat selftest produced no output'
+sh_in "$IMG" 'digby-video-serve --selftest' >/dev/null || fail 'video seat selftest failed'
+[ "$(sh_in "$IMG" 'python3 /opt/digby-video/engine.py --plan --prompt x --out /dev/null')" != '' ] || fail 'video engine --plan produced no output'
+live=$(docker run --rm --network none --entrypoint sh "$IMG" -c '
+  digby-video-serve --host 127.0.0.1 --port 8945 >/tmp/video-serve.log 2>&1 &
+  srv=$!
+  for i in $(seq 1 50); do curl -fsS http://127.0.0.1:8945/health >/dev/null 2>&1 && break; sleep 0.1; done
+  echo "health=$(curl -fsS http://127.0.0.1:8945/health)"
+  echo "submit=$(curl -sS -o /tmp/submit.body -w "%{http_code}" -H "Content-Type: application/json" -d "{\"model\":\"wan2.1-t2v-1.3b\",\"prompt\":\"a smoke test clip\",\"seconds\":\"5\",\"size\":\"832x480\"}" http://127.0.0.1:8945/videos) $(head -c 120 /tmp/submit.body)"
+  echo "job404=$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8945/videos/deadbeef01)"
+  kill $srv 2>/dev/null
+  wait $srv 2>/dev/null
+  exit 0')
+echo "$live" | grep -q 'health={"ok": true, "installed": false' || fail "video seat health: $live"
+echo "$live" | grep -q '^submit=503 ' || fail "video seat submit (no weights) must answer 503: $live"
+echo "$live" | grep -q 'not installed' || fail "video seat 503 must carry the install hint: $live"
+echo "$live" | grep -q '^job404=404' || fail "video seat unknown job must 404: $live"
+echo "video-generation seat (local, no weights — honest 503 + contract): ok"

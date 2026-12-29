@@ -23,6 +23,8 @@ import { LoadErrorState } from '@/components/ui/load-error-state';
 import { relativeTime, absoluteDate } from '@/lib/relative-time';
 import { KeyRound, Loader2, Plus, Trash2, Copy, Check, AlertTriangle } from 'lucide-react';
 import { DigbyCliCard } from './DigbyCliCard';
+import { RemoteMcpCard } from './RemoteMcpCard';
+import { LocalFoldersSection } from './LocalFoldersSection';
 
 const SCOPES: { id: AgentTokenScope; blurb: string }[] = [
   { id: 'chats:read',      blurb: 'List chats and read live chat status.' },
@@ -31,6 +33,10 @@ const SCOPES: { id: AgentTokenScope; blurb: string }[] = [
   { id: 'folders:write',   blurb: 'Create, edit, move, and delete folders.' },
   { id: 'schedules:write', blurb: 'Create, list, and cancel scheduled chat runs.' },
   { id: 'code:run',        blurb: 'Start and run coding sessions, including the Digby CLI on your own checkout. Powerful — grant sparingly.' },
+  { id: 'account:read',    blurb: 'Read your account setup, memory, saved prompts, skills, approval rules, and connectors. Never a password or key.' },
+  { id: 'account:write',   blurb: 'Manage saved prompts, create or edit scan-checked user skills, and add approval rules that make Digby more careful (never looser).' },
+  { id: 'notes:read',      blurb: 'List and read your notes.' },
+  { id: 'notes:write',     blurb: 'Create, edit, and archive your notes (never delete).' },
 ];
 
 export function AgentTokensTab() {
@@ -51,6 +57,13 @@ export function AgentTokensTab() {
   const prefillCliToken = () => {
     setName('Digby CLI');
     setScopes(new Set<AgentTokenScope>(['code:run']));
+    nameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    nameRef.current?.focus();
+  };
+
+  const prefillMcpBotToken = () => {
+    setName('Remote MCP Bot');
+    setScopes(new Set<AgentTokenScope>(['chats:read', 'chats:write']));
     nameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     nameRef.current?.focus();
   };
@@ -132,6 +145,7 @@ export function AgentTokensTab() {
   return (
     <div className="space-y-8 max-w-2xl">
       <DigbyCliCard onCreateToken={prefillCliToken} />
+      <RemoteMcpCard onCreateBotToken={prefillMcpBotToken} />
 
       {/* ── Mint form ── */}
       <div>
@@ -265,6 +279,8 @@ export function AgentTokensTab() {
           <p className="text-[11px] text-muted-foreground mt-2">Revoked tokens stay listed for audit but no longer work.</p>
         )}
       </div>
+
+      <LocalFoldersSection />
 
       {/* ── Revoke confirm ── */}
       <AlertDialog open={!!revokeTarget} onOpenChange={(open) => !open && setRevokeTarget(null)}>

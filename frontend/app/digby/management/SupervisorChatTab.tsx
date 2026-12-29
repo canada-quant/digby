@@ -7,7 +7,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { DigbyLoader } from '@/components/ui/custom/DigbyLoader';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { toast } from 'sonner';
-import { Paperclip, FolderUp, PanelRight, ArrowUp, ChevronDown, Mic, MicOff, Loader2 } from 'lucide-react';
+import { PanelRight, ArrowUp, ChevronDown, Mic, MicOff, Loader2 } from 'lucide-react';
 import { fleetApi, type FleetSupervisor, type FleetThreadMessage, type FleetThreadPage } from '@/lib/api/fleet';
 import type { MessagePart } from '@/lib/api/coding';
 import { ensureFreshAuthCookie } from '@/lib/api-client';
@@ -16,6 +16,7 @@ import { mergeDeltaIntoParts } from '@/lib/reasoning-merge';
 import { decideCappedTurnScroll, decideTranscriptPin, followTarget, isScrollbarPointerDown, isTempTurnKey, isTurnAnchorReleased, markProgrammaticScroll, NEAR_BOTTOM_PX, PROGRAMMATIC_SCROLL_WINDOW_MS, readLayoutOffset, shouldHoldCappedTurnAnchor, turnAnchorIndex, turnStageSpacerHeight, unpinOnUserUpwardIntent, USER_DOWN_GESTURE_WINDOW_MS, type TurnAnchorRelease } from '@/lib/transcript-pin';
 import { AssistantParts } from '../components/code-transcript';
 import ChatComposer, { COMPOSER_TOOL_BTN } from '../components/ChatComposer';
+import ComposerAttachMenu from '../components/ComposerAttachMenu';
 import type { ChatComposerHandle } from '../components/ChatComposerTextarea';
 import { useVoiceComposer } from '../components/use-voice-composer';
 import {
@@ -1455,33 +1456,22 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
               {charCount > MAX_SUPERVISOR_MESSAGE_CHARS ? ' — too long to send' : ''}
             </p>
           ) : undefined}
-          leftActions={(<>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className={cn(
+          leftActions={(
+            /* ONE attach control opening the shared menu (Upload files ·
+               Upload folder) — no separate folder icon in the toolbar;
+               drag-and-drop folders/ZIP still work. */
+            <ComposerAttachMenu
+              icon="paperclip"
+              onPickFiles={() => fileInputRef.current?.click()}
+              onPickFolder={() => folderInputRef.current?.click()}
+              busy={uploading}
+              triggerClassName={cn(
                 'size-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 flex items-center justify-center rounded-full transition-colors touch-manipulation',
                 'text-muted-foreground hover:text-foreground hover:bg-muted',
                 attachments.length > 0 && 'text-brand-text'
               )}
-              title="Attach files"
-              aria-label="Attach files"
-            >
-              {uploading ? <Spinner className="size-4" /> : <Paperclip className="size-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => folderInputRef.current?.click()}
-              className={cn(
-                'size-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 flex items-center justify-center rounded-full transition-colors touch-manipulation',
-                'text-muted-foreground hover:text-foreground hover:bg-muted',
-              )}
-              title="Attach folder"
-              aria-label="Attach folder"
-            >
-              <FolderUp className="size-4" />
-            </button>
-          </>)}
+            />
+          )}
           rightActions={(<>
             {/* Mic — voice input (3dcb5b99): same shared hook + pattern as the
                 main chat (page.tsx) and coding sessions (CodeSessionView).

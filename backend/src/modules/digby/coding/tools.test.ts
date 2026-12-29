@@ -342,6 +342,13 @@ describe('MUTATING_TOOLS', () => {
         'register_watched_resource', 'observe_resource', 'register_artifact', 'verify_durable', 'release_watched_resource',
         // Drive watch (DW-1, 2026-09-29): channel create/stop — owner-scoped, reversible
         'subscribe_drive_watch', 'unsubscribe_drive_watch',
+        // Authorized local folders (platform/local-files-tools.ts): allowlisted local file write
+        'local_write_file',
+        // Chat capabilities (platform/chat-capability-tools.ts): one change tool, gated by kind
+        'set_chat_capability',
+        // In-chat integration Connect card (platform/connect-card.ts): stages a link card; mints nothing
+        'present_connect_card',
+        'manage_agent',
       ].sort()
     );
     // Read/search + planning + read-only monitor tools are never gated.

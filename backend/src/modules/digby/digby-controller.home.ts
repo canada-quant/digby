@@ -12,6 +12,26 @@ import { mergeAppleAndGoogleEvents } from './calendar/home-calendar-merge';
 // route handler with no receiver, so `this.` is undefined here (9ea25082).
 import { buildGoogleHomeCalendar, buildAppleHomeCalendar } from './calendar/home-calendar';
 
+import {
+  browserLocationOffered,
+  clearLiveLocation,
+  getLiveLocation,
+  isValidTimezoneId,
+  liveLocationEnabled,
+  parseClientGeo,
+  recordClientReport,
+} from './live-location';
+
+async function liveLocationView(userId: string) {
+  const record = await getLiveLocation(userId);
+  return {
+    browser: browserLocationOffered(),
+    enabled: liveLocationEnabled(),
+    fix: record?.fix ? { label: record.fix.label, source: record.fix.source, at: record.fix.at } : null,
+    tz: record?.tz?.id ?? null,
+  };
+}
+
 export class CrossModelHomeHandlers {
   // ── Feeds (RETIRED, ticket 43c24152, 2026-10-20) ────────────────────────────
   // Topic feeds are gone from the product; the routes answer 410 tombstones
@@ -106,6 +126,41 @@ export class CrossModelHomeHandlers {
       logger.error('getWeatherForHome error:', error.message);
       return res.json({ success: true, data: { available: false } });
     }
+  }
+
+  // ── Live location (live-location.ts) ────────────────────────────────────────
+
+  async getLiveLocationState(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!user?.id) return res.status(401).json({ error: 'Authentication required' });
+    try {
+      return res.json({ success: true, data: await liveLocationView(user.id) });
+    } catch (error: any) {
+      logger.error('getLiveLocationState error:', error.message);
+      return res.json({ success: true, data: { browser: false, enabled: false, fix: null, tz: null } });
+    }
+  }
+
+  async reportLiveLocation(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!user?.id) return res.status(401).json({ error: 'Authentication required' });
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const geo = browserLocationOffered() ? parseClientGeo({ lat: body.lat, lon: body.lon }) : undefined;
+      const tz = isValidTimezoneId(body.tz) ? body.tz : undefined;
+      if (geo || tz) await recordClientReport(user.id, { geo, tz });
+      return res.json({ success: true, data: await liveLocationView(user.id) });
+    } catch (error: any) {
+      logger.error('reportLiveLocation error:', error.message);
+      return res.status(500).json({ error: 'Could not save the location' });
+    }
+  }
+
+  async clearLiveLocationState(req: Request, res: Response) {
+    const user = (req as any).user;
+    if (!user?.id) return res.status(401).json({ error: 'Authentication required' });
+    await clearLiveLocation(user.id);
+    return res.json({ success: true });
   }
 
   // ── Home Page Calendar Events ───────────────────────────────────────────────

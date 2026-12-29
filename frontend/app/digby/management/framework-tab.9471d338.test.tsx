@@ -160,7 +160,7 @@ describe('Framework surface — management tab wiring (management/page.tsx)', ()
   });
 
   it('the render branch mounts FrameworkTab', () => {
-    expect(MGMT).toContain("{activeTab === 'framework'  && <FrameworkTab />}");
+    expect(MGMT).toContain("{activeTab === 'framework'  && isAdmin === true && <FrameworkTab />}");
     expect(MGMT).toContain("import { FrameworkTab } from './FrameworkTab';");
   });
 });
@@ -267,7 +267,7 @@ describe('FrameworkSurface — hardening pins (no user-project affordances)', ()
   });
 
   it('deep-links chats through the chat route (?chatId=), never a project page', () => {
-    expect(TAB).toContain('/digby?chatId=');
+    expect(TAB).toContain('/?chatId=');
     expect(TAB).not.toContain('/projects/');
   });
 });

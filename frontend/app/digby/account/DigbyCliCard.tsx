@@ -70,6 +70,7 @@ export function DigbyCliCard({ onCreateToken }: { onCreateToken: () => void }) {
         commands, inline. With <code className="font-mono">--local</code> it works on a checkout on your own machine: Digby&apos;s
         tools run there, as you, while the agent stays on this server.
       </p>
+      <CommandLine label="Quick install from this instance (Node 20+)" command={`curl -fsSL ${origin}/api/digby/coding/cli/install.sh | sh`} />
       <CommandLine label="Install (Node 20+)" command="npm install -g @digby/cli" />
       <CommandLine label="Log in (paste the token when asked)" command={`digby login --url ${origin}`} />
       <CommandLine label="Work on the checkout you are in" command="digby code --local" />

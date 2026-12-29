@@ -17,11 +17,23 @@ import { ExtensionStorage } from '@bacons/apple-targets';
 import * as DigbyNative from '../modules/digby-native';
 import { ANDROID_WIDGET_NAME, APP_GROUP, IOS_WIDGET_KIND, WIDGET_SNAPSHOT_KEY, parseSnapshot, sanitizeSnapshot, type WidgetSnapshot } from './widget-snapshot';
 
-const iosStore = Platform.OS === 'ios' ? new ExtensionStorage(APP_GROUP) : null;
+let iosStoreInstance: ExtensionStorage | null | undefined;
+function getIosStore(): ExtensionStorage | null {
+  if (Platform.OS !== 'ios') return null;
+  if (iosStoreInstance === undefined) {
+    try {
+      iosStoreInstance = new ExtensionStorage(APP_GROUP);
+    } catch {
+      iosStoreInstance = null;
+    }
+  }
+  return iosStoreInstance;
+}
 
 export function readSharedString(key: string): string | null {
   try {
-    if (iosStore) return iosStore.get(key);
+    const store = getIosStore();
+    if (store) return store.get(key);
     if (Platform.OS === 'android') return DigbyNative.getSharedString(key);
   } catch {
     /* fall through */
@@ -31,9 +43,10 @@ export function readSharedString(key: string): string | null {
 
 export function writeSharedString(key: string, value: string | null): void {
   try {
-    if (iosStore) {
-      if (value === null) iosStore.remove(key);
-      else iosStore.set(key, value);
+    const store = getIosStore();
+    if (store) {
+      if (value === null) store.remove(key);
+      else store.set(key, value);
     } else if (Platform.OS === 'android') {
       DigbyNative.setSharedString(key, value);
     }

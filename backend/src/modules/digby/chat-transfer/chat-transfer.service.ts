@@ -25,6 +25,7 @@ import { AppError } from '../../../middleware/app-error';
 import digbyService from '../digby.service';
 import { ensureUserSpace } from '../platform/user-space.service';
 import { publishChatListEvent } from '../platform/chat-events';
+import { minimalMessages } from '../view/minimal-view';
 import {
   assignMessageTimes,
   parseChatImportText,
@@ -45,7 +46,7 @@ async function audit(userId: string, action: string, metadata: Record<string, un
  * Load one chat for export. Owner-only: 404 when the chat is missing or the
  * caller has no relationship to it, 403 for a non-owner member.
  */
-export async function loadChatForExport(userId: string, chatId: string): Promise<ExportChatInput> {
+export async function loadChatForExport(userId: string, chatId: string, opts: { minimal?: boolean } = {}): Promise<ExportChatInput> {
   const { access, exists } = await digbyService.getChatAccess(chatId, userId);
   if (!exists) throw new AppError(404, 'Chat not found');
   if (access !== 'owner') {
@@ -69,7 +70,10 @@ export async function loadChatForExport(userId: string, chatId: string): Promise
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { role: true, content: true, createdAt: true, metadata: true },
   });
-  return { title: chat.title, createdAt: chat.createdAt, updatedAt: chat.updatedAt, messages };
+  const visible = opts.minimal
+    ? (minimalMessages(messages as any[]) as Array<(typeof messages)[number] & { minimal?: unknown }>).filter((m) => !m.minimal)
+    : messages;
+  return { title: chat.title, createdAt: chat.createdAt, updatedAt: chat.updatedAt, messages: visible };
 }
 
 /** Record that a chat was exported (best-effort; never fails the download). */

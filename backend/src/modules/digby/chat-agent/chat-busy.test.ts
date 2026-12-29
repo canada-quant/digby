@@ -42,7 +42,9 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
 import {
-  claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun,
+  claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun, REFRESH_IF_OWNER_LUA, TAKE_STOP_IF_MATCH_LUA,
+  getOwnedChatLiveRunToken, getChatLiveRunToken,
+  consumeChatClaimRefusal, resetChatClaimRefusalMarkers,
   requestChatRunStop, takeChatRunStopRequest,
   isChatBusy, isChatBusyLocally, isChatBusyStrict, getBusyChatIds, hasRemoteChatRun,
   getMachineLockedChatIds, getMachineLockedRuns, parseLiveRunClaimedAtMs,
@@ -52,6 +54,7 @@ import { startLiveRun, endLiveRun } from '../coding/live-runs';
 beforeEach(() => {
   jest.clearAllMocks();
   redisStore.clear();
+  resetChatClaimRefusalMarkers();
   mockPrisma.agentRun.findFirst.mockResolvedValue(null);
   mockPrisma.agentRun.findMany.mockResolvedValue([]);
 });
@@ -140,8 +143,8 @@ describe("ticket 1b00fbc5 — the live-run value carries the lock's own claim ti
     await claimChatLiveRun('c-u');
     const mv = redisStore.get('cm:liverun:c-m')!;
     const uv = redisStore.get('cm:liverun:c-u')!;
-    expect(mv).toMatch(/^\d+:\d{13}:machine$/);
-    expect(uv).toMatch(/^\d+:\d{13}$/);
+    expect(mv).toMatch(/^\d+:[a-f0-9]+:\d{13}:machine$/);
+    expect(uv).toMatch(/^\d+:[a-f0-9]+:\d{13}$/);
     const ms = parseLiveRunClaimedAtMs(mv);
     expect(ms).toBeGreaterThanOrEqual(before);
     expect(ms).toBeLessThanOrEqual(Date.now());
@@ -400,5 +403,189 @@ describe('durable leg — a lapsed-lease running row is not busy', () => {
       { id: 'b', sessionId: 'c-done', status: 'interrupted', leaseExpiresAt: null },
     ];
     await expect(isChatBusy('c-done')).resolves.toBe(false);
+  });
+});
+
+describe('fail-closed claims, fenced refresh/release, and tokenized STOP_KEY (Wave 9A)', () => {
+  it('failClosed REFUSES on a Redis command error and when client is not ready', async () => {
+    mockRedis.set.mockRejectedValueOnce(new Error('redis down'));
+    await expect(claimChatLiveRun('c1', { failClosed: true })).resolves.toBe(false);
+    expect(redisStore.has('cm:liverun:c1')).toBe(false);
+    expect(consumeChatClaimRefusal('c1')).toBe(true);
+    expect(consumeChatClaimRefusal('c1')).toBe(false);
+
+    (mockRedis as any).isReady = false;
+    try {
+      await expect(claimChatLiveRun('c1', { failClosed: true })).resolves.toBe(false);
+      expect(consumeChatClaimRefusal('c1')).toBe(true);
+    } finally {
+      delete (mockRedis as any).isReady;
+    }
+  });
+
+  it('plain NX loss sets no refusal marker and a later WON claim clears any stale refusal', async () => {
+    redisStore.set('cm:liverun:c1', 'other-process-token');
+    await expect(claimChatLiveRun('c1', { failClosed: true })).resolves.toBe(false);
+    expect(consumeChatClaimRefusal('c1')).toBe(false);
+
+    redisStore.delete('cm:liverun:c1');
+    mockRedis.set.mockRejectedValueOnce(new Error('redis down'));
+    await expect(claimChatLiveRun('c1', { failClosed: true })).resolves.toBe(false);
+    await expect(claimChatLiveRun('c1', { failClosed: true })).resolves.toBe(true);
+    expect(consumeChatClaimRefusal('c1')).toBe(false);
+  });
+
+  it('REFRESH_IF_OWNER_LUA refreshes owner TTL (1), NX re-acquires absent key when ARGV[2] == "1" (2), and refuses foreign owners (0)', () => {
+    expect(REFRESH_IF_OWNER_LUA).toContain("if v == ARGV[1] then");
+    expect(REFRESH_IF_OWNER_LUA).toContain("elseif not v and ARGV[2] == '1' then");
+    expect(REFRESH_IF_OWNER_LUA).toContain("redis.call('set', KEYS[1], ARGV[1], 'NX', 'EX', tonumber(ARGV[3]))");
+  });
+
+  it('evicted/missing cm:liverun mid-run IS re-acquired via NX by an active unreleased owner heartbeat, NEVER overwrites a successor, and NEVER re-creates after release', async () => {
+    // (a) Normal SET NX claim loses its Redis key mid-run (eviction / Redis restart) -> heartbeat re-acquires via NX!
+    await expect(claimChatLiveRun('c-evict')).resolves.toBe(true);
+    const ownerTok = getOwnedChatLiveRunToken('c-evict')!;
+    expect(ownerTok).toBeTruthy();
+    redisStore.delete('cm:liverun:c-evict');
+    mockRedis.set.mockClear();
+    await refreshChatLiveRun('c-evict');
+    expect(redisStore.get('cm:liverun:c-evict')).toBe(ownerTok);
+    expect(mockRedis.set).toHaveBeenCalledWith('cm:liverun:c-evict', ownerTok, { NX: true, EX: 60 });
+
+    // (b) TOCTOU race: GET returns null (evicted), peer claims before SET NX -> NX loses and successor's token survives untouched!
+    mockRedis.get.mockResolvedValueOnce(null);
+    redisStore.set('cm:liverun:c-evict', 'successor-peer-token');
+    await refreshChatLiveRun('c-evict');
+    expect(redisStore.get('cm:liverun:c-evict')).toBe('successor-peer-token');
+
+    // (c) Once released, a subsequent heartbeat NEVER re-creates the key!
+    redisStore.set('cm:liverun:c-evict', ownerTok);
+    await releaseChatLiveRun('c-evict');
+    expect(redisStore.has('cm:liverun:c-evict')).toBe(false);
+    mockRedis.set.mockClear();
+    await refreshChatLiveRun('c-evict');
+    expect(redisStore.has('cm:liverun:c-evict')).toBe(false);
+    expect(mockRedis.set).not.toHaveBeenCalled();
+
+    // (d) Degraded local-only claim heals via NX when Redis returns AND keeps healing on subsequent evictions while unreleased.
+    mockRedis.set.mockRejectedValueOnce(new Error('redis down'));
+    await expect(claimChatLiveRun('c-heal')).resolves.toBe(true);
+    const healTok = getOwnedChatLiveRunToken('c-heal')!;
+    expect(redisStore.has('cm:liverun:c-heal')).toBe(false);
+    await refreshChatLiveRun('c-heal');
+    expect(redisStore.get('cm:liverun:c-heal')).toBe(healTok);
+    redisStore.delete('cm:liverun:c-heal');
+    await refreshChatLiveRun('c-heal');
+    expect(redisStore.get('cm:liverun:c-heal')).toBe(healTok);
+    await releaseChatLiveRun('c-heal');
+    expect(redisStore.has('cm:liverun:c-heal')).toBe(false);
+    await refreshChatLiveRun('c-heal');
+    expect(redisStore.has('cm:liverun:c-heal')).toBe(false);
+  });
+
+  it('Lua eval path: evicted key mid-run re-acquires via NX (return 2), foreign token never overwritten (return 0), post-release heartbeat no-ops', async () => {
+    (mockRedis as any).eval = jest.fn(async (script: string, opts: { keys: string[]; arguments: string[] }) => {
+      const k = opts.keys[0];
+      if (script === REFRESH_IF_OWNER_LUA) {
+        const [tok, createIfAbsent] = opts.arguments;
+        const cur = redisStore.get(k);
+        if (cur === tok) { redisStore.set(k, tok); return 1; }
+        if (!cur && createIfAbsent === '1') {
+          if (!redisStore.has(k)) { redisStore.set(k, tok); return 2; }
+        }
+        return 0;
+      }
+      if (redisStore.get(k) === opts.arguments[0]) { redisStore.delete(k); return 1; }
+      return 0;
+    });
+    try {
+      await expect(claimChatLiveRun('c-lua-evict')).resolves.toBe(true);
+      const tok = getOwnedChatLiveRunToken('c-lua-evict')!;
+      // Key evicted mid-run -> active unreleased owner re-acquires!
+      redisStore.delete('cm:liverun:c-lua-evict');
+      await refreshChatLiveRun('c-lua-evict');
+      expect(redisStore.get('cm:liverun:c-lua-evict')).toBe(tok);
+
+      // Foreign successor holds key -> heartbeat returns 0 and never overwrites!
+      redisStore.set('cm:liverun:c-lua-evict', 'foreign-owner-token');
+      await refreshChatLiveRun('c-lua-evict');
+      expect(redisStore.get('cm:liverun:c-lua-evict')).toBe('foreign-owner-token');
+
+      // Restore owner, release -> heartbeat does not re-create!
+      redisStore.set('cm:liverun:c-lua-evict', tok);
+      await releaseChatLiveRun('c-lua-evict');
+      expect(redisStore.has('cm:liverun:c-lua-evict')).toBe(false);
+      await refreshChatLiveRun('c-lua-evict');
+      expect(redisStore.has('cm:liverun:c-lua-evict')).toBe(false);
+    } finally {
+      delete (mockRedis as any).eval;
+    }
+  });
+
+  it('Wave 9A P0 #4: releaseChatLiveRun awaits in-flight refresh BEFORE deleting so a racing heartbeat cannot resurrect the lock', async () => {
+    let releaseEval!: () => void;
+    const evalGate = new Promise<void>((r) => { releaseEval = r; });
+    const evalCalls: Array<{ script: string; args: string[] }> = [];
+    (mockRedis as any).eval = jest.fn(async (script: string, opts: { keys: string[]; arguments: string[] }) => {
+      evalCalls.push({ script, args: opts.arguments });
+      if (script === REFRESH_IF_OWNER_LUA) {
+        await evalGate;
+        const cur = redisStore.get(opts.keys[0]);
+        if (cur === opts.arguments[0] || (!cur && opts.arguments[1] === '1')) {
+          redisStore.set(opts.keys[0], opts.arguments[0]);
+          return 1;
+        }
+        return 0;
+      }
+      if (redisStore.get(opts.keys[0]) === opts.arguments[0]) {
+        redisStore.delete(opts.keys[0]);
+        return 1;
+      }
+      return 0;
+    });
+    try {
+      await expect(claimChatLiveRun('c-race')).resolves.toBe(true);
+      const refreshP = refreshChatLiveRun('c-race');
+      const releaseP = releaseChatLiveRun('c-race');
+      releaseEval();
+      await Promise.all([refreshP, releaseP]);
+      expect(redisStore.has('cm:liverun:c-race')).toBe(false);
+      const countBefore = evalCalls.length;
+      await refreshChatLiveRun('c-race');
+      expect(evalCalls.length).toBe(countBefore);
+    } finally {
+      delete (mockRedis as any).eval;
+    }
+  });
+
+  it('Wave 9A P1 #5: tokenized STOP_KEY — a delayed Stop targeting Turn 1 NEVER kills Turn 2', async () => {
+    await claimChatLiveRun('c-tok');
+    const tok1 = getOwnedChatLiveRunToken('c-tok')!;
+    expect(tok1).toBeTruthy();
+    expect(await getChatLiveRunToken('c-tok')).toBe(tok1);
+
+    await releaseChatLiveRun('c-tok');
+    await claimChatLiveRun('c-tok');
+    const tok2 = getOwnedChatLiveRunToken('c-tok')!;
+    expect(tok2).not.toBe(tok1);
+
+    await requestChatRunStop('c-tok', tok1);
+    await expect(takeChatRunStopRequest('c-tok', tok2)).resolves.toBe(false);
+    await expect(takeChatRunStopRequest('c-tok', tok1)).resolves.toBe(true);
+
+    await releaseChatLiveRun('c-tok');
+    await requestChatRunStop('c-tok');
+    expect(redisStore.get('cm:liverun:stop:c-tok')).toBe('1');
+    await expect(takeChatRunStopRequest('c-tok', 'any-token')).resolves.toBe(true);
+    await requestChatRunStop('c-tok', '*');
+    await expect(takeChatRunStopRequest('c-tok', 'any-token')).resolves.toBe(true);
+    expect(TAKE_STOP_IF_MATCH_LUA).toContain("v == ARGV[1] or v == '*' or v == '1'");
+  });
+
+  it('the owner-fenced refresh does not overwrite a DIFFERENT process claim on the JS fallback path', async () => {
+    await claimChatLiveRun('c1');
+    redisStore.set('cm:liverun:c1', 'successor-token');
+    await refreshChatLiveRun('c1');
+    expect(redisStore.get('cm:liverun:c1')).toBe('successor-token');
   });
 });

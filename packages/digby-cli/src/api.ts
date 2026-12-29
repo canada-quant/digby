@@ -44,6 +44,11 @@ export interface StatusInfo {
   serverTime: string;
 }
 
+export interface LocalWorkspaceHints {
+  guideFiles?: string[];
+  skillRoots?: string[];
+}
+
 export interface ClientBinding {
   v: 1;
   clientId: string;
@@ -53,6 +58,7 @@ export interface ClientBinding {
   shell?: string;
   permissionAck: PermissionMode;
   opTimeoutMs: number;
+  localHints?: LocalWorkspaceHints;
 }
 
 export interface CreateSessionBody {
@@ -64,6 +70,33 @@ export interface CreateSessionBody {
 }
 
 export interface OpReply { ok: boolean; result?: unknown; error?: string; code?: string }
+
+export interface CliSkillSummary {
+  id: string;
+  name: string;
+  description: string;
+  createdAt?: string;
+  updatedAt?: string;
+  scan?: { verdict: string; counts?: { block?: number; warn?: number } } | null;
+}
+
+export interface CliLibrarySkill {
+  name: string;
+  description: string;
+  enabled?: boolean;
+  category?: string;
+}
+
+export interface CliSkillSuggestion {
+  id: string;
+  name: string;
+  description: string;
+  rationale: string;
+  status: string;
+  trigger?: string;
+  createdAt: string;
+  scan?: { verdict: string; counts?: { block?: number; warn?: number } } | null;
+}
 
 export class DigbyApi {
   readonly base: string;
@@ -128,6 +161,32 @@ export class DigbyApi {
   }
   releaseClient(sessionId: string, clientId: string): Promise<unknown> {
     return this.request('DELETE', `/sessions/${encodeURIComponent(sessionId)}/client?clientId=${encodeURIComponent(clientId)}`);
+  }
+  listSkills(): Promise<{ skills: CliSkillSummary[]; library: CliLibrarySkill[]; pendingSuggestions: number; limit: number }> {
+    return this.request('GET', '/skills');
+  }
+  importSkill(content: string, name?: string): Promise<CliSkillSummary & { ignoredKeys?: string[] }> {
+    return this.request('POST', '/skills/import', { content, ...(name ? { name } : {}) });
+  }
+  importSkillUrl(url: string, name?: string): Promise<CliSkillSummary & { ignoredKeys?: string[]; sourceUrl?: string; resolvedUrl?: string }> {
+    return this.request('POST', '/skills/import-url', { url, ...(name ? { name } : {}) });
+  }
+  listSkillSuggestions(): Promise<{ pending: CliSkillSuggestion[]; recent: CliSkillSuggestion[]; limit: number }> {
+    return this.request('GET', '/skills/suggestions');
+  }
+  acceptSkillSuggestion(id: string, patch: { name?: string; description?: string; body?: string } = {}): Promise<{ suggestion: CliSkillSuggestion; skill: CliSkillSummary }> {
+    return this.request('POST', `/skills/suggestions/${encodeURIComponent(id)}/accept`, patch);
+  }
+  rejectSkillSuggestion(id: string): Promise<{ suggestion: CliSkillSuggestion }> {
+    return this.request('POST', `/skills/suggestions/${encodeURIComponent(id)}/reject`, {});
+  }
+
+  createSkill(input: { name: string; description: string; body: string }): Promise<{ id: string; name: string; description: string }> {
+    return this.request('POST', '/skills', input);
+  }
+
+  updateSkill(id: string, patch: { name?: string; description?: string; body?: string }): Promise<{ id: string; name: string; description: string }> {
+    return this.request('PATCH', `/skills/${encodeURIComponent(id)}`, patch);
   }
 
   /**

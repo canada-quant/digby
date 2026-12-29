@@ -23,7 +23,7 @@ const mockPrisma: any = {
 jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
 import {
-  registerCronJob, claimDueCronJob, finishCronJob, startCronLoop, CRON_LEASE_MS, retireOrphanCronJobs, CRON_ORPHAN_STALE_MS,
+  registerCronJob, claimDueCronJob, finishCronJob, startCronLoop, CRON_LEASE_MS, CRON_REREGISTER_MS, retireOrphanCronJobs, CRON_ORPHAN_STALE_MS,
   renewCronLease, startCronLeaseHeartbeat,
 } from './cron.service';
 
@@ -264,9 +264,10 @@ describe('startCronLoop', () => {
     expect(mockPrisma.cronJob.findFirst.mock.calls.length).toBe(callsAtStop);
   });
 
-  it('self-healing registration (H2): a job missing from the table is re-registered after the 60s interval, then fires', async () => {
-    // The re-register cadence is clock-based, so jump the clock instead of
-    // waiting 60 real seconds (real timers, 10 ms tick — same settle pattern).
+  it('self-healing registration (H2): a job missing from the table is re-registered after the 15-min interval, then fires', async () => {
+    // The re-register cadence is clock-based (15 min), so jump the clock instead of
+    // waiting real minutes (real timers, 10 ms tick — same settle pattern).
+    expect(CRON_REREGISTER_MS).toBe(15 * 60_000);
     let fakeNow = Date.now();
     const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => fakeNow);
     try {
@@ -278,7 +279,11 @@ describe('startCronLoop', () => {
       // Boot registration is worker.ts's fast path — the LOOP waits out the interval.
       expect(mockPrisma.cronJob.upsert).not.toHaveBeenCalled();
 
-      fakeNow += 61_000; // past the 60s re-register interval → next tick re-registers
+      fakeNow += 61_000; // 61s is still well under the 15-min throttle → zero redundant upserts
+      await settle(30);
+      expect(mockPrisma.cronJob.upsert).not.toHaveBeenCalled();
+
+      fakeNow += CRON_REREGISTER_MS; // past the 15-min re-register interval → next tick re-registers
       await settle(30);
       expect(mockPrisma.cronJob.upsert).toHaveBeenCalledTimes(1);
       const [upsertArgs] = mockPrisma.cronJob.upsert.mock.calls[0];
@@ -300,7 +305,7 @@ describe('startCronLoop', () => {
     }
   });
 
-  it('a re-registration failure is logged + swallowed, and the NEXT 60s interval retries (the loop never dies)', async () => {
+  it('a re-registration failure is logged + swallowed, and the NEXT interval retries (the loop never dies)', async () => {
     let fakeNow = Date.now();
     const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => fakeNow);
     try {
@@ -309,17 +314,83 @@ describe('startCronLoop', () => {
       const handler = jest.fn(async () => {});
       const loop = startCronLoop('worker-t', { j1: handler }, [{ id: 'j1', intervalSec: 60 }], 10);
       await settle(10);
-      fakeNow += 61_000;
+      fakeNow += CRON_REREGISTER_MS + 1_000;
       await settle(30);
       expect(mockPrisma.cronJob.upsert).toHaveBeenCalledTimes(1); // failed + swallowed — no hammering…
       expect(handler).not.toHaveBeenCalled(); // …nothing due, but the loop is alive
-      fakeNow += 61_000; // the NEXT interval retries the registration
+      fakeNow += CRON_REREGISTER_MS + 1_000; // the NEXT interval retries the registration
       await settle(30);
       expect(mockPrisma.cronJob.upsert.mock.calls.length).toBeGreaterThanOrEqual(2);
       loop.stop();
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it('executes up to maxConcurrent due jobs concurrently and stopAndDrain() awaits in-flight handlers', async () => {
+    mockPrisma.cronJob.findFirst
+      .mockResolvedValueOnce({ id: 'j1', intervalSec: 60 })
+      .mockResolvedValueOnce({ id: 'j2', intervalSec: 60 })
+      .mockResolvedValueOnce({ id: 'j3', intervalSec: 60 })
+      .mockResolvedValue(null);
+    mockPrisma.cronJob.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.cronJob.findUnique.mockResolvedValue({ intervalSec: 60 });
+    mockPrisma.cronJob.update.mockResolvedValue({});
+
+    let releaseJ1!: () => void;
+    let releaseJ2!: () => void;
+    const j1Started = jest.fn();
+    const j2Started = jest.fn();
+    const j3Started = jest.fn();
+    const loop = startCronLoop(
+      'worker-par',
+      {
+        j1: async () => { j1Started(); await new Promise<void>(r => { releaseJ1 = r; }); return 'ok-1'; },
+        j2: async () => { j2Started(); await new Promise<void>(r => { releaseJ2 = r; }); return 'ok-2'; },
+        j3: async () => { j3Started(); return 'ok-3'; },
+      },
+      [{ id: 'j1', intervalSec: 60 }, { id: 'j2', intervalSec: 60 }, { id: 'j3', intervalSec: 60 }],
+      10,
+      { maxConcurrent: 2 },
+    );
+
+    await settle(35);
+    expect(j1Started).toHaveBeenCalledTimes(1);
+    expect(j2Started).toHaveBeenCalledTimes(1);
+    expect(j3Started).not.toHaveBeenCalled();
+
+    let drained = false;
+    const drainP = loop.stopAndDrain!(5_000).then(() => { drained = true; });
+    await settle(25);
+    expect(drained).toBe(false);
+
+    releaseJ1();
+    releaseJ2();
+    await drainP;
+    expect(drained).toBe(true);
+    expect(j3Started).not.toHaveBeenCalled();
+    expect(mockPrisma.cronJob.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'j1' },
+      data: expect.objectContaining({ lastStatus: 'ok-1' }),
+    }));
+    expect(mockPrisma.cronJob.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'j2' },
+      data: expect.objectContaining({ lastStatus: 'ok-2' }),
+    }));
+  });
+
+  it('stopAndDrain(timeoutMs) bounds wait when a handler hangs past timeoutMs', async () => {
+    primeClaim('j-hung', 60);
+    const loop = startCronLoop(
+      'worker-bound',
+      { 'j-hung': () => new Promise<void>(() => { /* never settles */ }) },
+      [{ id: 'j-hung', intervalSec: 60 }],
+      10,
+    );
+    await settle(25);
+    const t0 = Date.now();
+    await loop.stopAndDrain!(40);
+    expect(Date.now() - t0).toBeLessThan(1_000);
   });
 });
 

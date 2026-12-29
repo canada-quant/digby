@@ -17,6 +17,7 @@ import { randomBytes } from 'crypto';
 import axios from 'axios';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
+import { stashOAuthReturnTo, takeOAuthReturnTo, withConnectedMarker, oauthSuccessRedirect } from '../integrations/oauth-return';
 import { encryptWith, EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
 import logger from '../../../utils/logger';
@@ -78,6 +79,7 @@ export class AsanaOAuthController {
       const { redirectUri } = getConfig();
       const state = randomBytes(32).toString('hex');
       await storeOAuthState(state, userId);
+      await stashOAuthReturnTo('asana', state, req.query.returnTo, userId);
 
       const params = new URLSearchParams({
         client_id:     clientId,
@@ -163,6 +165,11 @@ export class AsanaOAuthController {
 
       await invalidateIntegrationStatusCache(userId); // surface the new connection immediately (don't wait for TTL)
       logger.info(`Asana OAuth: connected userId=${userId}, user=${asanaName || 'unknown'}`);
+      const chatReturn = await takeOAuthReturnTo('asana', state);
+      if (chatReturn) {
+        res.redirect(oauthSuccessRedirect(frontendUrl, withConnectedMarker(chatReturn, 'asana'), ''));
+        return;
+      }
       res.redirect(`${frontendUrl}/account?tab=integrations&asana=connected`);
     } catch (error: any) {
       const detail = error.response?.data ? JSON.stringify(error.response.data) : error.message;

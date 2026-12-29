@@ -85,12 +85,20 @@ jest.mock('../memory/knowledge-graph.service', () => ({
   recallGraphContextForTurn: jest.fn().mockResolvedValue(''),
 }));
 
+const mockFleetNotice = jest.fn().mockResolvedValue('');
+jest.mock('../platform/fleet-notice', () => ({
+  __esModule: true,
+  fleetNoticeBlockFor: (...a: any[]) => mockFleetNotice(...a),
+}));
+
 import { buildChatQueryContext } from './chat-context';
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockToc.mockResolvedValue('');
   mockGetEnrichedContext.mockResolvedValue(null);
+  mockFleetNotice.mockResolvedValue('');
+  mockPrisma.projectDocument.count.mockResolvedValue(0);
   mockPrisma.crossModelChat.findUnique.mockResolvedValue({
     userId: 'u1',
     projectId: 'proj-1',
@@ -169,5 +177,118 @@ describe('chat-context resolveProjectRetrievalScope parallelization', () => {
     const tocArg = mockToc.mock.calls[mockToc.mock.calls.length - 1][0];
     expect(tocArg.crossProjectMemory).toBe(false);
     expect(tocArg.projectChainIds).toEqual(['root-1', 'proj-1']);
+  });
+});
+
+describe('Wave 10C — chat-context pre-model concurrency & isolation preservation', () => {
+  it('starts resolveProjectRetrievalScope concurrently with Step 1a shared-project check', async () => {
+    let resolveShared!: (v: number) => void;
+    let resolveRag!: (v: string[]) => void;
+    let resolveSettings!: (v: { crossProjectMemory: boolean; defaultRepos: string[] }) => void;
+    let resolveOwns!: (v: boolean) => void;
+
+    mockPrisma.projectMember.count.mockReturnValueOnce(new Promise<number>((r) => { resolveShared = r; }));
+    mockGetRagScopeFolderIds.mockReturnValueOnce(new Promise<string[]>((r) => { resolveRag = r; }));
+    mockGetProjectSettings.mockReturnValueOnce(new Promise((r) => { resolveSettings = r; }));
+    mockOwnsAllProjects.mockReturnValueOnce(new Promise<boolean>((r) => { resolveOwns = r; }));
+
+    const runP = buildChatQueryContext({
+      userId: 'u1',
+      chatId: 'c1',
+      message: 'Check status of Alpha',
+      mode: 'auto',
+      modelSet: 'default',
+    });
+
+    await new Promise((r) => setImmediate(r));
+
+    // Scope resolution must already be in-flight while Step 1a's shared-project check is still pending
+    expect(mockPrisma.projectMember.count).toHaveBeenCalledTimes(1);
+    expect(mockGetRagScopeFolderIds).toHaveBeenCalledTimes(1);
+    expect(mockGetProjectSettings).toHaveBeenCalledTimes(1);
+    expect(mockOwnsAllProjects).toHaveBeenCalledTimes(1);
+
+    resolveShared(0);
+    resolveRag(['proj-1']);
+    resolveSettings({ crossProjectMemory: true, defaultRepos: [] });
+    resolveOwns(true);
+
+    await runP;
+    expect(mockToc.mock.calls.at(-1)?.[0]?.crossProjectMemory).toBe(true);
+  });
+
+  it('starts scope-independent metadata (fleetNoticeBlockFor) while projectScope is still pending', async () => {
+    let resolveRag!: (v: string[]) => void;
+    let resolveSettings!: (v: { crossProjectMemory: boolean; defaultRepos: string[] }) => void;
+    let resolveOwns!: (v: boolean) => void;
+
+    mockGetRagScopeFolderIds.mockReturnValueOnce(new Promise<string[]>((r) => { resolveRag = r; }));
+    mockGetProjectSettings.mockReturnValueOnce(new Promise((r) => { resolveSettings = r; }));
+    mockOwnsAllProjects.mockReturnValueOnce(new Promise<boolean>((r) => { resolveOwns = r; }));
+
+    const runP = buildChatQueryContext({
+      userId: 'u1',
+      chatId: 'c1',
+      message: 'draft a followup',
+      mode: 'auto',
+      modelSet: 'default',
+    });
+
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    // Scope-independent metadata MUST already be launched while projectScope is still pending
+    expect(mockFleetNotice).toHaveBeenCalledTimes(1);
+    // For private named projects, getEnrichedContext still waits for projectScope so skipEpisodicRecall is exact
+    expect(mockGetEnrichedContext).not.toHaveBeenCalled();
+
+    resolveRag(['proj-1']);
+    resolveSettings({ crossProjectMemory: true, defaultRepos: [] });
+    resolveOwns(true);
+
+    await runP;
+    expect(mockGetEnrichedContext).toHaveBeenCalledTimes(1);
+    expect(mockGetEnrichedContext.mock.calls[0][0].skipEpisodicRecall).toBeUndefined();
+  });
+
+  it('starts getEnrichedContext immediately without waiting for projectScope on multi-member shared projects while keeping crossProjectMemory false', async () => {
+    let resolveRag!: (v: string[]) => void;
+    let resolveSettings!: (v: { crossProjectMemory: boolean; defaultRepos: string[] }) => void;
+    let resolveOwns!: (v: boolean) => void;
+
+    // Public/shared project marks multiMemberProjectIsolated === true in Step 1a
+    mockPrisma.crossModelChat.findUnique.mockResolvedValueOnce({
+      userId: 'u1',
+      projectId: 'proj-shared',
+      systemPrompt: null,
+      followUpsEnabled: null,
+      project: { id: 'proj-shared', name: 'SharedAlpha', systemPrompt: null, isUserSpace: false, repoUrl: null, isPublic: true },
+      user: { userPreferences: { followUpSuggestionsEnabled: null } },
+    });
+    mockGetRagScopeFolderIds.mockReturnValueOnce(new Promise<string[]>((r) => { resolveRag = r; }));
+    mockGetProjectSettings.mockReturnValueOnce(new Promise((r) => { resolveSettings = r; }));
+    mockOwnsAllProjects.mockReturnValueOnce(new Promise<boolean>((r) => { resolveOwns = r; }));
+
+    const runP = buildChatQueryContext({
+      userId: 'u1',
+      chatId: 'c-shared',
+      message: 'Summarize shared roadmap',
+      mode: 'auto',
+      modelSet: 'default',
+    });
+
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    // Leg A started immediately without blocking on projectScope!
+    expect(mockGetEnrichedContext).toHaveBeenCalledTimes(1);
+    expect(mockGetEnrichedContext.mock.calls[0][0].skipEpisodicRecall).toBe(true);
+
+    resolveRag(['proj-shared']);
+    resolveSettings({ crossProjectMemory: true, defaultRepos: [] });
+    resolveOwns(true);
+
+    await runP;
+    expect(mockToc.mock.calls.at(-1)?.[0]?.crossProjectMemory).toBe(false);
   });
 });

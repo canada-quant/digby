@@ -52,15 +52,22 @@ export default function ManagementPage() {
   // framework-shaped may render or fetch while it is null, so a slow or failed
   // /auth/me can never flash the platform's repo/branch/agenda.
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
-  // A `?tab=framework` deep link is PARKED here, never honoured directly: it is
-  // applied only after the role comes back ADMIN. `?tab=framework` typed by a
-  // regular user therefore lands on the Dashboard and never mounts FrameworkTab
-  // (mount is what fires the projects/workspace/goals/digests reads).
+  // A `?tab=framework` or `?tab=supervisor` deep link is PARKED here, never
+  // honoured directly: it is applied only after the role comes back ADMIN.
+  // Both Framework (ticket d3d2ac90) and Fleet Supervisor (ticket ddbf9bb7)
+  // are admin/owner-only surfaces, so a regular user lands on the Dashboard
+  // and never mounts FrameworkTab or SupervisorChatTab.
   const [pendingFrameworkTab] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
     const tab = params.get('tab');
     return tab === 'framework';
+  });
+  const [pendingSupervisorTab] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    return tab === 'supervisor';
   });
   // Dashboard Fleet-summary click-through: the wake note's message id the
   // Supervisor Chat tab should expand + scroll to (Issue 7).
@@ -73,9 +80,9 @@ export default function ManagementPage() {
       const params = new URLSearchParams(window.location.search);
       const tab = params.get('tab');
       if (tab === 'inbox' || tab === 'supervisor' || tab === 'logs' || tab === 'schedules' || tab === 'framework') {
-        // 'framework' is the one tab whose DEEP LINK depends on the caller's
-        // role — park it (see pendingFrameworkTab) and start on the Dashboard.
-        return tab === 'framework' ? 'dashboard' : tab;
+        // Admin-only deep links ('framework' and 'supervisor') are parked until
+        // /auth/me confirms admin role; start on the Dashboard.
+        return tab === 'framework' || tab === 'supervisor' ? 'dashboard' : tab;
       }
     }
     return 'dashboard';
@@ -105,6 +112,7 @@ export default function ManagementPage() {
         const admin = u?.role === 'ADMIN' || (u?.email ?? '').toLowerCase() === 'example-user@example.com';
         setIsAdmin(admin);
         if (admin && pendingFrameworkTab) setActiveTab('framework');
+        else if (admin && pendingSupervisorTab) setActiveTab('supervisor');
         setAuthError(false);
         setAuthed(true);
         setLoading(false);
@@ -121,7 +129,7 @@ export default function ManagementPage() {
           setLoading(false);
         }
       });
-  }, [pendingFrameworkTab]);
+  }, [pendingFrameworkTab, pendingSupervisorTab]);
 
   useEffect(() => {
     loadAuth();
@@ -156,7 +164,7 @@ export default function ManagementPage() {
             <PageBackButton onClick={() => router.push('/')} label="Back to chats" />
             <h1 className="text-base font-semibold">Management</h1>
           </div>
-          {isAdmin === true && (
+          {isAdmin === true ? (
             <Button
               type="button"
               variant="outline"
@@ -168,25 +176,35 @@ export default function ManagementPage() {
               <Shield className="size-3.5 text-brand-accent" aria-hidden />
               Admin console
             </Button>
-          )}
+          ) : isAdmin === false ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => router.push('/')}
+              className="h-8 gap-1.5 text-xs shrink-0"
+              data-testid="management-ask-projects"
+            >
+              <MessageSquare className="size-3.5 text-muted-foreground" aria-hidden />
+              Ask about my projects
+            </Button>
+          ) : null}
         </div>
 
         <div className="max-w-7xl mx-auto px-4">
           <ScrollableTabBar
             ariaLabel="Management sections"
             value={activeTab}
-            // TICKET d3d2ac90: even a programmatic switch to 'framework' is
-            // refused for a non-admin — the nav below is the only legitimate
-            // route to the tab, and the backend refuses the data regardless.
+            // TICKET d3d2ac90 + ddbf9bb7: even a programmatic switch to
+            // 'framework' or 'supervisor' is refused for a non-admin — both
+            // surfaces are admin/owner-only, and the backend refuses them too.
             onChange={(next) => {
-              if (next === 'framework' && isAdmin !== true) return;
+              if ((next === 'framework' || next === 'supervisor') && isAdmin !== true) return;
               setActiveTab(next);
             }}
-            // TICKET d3d2ac90: the Framework tab is offered to server-confirmed
-            // ADMINs only. Non-admins never see the label (and never get the
-            // deep link, see pendingFrameworkTab) — the backend refuses the data
-            // either way.
-            tabs={isAdmin === true ? TABS : TABS.filter((t) => t.id !== 'framework')}
+            // TICKET d3d2ac90 + ddbf9bb7: Framework and Fleet Supervisor Chat
+            // are offered to server-confirmed ADMINs only.
+            tabs={isAdmin === true ? TABS : TABS.filter((t) => t.id !== 'framework' && t.id !== 'supervisor')}
           />
         </div>
       </div>
@@ -210,12 +228,14 @@ export default function ManagementPage() {
           activeTab === 'supervisor' ? 'h-full py-4' : 'min-h-full py-6',
         )}>
           {activeTab === 'inbox'      && <InboxTab />}
-          {activeTab === 'dashboard'  && <DashboardTab onGoSupervisor={() => setActiveTab('supervisor')}
-            onOpenWake={(mid) => { setFocusMessageId(mid); setActiveTab('supervisor'); }} />}
-          {activeTab === 'supervisor' && <SupervisorChatTab onGoLogs={() => setActiveTab('logs')} focusMessageId={focusMessageId ?? undefined} />}
+          {activeTab === 'dashboard'  && <DashboardTab
+            isAdmin={isAdmin === true}
+            onGoSupervisor={() => { if (isAdmin === true) setActiveTab('supervisor'); }}
+            onOpenWake={(mid) => { if (isAdmin === true) { setFocusMessageId(mid); setActiveTab('supervisor'); } }} />}
+          {activeTab === 'supervisor' && isAdmin === true && <SupervisorChatTab onGoLogs={() => setActiveTab('logs')} focusMessageId={focusMessageId ?? undefined} />}
           {activeTab === 'logs'       && <LogsTab />}
           {activeTab === 'schedules'  && <SchedulesTab />}
-          {activeTab === 'framework'  && <FrameworkTab />}
+          {activeTab === 'framework'  && isAdmin === true && <FrameworkTab />}
         </div>
       </div>
     </div>

@@ -305,6 +305,40 @@ describe("driver — uia_tree is a text observation, never a follow-up screensho
     expect(obs.screenshotBase64).toBeUndefined();
   });
 
+  it("the SHIPPED Windows agent's field names (uiaText / uiaTreeData / uiaNodeCount) reach the model — never an empty tree", async () => {
+    // windows-agent/src/commands.ts returns these names; agents already in the
+    // field cannot be updated by a backend deploy, so the driver accepts both.
+    mockDispatch.mockResolvedValueOnce({
+      ok: true,
+      action: "computer_uia_tree",
+      uiaText: TREE_RESULT.text,
+      uiaTreeData: TREE_RESULT.tree,
+      uiaNodeCount: 42,
+    });
+    const d = new LocalComputerDriver("agent-1");
+    const obs = await d.execute({ name: "uia_tree" } as ComputerAction);
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
+    expect(obs.ok).toBe(true);
+    expect(obs.text).toBe(TREE_RESULT.text);
+    expect(obs.node_count).toBe(42);
+    expect((obs as any).tree).toEqual(TREE_RESULT.tree);
+    expect(obs.screenshotBase64).toBeUndefined();
+  });
+
+  it("the documented names win when an agent sends both spellings", async () => {
+    mockDispatch.mockResolvedValueOnce({
+      ...TREE_RESULT,
+      uiaText: "stale",
+      uiaTreeData: { name: "stale" },
+      uiaNodeCount: 1,
+    });
+    const d = new LocalComputerDriver("agent-1");
+    const obs = await d.execute({ name: "uia_tree" } as ComputerAction);
+    expect(obs.text).toBe(TREE_RESULT.text);
+    expect(obs.node_count).toBe(42);
+    expect((obs as any).tree).toEqual(TREE_RESULT.tree);
+  });
+
   it("a tree result that (contrary to contract) carries a frame keeps it — no second dispatch", async () => {
     mockDispatch.mockResolvedValueOnce({ ...TREE_RESULT, screenshotBase64: " Frame2 " });
     const d = new LocalComputerDriver("agent-1");
@@ -417,7 +451,7 @@ describe("instructionsForPlatform — the UIA splice is windows-only", () => {
     expect(win).toContain("runtime_id");
   });
 
-  it("B1 (review, PR #1064): a Windows agent OLDER than 0.9.0 gets NO uia_* tools and NO uia_* instructions — the model is never steered into a 45s version-gate timeout", () => {
+  it("B1 (review, the main-line change): a Windows agent OLDER than 0.9.0 gets NO uia_* tools and NO uia_* instructions — the model is never steered into a 45s version-gate timeout", () => {
     // Tools: the plain windows core set (8 tools, no uia_*).
     const win080 = computerToolsForPlatform("windows", "0.8.0");
     expect(win080.map((t) => t.name)).toEqual(COMPUTER_TOOLS.map((t) => t.name));
@@ -583,7 +617,7 @@ describe("runComputerAgentSession — uia actions through the loop (windows plat
     ]);
   });
 
-  it("B1 (review, PR #1064): a session against a Windows agent OLDER than 0.9.0 is never offered the uia tools", async () => {
+  it("B1 (review, the main-line change): a session against a Windows agent OLDER than 0.9.0 is never offered the uia tools", async () => {
     // The currently-shipped Windows agent is 0.8.x — offering uia_* there
     // would steer the model into version-gated 45s broker timeouts.
     mockListAgents.mockResolvedValue([agentRow({ agentVersion: "0.8.0" })]);

@@ -30,6 +30,7 @@ import logger from '../../../utils/logger';
 import { logHandled } from '../../../utils/log-level';
 import { redactUrlCredentials } from '../../../utils/redact-credentials';
 import { git } from './workspace.service';
+import { harnessGitRemoteInvocation } from './harness-git';
 import { applyPlan, PlanUpdate, validatePlanUpdate, renderPlanValidationFailure } from './plan.service';
 import { readDigbyConfig, readDigbyConfigDetailed, resolveVerifyChain, runVerifyChain, loopConfig, type DigbyConfig, type VerifyChainEntry, type VerifyResult } from './verify.service';
 import { stageTimeoutAdvice, killedAtMsFromTail } from './loop-defaults';
@@ -82,11 +83,19 @@ import { buildAstGrepCommand, parseAstGrepOutput, astGrepUnavailableReason, pars
 import { VIEW_IMAGE_SCHEMA, runViewImage } from './view-image';
 import { answerKeyCommandPre, answerKeyCommandPost, answerKeyCommandMessage, answerKeyArgsMatch, answerKeyBlockedMessage, answerKeyGuardEnabled, type AnswerKeyBlock } from './answer-key-guard';
 import { scheduleArmOwnerAuthored } from './schedule-provenance';
-import { checkCommandWorkspaceScope, runCommandWorkspaceGuardDisabled, workspaceGuardRefusalMessage } from './workspace-path-guard';
+import {
+  checkCommandWorkspaceScope,
+  runCommandWorkspaceGuardDisabled,
+  workspaceGuardRefusalMessage,
+  checkSharedMirrorWorktreeMutation,
+  sharedMirrorWorktreeRefusalMessage,
+} from './workspace-path-guard';
 import { credentialNearMisses, credentialNearMissNotice, credentialNameGuardDisabled } from './credential-name-guard'; // ticket aa6b6da2: a misspelled credential name reads as EMPTY — disambiguate at the point of failure
 import type { ToolReceipt } from './run-receipts';
 import type { ClientWorkspace } from './client-workspace'; // ENG-12 — type only: the adapter's tool routing is loaded lazily below
 import { artifactAttributionDisabled, attributeArtifact, servesStamp, workItemIdsInText } from './artifact-attribution';
+import { detectGhHiddenPublish, detectGhPublishIntent, detectGhRemoteWrite, detectGitPublishIntent, type WorkerPosture } from './run-command-remote-write';
+import { classifyReadOnlyCommand, readOnlyDenyEnforced } from './run-command-readonly-allow';
 
 const execFileAsync = promisify(execFile);
 
@@ -189,6 +198,47 @@ async function workspaceScopeRefusal(ctx: ToolContext, command: string, tool: st
   }
 }
 
+async function sharedMirrorWorktreeRefusal(ctx: ToolContext, command: string, tool: string): Promise<string | null> {
+  try {
+    if (!/\bworktree\b/.test(command)) return null;
+    let root: string | null = null;
+    let mirror: string | null = null;
+    try {
+      const ws = await import('./workspace.service');
+      root = ws.WORKSPACE_ROOT ?? null;
+      if (ctx.projectId && typeof ws.repoMirrorPath === 'function') {
+        mirror = ws.repoMirrorPath(ctx.projectId);
+      }
+    } catch { /* pure fallback */ }
+    if (!mirror) {
+      const gitFile = await fs.readFile(path.join(ctx.worktree, '.git'), 'utf8').catch(() => '');
+      const m = gitFile.match(/^gitdir:\s*(.+?)[\\/]worktrees[\\/][^/\n\\]+\s*$/m);
+      mirror = m ? m[1].trim() : null;
+    }
+    const verdict = checkSharedMirrorWorktreeMutation(command, { worktree: ctx.worktree, root, mirror });
+    if (!verdict.refused) return null;
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.GUARD_STRIKE,
+      sessionId: ctx.sessionId,
+      runId: ctx.runId ?? undefined,
+      meta: {
+        seam: 'run_command_shared_mirror_worktree',
+        state: 'refused',
+        outcome: 'refused',
+        tool,
+        action: verdict.action,
+        matched: verdict.matched,
+        machine: !ctx.userTurnAt,
+        command: command.slice(0, 160),
+      },
+    });
+    logHandled(`coding tools: ${tool} refused for session ${ctx.sessionId} — shared-mirror worktree mutation (${verdict.matched})`);
+    return sharedMirrorWorktreeRefusalMessage(verdict);
+  } catch {
+    return null;
+  }
+}
+
 export interface ToolContext {
   worktree: string;
   sessionId: string;
@@ -222,6 +272,8 @@ export interface ToolContext {
   getGithubToken?: () => Promise<string | null>;
   /** Emit a structured event to the SSE stream. */
   emit: (event: string, data: any) => void;
+  /** Per-call abort signal for parallel read segments & bounded batch reads (Wave 9B). */
+  signal?: AbortSignal;
   /** Interactive plain-chat deadline cutoff (epoch ms) for web_pipe. */
   webPipeDeadlineMs?: number;
   /** Interactive plain-chat per-call source cap for web_pipe (undefined ⇒ full default). */
@@ -436,6 +488,12 @@ export interface ToolContext {
   delegateBackground?: (tasks: Array<{ role: string; task: string; title: string; todoId?: number; opts?: { model?: string } }>, via: 'delegate' | 'delegate_parallel') => Promise<{ handled: boolean; text: string }>;
   /** delegate_status: state of this run's background workers; waitSeconds > 0 awaits (bounded). */
   delegateStatus?: (handle: string | undefined, waitSeconds: number) => Promise<string>;
+  /** The orchestrator run's worker-role lookup: the instance's active role (it wins), else one of this run's
+   *  REPOSITORY roles (roles/repo-roles.ts — read from the worktree's .digby/roles at run start, never in the
+   *  shared registry). Absent (a worker, a bare test ctx) = the registry alone. */
+  resolveWorkerRole?: (name: string) => import('./roles/role-registry').ActiveRole | undefined;
+  /** This run's repository roles (roster / tool-mismatch list); absent or [] = none. */
+  repoWorkerRoles?: readonly import('./roles/role-registry').ActiveRole[];
   /**
    * Tools the user chose "always allow" for this session (ask mode). */
   alwaysAllow: Set<string>;
@@ -587,6 +645,13 @@ export interface ToolContext {
    */
   agentSurface?: 'chat' | 'coding';
   agentRole?: string;
+  /**
+   * WORKER run only, from its compiled role's permissions. Undefined for the
+   * orchestrator and hand-built contexts. `publish: false` refuses publish
+   * intents before execution; `writesWorktree: false` refuses non-read `gh`
+   * calls and runs the read-only allowlist.
+   */
+  workerPosture?: WorkerPosture;
   /**
    * A HARNESS-SIDE wait inside a tool call that is not this run's work
    * (agent-decisions prerequisite 4, 2026-09-27: the self-merge WAIT-ONCE on a
@@ -1552,13 +1617,6 @@ const describeShrinkFinding = (f: ShrinkFinding): string => {
   return `${f.file} [${f.reason}] ${bytes}${lines}`;
 };
 
-function authedPushUrl(repoUrl: string, token: string): string {
-  const u = new URL(repoUrl);
-  u.username = 'x-access-token';
-  u.password = token;
-  return u.toString();
-}
-
 /**
  * BLANK project + connected GitHub → create a PRIVATE repo on first push,
  * persist it on the project, and upgrade ctx in place. Session fa767dbf: the
@@ -1651,9 +1709,10 @@ export async function ensureGithubRepoForBlank(ctx: ToolContext): Promise<string
   // Push the base branch first (best-effort) so PRs have a base on the remote.
   if (ctx.baseBranch) {
     try {
-      await execFileAsync('git', ['push', authedPushUrl(cloneUrl, token), `refs/heads/${ctx.baseBranch}:refs/heads/${ctx.baseBranch}`], {
+      const remote = harnessGitRemoteInvocation(cloneUrl, token, { cwd: ctx.worktree, home: ctx.worktree, noGlobalConfig: true });
+      await execFileAsync('git', ['push', remote.url, `refs/heads/${ctx.baseBranch}:refs/heads/${ctx.baseBranch}`], {
         cwd: ctx.worktree, timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
-        env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+        env: remote.env,
       });
     } catch { /* base may not exist locally in mirror worktrees — PR falls back to first-parent */ }
   }
@@ -2061,12 +2120,13 @@ export async function pushGoalText(ctx: ToolContext): Promise<string> {
  *  the advisory fires); null = indeterminate (fetch/network/object error —
  *  the advisory renders NOTHING, never a false claim either way). */
 export async function pushedShaLandsOnBase(
-  ctx: ToolContext, url: string, base: string, pushedSha: string,
+  ctx: ToolContext, url: string, base: string, pushedSha: string, token?: string | null,
 ): Promise<boolean | null> {
   try {
-    await execFileAsync('git', ['fetch', url, `refs/heads/${base}`], {
+    const remote = harnessGitRemoteInvocation(url, token, { cwd: ctx.worktree, home: ctx.worktree, noGlobalConfig: true });
+    await execFileAsync('git', ['fetch', remote.url, `refs/heads/${base}`], {
       cwd: ctx.worktree, timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-      env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+      env: remote.env,
     });
   } catch {
     return null; // base branch unreadable (e.g. absent on a brand-new repo)
@@ -2129,14 +2189,17 @@ export async function pushSessionBranch(ctx: ToolContext, opts?: { allowBase?: b
   const token = ctx.getGithubToken ? await ctx.getGithubToken() : null;
   if (!token) return 'No connected GitHub account/token — connect GitHub in Settings → Integrations to push.';
   try {
-    const url = authedPushUrl(ctx.repoUrl, token);
+    // Never embed the token in the push/fetch URL (a repo-local
+    // `url.<evil>.insteadOf` could rewrite it and exfiltrate the token).
+    // Credentials ride strictly in host-scoped `http.<origin>.extraHeader` +
+    // longest-match `insteadOf` protection.
+    const remote = harnessGitRemoteInvocation(ctx.repoUrl, token, { cwd: ctx.worktree, home: ctx.worktree, noGlobalConfig: true });
     // Push HEAD to the branch NAME actually checked out (falling back to the
-    // session branch) — see currentHeadBranch. execFile (no shell) keeps the
-    // token out of any shell history/args logging beyond this call.
+    // session branch) — see currentHeadBranch.
     const headBranch = guardHeadBranch;
-    await execFileAsync('git', ['push', url, `HEAD:refs/heads/${headBranch}`], {
+    await execFileAsync('git', ['push', remote.url, `HEAD:refs/heads/${headBranch}`], {
       cwd: ctx.worktree, timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
-      env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+      env: remote.env,
     });
     ctx.emit('branch_pushed', { branch: headBranch });
     // Citable-ids follow-up: the pushed sha IS HEAD — capture it best-effort so
@@ -2171,9 +2234,9 @@ export async function pushSessionBranch(ctx: ToolContext, opts?: { allowBase?: b
     let verdict = '';
     if (pushedSha) {
       try {
-        await execFileAsync('git', ['fetch', url, `refs/heads/${headBranch}`], {
+        await execFileAsync('git', ['fetch', remote.url, `refs/heads/${headBranch}`], {
           cwd: ctx.worktree, timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-          env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+          env: remote.env,
         });
         await git(['merge-base', '--is-ancestor', pushedSha, 'FETCH_HEAD'], ctx.worktree, 15_000);
         verdict = ' (verified: ancestry)';
@@ -2215,7 +2278,7 @@ export async function pushSessionBranch(ctx: ToolContext, opts?: { allowBase?: b
       const goalText = await pushGoalText(ctx);
       if (goalText && goalLandingOnBaseRe(base).test(goalText)) {
         try {
-          const landed = await pushedShaLandsOnBase(ctx, url, base, pushedSha);
+          const landed = await pushedShaLandsOnBase(ctx, ctx.repoUrl, base, pushedSha, token);
           if (landed === false) {
             recordLoopMetric({
               kind: LOOP_METRIC_KINDS.GUARD_STRIKE, sessionId: ctx.sessionId, runId: ctx.runId ?? undefined,
@@ -2891,8 +2954,8 @@ export const PUBLISH_INTENT_PATTERNS: ReadonlyArray<{ re: RegExp; also?: RegExp;
     re: /api\.github\.com\/repos\/[^\s"']+\/(?:pulls\/[^\s"'/]+\/merge|merges)\b/,
     // Write-verb marker: a GET merge-status probe (`curl …/pulls/10/merge`)
     // must not read as a merge. `-X PUT`, `-XPUT`, `--request PUT`,
-    // `--method=PUT`, or a request body (-d/--data*) all count.
-    also: /(?:^|\s)(?:-X[\s=]*|(?:--request|--method)[\s=]+)(?:PUT|POST)\b|(?:^|\s)(?:-d|--data(?:-raw|-binary|-urlencode)?)(?:\s|=|$)/,
+    // `--method=PUT`, PATCH or DELETE, or a request body (-d/--data*) all count.
+    also: /(?:^|\s)(?:-X[\s=]*|(?:--request|--method)[\s=]+)(?:PUT|POST|PATCH|DELETE)\b|(?:^|\s)(?:-d|--data(?:-raw|-binary|-urlencode)?)(?:\s|=|$)/,
     what: 'GitHub REST merge call',
     redirect: 'a raw REST merge bypasses every gate: merge through the merge_pull_request tool — it verifies CI/verify-chain/secrets deterministically and confirms merged:true itself',
   },
@@ -3008,6 +3071,13 @@ export function detectPublishIntent(command: string, depth = 0): { what: string;
       return { what: p.what, redirect: p.redirect, hardRefuse: p.hardRefuse === true };
     }
   }
+  // Token-level classes (run-command-remote-write.ts): `gh api` merge calls,
+  // `gh pr merge` in any argument order, and `git push` behind quotes or global
+  // options — shapes regexes alone cannot see.
+  const ghPublish = detectGhPublishIntent(command);
+  if (ghPublish) return { what: ghPublish.what, redirect: ghPublish.redirect, hardRefuse: false };
+  const gitPublish = detectGitPublishIntent(command);
+  if (gitPublish) return { what: gitPublish.what, redirect: gitPublish.redirect, hardRefuse: false };
   // Shell-wrapper payload: re-test the INNER command (bounded depth 2).
   if (depth < 2) {
     const inner = extractShellWrapperPayload(command);
@@ -3653,6 +3723,23 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         return `${head}${r.result}${r.ok ? '' : '\n[the script made ' + r.toolCalls + ' tool call(s) before stopping]'}`;
       }
       case 'run_command': {
+        // The command must be a string (ticket bf7f526f): a non-string value
+        // cannot be inspected reliably by the guards below. Refused before
+        // anything runs for every caller.
+        if (args.command !== undefined && args.command !== null && typeof args.command !== 'string') {
+          const matched = 'command is not a string';
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.GUARD_STRIKE, sessionId: ctx.sessionId, runId: ctx.runId ?? undefined,
+            meta: { seam: 'run_command_publish', state: 'refused', matched, hardRefuse: true, worker: ctx.workerPosture?.role },
+          });
+          return `[command REFUSED — publish guard] NOTHING was executed.\n` + JSON.stringify({
+            ok: false,
+            reason: 'run_command_command_not_string',
+            matched,
+            message: `run_command takes the command as a string; a value of type ${Array.isArray(args.command) ? 'array' : typeof args.command} was passed. The command was refused before anything ran. Pass the command as one string.`,
+            useInstead: '',
+          }, null, 1);
+        }
         const command = String(args.command || '');
         if (!command.trim()) return 'No command provided.';
         // CREDENTIAL NAME NEAR-MISS GUARD (ticket aa6b6da2): a misspelled env-var
@@ -3674,6 +3761,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         {
           const scopeRefusal = await workspaceScopeRefusal(ctx, command, 'run_command');
           if (scopeRefusal) return scopeRefusal;
+        }
+        {
+          const wtGuardRefusal = await sharedMirrorWorktreeRefusal(ctx, command, 'run_command');
+          if (wtGuardRefusal) return wtGuardRefusal;
         }
         // ANSWER-KEY GUARD (2026-10-03, opt-in ANSWER_KEY_GUARD=1): a command
         // whose TEXT names a deny-listed benchmark answer-key URL / host path is
@@ -3714,11 +3805,92 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // refusal envelope for every pattern. The refusal LEADS with
         // "[command REFUSED" so the receipt extractor records ok:false.
         let publishWarn = '';
+        let readOnlyWarn = '';
         // Detection is unconditional (gate flip 2026-09-11 retired the
         // RUN_COMMAND_PUSH_GUARD_DISABLED kill-switch: it also switched off the
         // kept x-access-token credential refusal).
         {
           const intent = detectPublishIntent(command);
+          // WORKER POSTURE — hard refusal independent of machine/user-turn or
+          // opt-in switch. Workers without publish permission cannot publish or
+          // merge via raw shell; read-only workers cannot run non-read `gh` calls.
+          const posture = ctx.workerPosture;
+          const remoteWrite = posture && posture.writesWorktree === false ? detectGhRemoteWrite(command) : null;
+          const hidden = posture && posture.publish === false && !intent && !remoteWrite ? detectGhHiddenPublish(command) : null;
+          if (posture && posture.publish === false && (intent || remoteWrite || hidden)) {
+            const matched = intent ? intent.what : remoteWrite ? remoteWrite.what : hidden ? hidden.what : 'remote write';
+            const becausePublish = intent !== null || hidden !== null;
+            const postureLine = hidden
+              ? 'its role has no publish permission, and a GitHub call whose text cannot be read from the command may be a merge'
+              : intent
+                ? 'its role has no publish permission'
+                : 'its role has no worktree-write permission, so it may not make a GitHub call that is not a read';
+            const isRunnerMatch = /\((?:ssh|tmux|screen|parallel|env_parallel|sem|at|batch)\)|\b(?:ssh|tmux)\b/i.test(matched);
+            const isExpansionMatch = !isRunnerMatch && /shell expansion|pipe into a shell|built from its input/i.test(matched);
+            const workerRefuseMessage = isRunnerMatch
+              ? `This "${posture.role}" worker may not invoke remote or session shell runners through raw shell ("${matched}"): ${postureLine}. The command was refused before anything ran. This holds on user-present turns too. Return any remote ssh/tmux step in your report for the orchestrator to execute instead.`
+              : isExpansionMatch
+                ? `This "${posture.role}" worker's command uses dynamic shell indirection ("${matched}") where a literal program or verb is required: ${postureLine}. The command was refused before anything ran. This holds on user-present turns too. Rewrite the command with literal program names and literal git/gh subcommands directly — no $VAR, $(...), eval, xargs, or "| sh" in program/verb position.`
+                : `This "${posture.role}" worker may not publish, merge or write to GitHub through raw shell ("${matched}"): ${postureLine}. The command was refused before anything ran. This holds on user-present turns too. Read-only GitHub checks still run (gh api GET, gh pr view/list/diff/checks, gh run list/view); report the publish or merge step for the orchestrator to take instead.`;
+            const workerUseInstead = isRunnerMatch
+              ? 'Return any remote ssh/tmux step in your report for the orchestrator to run — worker roles cannot invoke remote/session shell runners.'
+              : isExpansionMatch
+                ? 'Rewrite using literal program names and literal git/gh subcommands directly (no $VAR, $(...), eval, xargs, or "| sh" in program/verb position).'
+                : intent ? intent.redirect : remoteWrite ? remoteWrite.redirect : hidden ? hidden.redirect : '';
+            recordLoopMetric({
+              kind: LOOP_METRIC_KINDS.GUARD_STRIKE, sessionId: ctx.sessionId, runId: ctx.runId ?? undefined,
+              meta: { seam: 'run_command_publish', state: 'refused', matched, machine: !ctx.userTurnAt, hardRefuse: intent ? intent.hardRefuse : false, worker: posture.role, posture: becausePublish ? 'publish' : 'writesWorktree' },
+            });
+            return `[command REFUSED — publish guard] NOTHING was executed.\n` + JSON.stringify({
+              ok: false,
+              reason: 'run_command_publish_guard',
+              matched,
+              worker: posture.role,
+              message: workerRefuseMessage,
+              useInstead: workerUseInstead,
+            }, null, 1);
+          }
+          // DEFAULT-DENY FOR A READ-ONLY WORKER (ticket bf7f526f): a worker whose
+          // role cannot write the worktree runs a command only when every word of
+          // it is parsed and recognised as read-only (run-command-readonly-allow.ts).
+          if (posture && posture.writesWorktree === false) {
+            const verdict = classifyReadOnlyCommand(command);
+            if (!verdict.ok) {
+              const readOnlyEnforce = readOnlyDenyEnforced();
+              recordLoopMetric({
+                kind: LOOP_METRIC_KINDS.GUARD_STRIKE, sessionId: ctx.sessionId, runId: ctx.runId ?? undefined,
+                meta: {
+                  seam: 'run_command_read_only', state: readOnlyEnforce ? 'refused' : 'observed', matched: verdict.reason,
+                  detail: verdict.detail.slice(0, 200), program: verdict.program, worker: posture.role, machine: !ctx.userTurnAt,
+                },
+              });
+              const refusedProgram =
+                verdict.program ??
+                (verdict.reason === 'program' ? verdict.detail.match(/^"([^"]+)"/)?.[1]?.split('/').pop() : undefined);
+              const nativeReplacement =
+                refusedProgram === 'sed' || refusedProgram === 'awk'
+                  ? 'read_file (with startLine/endLine) or grep'
+                  : verdict.reason === 'shell_glob'
+                    ? 'glob or grep'
+                    : verdict.reason === 'shell_expansion'
+                      ? 'read_file, grep, glob, git_diff/git_show, or plain literal arguments without $()/$VAR'
+                      : refusedProgram === 'npm' || refusedProgram === 'npx' || refusedProgram === 'node'
+                        ? 'verify or check_ci'
+                        : 'read_file, grep, glob, verify, or plain read-only git/gh commands';
+              if (readOnlyEnforce) {
+                return `[command REFUSED — read-only worker] NOTHING was executed.\n` + JSON.stringify({
+                  ok: false,
+                  reason: 'run_command_read_only_worker',
+                  matched: verdict.reason,
+                  detail: verdict.detail,
+                  worker: posture.role,
+                  message: `This "${posture.role}" worker may read only, so run_command accepts a command only when every word of it is recognised as read-only. This one is not: ${verdict.detail}. The command was refused before anything ran. Next time use ${nativeReplacement} (plain reads still run: gh api GET, gh pr view/diff/checks/list, gh run list/view, git status/diff/log/show, ls/cat/head/tail/wc/grep/find/jq); report any write step for the orchestrator to take instead.`,
+                  useInstead: `Use ${nativeReplacement}, or report the step to the orchestrator — this worker runs read-only commands only.`,
+                }, null, 1);
+              }
+              readOnlyWarn = `[read-only notice] "${posture.role}" is a read-only worker — this command tripped the read-only allowlist (${verdict.reason}: ${verdict.detail}). Next time use ${nativeReplacement}.\n`;
+            }
+          }
           if (intent) {
             const machine = !ctx.userTurnAt;
             const enforce = process.env.RUN_COMMAND_PUSH_GUARD_ENFORCE === '1';
@@ -3818,7 +3990,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
               // marker stays the LAST line (reviewer F2 — the documented
               // exit-marker-tail contract: learnings-index EXIT_MARKER_TAIL_RE
               // anchors the non-zero marker at $, so nothing may follow it).
-              return cap(akPost(banner + publishWarn + credNameMissNotice + (r.chunk.trim() || '(no output)') + exitNote));
+              return cap(akPost(banner + readOnlyWarn + publishWarn + credNameMissNotice + (r.chunk.trim() || '(no output)') + exitNote));
             }
             if (w.outcome === 'not_found') {
               // Ticket e3f24291: the launch looked fine but the wait lost the
@@ -3831,7 +4003,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
               .catch(() => ({ chunk: '' } as any));
             ctx.emit('progress', { message: `Long command promoted to a background monitor (${started.name})`, stage: 'monitor' });
             ctx.emit('process_update', { processes: processSnapshot(ctx.sessionId) });
-            return cap(akPost(`[SELF-STARTED MONITOR] The command is still running after ${Math.round(CMD_TIMEOUT_MS / 1000)}s. It was started on the background rail, so it KEEPS RUNNING — the rail never kills it and never re-runs it; the ${Math.round(CMD_TIMEOUT_MS / 1000)}s above is only how long this call WAITED before handing it to the monitor, not a kill deadline. If it later exits non-zero — e.g. 124, the GNU timeout(1) signature — that exit came from the command itself (its own timeout wrapper / watchdog), not from this rail. Handle: "${started.handle}". Monitor it: wait_for_process_output(handle:"${started.handle}", log_match:"<success/error marker>") blocks until done; read_process_output(handle:"${started.handle}") peeks. Do NOT re-run the command.\n${publishWarn ? `\n${publishWarn}` : ''}${credNameMissNotice ? `\n${credNameMissNotice.trimStart()}` : ''}\n--- output so far ---\n${(r.chunk || '(none yet)').slice(-3000)}`));
+            return cap(akPost(`[SELF-STARTED MONITOR] The command is still running after ${Math.round(CMD_TIMEOUT_MS / 1000)}s. It was started on the background rail, so it KEEPS RUNNING — the rail never kills it and never re-runs it; the ${Math.round(CMD_TIMEOUT_MS / 1000)}s above is only how long this call WAITED before handing it to the monitor, not a kill deadline. If it later exits non-zero — e.g. 124, the GNU timeout(1) signature — that exit came from the command itself (its own timeout wrapper / watchdog), not from this rail. Handle: "${started.handle}". Monitor it: wait_for_process_output(handle:"${started.handle}", log_match:"<success/error marker>") blocks until done; read_process_output(handle:"${started.handle}") peeks. Do NOT re-run the command.\n${readOnlyWarn ? `\n${readOnlyWarn}` : ''}${publishWarn ? `\n${publishWarn}` : ''}${credNameMissNotice ? `\n${credNameMissNotice.trimStart()}` : ''}\n--- output so far ---\n${(r.chunk || '(none yet)').slice(-3000)}`));
           }
           // Background rail unavailable (handle cap, shell hiccup) — fall through.
         }
@@ -3850,7 +4022,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         // A FAILED verdict always ends on a non-zero tail marker (the
         // learnings-index failure detector reads the tail).
         const exitTail = verdict.marker != null ? `\n[exit: ${verdict.marker}]` : (verdict.failed ? '\n[exit: error]' : '');
-        return cap(akPost((verdict.failed ? `[command FAILED — exit ${verdict.exitCode ?? 'error'}]\n` : '[command OK]\n') + publishWarn + credNameMissNotice + (out || '(no output)') + exitTail));
+        return cap(akPost((verdict.failed ? `[command FAILED — exit ${verdict.exitCode ?? 'error'}]\n` : '[command OK]\n') + readOnlyWarn + publishWarn + credNameMissNotice + (out || '(no output)') + exitTail));
       }
 
       case 'git_status': {
@@ -4593,9 +4765,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
               await git(['cat-file', '-e', `${advisoryHeadSha}^{commit}`], ctx.worktree, 10_000);
             } catch {
               try {
-                await execFileAsync('git', ['fetch', '-q', authedPushUrl(ctx.repoUrl, token), advisoryHeadSha], {
+                const remote = harnessGitRemoteInvocation(ctx.repoUrl, token, { cwd: ctx.worktree, home: ctx.worktree, noGlobalConfig: true });
+                await execFileAsync('git', ['fetch', '-q', remote.url, advisoryHeadSha], {
                   cwd: ctx.worktree, timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-                  env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+                  env: remote.env,
                 });
               } catch { /* fail-open: GitTreeIO probe fails → disk fallback */ }
             }
@@ -4999,7 +5172,12 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
             });
             await recordVerifyAbsent(ctx.sessionId, { seam: 'tool', configPresent });
           } catch { /* observe-only — the answer below is the tool's contract */ }
-          return 'No verify chain configured (.digby/config.json has no runnable typecheck/lint/test commands). Nothing is verified — report "unverified — no verify chain" rather than "verified". If the project has real typecheck/lint/test commands, file the config ONCE: check your plan and the project\'s open PRs/branches for an existing .digby/config.json step first; only if none exists, add ONE plan step to create .digby/config.json with the real commands. If the project genuinely has no such commands (ops / config / docs repo), say "no verify chain applies: <reason>" in your final and add NO step — never invent a placeholder command (an always-green command is a hollow chain, worse than an honest "no chain").';
+          let blueprint = '';
+          try {
+            const { formatDetectedVerifyBlueprint } = await import('./scaffolding.service');
+            blueprint = await formatDetectedVerifyBlueprint(ctx.worktree);
+          } catch { /* fail-open — base no-chain contract stands */ }
+          return `No verify chain configured (.digby/config.json has no runnable typecheck/lint/test commands). Nothing is verified — report "unverified — no verify chain" rather than "verified". If the project has real typecheck/lint/test commands, file the config ONCE: check your plan and the project's open PRs/branches for an existing .digby/config.json step first; only if none exists, add ONE plan step to create .digby/config.json with the real commands. If the project genuinely has no such commands (ops / config / docs repo), say "no verify chain applies: <reason>" in your final and add NO step — never invent a placeholder command (an always-green command is a hollow chain, worse than an honest "no chain").${blueprint}`;
         }
         if (!chain.length) {
           // A configured project, but none of the requested `only` keys is a
@@ -5076,6 +5254,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         {
           const scopeRefusal = await workspaceScopeRefusal(ctx, String(args.command || ''), 'start_background_process');
           if (scopeRefusal) return scopeRefusal;
+        }
+        {
+          const wtGuardRefusal = await sharedMirrorWorktreeRefusal(ctx, String(args.command || ''), 'start_background_process');
+          if (wtGuardRefusal) return wtGuardRefusal;
         }
         // ANSWER-KEY GUARD (opt-in): same command-text pre-check as run_command.
         {

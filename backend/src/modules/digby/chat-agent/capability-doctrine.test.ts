@@ -384,7 +384,7 @@ describe('followUpsInstruction', () => {
 
 describe('budgets (per-turn prompt cost)', () => {
   it('playbook ≤ PLAYBOOK_CHAR_BUDGET chars at worst-case inputs (uuid ids, long title, supervisor)', () => {
-    expect(PLAYBOOK_CHAR_BUDGET).toBe(17_056); // +autonomous MCP wiring/testing, custom non-MCP tools, and user settings row; measured worst case 16,400 — budget = actual +4%
+    expect(PLAYBOOK_CHAR_BUDGET).toBe(18_916); // +present_connect_card + skills + autonomous MCP/custom-tools/settings row (measured 18,188 — budget = actual +4%)
     const worst = platformPlaybookBlock({ chatId: CHAT_ID, chatTitle: LONG_TITLE, projectId: PROJECT_ID, isSupervisor: true, hasUser: true });
     expect(worst.length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
     expect(platformPlaybookBlock({ chatId: 'anon-x', chatTitle: null, projectId: null, isSupervisor: false, hasUser: false }).length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);

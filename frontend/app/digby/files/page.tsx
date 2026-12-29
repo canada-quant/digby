@@ -495,7 +495,7 @@ export default function FilesPage() {
                         variant="ghost"
                         size="icon"
                         className="size-7 opacity-60 md:opacity-0 md:group-hover:opacity-100 flex-shrink-0"
-                        onClick={() => router.push(`/projects/${doc.project!.id}?tab=knowledge`)}
+                        onClick={() => router.push(`/projects/${doc.project!.id}?tab=files`)}
                         title="View in folder"
                       >
                         <FolderOpen className="size-3.5" />

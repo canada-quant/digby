@@ -106,6 +106,7 @@ import { redactChatReadSecrets } from './secret-scan';
 import { scrubOutboundField, appendOutboundRedactionNote, recordOutboundRedaction } from './outbound-secret-scrub';
 // audit 2026-10-06 T2-3: the sanctioned owner-secret hand-off (store_secret) — light leaf; executor dynamic-imports.
 import { SECRET_HANDOFF_TOOL_SCHEMA, executeSecretHandoffTool, isSecretHandoffTool } from './secret-handoff-tools';
+import { CONNECT_CARD_TOOL_SCHEMA, executeConnectCardTool, isConnectCardTool } from './connect-card';
 // build 2026-10-11 DL-1: the delegation ledger's model-facing reads (task_get / task_list) — light leaf; executor dynamic-imports.
 import { DELEGATION_TASK_TOOL_SCHEMA, executeDelegationTaskTool, isDelegationTaskTool } from './delegation-task-tools';
 // Run/attention/schedule control tools (capability gap audit P0, 2026-09-24) — light leaf; executors dynamic-import.
@@ -130,6 +131,7 @@ import {
 import { COORD_TOOL_SCHEMA, executeCoordTool, isCoordTool } from './coord-tools';
 import { HOUSEKEEPING_TOOL_SCHEMA, executeHousekeepingTool, isHousekeepingTool } from './housekeeping-tools';
 import { MEMORY_TOOL_SCHEMA, executeMemoryTool, isMemoryTool } from './memory-tools';
+import { LOCAL_FILES_TOOL_SCHEMA, executeLocalFileTool, isLocalFileTool, stageLocalWriteFile } from './local-files-tools';
 import { FLEET_OPS_TOOL_SCHEMA, executeFleetOpsTool, isFleetOpsTool } from './fleet-ops-tools';
 import { SELF_SERVICE_TOOL_SCHEMA, executeSelfServiceTool, isSelfServiceTool } from './self-service-tools';
 import { platformModeWithAutoEnum } from './platform.validation';
@@ -143,6 +145,8 @@ import { ACCOUNT_TOOL_SCHEMA, isAccountTool, executeAccountTool, stageAccountToo
 import { mcpConfigNeedsCard, mcpConfigArgsForLog } from './mcp-config-tools';
 import { customToolNeedsCard, customToolArgsForLog } from './custom-tool-tools';
 import { accountSettingsNeedsCard, accountSettingsArgsForLog } from './account-settings-tools';
+import { chatCapabilityNeedsCard, chatCapabilityArgsForLog } from './chat-capability-tools';
+import { namedAgentMgmtNeedsCard, namedAgentArgsForLog } from './named-agent-tools';
 import { RESOURCE_TOOL_SCHEMA, isResourceTool, executeResourceTool } from './resource-tools';
 // Honest preview clip for staged-confirmation summaries (loopjacking
 // representation fix, todo cd366b85 — see the leaf's header).
@@ -1807,6 +1811,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
           bucket: { type: 'string', enum: ['hour', 'day'], description: "view 'metrics': series granularity (default hour)." },
           chatId: { type: 'string', description: "view 'metrics': only rows stamped with this chat/session id." },
           limit: { type: 'number', description: "view 'metrics': how many latest rows (default 20, ceiling 50). `latest` is ALWAYS a newest-N SAMPLE, never a count — the answer's `latestSample` block says how many of the window's rows it covers (`complete`), and any count/rate must come from `outcomes`." },
+          metaChars: { type: 'number', description: "view 'metrics': characters of each latest[].meta to return — default 240, floor 240, ceiling 2000. Raise it when the field you need sits past the default cut (e.g. the pre-token split); pair it with a small limit." },
         },
         required: ['view'],
       },
@@ -1859,7 +1864,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
 ];
 
 /** Every platform tool the agents see: core + the 18 account tools (one registry, one dispatch). */
-export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...MEMORY_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
+export const PLATFORM_TOOL_SCHEMA = [...CORE_PLATFORM_TOOL_SCHEMA, ...ACCOUNT_TOOL_SCHEMA, ...RESOURCE_TOOL_SCHEMA, ...CONTROL_TOOL_SCHEMA, ...SESSION_TOOL_SCHEMA, ...OPS_TOOL_SCHEMA, ...COORD_TOOL_SCHEMA, ...HOUSEKEEPING_TOOL_SCHEMA, ...MEMORY_TOOL_SCHEMA, ...LOCAL_FILES_TOOL_SCHEMA, ...FLEET_OPS_TOOL_SCHEMA, ...SELF_SERVICE_TOOL_SCHEMA, ...SECRET_HANDOFF_TOOL_SCHEMA, ...CONNECT_CARD_TOOL_SCHEMA, ...DELEGATION_TASK_TOOL_SCHEMA];
 
 // ── Consequential-tool confirmation gate (user-turn anchored) ─────────────────
 // These tools change the user's account/world in ways that are NOT
@@ -1896,6 +1901,10 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
   // by default) but is no longer in NEVER_AUTONOMOUS_TOOLS — it is card-free only
   // on an EXPLICIT 'manual' grant naming it (see EXPLICIT_GRANT_ONLY_TOOLS).
   'create_chat_webhook',
+  // chat-capability-tools.ts: set_chat_capability is consequential only for kinds that let other people reach a chat.
+  'set_chat_capability',
+  // named-agent-tools.ts: manage_agent is conditionally card-gated (stop/archive card; create/update/schedule/handoff run directly on a live turn).
+  'manage_agent',
   // control tools (capability gap audit P0, 2026-09-24): stopping a run,
   // answering a run's question, deciding a permission request, pausing or
   // resuming a cadence all act ON a target lane — target-scoped like
@@ -1905,6 +1914,7 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
   ...CONTROL_TOOL_NAMES,
   // Autonomous MCP configuration, non-MCP custom tools, and account settings (conditionally carded)
   'manage_mcp_server', 'manage_custom_tool', 'manage_account_settings',
+  'local_write_file',
 ]);
 
 /**
@@ -1936,7 +1946,7 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
  *     'machine_delegated'; kill switch AUTONOMY_DELEGATION_DISABLED=1).
  * Everything else about set_chat_autonomy still stages.
  */
-const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */, 'manage_mcp_server', 'manage_custom_tool', 'manage_account_settings']);
+const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */, 'manage_mcp_server', 'manage_custom_tool', 'manage_account_settings', 'set_chat_capability' /* letting other people reach a chat — only card-bound kinds reach this set */, 'manage_agent' /* stop / archive destructive lifecycle */, 'local_write_file' /* G19 Cowork Mode: writing to a user's paired desktop always requires explicit live-turn approval */]);
 
 /**
  * EXPLICIT-GRANT-ONLY tools (owner ruling oq_d45410a4, ticket d53eed71).
@@ -2761,6 +2771,12 @@ export function summarizeConsequentialCall(name: string, args: any): string {
     }
     case 'cancel_schedule':
       return `Cancel (disable) schedule ${args?.id}.`;
+    case 'set_chat_capability': {
+      const c = args?.change && typeof args.change === 'object' ? args.change : {};
+      return `Change chat ${args?.chatId || 'this chat'}: ${String(c.kind ?? 'a setting')}${c.provider ? ` (${c.provider})` : ''}.`;
+    }
+    case 'manage_agent':
+      return `Dedicated agent ${String(args?.action ?? 'change')} on ${clip(args?.name ?? args?.agent, 80)}.`;
     // Control tools (WI-J, 2026-09-25): the default `name({...})` summary said
     // nothing about what stays true while the card is pending — a staged pause
     // read like a done pause. Each summary names the unchanged state.
@@ -2825,6 +2841,12 @@ export function summarizeConsequentialCall(name: string, args: any): string {
       return `Update custom tool (${args?.action ?? '?'} ${clip(args?.tool ?? args?.name, 80)}).`;
     case 'manage_account_settings':
       return `Update account setting (${args?.section ?? '?'} · ${args?.action ?? '?'}).`;
+    case 'local_write_file': {
+      const targetPath = clip(args?.path, 160);
+      const bytes = typeof args?.content === 'string' ? Buffer.byteLength(args.content, 'utf8') : 0;
+      const dev = typeof args?.device === 'string' && args.device.trim() ? ` on "${clip(args.device, 40)}"` : '';
+      return `Write ${bytes} bytes to local file "${targetPath}"${dev} (content preview: "${clip(args?.content, 120)}").`;
+    }
     default:
       return `${name}(${clip(JSON.stringify(args), 100)})`;
   }
@@ -2861,6 +2883,8 @@ function redactedArgsForLog(name: string, args: any): string {
     case 'set_chat_autonomy': return pick(['chatId', 'allowedTools', 'scheduleCap']);
     case 'send_to_instance': return pick(['instanceId', 'chatId']);
     case 'create_share_link': return pick(['chatId', 'expiresInDays']);
+    case 'set_chat_capability': return chatCapabilityArgsForLog(args);
+    case 'manage_agent': return namedAgentArgsForLog(args);
     // control tools (2026-09-24): ids + the decision enum only (reason is user-authored text).
     case 'stop_run': return pick(['chatId']);
     case 'answer_chat_question': return pick(['chatId', 'questionId']);
@@ -3075,16 +3099,22 @@ async function gateConsequentialPlatformTool(
    *  resolver already checked it: a real human turn, Auto / chat mode, not a
    *  never-auto-approvable category, no admin floor); triggeredBy = the rule
    *  that makes this call ask, stamped on a card this gate stages. */
-  rules: { userAllow?: boolean; triggeredBy?: string } = {},
+  rules: { userAllow?: boolean; triggeredBy?: string; forceCard?: boolean } = {},
 ): Promise<{ denied: string | null; execArgs?: any; direct?: 'work_tool' }> {
   const confirmationId = typeof args?.confirmationId === 'string' ? args.confirmationId : '';
   // set_chat_instructions on THIS chat (T3b, 2026-09-24) is NOT consequential:
   // the executor's own live-user-turn rule governs it, byte-identical to before
   // the tool learned chatId. Only a FOREIGN target (another chat) runs the
   // card / autonomy-grant / parent-implicit ladder below.
-  if (name === 'set_chat_instructions' && !confirmationId) {
+  if (name === 'set_chat_instructions' && !confirmationId && !rules.forceCard) {
     const target = typeof args?.chatId === 'string' ? args.chatId.trim() : '';
     if (!target || target === ctx.sessionId) return { denied: null, execArgs: args };
+  }
+  if (name === 'set_chat_capability' && !confirmationId && !rules.forceCard && !chatCapabilityNeedsCard(args)) {
+    return { denied: null, execArgs: args };
+  }
+  if (name === 'manage_agent' && !confirmationId && !rules.forceCard && !namedAgentMgmtNeedsCard(args)) {
+    return { denied: null, execArgs: args };
   }
   // Default-to-THIS-chat (2026-09-08): schedule_message's chatId is optional —
   // omitted means the chat this run is in (ctx.sessionId IS the current chat on
@@ -3128,6 +3158,12 @@ async function gateConsequentialPlatformTool(
       if (creds.DENIED_ENV_KEYS.has(envKey)) {
         return { denied: JSON.stringify({ ok: false, tool: name, reason: 'reserved_env_key', message: `"${envKey}" is reserved (a shell / platform variable) — pick another name, e.g. ${envKey}_WEBHOOK. Nothing was staged.` }) };
       }
+    }
+  }
+  if (name === 'local_write_file' && !confirmationId) {
+    const check = await stageLocalWriteFile(ctx, args);
+    if (!check.ok) {
+      return { denied: JSON.stringify({ ok: false, tool: name, reason: 'local_write_refused', error: check.error }) };
     }
   }
   if (!confirmationId) {
@@ -3811,6 +3847,7 @@ export async function executePlatformTool(ctx: ToolContext, name: string, args: 
   if (CONSEQUENTIAL_PLATFORM_TOOLS.has(name)) {
     const gate = await gateConsequentialPlatformTool(ctx, name, args, {
       userAllow: !!ruled && ruled.decision === 'allow' && ruled.source === 'user_rule',
+      ...(ruleAsks ? { forceCard: true } : {}),
       ...(ruleAsks && ruled?.triggeredBy ? { triggeredBy: ruled.triggeredBy } : {}),
     });
     if (gate.denied !== null) return gate.denied;
@@ -4113,12 +4150,15 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
   // Account housekeeping (T4a, 2026-09-24) — housekeeping-tools.ts.
   if (isHousekeepingTool(name)) return executeHousekeepingTool(ctx as any, name, args, { platform });
   if (isMemoryTool(name)) return executeMemoryTool(ctx as any, name, args, { platform });
+  if (isLocalFileTool(name)) return executeLocalFileTool(ctx as any, name, args);
   // Fleet / ops (T4b, 2026-09-24) — fleet-ops-tools.ts.
   if (isFleetOpsTool(name)) return executeFleetOpsTool(ctx as any, name, args, { platform, isAdmin: (u: string) => feedback.isAdminUser(u) });
   // Self-service (T5, 2026-09-24) — self-service-tools.ts.
   if (isSelfServiceTool(name)) return executeSelfServiceTool(ctx as any, name, args, { platform });
   // Owner-secret hand-off (audit 2026-10-06 T2-3) — secret-handoff-tools.ts.
   if (isSecretHandoffTool(name)) return executeSecretHandoffTool(ctx as any, name, args);
+  // In-chat integration Connect card — connect-card.ts.
+  if (isConnectCardTool(name)) return executeConnectCardTool(ctx as any, args);
   // Delegation ledger reads (build 2026-10-11 DL-1) — delegation-task-tools.ts.
   if (isDelegationTaskTool(name)) return executeDelegationTaskTool(ctx as any, name, args);
   const userId = ctx.userId;
@@ -7119,7 +7159,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
                     // r === 'reply_recorded' leg only (computed below).
                     ? 'REPLY DELIVERED, NOT A RULING (todo 0dd7d3f2): the text went to the asking chat as conversation' + (answeredBy === 'owner' ? ' and the asking lane WAS WOKEN to answer it (ticket c1714329 — the wake fires on a fresh owner reply even when the typed gate bounces it)' : ' — you answered as the supervisor, so no wake fires (the wake is scoped to a fresh OWNER reply, ticket c1714329)') + ', but the card resolves only on the answer shape it declared — a typed-option pick / an affirmative-negative ruling for a choice or yes_no card, the stored key for a credential card — so the row stays open.' + (replyRecordedOptions ? ` The card's declared options are:\n${replyRecordedOptions}\nRe-answer with the option id/label/number (or an affirmative-negative ruling for yes_no).` : ' If you are answering a choice card on the owner\'s behalf, pick the option that matches their words (or their standing directive) and re-answer with it; a credential card\'s key can only come from the owner (the card\'s key field, store_secret or the Account UI).')
                     : r === 'owner_only_class'
-                      ? 'REFUSED — owner-only class (audit 96fb2f25): this question falls in a class only the OWNER answers (another-account security, cross-project scope, credentials, irreversible, external send, or physically-human). Nothing was answered, flipped, or woken. Do NOT re-answer it and do NOT dismiss it — the row stays open on the owner\'s card. A generic standing directive (e.g. "clear gates always on my behalf") does NOT cover an owner-only class: continue with everything the question does not block, and say in your report that it waits on the owner.'
+                      ? 'REFUSED — owner-only class (audit 96fb2f25 / F3): this question falls in a class only the human OWNER answers (F3 held-ticket escalations, another-account security, cross-project scope, credentials, irreversible, external send, or physically-human). Nothing was answered, flipped, or woken. Do NOT answer held-ticket or owner-only cards, do NOT re-answer it, and do NOT dismiss it — leave the row open on the owner\'s card for the human owner to decide. A generic standing directive (e.g. "clear gates always on my behalf") does NOT cover an owner-only class: continue with everything the question does not block, and say in your report that it waits on the owner.'
                     : 'That question is no longer open (already answered or dismissed on another surface) — probe it with list_owner_questions and act on the recorded answer.',
         });
       }

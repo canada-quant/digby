@@ -174,3 +174,57 @@ describe('boundSerpForContext — idempotence (double-bounding is a no-op)', () 
     }
   });
 });
+
+describe('boundSerpForContext — BrightData brd_json=1 structured parsing & strictFilter', () => {
+  const BD_JSON_PAYLOAD = `[Web Search Results]\nQuery: why is the sky blue\n\n${JSON.stringify({
+    navigation: [
+      { title: 'Maps', href: 'https://maps.google.com/maps?q=sky' },
+      { title: 'Finance', href: 'https://finance.google.com/' },
+    ],
+    organic: [
+      {
+        link: 'https://www.nasa.gov/sky-color-kids',
+        display_link: 'https://www.nasa.gov',
+        title: 'Why Is the Sky Blue? | NASA Space Place',
+        description: 'Sunlight reaches Earth atmosphere and blue light scatters in all directions.',
+      },
+      {
+        link: 'https://www.facebook.com/fb-answers/sky',
+        title: 'Facebook Answer',
+        description: 'Crowdsourced adult forum thread.',
+      },
+      {
+        link: 'https://www.britannica.com/science/sky',
+        title: 'Sky | Britannica',
+        description: 'Rayleigh scattering explains why the daytime sky appears blue.',
+      },
+    ],
+  })}`;
+
+  it('parses organic JSON items cleanly, drops navigation links, and is idempotent', () => {
+    const once = boundSerpForContext(BD_JSON_PAYLOAD);
+    expect(once.resultCount).toBe(3);
+    expect(once.text).toContain('[Why Is the Sky Blue? | NASA Space Place](https://www.nasa.gov/sky-color-kids)');
+    expect(once.text).not.toContain('maps.google.com');
+    expect(once.text).not.toContain('"organic"');
+    expect(once.text).not.toContain('","source"');
+    const twice = boundSerpForContext(once.text);
+    expect(twice).toEqual(once);
+  });
+
+  it('applies excludeHost and fails closed (empty string) under strictFilter when all results are excluded', () => {
+    const filtered = boundSerpForContext(BD_JSON_PAYLOAD, {
+      excludeHost: (u) => u.includes('facebook.com'),
+      strictFilter: true,
+    });
+    expect(filtered.resultCount).toBe(2);
+    expect(filtered.text).not.toContain('facebook.com');
+    expect(filtered.text).toContain('nasa.gov');
+
+    const allBlocked = boundSerpForContext(BD_JSON_PAYLOAD, {
+      excludeHost: () => true,
+      strictFilter: true,
+    });
+    expect(allBlocked).toEqual({ text: '', resultCount: 0 });
+  });
+});

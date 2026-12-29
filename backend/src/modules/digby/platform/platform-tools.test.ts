@@ -367,6 +367,13 @@ const EXPECTED_TOOLS = [
   // Memory Phases 2 & 3 (platform/memory-tools.ts) — episodic past-chat recall, governed
   // procedural learnings, temporal knowledge graph, and hierarchical document outline navigation
   'recall_past_chats', 'list_learnings', 'manage_learning', 'query_knowledge_graph', 'get_document_outline',
+  // Authorized local folders (platform/local-files-tools.ts)
+  'local_list_files', 'local_read_file', 'local_search_files', 'local_write_file',
+  // Chat capabilities (platform/chat-capability-tools.ts)
+  'get_chat_capabilities', 'set_chat_capability',
+  // In-chat integration Connect card (platform/connect-card.ts)
+  'present_connect_card',
+  'list_agents', 'manage_agent',
 ];
 
 function makeCtx(overrides: Partial<ToolContext> = {}, approvals: Array<'allow' | 'always' | 'deny'> = []) {

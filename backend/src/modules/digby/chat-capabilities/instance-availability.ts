@@ -34,8 +34,8 @@ export interface InstanceAvailability {
   identitiesSwitchedOff: boolean;
 }
 
-/** Where an admin sets the instance up (Account → Admin → Setup). */
-export const ADMIN_SETUP_HREF = '/account?tab=admin';
+/** Where an admin sets the instance up (Admin → Setup). */
+export const ADMIN_SETUP_HREF = '/admin?tab=setup';
 /** Where a user connects their own accounts and pairs channels. */
 export const INTEGRATIONS_HREF = '/account?tab=integrations';
 

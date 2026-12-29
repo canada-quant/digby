@@ -100,7 +100,11 @@ export function assistantGroupForTool(name: string | null | undefined): Assistan
   if (CODE_TOOLS.has(n)) return 'code';
   const g = groupForTool(n);
   switch (g) {
-    case 'account': return 'memory';
+    case 'account':
+    case 'memory':
+      return 'memory';
+    case 'local_files':
+      return 'browser';
     case 'platform_reads':
     case 'platform_actions':
     case 'triage':

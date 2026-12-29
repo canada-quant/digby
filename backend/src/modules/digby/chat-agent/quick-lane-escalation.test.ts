@@ -1,6 +1,7 @@
 import {
   evaluateQuickLaneEscalation,
   hasReplayUnsafeToolCall,
+  resolveQuickEscalationTarget,
 } from './quick-lane-escalation';
 
 describe('evaluateQuickLaneEscalation', () => {
@@ -139,5 +140,109 @@ describe('evaluateQuickLaneEscalation', () => {
       webCapRefused: 0,
       replayUnsafeToolFired: false,
     })).toEqual({ escalate: false });
+  });
+});
+
+describe('resolveQuickEscalationTarget', () => {
+  const BUILTINS = ['kimi-k3', 'deepseek-flash', 'glm-5.3'] as const;
+
+  it('accepts seatOrchestrator even when it equals quickModel (in-place Quick→Lead profile upgrade)', async () => {
+    const unservableReason = jest.fn(async () => null);
+    const target = await resolveQuickEscalationTarget({
+      quickModel: 'gateway-primary:fast-model-a',
+      seatOrchestrator: 'gateway-primary:fast-model-a',
+      orchestratorCustomFallback: 'gateway-backup:fast-model-b',
+      builtinFallbackOrder: BUILTINS,
+      unservableReason,
+    });
+    expect(target).toBe('gateway-primary:fast-model-a');
+    // Never falls through to custom fallback or built-ins when primary Lead is servable
+    expect(unservableReason).toHaveBeenCalledTimes(1);
+    expect(unservableReason).toHaveBeenCalledWith('gateway-primary:fast-model-a');
+  });
+
+  it('falls through to orchestratorCustomFallback only when seatOrchestrator is unservable or missing', async () => {
+    const unservableReason = jest.fn(async (spec: string) =>
+      spec === 'gateway-primary:fast-model-a' ? 'endpoint disabled' : null,
+    );
+    const target = await resolveQuickEscalationTarget({
+      quickModel: 'gateway-primary:fast-model-a',
+      seatOrchestrator: 'gateway-primary:fast-model-a',
+      orchestratorCustomFallback: 'gateway-backup:fast-model-b',
+      builtinFallbackOrder: BUILTINS,
+      unservableReason,
+    });
+    expect(target).toBe('gateway-backup:fast-model-b');
+    expect(unservableReason).toHaveBeenNthCalledWith(1, 'gateway-primary:fast-model-a');
+    expect(unservableReason).toHaveBeenNthCalledWith(2, 'gateway-backup:fast-model-b');
+
+    // Missing seatOrchestrator falls through directly to custom fallback
+    unservableReason.mockClear();
+    const targetNoLead = await resolveQuickEscalationTarget({
+      quickModel: 'gateway-primary:quick-model',
+      seatOrchestrator: '',
+      orchestratorCustomFallback: 'gateway-backup:fast-model-b',
+      builtinFallbackOrder: BUILTINS,
+      unservableReason,
+    });
+    expect(targetNoLead).toBe('gateway-backup:fast-model-b');
+    expect(unservableReason).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when unservableReason throws and walks builtinFallbackOrder without duplicate probes', async () => {
+    const unservableReason = jest.fn(async (spec: string) => {
+      if (spec === 'gateway-primary:fast-model-a') throw new Error('probe boom');
+      if (spec === 'gateway-backup:fast-model-b') return 'no key';
+      if (spec === 'kimi-k3') return 'missing provider credential';
+      return null;
+    });
+    const target = await resolveQuickEscalationTarget({
+      quickModel: 'gateway-primary:fast-model-a',
+      seatOrchestrator: 'gateway-primary:fast-model-a',
+      orchestratorCustomFallback: 'gateway-backup:fast-model-b',
+      builtinFallbackOrder: BUILTINS,
+      unservableReason,
+    });
+    expect(target).toBe('deepseek-flash');
+    expect(unservableReason.mock.calls.map((c) => c[0])).toEqual([
+      'gateway-primary:fast-model-a',
+      'gateway-backup:fast-model-b',
+      'kimi-k3',
+      'deepseek-flash',
+    ]);
+  });
+
+  it('prefers distinct built-ins when Lead and custom fallback are unservable, and returns null if none are servable', async () => {
+    const unservableReason = jest.fn(async (spec: string) => (spec === 'glm-5.3' ? null : 'unservable'));
+    const target = await resolveQuickEscalationTarget({
+      quickModel: 'deepseek-flash',
+      seatOrchestrator: null,
+      orchestratorCustomFallback: null,
+      builtinFallbackOrder: BUILTINS,
+      unservableReason,
+    });
+    expect(target).toBe('glm-5.3');
+
+    // Last-resort same-model built-in profile upgrade if only quickModel is servable
+    const onlyQuickServable = jest.fn(async (spec: string) => (spec === 'deepseek-flash' ? null : 'no key'));
+    expect(await resolveQuickEscalationTarget({
+      quickModel: 'deepseek-flash',
+      seatOrchestrator: null,
+      orchestratorCustomFallback: null,
+      builtinFallbackOrder: BUILTINS,
+      unservableReason: onlyQuickServable,
+    })).toBe('deepseek-flash');
+
+    // Everything unservable → null
+    const noneServable = jest.fn(async (_spec: string) => 'no key');
+    expect(await resolveQuickEscalationTarget({
+      quickModel: 'gateway-primary:fast-model-a',
+      seatOrchestrator: 'gateway-primary:fast-model-a',
+      orchestratorCustomFallback: 'gateway-primary:fast-model-a',
+      builtinFallbackOrder: BUILTINS,
+      unservableReason: noneServable,
+    })).toBeNull();
+    // Deduplicates identical seatOrchestrator and orchestratorCustomFallback
+    expect(noneServable.mock.calls.filter((c) => c[0] === 'gateway-primary:fast-model-a')).toHaveLength(1);
   });
 });

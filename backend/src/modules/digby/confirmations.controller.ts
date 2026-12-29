@@ -26,7 +26,7 @@ import { Request, Response } from 'express';
 import { randomUUID } from 'crypto';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
-import { readConfirmPendingForChats } from './confirm-pending';
+import { readConfirmPendingForChats, claimQuestionResolution, releaseQuestionResolutionClaim, clearConfirmPending } from './confirm-pending';
 import { extractReceipt, ToolReceipt, WEB_PROBE_RECEIPT_TOOLS_SET } from './coding/run-receipts';
 import { recordRunReceiptAsync } from './coding/run-receipts.service';
 import { buildApprovalPreview, extractExternalReceipt, type ApprovalPreview, type ExternalReceipt } from './action-rules/approval-preview';
@@ -461,8 +461,24 @@ class ConfirmationsController {
       // dynamic-import pattern digby.controller/digby.routes use).
       const { questionSession, resolveAnswer } = await import('./coding/question-registry');
       if (questionSession(questionId) === chatId) {
-        if (!resolveAnswer(questionId, answer.slice(0, 8000))) {
-          return res.json({ success: false, error: 'unknown_or_expired' });
+        let claimed = false;
+        let resolvedOk = false;
+        if (typeof claimQuestionResolution === 'function') {
+          claimed = await claimQuestionResolution(questionId);
+          if (!claimed) return res.json({ success: false, error: 'unknown_or_expired' });
+        }
+        try {
+          if (!resolveAnswer(questionId, answer.slice(0, 8000))) {
+            return res.json({ success: false, error: 'unknown_or_expired' });
+          }
+          resolvedOk = true;
+          if (typeof clearConfirmPending === 'function') {
+            await clearConfirmPending(chatId, questionId);
+          }
+        } finally {
+          if (!resolvedOk && claimed && typeof releaseQuestionResolutionClaim === 'function') {
+            await releaseQuestionResolutionClaim(questionId);
+          }
         }
         await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
         await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, answers: structuredAnswers, questions: pendingQuestions, origin: 'chat-card' });
@@ -486,17 +502,51 @@ class ConfirmationsController {
         if (rec.status !== 'pending') {
           return res.json({ success: false, error: 'unknown_or_expired' });
         }
-        await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000));
-        const currentId = rec.fingerprint
-          ? await currentIdForFingerprint('question', rec.sessionId, rec.fingerprint).catch(() => null)
-          : null;
-        await publishQuestionResolution(rec.sessionId, currentId ?? questionId, answer.slice(0, 8000));
+        let claimed = false;
+        let resolvedOk = false;
+        if (typeof claimQuestionResolution === 'function') {
+          claimed = await claimQuestionResolution(questionId);
+          if (!claimed) return res.json({ success: false, error: 'unknown_or_expired' });
+        }
+        try {
+          await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000));
+          const currentId = rec.fingerprint
+            ? await currentIdForFingerprint('question', rec.sessionId, rec.fingerprint).catch(() => null)
+            : null;
+          const published = await publishQuestionResolution(rec.sessionId, currentId ?? questionId, answer.slice(0, 8000));
+          if (published === false) return res.status(503).json({ error: 'Could not deliver answer — please retry' });
+          resolvedOk = true;
+          if (typeof clearConfirmPending === 'function') {
+            await clearConfirmPending(chatId, questionId);
+          }
+        } finally {
+          if (!resolvedOk && claimed && typeof releaseQuestionResolutionClaim === 'function') {
+            await releaseQuestionResolutionClaim(questionId);
+          }
+        }
         await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
         await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, answers: structuredAnswers, questions: pendingQuestions, origin: 'chat-card' });
         return res.json({ success: true });
       }
-      await publishQuestionResolution(chatId, questionId, answer.slice(0, 8000));
-      await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000)).catch(() => {});
+      let claimed = false;
+      let resolvedOk = false;
+      if (typeof claimQuestionResolution === 'function') {
+        claimed = await claimQuestionResolution(questionId);
+        if (!claimed) return res.json({ success: false, error: 'unknown_or_expired' });
+      }
+      try {
+        const published = await publishQuestionResolution(chatId, questionId, answer.slice(0, 8000));
+        if (published === false) return res.status(503).json({ error: 'Could not deliver answer — please retry' });
+        await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000)).catch(() => {});
+        resolvedOk = true;
+        if (typeof clearConfirmPending === 'function') {
+          await clearConfirmPending(chatId, questionId);
+        }
+      } finally {
+        if (!resolvedOk && claimed && typeof releaseQuestionResolutionClaim === 'function') {
+          await releaseQuestionResolutionClaim(questionId);
+        }
+      }
       await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
       await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, answers: structuredAnswers, questions: pendingQuestions, origin: 'chat-card' });
       return res.json({ success: true });

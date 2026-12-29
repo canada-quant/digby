@@ -32,6 +32,7 @@ import userSkillRoutes from './modules/digby/skills/user-skills.routes';
 import skillRegistryRoutes from './modules/digby/skills/skill-registry.routes';
 import actionRuleRoutes from './modules/digby/action-rules/action-rules.routes';
 import browserAgentRoutes from './modules/digby/browser-agent/browser-agent.routes';
+import localFoldersRoutes from './modules/digby/computer-agent/local-folders.routes';
 import assistantRoutes from './modules/digby/assistants/assistants.routes';
 import chatCapabilityRoutes from './modules/digby/chat-capabilities/chat-capabilities.routes';
 import namedAgentRoutes from './modules/digby/named-agents/named-agents.routes';
@@ -46,6 +47,8 @@ import generatedFilesPublicRoutes from './modules/digby/generated-files-public.r
 import canvasRoutes from './modules/digby/canvas.routes';
 import cappedCheckoutRoutes from './modules/digby/commerce/capped-checkout.routes';
 import taskBoardRoutes from './modules/digby/task-board/task-board.routes';
+import accountWatchRoutes from './modules/digby/proactive/account-watch.routes';
+import instanceBackupRoutes from './modules/digby/migration/instance-backup.routes';
 import homePanelsRoutes from './modules/digby/home-panels/home-panels.routes';
 import { sovereignStrictMode } from './modules/digby/platform/sovereign-strict';
 import { eventWatchAuthedRoutes, eventWatchWebhookRoutes } from './modules/digby/push-triggers/event-watch.routes';
@@ -92,6 +95,8 @@ import { licenceRoutes } from './modules/digby/org/licence.routes';
 import { orgBrandingRoutes } from './modules/digby/org/org-branding.routes';
 import { orgSpendBudgetRoutes } from './modules/digby/org/org-spend-budget.routes';
 import { brandingPackPublicRoutes, brandingPackAdminRoutes } from './modules/digby/branding/branding-pack.routes';
+import obsidianVaultRoutes from './modules/digby/obsidian/obsidian-vault.routes';
+import ntfyRoutes from './modules/digby/notifications/ntfy.routes';
 import { clientIpForHash } from './modules/digby/visitors/visitor.service';
 import { hashIp } from './modules/digby/visitors/ip-hash';
 import { streamLimiterSkip, uploadLimiterSkip, guestStreamAttachLimiterSkip, guestStreamAttachLimiterKey, authLimiterKey } from './middleware/rate-limit-paths';
@@ -694,13 +699,17 @@ mountApi(app, '', actionRuleRoutes); // SUP-1 — the caller's approval rules (A
 mountApi(app, '', namedAgentRoutes); // SUP-2 — the caller's named agents ("Agents": responsibilities, tools, memory, schedules, tighten-only rules, hand-off, pause / stop, the activity feed); owner-only, per-route rejectChild
 mountApi(app, '', meetingRoutes); // SUP-4 — meetings: send a named agent to a Google Meet / Zoom / Teams meeting (now or by its calendar opt-in), transcripts, summaries, per-agent meeting settings; owner-only, per-route rejectChild
 mountApi(app, '', noteRoutes); // CHAT-15 — notes: the caller's markdown notes (list / search / CRUD, revision history with restore and undo, attach to chats); owner-only, per-route rejectChild
+mountApi(app, '', obsidianVaultRoutes); // Opt-in Obsidian Vault Sync plugin (bidirectional Notes + read-only Memory mirror); owner-only, per-route rejectChild
 mountApi(app, '', telephonyRoutes); // SUP-7 — telephony: Account → Phone (verify your number, your own Digby line), an agent's phone settings, call transcripts, Admin → Phone (provider status, numbers, caps, metadata-only log); per-route rejectChild
 mountApi(app, '', workSyncRoutes); // AGT-8 — permission-aware work sync: the caller's "Sync my files" sources (Microsoft 365 / Google Drive) and the admin's org work sources; per-route rejectChild, admin routes checked in the handler
 mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins, private sign-in form, saved-login confirm, in-app takeover (owner-only); per-route rejectChild
+mountApi(app, '', localFoldersRoutes); // G19 Cowork Mode — scoped local-folder allowlist CRUD (per-user context-store; owner-only, per-route rejectChild)
 mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: people (owner-managed), invites, leave, presence; per-route rejectChild
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', cappedCheckoutRoutes); // capped checkout / commerce limits; owner-only, per-route rejectChild
 mountApi(app, '', taskBoardRoutes); // state-only user task board & home action feed; owner-only, per-route rejectChild
+mountApi(app, '', accountWatchRoutes); // account-level ambient mail, calendar & personal context watch; owner-only, per-route rejectChild
+mountApi(app, '', instanceBackupRoutes); // portable self-host account backup & restore; owner-only, per-route rejectChild
 mountApi(app, '', homePanelsRoutes); // live home panels; owner-only, per-route rejectChild
 mountApi(app, '', eventWatchAuthedRoutes); // real-time push event watch management; owner-only, per-route rejectChild
 mountApi(app, '', userMcpOAuthAuthedRoutes); // MCP OAuth 2.1 flow start; owner-only, per-route rejectChild
@@ -714,6 +723,7 @@ mountApi(app, '', memoryStudioRoutes); // Phase 3B (G14) — Memory, Knowledge G
 mountApi(app, '', instancesRoutes); // Digby Edge Phase 3 — cloud-side instance pairing management (ADMIN)
 mountApi(app, '', cloudLinkRoutes); // Digby Edge Phase 3 — edge-side cloud link (ADMIN)
 mountApi(app, '/push', pushRoutes); // mobile push-token registration (M1) — behind the guard; rejectChild (Digby Kids never push)
+mountApi(app, '', ntfyRoutes); // self-hosted ntfy push notification channel; owner-only, per-route rejectChild
 mountApi(app, '/reports', reportsRoutes); // content reports (M2-prep 1.2/1.4) — behind the guard; rejectChild; GET+review are admin-gated
 mountApi(app, '', webhookAuthedRoutes); // per-chat webhook token lifecycle (owner-only); the OPEN fire router lives in digby-open.routes.ts
 mountApi(app, '', visitorAdminRoutes); // first-party visitor analytics — Account → Admin → Users & traffic (admin-gated per handler); the OPEN POST /visit-events lives in digby-open.routes.ts

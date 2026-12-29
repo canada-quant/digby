@@ -63,6 +63,7 @@
 
 import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
 import { MEMORY_TOOL_NAMES } from '../platform/memory-tools';
+import { LOCAL_FILE_TOOL_NAMES } from '../platform/local-files-tools';
 import { SUPERVISOR_ONLY_TOOLS, TRIAGE_TOOLS, TRIAGE_TOOL_GROUP } from './tool-scope';
 import { SKILL_TOOL_NAMES } from '../skills/skill-tool-names';
 import { isPluginToolName } from '../plugins/plugin-tool-names';
@@ -127,6 +128,7 @@ export type ToolGroupId =
   | 'core'
   | 'account'
   | 'memory'
+  | 'local_files'
   | 'triage'
   | 'supervisor'
   | 'platform_reads'
@@ -148,7 +150,7 @@ export type ToolGroupId =
   | 'lsp';
 
 export const TOOL_GROUP_IDS: readonly ToolGroupId[] = [
-  'core', 'account', 'memory', 'triage', 'supervisor', 'platform_reads', 'platform_actions',
+  'core', 'account', 'memory', 'local_files', 'triage', 'supervisor', 'platform_reads', 'platform_actions',
   'connector_google', 'connector_github', 'connector_slack', 'connector_asana', 'connector_x', 'connector_xero', 'connector_plaid', 'connector_imessage', 'connector_discord', 'connector_microsoft', 'connector_mcp', 'custom_tools',
   'skills', 'plugins', 'lsp',
 ];
@@ -157,6 +159,7 @@ export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Ob
   core: 'Always on: files, shell, git, plan, processes, web search/scrape, browser + computer use, documents, delegation, chat messaging, schedules, goals/todos, receipts, feedback, owner questions.',
   account: 'The user\'s account: memory (list/remember/forget), canvases, knowledge base (URL/note), MCP server configuration & auth testing, custom tool builder, account settings (skills/prompts/approval rules/credentials), Telegram notify + connect link, share links, per-chat instructions, email as Digby.',
   memory: 'Deep memory & knowledge navigation: past-chat episodic recall (recall_past_chats), governed procedural learnings (list_learnings / manage_learning), temporal entity knowledge graph (query_knowledge_graph), and hierarchical document outlines (get_document_outline).',
+  local_files: 'Scoped local-folder access on the user\'s paired Mac or Windows computer: list (local_list_files), read (local_read_file), search (local_search_files), and confirmed write (local_write_file) strictly inside user-allowed folders.',
   triage: 'Feedback-queue triage: list_feedback + the ticket update tool — only when the task is to work or triage feedback tickets.',
   supervisor: 'Supervisor-only: the supervisor state doc and the fleet infra-blocker registry (executable only in a supervisor chat).',
   platform_reads: 'More platform reads: delegated-task status (task_list / task_get), fleet telemetry, model roles + seat tests, autonomy, pending confirmations, session files/diffs, uploads, spend, instances, webhooks, preferences.',
@@ -221,11 +224,14 @@ export const ACCOUNT_GROUP_TOOLS: readonly string[] = [
   'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas', 'revoke_share_link', 'notify_user',
   'set_chat_instructions', 'send_email_as_digby', 'create_share_link',
   'list_mcp_servers', 'manage_mcp_server', 'list_custom_tools', 'manage_custom_tool', 'manage_account_settings',
+  'get_chat_capabilities', 'set_chat_capability',
+  'list_agents', 'manage_agent',
 ];
 
 const CORE = new Set(CORE_TOOL_NAMES);
 const ACCOUNT = new Set(ACCOUNT_GROUP_TOOLS);
 const MEMORY_TOOLS = new Set<string>(MEMORY_TOOL_NAMES as readonly string[]);
+const LOCAL_FILES_TOOLS = new Set<string>(LOCAL_FILE_TOOL_NAMES as readonly string[]);
 const SKILLS = new Set<string>(SKILL_TOOL_NAMES);
 const PLATFORM_READ = new Set<string>(PLATFORM_READ_TOOLS as readonly string[]);
 const PLATFORM_MUTATING = new Set<string>(PLATFORM_MUTATING_TOOLS as readonly string[]);
@@ -256,6 +262,7 @@ export function groupForTool(name: string | undefined | null): ToolGroupId {
   if (CORE.has(n)) return 'core';
   if (ACCOUNT.has(n)) return 'account';
   if (MEMORY_TOOLS.has(n)) return 'memory';
+  if (LOCAL_FILES_TOOLS.has(n)) return 'local_files';
   if (TRIAGE_TOOLS.has(n)) return 'triage';
   if (SUPERVISOR_ONLY_TOOLS.has(n)) return 'supervisor';
   if (SKILLS.has(n)) return 'skills';
@@ -289,12 +296,15 @@ const HINT_RULES: ReadonlyArray<[ToolGroupId, RegExp]> = [
   ['connector_microsoft', /\boutlook\b|\bmicrosoft 365\b|\boffice 365\b|\bm365\b|\b(?:ms|microsoft) teams\b|\bteams (?:chats?|channels?|messages?)\b|\bonedrive\b|\bsharepoint\b/i],
   ['connector_mcp', /\bmcp\b|\bmcp servers?\b/i],
   ['custom_tools', /\bcustom tools?\b|\bctool_[a-z0-9_]+\b/i],
-  ['account', /\bremember\b|\bmemor(?:y|ies)\b|\bfeeds?\b|\bcanvas\b|\bknowledge base\b|\btelegram\b|\bnotify me\b|\bshare link\b|\bemail me\b|\bmcp\b|\bx-api-key\b|\bapi key\b|\bauth header\b|\bcustom tools?\b|\bmy settings\b|\baccount settings\b|\bmy skills?\b|\bsaved prompts?\b|\bapproval rules?\b|\bintegrations?\b/i],
+  ['account', /\bremember\b|\bmemor(?:y|ies)\b|\bfeeds?\b|\bcanvas\b|\bknowledge base\b|\btelegram\b|\bnotify me\b|\bshare link\b|\bemail me\b|\bmcp\b|\bx-api-key\b|\bapi key\b|\bauth header\b|\bcustom tools?\b|\bmy settings\b|\baccount settings\b|\bmy skills?\b|\bsaved prompts?\b|\bapproval rules?\b|\bintegrations?\b|\b(?:build|create|make|set ?up|new|my|dedicated|standalone|autonomous|named|pause|resume|stop|list|hand ?off) (?:me )?(?:an? |the |my )?agents?\b|\bdedicated (?:session|assistant|bot)\b/i],
   ['triage', /\[TICKET (?:BATCH )?DISPATCH|\bfeedback tickets?\b|\btriage_ticket\b|\blist_feedback\b|\bupdate_feedback\b/i],
   ['supervisor', /\bsupervisor\b|\binfra.?blocker/i],
   ['platform_actions', /\bautonomy\b|\bwebhooks?\b|\bpreferences\b|\barchive\b|\brename\b|\bimport (?:a |the |this )?repo\b|\bworkspace\b|\binfra_action\b/i],
   ['platform_reads', /\btelemetry\b|\bmodel roles?\b|\bseats?\b|\bpending confirmations?\b|\buploads?\b|\bsession files?\b/i],
+  ['memory', /\bwaiting on (?:me|you)\b|\bopen commitments?\b|\b(?:past|previous) chats?\b|\b(?:procedural )?learnings?\b|\bknowledge graph\b|\bdocument outline\b/i],
   ['lsp', /\blanguage server\b|\blsp\b|\bfind (?:all )?(?:references|usages|callers)\b|\bgo[- ]to[- ]definition\b|\brename (?:the |this |a )?(?:symbol|function|method|class|variable|identifier)\b/i],
+  ['local_files', /\blocal (?:files?|folders?|directory|directories)\b|\ballowed (?:local )?folders?\b|\bmy (?:desktop|documents|downloads) folder\b/i],
+  ['skills', /\bskills?\b|\bskill\.md\b|\brunbooks?\b|\bplaybooks?\b|\bprocedures?\b|\bsop\b/i],
 ];
 
 const TOOL_NAME_TOKEN = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;

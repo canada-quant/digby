@@ -79,6 +79,57 @@ export function refreshTokenFromSetCookie(
 }
 
 /**
+ * Pure ES2022 base64url decoder for reading the unverified `exp` claim off a
+ * JWT access token (zero `atob` / `Buffer` dependency — runs identically on
+ * Hermes, Node, and browsers). Returns `undefined` for non-JWT / opaque tokens.
+ */
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function decodeBase64UrlAscii(segment: string): string | undefined {
+  const b64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (b64.length % 4)) % 4;
+  const padded = b64 + '='.repeat(padLen);
+  let out = '';
+  for (let i = 0; i < padded.length; i += 4) {
+    const c1 = B64_ALPHABET.indexOf(padded[i]);
+    const c2 = B64_ALPHABET.indexOf(padded[i + 1]);
+    const c3 = padded[i + 2] === '=' ? -1 : B64_ALPHABET.indexOf(padded[i + 2]);
+    const c4 = padded[i + 3] === '=' ? -1 : B64_ALPHABET.indexOf(padded[i + 3]);
+    if (c1 < 0 || c2 < 0 || (padded[i + 2] !== '=' && c3 < 0) || (padded[i + 3] !== '=' && c4 < 0)) {
+      return undefined;
+    }
+    const triple = (c1 << 18) | (c2 << 12) | ((c3 < 0 ? 0 : c3) << 6) | (c4 < 0 ? 0 : c4);
+    out += String.fromCharCode((triple >> 16) & 0xff);
+    if (c3 >= 0) out += String.fromCharCode((triple >> 8) & 0xff);
+    if (c4 >= 0) out += String.fromCharCode(triple & 0xff);
+  }
+  return out;
+}
+
+/**
+ * Returns true when `token` is a JWT whose `exp` claim is within `skewSec`
+ * seconds of expiry (or already expired). Fail-open (`false`) for opaque /
+ * non-JWT tokens so mock tokens and non-JWT servers are unaffected.
+ */
+export function isJwtExpiringSoon(
+  token: string | undefined,
+  skewSec = 60,
+  nowMs: number = Date.now()
+): boolean {
+  if (!token) return true;
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return false;
+  try {
+    const jsonStr = decodeBase64UrlAscii(parts[1]);
+    if (!jsonStr) return false;
+    const payload = JSON.parse(jsonStr) as { exp?: unknown };
+    if (typeof payload?.exp !== 'number' || !Number.isFinite(payload.exp)) return false;
+    return payload.exp * 1000 <= nowMs + skewSec * 1000;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Default transport: the host's global fetch (browser, Node 18+, RN, expo/fetch
  * — all structurally compatible). Reached via `globalThis` with a cast so this
  * package needs NO DOM lib types (it stays pure TS, lib: ES2022 only).
@@ -196,31 +247,112 @@ export class DigbyApiClient {
     body?: unknown;
     /** Skip refresh-retry for this call (used by refresh itself). */
     skipRefresh?: boolean;
+    /** Optional caller AbortSignal (structural — cancels the underlying fetch). */
+    signal?: unknown;
+    /** Optional per-request timeout in ms (aborts fetch and throws ApiError(408)). */
+    timeoutMs?: number;
+    /** Proactively refresh an expiring JWT before sending (avoids double-uploading large bodies). */
+    proactiveRefresh?: boolean;
   }): Promise<T> {
     const url = `${this.baseUrl}${path}`;
     const headers: Record<string, string> = {};
     if (init?.body !== undefined) headers['Content-Type'] = 'application/json';
-    const token = this.accessToken;
+    const token =
+      init?.proactiveRefresh && !init?.skipRefresh
+        ? await this.freshAccessToken()
+        : this.accessToken;
     if (token) headers.Authorization = `Bearer ${token}`;
 
+    const extSignal = init?.signal as
+      | {
+          aborted?: boolean;
+          addEventListener?(t: 'abort', cb: () => void): void;
+          removeEventListener?(t: 'abort', cb: () => void): void;
+        }
+      | undefined;
+
     const doCall = async (): Promise<T> => {
-      const res = await this.doFetch(url, {
+      if (extSignal?.aborted) {
+        const abortErr = new Error('The operation was aborted.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+
+      const g = globalThis as unknown as {
+        AbortController?: new () => { signal: unknown; abort(): void };
+        setTimeout?: (cb: () => void, ms: number) => unknown;
+        clearTimeout?: (id: unknown) => void;
+      };
+      const needsTimer = typeof init?.timeoutMs === 'number' && init.timeoutMs > 0;
+      const ac = needsTimer && g.AbortController ? new g.AbortController() : undefined;
+      let timedOut = false;
+      let timer: unknown;
+      const onExtAbort = () => {
+        try {
+          ac?.abort();
+        } catch {
+          /* ignore */
+        }
+      };
+      if (ac && extSignal) {
+        if (extSignal.aborted) {
+          onExtAbort();
+        } else {
+          extSignal.addEventListener?.('abort', onExtAbort);
+        }
+      }
+      const effectiveSignal = ac ? ac.signal : extSignal;
+      const serializedBody = init?.body !== undefined ? JSON.stringify(init.body) : undefined;
+
+      const fetchPromise = this.doFetch(url, {
         method: init?.method ?? 'GET',
         headers,
-        body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+        body: serializedBody,
+        ...(effectiveSignal ? { signal: effectiveSignal } : {}),
       });
-      // Capture the rotated refresh token off EVERY response (login/refresh
-      // set it; other calls don't) — see lastSetCookieRefreshToken.
-      const fromCookie = refreshTokenFromSetCookie(res.headers);
-      if (fromCookie) this.lastRefreshTokenFromCookie = fromCookie;
-      if (res.ok) return (await res.json()) as T;
-      const text = await res.text().catch(() => '');
-      throw new ApiError(
-        res.status,
-        text || `Request failed with status ${res.status}`,
-        url,
-        res.status === 401
-      );
+
+      let racePromise: Promise<FetchResponse> = fetchPromise;
+      if (needsTimer && g.setTimeout) {
+        racePromise = Promise.race([
+          fetchPromise,
+          new Promise<FetchResponse>((_, reject) => {
+            timer = g.setTimeout!(() => {
+              timedOut = true;
+              try {
+                ac?.abort();
+              } catch {
+                /* ignore */
+              }
+              reject(new ApiError(408, 'Request timed out', url));
+            }, init!.timeoutMs!);
+          }),
+        ]);
+      }
+
+      try {
+        const res = await racePromise;
+        // Capture the rotated refresh token off EVERY response (login/refresh
+        // set it; other calls don't) — see lastSetCookieRefreshToken.
+        const fromCookie = refreshTokenFromSetCookie(res.headers);
+        if (fromCookie) this.lastRefreshTokenFromCookie = fromCookie;
+        if (res.ok) return (await res.json()) as T;
+        const text = await res.text().catch(() => '');
+        throw new ApiError(
+          res.status,
+          text || `Request failed with status ${res.status}`,
+          url,
+          res.status === 401
+        );
+      } catch (err) {
+        if (timedOut) {
+          if (err instanceof ApiError && err.status === 408) throw err;
+          throw new ApiError(408, 'Request timed out', url);
+        }
+        throw err;
+      } finally {
+        if (timer !== undefined) g.clearTimeout?.(timer);
+        if (ac && extSignal) extSignal.removeEventListener?.('abort', onExtAbort);
+      }
     };
 
     try {
@@ -308,16 +440,17 @@ export class DigbyApiClient {
 
   /**
    * Ensure a fresh access token for a STREAMING call (M0). SSE connections are
-   * long-lived; the 15-min access token may expire between turns. The
-   * streaming namespaces call this before opening a connection — refreshes
-   * single-flight when the in-memory token is missing.
+   * long-lived and `/api/digby/stream/register` is an open endpoint that
+   * silently downgrades an expired Bearer token to anonymous instead of
+   * returning 401. Proactively refresh single-flight when the in-memory token
+   * is missing OR its JWT `exp` claim is within 60s of expiry.
    */
   async freshAccessToken(): Promise<string | undefined> {
-    if (this.accessToken) return this.accessToken;
+    if (this.accessToken && !isJwtExpiringSoon(this.accessToken)) return this.accessToken;
     try {
       return await this.refresh();
     } catch {
-      return undefined;
+      return this.accessToken;
     }
   }
 

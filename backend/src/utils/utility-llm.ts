@@ -31,6 +31,7 @@ import axios from 'axios';
 import logger from '../utils/logger';
 import { telemetryActive, traceModelCall, type ModelCallMeta } from './telemetry/telemetry';
 import { assertSovereignUrlAllowed, sovereignStrictMode } from '../modules/digby/platform/sovereign-strict';
+import { providerAuthHeaders } from '../modules/digby/coding/provider-key-pool';
 
 // ── Primary: DeepSeek V4.1 Flash (direct API) ────────────────────────────────
 
@@ -38,21 +39,18 @@ const DEEPSEEK_API_KEY  = process.env.DEEPSEEK_API_KEY;
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/chat/completions';
 const activeDeepseekKey = (): string | undefined => (sovereignStrictMode() ? undefined : DEEPSEEK_API_KEY);
 
+import { isResponseFormatRejection, isResponseFormatRejectionError } from './response-format';
+
 // ── Schema-constrained output latch (owner gap audit #11, 2026-11-18) ────────
-// A provider leg that 400s on `response_format` (an OpenAI-compatible server
-// without structured output) is retried WITHOUT it once and the schema latches
-// OFF for that leg for the process — the caller's tolerant parser still handles
-// the answer. Keyed per leg ('deepseek' | 'override'), never per call.
+// A provider leg that 400s/422s on `response_format` (an OpenAI-compatible
+// server without structured output) is retried WITHOUT it once and the schema
+// latches OFF for that leg for the process — the caller's tolerant parser still
+// handles the answer. Keyed per leg ('deepseek' | 'override'), never per call.
 const jsonSchemaLatchedOff = new Set<string>();
 export function jsonSchemaLatchedFor(leg: string): boolean { return jsonSchemaLatchedOff.has(leg); }
 export function latchJsonSchemaOff(leg: string): void { jsonSchemaLatchedOff.add(leg); }
 export function __resetJsonSchemaLatchForTests(): void { jsonSchemaLatchedOff.clear(); }
-/** A 400 body that REJECTS the response_format / json_schema field (unknown /
- *  unrecognized / not supported) — the shape the retry-without latch answers. */
-export function isResponseFormatRejection(detail: string): boolean {
-  const d = String(detail ?? '');
-  return /response[_ -]?format|json[_ -]?schema/i.test(d) && /(?:unrecognized|unknown|unexpected|not (?:supported|permitted|allowed)|extra (?:inputs?|fields?)|invalid)/i.test(d);
-}
+export { isResponseFormatRejection };
 /** The response_format member for a leg that supports it (vLLM / OpenAI-shaped
  *  structured output). strict: true — the schema is a guarantee, not a hint. */
 function responseFormatExtra(leg: string, options: { jsonSchema?: { name: string; schema: Record<string, unknown> } } | undefined): Record<string, any> | null {
@@ -248,7 +246,7 @@ export async function probeDeepSeekBalance(): Promise<string> {
   let res;
   try {
     res = await axios.get(DEEPSEEK_BALANCE_URL, {
-      headers: { Authorization: `Bearer ${dsKey}` },
+      headers: providerAuthHeaders(dsKey, 'utility-deepseek'),
       timeout: 10_000,
       validateStatus: () => true, // status handled explicitly below
     });
@@ -594,26 +592,23 @@ export async function utilityLLM(
       // caller opted in and this leg has not latched it off.
       ...(rf ?? {}),
     }, {
-      headers: {
-        Authorization: `Bearer ${dsKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers: providerAuthHeaders(dsKey, 'utility-deepseek', { 'Content-Type': 'application/json' }),
       timeout,
     });
   } catch (err: any) {
     const status = err.response?.status;
     const detail = err.response?.data?.error?.message || err.response?.data?.message || '';
-    // A 400 that REJECTS the response_format field: retry ONCE without it and
-    // latch the schema off for this leg — the caller's tolerant parser handles
-    // the answer either way (owner gap audit #11).
-    if (rf && status === 400 && isResponseFormatRejection(detail)) {
+    // A 400/422 that REJECTS the response_format field: retry ONCE without it
+    // and latch the schema off for this leg — the caller's tolerant parser
+    // handles the answer either way (never triggered on content-safety verdicts).
+    if (rf && isResponseFormatRejectionError(err)) {
       latchJsonSchemaOff('deepseek');
       try {
         response = await axios.post(DEEPSEEK_BASE_URL, {
           model, messages, max_tokens: maxTokens, temperature, stream: false,
           thinking: { type: options?.thinking ? 'enabled' : 'disabled' },
           ...(options?.thinking && utilityThinkingEffort() ? { reasoning_effort: utilityThinkingEffort() } : {}),
-        }, { headers: { Authorization: `Bearer ${dsKey}`, 'Content-Type': 'application/json' }, timeout });
+        }, { headers: providerAuthHeaders(dsKey, 'utility-deepseek', { 'Content-Type': 'application/json' }), timeout });
       } catch (err2: any) {
         throw new Error(`DeepSeek ${model} HTTP ${err2.response?.status || 'N/A'}: ${err2.response?.data?.error?.message || err2.response?.data?.message || err2.message}`);
       }
@@ -805,7 +800,16 @@ async function utilityChatUntraced(
         // override burned the caller's entire deadline before the built-in chain
         // ever ran, so the designed failover doubled worst-case latency instead
         // of rescuing it.
-        const resp = await postNonStreamingCompletion(p, payload, { timeout: utilityOverrideLegTimeout(options?.timeout || 20000, { hasBuiltInChain: Boolean(activeDeepseekKey() || activeDashscopeKey()) }) });
+        const overrideTimeout = utilityOverrideLegTimeout(options?.timeout || 20000, { hasBuiltInChain: Boolean(activeDeepseekKey() || activeDashscopeKey()) });
+        let resp: any;
+        try {
+          resp = await postNonStreamingCompletion(p, payload, { timeout: overrideTimeout });
+        } catch (rfErr: any) {
+          if (!('response_format' in payload) || !isResponseFormatRejectionError(rfErr)) throw rfErr;
+          latchJsonSchemaOff('override');
+          delete payload.response_format;
+          resp = await postNonStreamingCompletion(p, payload, { timeout: overrideTimeout });
+        }
         const choice = resp.data?.choices?.[0];
         const answer = extractNonStreamingAnswer(choice);
         // contentOnly callers never accept reasoning as the answer; others keep
@@ -1021,7 +1025,7 @@ async function utilityChatUntraced(
           // thinking on DashScope is stream-only; see the option doc).
           enable_thinking: false,
         }, {
-          headers: { Authorization: `Bearer ${dqKeyNow}`, 'Content-Type': 'application/json' },
+          headers: providerAuthHeaders(dqKeyNow, 'utility-dashscope', { 'Content-Type': 'application/json' }),
           timeout: (options?.timeout || 15000),
         });
         const fbMsg = fbResult.data?.choices?.[0]?.message ?? {};

@@ -352,11 +352,17 @@ describe('9255c3f0 — source pins (the Swift toolchain is build-Mac-only; CI pi
   });
 });
 
-describe('9255c3f0 — release contract (shell 0.1.14)', () => {
-  it('build-app.sh defaults to 0.1.14 (the version carrying this fix)', () => {
+describe('9255c3f0 — release contract (shell 0.1.14+)', () => {
+  it('build-app.sh defaults to at least 0.1.14 (the version carrying this fix)', () => {
     const m = BUILD_SH.match(/VERSION="\$\{VERSION:-([0-9]+\.[0-9]+\.[0-9]+)\}"/);
     expect(m).not.toBeNull();
-    expect(m![1]).toBe('0.1.14');
+    const parts = m![1].split('.').map(Number);
+    const floor = [0, 1, 14];
+    let ge = true;
+    for (let i = 0; i < 3; i++) {
+      if (parts[i] !== floor[i]) { ge = parts[i] > floor[i]; break; }
+    }
+    expect(ge).toBe(true);
   });
 
   it('the version header names this ticket and both symptoms', () => {

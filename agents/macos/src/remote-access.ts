@@ -58,6 +58,7 @@
  */
 
 import { execFile } from 'child_process';
+import { uptime as osUptime } from 'os';
 
 // ── IO seam (injected so tests never touch a real Mac) ───────────────────────
 export interface MacRemoteRunResult { stdout: string; code: number; stderr?: string }
@@ -247,8 +248,19 @@ export function parsePfEnabled(stdout: string): boolean | null {
 export function parseAnchorReferenced(stdout: string, anchorName: string): boolean | null {
   const s = String(stdout ?? '');
   if (!s.trim()) return null;
+  // 55fbb889 (council hole 4): a COMMENTED line is not a reference — the raw
+  // /etc/pf.conf read must never mistake `# anchor "com.digby.brokered"` for
+  // a live one. pfctl -sr output carries no comments, so this guard is inert
+  // there and load-bearing for the file read. A non-empty file whose live
+  // lines mention no anchor is a DEFINITE false (the reference is absent),
+  // never an unknown.
+  const liveLines = s
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  if (liveLines.length === 0) return false;
   const escaped = anchorName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`anchor\\s+"${escaped}"`, 'i').test(s);
+  return new RegExp(`anchor\\s+"${escaped}"`, 'i').test(liveLines.join('\n'));
 }
 
 /** `pfctl -a com.digby.brokered -sr` → which ports our anchor passes.
@@ -273,6 +285,135 @@ export function parsePfAnchor(stdout: string): { passPorts: number[]; blockPorts
   return { passPorts, blockPorts, passOnInterfaces };
 }
 
+// ── VNC port live-state (ticket 5945f239) ────────────────────────────────────
+/** The port the brokered channel serves RFB on (the PF anchor's port). */
+export const VNC_PORT = 5900;
+
+/**
+ * `netstat -an -p tcp` → the channel's LIVE port state.
+ *
+ * WHY THIS EXISTS (ticket 5945f239, mishap 2026-11-25 18:09Z): `remote-access
+ * enable` judged success by exit codes and a PF read-back, never by whether
+ * screensharingd is actually LISTENING on 5900. On the owner's machine the
+ * enable dropped their live Screen Sharing session and left every reconnect
+ * refused — the exact state a `netstat` LISTEN check would have caught as
+ * "not accepting" seconds after the restart, in time to roll back.
+ *
+ * `listening`: true when a socket is bound to *.5900 in LISTEN (the service
+ * accepts connections), false when netstat answered with no such line (the
+ * service is NOT accepting — the refusing state), null when the read failed
+ * (unknown, never counted as healthy). `established`: live inbound sessions
+ * (local endpoint port 5900, state ESTABLISHED) — the pre-enable warning and
+ * the mishap's "session dropped" shape both key off this number.
+ */
+export function parseVncPortState(stdout: string, code = 0): { listening: boolean | null; established: number } {
+  const s = String(stdout ?? '');
+  if (code !== 0 || !s.trim()) return { listening: code === 0 ? false : null, established: 0 };
+  let listening = false;
+  let established = 0;
+  for (const rawLine of s.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^Proto\b/i.test(line)) continue;
+    const cols = line.split(/\s+/);
+    const state = cols[cols.length - 1]?.toUpperCase();
+    const local = cols[3] ?? '';
+    // The local endpoint's service port is the suffix after the last dot
+    // (macOS renders `*.5900` / `192.168.1.12.5900`).
+    const localPort = local.split('.').pop();
+    if (localPort !== String(VNC_PORT)) continue;
+    if (state === 'LISTEN') listening = true;
+    else if (state === 'ESTABLISHED') established += 1;
+  }
+  return { listening, established };
+}
+
+// ── Tunnel-interface facts (ticket b9e45021) ────────────────────────────────
+// The old enable CLI defaulted a missing [tunnelInterface] argument to the
+// literal string "utun" — which is NOT an interface name (macOS tunnels are
+// utun0, utun3, utunN), so the PF rule it wrote matched no traffic at all and
+// port 5900 was dropped on every real path, including the tunnel the channel
+// exists to serve. These helpers read the LIVE interface table instead.
+
+/** `ifconfig -l` → the full interface-name token list (null when the read
+ *  failed). Used to validate an EXPLICIT tunnelInterface the operator typed
+ *  (existence = membership) and to seed the auto-detect pass. */
+export function parseInterfaceList(stdout: string, code = 0): string[] | null {
+  if (code !== 0) return null;
+  const s = String(stdout ?? '').trim();
+  if (!s) return null;
+  return s.split(/\s+/).filter(Boolean);
+}
+
+/** `ifconfig <iface>` → its unicast addresses, link-local EXCLUDED.
+ *
+ * WHY link-local is excluded: every utun carries an fe80::/64 the moment it
+ * exists, so "has any address" would name every tunnel interface on the
+ * machine — including dead ones routing nothing. Only a routed address says
+ * a real tunnel lives on that interface. */
+export function parseIfconfigAddresses(stdout: string): { inet: string[]; inet6: string[] } {
+  const inet: string[] = [];
+  const inet6: string[] = [];
+  for (const rawLine of String(stdout ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    // `inet 100.64.1.9 --> 100.64.1.9 netmask 0xffffffc0` (a CGNAT doc-value
+  // address the export scrub gate allow-lists)
+    const v4 = /^inet\s+(\d+\.\d+\.\d+\.\d+)/.exec(line);
+    if (v4) inet.push(v4[1]);
+    // `inet6 fd7a:115c:a1e0:1::2 prefixlen 128` — skip fe80:: (link-local).
+    const v6 = /^inet6\s+([0-9a-f:]+)/i.exec(line);
+    if (v6 && !v6[1].toLowerCase().startsWith('fe80:')) inet6.push(v6[1].toLowerCase());
+  }
+  return { inet, inet6 };
+}
+
+/** True for addresses in the tailnet's DOCUMENTED ranges (Tailscale CGNAT
+ *  100.64.0.0/10 IPv4 + fd7a:115c:a1e0::/48 IPv6 ULA — public constants, not
+ *  secrets). The PF rule exists to scope 5900 to the tailnet, so the
+ *  interface carrying a tailnet address is the one the brokered path rides. */
+export function isTailnetAddress(addr: string): boolean {
+  const a = String(addr ?? '').toLowerCase();
+  const v4 = /^(\d+)\.(\d+)\./.exec(a);
+  if (v4) return Number(v4[1]) === 100 && Number(v4[2]) >= 64 && Number(v4[2]) <= 127;
+  return a.startsWith('fd7a:115c:a1e0:');
+}
+
+export interface TunnelInterfaceCandidate {
+  name: string;
+  /** Unicast (non-link-local) addresses observed on the interface. */
+  addresses: string[];
+}
+
+/** The AUTO-DETECT decision: pick an interface ONLY when exactly one utun
+ *  carries a tailnet-range address. Any other outcome — two tailnet
+ *  candidates, none, or only non-tailnet tunnels — yields null and the CLI
+ *  must REQUIRE the argument. A missing argument selects a security
+ *  boundary, so ambiguity refuses rather than guesses. */
+export function pickTunnelInterface(candidates: TunnelInterfaceCandidate[]): {
+  picked: string | null;
+  tailnet: string[];
+  addressed: string[];
+} {
+  const tailnet = candidates.filter((c) => c.addresses.some((a) => isTailnetAddress(a))).map((c) => c.name);
+  const addressed = candidates.filter((c) => c.addresses.length > 0).map((c) => c.name);
+  return { picked: tailnet.length === 1 ? tailnet[0] : null, tailnet, addressed };
+}
+
+/** Read the live utun table (read-only, never throws — a failed read reports
+ *  no candidates so the CLI refuses rather than guesses). */
+export async function detectTunnelInterfaces(io: MacRemoteIo): Promise<TunnelInterfaceCandidate[]> {
+  const list = await io.run('ifconfig', ['-l']);
+  const names = parseInterfaceList(list.stdout, list.code);
+  if (!names) return [];
+  const out: TunnelInterfaceCandidate[] = [];
+  for (const name of names.filter((n) => /^utun\d+$/.test(n))) {
+    const details = await io.run('ifconfig', [name]);
+    if (details.code !== 0) continue; // vanished between the two reads — skip
+    const { inet, inet6 } = parseIfconfigAddresses(details.stdout);
+    out.push({ name, addresses: [...inet, ...inet6] });
+  }
+  return out;
+}
+
 /**
  * Every fact the macOS channel reports, each degrading to null/unknown
  * independently — one unreadable key never blinds the detector, and never
@@ -284,18 +425,29 @@ export interface MacRemoteSnapshot {
   /** The VNC password file exists ⇒ a dedicated channel credential is set.
    *  null = could not tell. */
   vncCredentialPresent: boolean | null;
-  /** The application firewall is enabled (null = unknown). */
+  /** The application firewall is enabled (null = unknown). INFORMATIONAL ONLY
+   *  since 55fbb889: the app firewall never gates port 5900 (screensharingd is
+   *  an Apple system service it auto-permits), so it is no longer a blocker —
+   *  the PF anchor is the exposure boundary. Kept because the CLI prints it. */
   firewallEnabled: boolean | null;
   /** The anchor passes 5900 on the tunnel and drops it elsewhere AND is
    *  actually ENFORCED (pf enabled + anchor referenced). A rule that merely
-   *  reads back correctly is not scoping anything — see parsePfEnabled. */
+   *  reads back correctly is not scoping anything — see parsePfEnabled.
+   *  Readable ONLY by root: the unprivileged daemon gets null here (which is
+   *  the honest answer, never a fabricated blocker). */
   firewallScopedToTunnel: boolean | null;
   /** pf packet filtering is ON (`pfctl -s info`). Stock macOS ships it OFF. */
   pfEnabled: boolean | null;
   /** The main ruleset references our anchor. An unreferenced anchor is inert. */
   anchorReferenced: boolean | null;
-  /** The device is bound to the brokered tunnel (from agent config — a local
-   *  probe cannot prove an outbound binding exists). */
+  /** The device is bound to the brokered tunnel, PROVED LIVE on every probe
+   *  (d81d129b): the recorded tunnel interface read back with a unicast
+   *  address in the tailnet ranges (100.64.0.0/10 / fd7a:115c:a1e0::/48 —
+   *  the network the brokered sessions ride). The old build copied a
+   *  hard-coded `false` here ("a local probe cannot prove an outbound
+   *  binding"), which made `remote-ready` structurally unreachable: no code
+   *  path on any agent could ever advertise `tunnel`. The property the fleet
+   *  actually needs is locally provable — see `tunnelAdvertProven`. */
   tunnelBound: boolean;
   /** The tunnel interface name used in the PF rule. */
   tunnelInterface: string;
@@ -311,25 +463,49 @@ export type MacRemoteBlocker =
   | 'no-firewall'
   | 'no-cred'
   | 'no-tunnel'
+  | 'scoping-stale'
   | 'stale';
 
 /** Read the whole snapshot. Nothing here writes or mutates. */
 export async function probeMacRemoteAccess(
   io: MacRemoteIo,
-  opts: { tunnelBound: boolean; tunnelInterface?: string },
+  opts: { tunnelInterface?: string },
 ): Promise<MacRemoteSnapshot> {
-  const iface = opts.tunnelInterface || 'utun';
-  const [sharing, vncFile, fw, anchor, pfInfo, mainRules] = await Promise.all([
+  // b9e45021: NO 'utun' fallback. An unset interface reads as "nothing proves
+  // the rules are scoped" (scoped=false — the honest blocker when the channel
+  // is enabled), never as a match against the literal "utun" the old default
+  // wrote: that string is not an interface, so a rule carrying it matched no
+  // traffic and false-greened the fleet advert.
+  const iface = opts.tunnelInterface ?? '';
+  const [sharing, vncFile, fw, anchor, pfInfo, mainRules, ifaceInfo] = await Promise.all([
     io.run('defaults', ['read', REMOTE_MANAGEMENT_PLIST, 'ALLOW_SCREENSHARING']),
     io.exists(VNC_SETTINGS_FILE),
     io.run('/usr/libexec/ApplicationFirewall/socketfilterfw', ['--getglobalstate']),
     io.run('pfctl', ['-a', 'com.digby.brokered', '-sr']),
     io.run('pfctl', ['-s', 'info']),
     io.run('pfctl', ['-sr']),
+    // d81d129b — the `tunnel` token's PRODUCER. The recorded interface is read
+    // back live so the binding tracks the real tunnel, not a saved flag: a
+    // tunnel that goes down loses its address and the device flips to
+    // not-ready on the next poll (never a stale green). Unset interface or a
+    // failed read resolves NOT bound — fail closed, never a fabricated `false`
+    // accusation, because not-bound only withholds the `tunnel` token.
+    iface
+      ? io.run('ifconfig', [iface])
+      : Promise.resolve({ stdout: '', code: 1 } as MacRemoteRunResult),
   ]);
   const pf = parsePfAnchor(anchor.code === 0 ? anchor.stdout : '');
-  const rulesPresent =
+  let rulesPresent =
     pf.passPorts.includes(5900) && pf.blockPorts.includes(5900) && pf.passOnInterfaces.includes(iface);
+  // b9e45021 — a rule bound to an interface that does not EXIST is not a rule
+  // at all: it matches no traffic, so nothing actually scopes 5900. Only judge
+  // this when the interface table READ — an unreadable table leaves the pure
+  // rule-text verdict standing (never fabricating absence).
+  if (rulesPresent) {
+    const ifaces = await io.run('ifconfig', ['-l']);
+    const list = parseInterfaceList(ifaces.stdout, ifaces.code);
+    if (list && !list.includes(iface)) rulesPresent = false;
+  }
   const pfEnabled = parsePfEnabled(pfInfo.code === 0 ? pfInfo.stdout : '');
   const anchorReferenced = parseAnchorReferenced(mainRules.code === 0 ? mainRules.stdout : '', 'com.digby.brokered');
   // ENFORCEMENT IS PART OF SCOPING. Rules that read back correctly but sit in
@@ -345,6 +521,21 @@ export async function probeMacRemoteAccess(
       : pfEnabled === true && anchorReferenced === true
         ? true
         : null;
+  // d81d129b — derive the binding from the LIVE interface read (see the
+  // Promise.all note). `parseIfconfigAddresses` excludes link-local, so a
+  // dead tunnel (only fe80:: left) reads as NOT bound.
+  const ifaceAddrs =
+    ifaceInfo.code === 0 ? parseIfconfigAddresses(ifaceInfo.stdout) : { inet: [] as string[], inet6: [] as string[] };
+  const tunnelBound =
+    iface !== '' &&
+    ifaceInfo.code === 0 &&
+    // d81d129b review MINOR-2: interface KIND is part of the proof, not just
+    // the address — a recorded `en0` that happens to carry a CGNAT-range
+    // address (a misconfigured LAN, not a brokered tunnel) must not mint the
+    // token. Tailscale on macOS always binds a utun; anything else reads NOT
+    // bound (fail closed, same as a dead tunnel).
+    /^utun\d+$/.test(iface) &&
+    [...ifaceAddrs.inet, ...ifaceAddrs.inet6].some(isTailnetAddress);
   return {
     screenSharingEnabled: parseAllowScreenSharing(sharing.stdout, sharing.code, sharing.stderr),
     // `exists` is a boolean, never "unknown" — a probe that could not stat
@@ -355,9 +546,120 @@ export async function probeMacRemoteAccess(
     firewallScopedToTunnel: scoped,
     pfEnabled,
     anchorReferenced,
-    tunnelBound: opts.tunnelBound === true,
+    tunnelBound,
     tunnelInterface: iface,
   };
+}
+
+/**
+ * THE SCOPING ATTESTATION COMPOSITE (ticket 55fbb889 — "attested, not
+ * inferred"). `tunnel` on the wire must mean "this channel is scoped to the
+ * broker tunnel", proven by measurement — never a config echo. On macOS that
+ * proof lives in TWO privilege contexts, and only the composite of both is
+ * honest:
+ *
+ *   1. ROOT can read pfctl (the anchor rules, pf enabled). The enable plan
+ *      and `sudo remote-access status` measure it directly; the record of the
+ *      last such verification (`remoteAccess.scoping` in agent config) is the
+ *      root-attested half. Only root can CHANGE pf state or /etc/pf.conf, so
+ *      a root verification stays structurally valid — bounded below by age.
+ *   2. THE UNPRIVILEGED DAEMON (every poll, ~25s) can read /etc/pf.conf
+ *      (world-readable) and so CONTINUOUSLY re-checks that the main ruleset
+ *      still references our anchor: a reverted/rewritten pf.conf (OS update,
+ *      restore-from-backup) drops the attestation immediately. It also
+ *      continuously measures the user-space channel facts (screen sharing,
+ *      VNC credential file) that carry `on` / `no-cred`.
+ *
+ * A DEFINITIVE negative (pf.conf reference gone, or a root read of
+ * not-scoped) is `scoped: false` — the exposed case. Everything the composite
+ * cannot prove is `null`: the advert then simply omits `tunnel` and the fleet
+ * fails CLOSED. Unknown is never a blocker and never ready.
+ */
+export interface MacScopingEvidence {
+  /** Live pfctl read — root contexts only; null when unprivileged. */
+  live: boolean | null;
+  /** /etc/pf.conf still references our anchor — continuously readable.
+   *  false is DEFINITIVE (the anchor is inert ⇒ the port is unscoped). */
+  pfConfRef: boolean | null;
+  /** The root-written record of the last privileged verification
+   *  (config.remoteAccess.scoping: {scoped, verifiedAt}). */
+  attested: { scoped: boolean; verifiedAt: string } | null;
+  /** Host boot time (ms epoch) — `os.uptime()` derived. COUNCIL HOLE 1
+   *  (reboot): macOS boots with pf DISABLED and runtime-loaded anchor rules
+   *  do NOT survive a reboot, while the record and the /etc/pf.conf line
+   *  both do. A record predating the boot is therefore worthless: the
+   *  kernel state it vouches for was wiped. Degrade to unknown (fail
+   *  closed) until a root context re-attests. */
+  bootTime?: number;
+  /** Test seam; defaults to Date.now(). */
+  now?: number;
+}
+
+/** The host's boot time in ms epoch, from the unprivileged `os.uptime()`. */
+export function hostBootTimeMs(now: number = Date.now()): number {
+  const uptimeSec = osUptime();
+  return now - uptimeSec * 1000;
+}
+
+/** How old the root-verified scoping record may be before the daemon stops
+ *  re-advertising it: after a week nobody has re-verified pf, so the composite
+ *  degrades to null (fail closed) — stale, not silently trusted. The remedy
+ *  the CLI prints: `sudo … remote-access status` re-verifies and re-records.
+ *  M3 (adversarial review): the AGED-OUT case emits `scoping-stale` (an
+ *  attestation-clock complaint with its remedy attached) so the fleet never
+ *  renders it through the backend's generic "treated as exposed" accusation. */
+export const SCOPING_ATTESTATION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** m3 (adversarial review): a record stamped in the FUTURE would never age
+ *  out under `now - t > MAX` (negative delta) — it would be trusted forever.
+ *  A future stamp past this tolerance fails closed instead. 5 minutes absorbs
+ *  an NTP correction on the same host without flip-flopping the composite. */
+export const SCOPING_FUTURE_TOLERANCE_MS = 5 * 60 * 1000;
+
+/** The composite scoping verdict. Pure. `agedOut` is true only when the record
+ *  exists, is positive, is corroborated, and failed ONLY the age or boot guard
+ *  — the one unknown whose remedy (a root re-verify) the agent can name. */
+export function macScopingComposite(ev: MacScopingEvidence): { scoped: boolean | null; agedOut?: boolean } {
+  // The continuous, unprivileged file read outranks the record: a pf.conf
+  // without our anchor reference makes the anchor inert NOW, whatever a past
+  // root verification said. (m2, adversarial review: this ALSO outranks a
+  // live root read — deliberate, fail-closed: rules still loaded in the
+  // kernel while /etc/pf.conf no longer references the anchor are one pf
+  // reload or reboot from vanishing, so the composite refuses to advertise
+  // that state as scoped. The comment's "authoritative" below means "when it
+  // is the ONLY evidence left", not "outranks a definitive file read".)
+  if (ev.pfConfRef === false) return { scoped: false };
+  // A root-context live read is authoritative and current.
+  if (ev.live === true) return { scoped: true };
+  if (ev.live === false) return { scoped: false };
+  // Unprivileged daemon: the root record must be fresh, positive, still
+  // corroborated by the pf.conf reference (null ref = cannot confirm), and
+  // POST-DATE THE BOOT (a reboot wiped the kernel pf state the record
+  // vouches for — the record surviving the reboot proves nothing about the
+  // now-current kernel state; fail closed until root re-attests).
+  const rec = ev.attested;
+  if (!rec || rec.scoped !== true) return { scoped: null };
+  const t = Date.parse(rec.verifiedAt);
+  const now = ev.now ?? Date.now();
+  if (!Number.isFinite(t)) return { scoped: null };
+  // m3: a future-dated record is corrupt-or-clock-skewed — fail closed.
+  if (t - now > SCOPING_FUTURE_TOLERANCE_MS) return { scoped: null };
+  if (now - t > SCOPING_ATTESTATION_MAX_AGE_MS) return { scoped: null, agedOut: true };
+  if (typeof ev.bootTime === 'number' && t < ev.bootTime) return { scoped: null, agedOut: true };
+  if (ev.pfConfRef === true) return { scoped: true };
+  return { scoped: null };
+}
+
+/** `/etc/pf.conf` → does the MAIN ruleset reference our anchor? Continuous
+ *  and unprivileged (the file is world-readable; only root can change it).
+ *  Uses the same parser as the pfctl read so the two agree on the shape. */
+export async function readPfConfAnchorReference(
+  io: MacRemoteIo,
+  anchorName = 'com.digby.brokered',
+): Promise<boolean | null> {
+  const res = await io.run('cat', ['/etc/pf.conf']);
+  if (res.code !== 0) return null;
+  return parseAnchorReferenced(res.stdout, anchorName);
 }
 
 /**
@@ -366,24 +668,95 @@ export async function probeMacRemoteAccess(
  * accused of being exposed), but an unknown also never reads as ready — the
  * backend verdict requires positive `tunnel` + no blockers.
  *
- * THE ENFORCEMENT RULE (added 2026-10-29). `exposed` fires whenever the
- * channel is enabled and the scoping is `false` — and `firewallScopedToTunnel`
- * is already `false` for a rule that exists but is NOT enforced (pf disabled,
- * or the anchor unreferenced by the main ruleset). That collapse is deliberate:
- * an inert rule IS exposure, and inventing a second token would let a lane
- * read "rules present" as safe. There is exactly one meaning of scoped-true —
- * rules present AND pf enabled AND anchor referenced.
+ * 55fbb889 — WHAT CHANGED AND WHY. `tunnel` is now the MEASURED scoping
+ * composite (macScopingComposite), never the config `tunnelOnly` echo (which
+ * `enable` wrote false and no code ever set true — remote-ready was
+ * unreachable for EVERY correctly-enabled device, the exact ticket report).
+ * Consequences, each deliberate:
+ *   - `exposed` + `no-tunnel` co-emit on a DEFINITIVE unscoped channel
+ *     (composite scoped === false): the port is reachable beyond the tunnel
+ *     (exposed) AND there is no tunnel binding (no-tunnel) — two facts, two
+ *     tokens, one measurement.
+ *   - The UNKNOWN scoping case emits NOTHING — UNLESS the record AGED OUT
+ *     (over 7d, or predating the boot): that emits `scoping-stale`, an
+ *     attestation-clock complaint (M3, adversarial review) so the fleet names
+ *     the remedy — a root re-verify — instead of falling through to the
+ *     backend's "did not advertise the tunnel binding — treated as exposed"
+ *     accusation while touchAgent keeps stamping a fresh clock beside it.
+ *   - The application-firewall (`no-firewall`) blocker is RETIRED: pf IS the
+ *     boundary, and the app firewall auto-permits Apple's screensharingd in
+ *     its default modes, so gating ready on it made every stock,
+ *     correctly-enabled Mac permanently not-ready with a remedy the owner
+ *     could not apply (the CLI does not enable the app firewall).
+ *     `firewallEnabled` stays in the snapshot as an informational CLI print.
+ *     M4 (adversarial review) — the ONE exception, recorded honestly:
+ *     "Block all incoming connections" (Apple mh11783) DOES block the
+ *     sharing services; under it this channel is unreachable while the
+ *     composite still reads scoped, so the advert renders a green the
+ *     connection cannot cash (availability-direction only, never a false
+ *     exposed). The unprivileged probe cannot distinguish that mode yet —
+ *     `socketfilterfw --getglobalstate` answers only enabled/disabled — so
+ *     it is documented here and in UNATTENDED_DEVICES §10.4.4 rather than
+ *     silently assumed away.
  */
-export function evaluateMacRemoteAccess(snap: MacRemoteSnapshot): { enabled: boolean; blockers: MacRemoteBlocker[] } {
+export function evaluateMacRemoteAccess(
+  snap: MacRemoteSnapshot,
+  scoping: { scoped: boolean | null; agedOut?: boolean } = { scoped: null },
+): { enabled: boolean; blockers: MacRemoteBlocker[] } {
   const enabled = snap.screenSharingEnabled === true;
   const blockers: MacRemoteBlocker[] = [];
-  if (snap.firewallEnabled === false) blockers.push('no-firewall');
-  // A known-enabled channel whose scoping is NOT PROVEN is the exposure case:
-  // covers both "no rule" and "rule present but not enforced".
-  if (enabled && snap.firewallScopedToTunnel === false) blockers.push('exposed');
+  // d81d129b — the BINDING half, read from the snapshot: a recorded interface
+  // with no tailnet-range address names its honest blocker even when the
+  // scoping composite is unknown (single-arg callers, the status CLI, the
+  // fleet replay) — a silent permanent NO was the original bug.
+  if (enabled && snap.tunnelBound !== true) blockers.push('no-tunnel');
+  // 55fbb889 — the SCOPING half, from the measured composite: a DEFINITE
+  // non-scoping reads exposed + no-tunnel (two facts, one measurement); an
+  // UNKNOWN reads nothing fabricated — the fleet fails closed on the absent
+  // `tunnel` token, and a record past its age reads scoping-stale (M3).
+  if (enabled && scoping.scoped === false) {
+    blockers.push('exposed');
+    if (!blockers.includes('no-tunnel')) blockers.push('no-tunnel');
+  }
+  if (enabled && scoping.scoped === null && scoping.agedOut === true) blockers.push('scoping-stale');
   if (enabled && snap.vncCredentialPresent === false) blockers.push('no-cred');
-  if (enabled && !snap.tunnelBound) blockers.push('no-tunnel');
   return { enabled, blockers };
+}
+
+/**
+ * d81d129b — what the `tunnel` token in the poll advert actually requires, in
+ * one place so the poll, `remote-access status` and the tests cannot drift.
+ *
+ * The OLD premise — "a local probe cannot prove an outbound binding, so
+ * `tunnelOnly` stays false" — had no producer anywhere: no agent could ever
+ * emit `tunnel`, so the fleet's `remote-ready` was structurally unreachable
+ * (every enabled device read `blocked` forever, while the docs told the
+ * operator to wait for a "confirmation" that no code would ever perform).
+ *
+ * The property the fleet actually needs — "the remote port is unreachable
+ * except over the brokered tunnel" — IS locally provable, from two facts this
+ * module already reads on every probe:
+ *   1. `tunnelBound`: the recorded interface is a `utun` carrying a unicast
+ *      address in the tailnet ranges (100.64.0.0/10 / fd7a:115c:a1e0::/48),
+ *      so traffic on it rides the operator's tunnel network, not the
+ *      LAN/internet — interface KIND is part of the proof (review MINOR-2):
+ *      an `en0` with a CGNAT-range address is a misconfigured LAN, not a
+ *      brokered tunnel;
+ *   2. `firewallScopedToTunnel === true` — the PF anchor passes 5900 ONLY on
+ *      that interface, drops it everywhere else, AND is enforced (pf ON +
+ *      anchor referenced). Together: the port answers nowhere but the tunnel.
+ *
+ * BOTH are required — that conjunction is the false-green guard. `null`
+ * scoping (an unprivileged poll cannot read pfctl) must NOT emit `tunnel`:
+ * the token asserts an enforced boundary, and an unread boundary is not a
+ * proven one. The backend still fails closed on its own side (`ready` needs
+ * positive `tunnel` AND zero blockers), so an `exposed`/`no-firewall` device
+ * never reads ready even when the binding probe itself passes.
+ */
+export function tunnelAdvertProven(
+  snap: Pick<MacRemoteSnapshot, 'tunnelBound' | 'firewallScopedToTunnel'>,
+): boolean {
+  return snap.tunnelBound === true && snap.firewallScopedToTunnel === true;
 }
 
 /** The advert value the agent sends on the poll: `on,tunnel,<blockers…>`.
@@ -641,6 +1014,220 @@ export function verifyMacRemoteRevert(reads: {
   if (pf.passPorts.includes(5900)) remaining.push('the PF anchor still passes 5900');
   return { clean: remaining.length === 0, remaining };
 }
+
+// ── Enable safety rail (ticket 5945f239, mishap 2026-11-25 18:09Z) ───────────
+/**
+ * THE MISHAP THIS EXISTS FOR. The owner enabled brokered remote access while
+ * REMOTELY SCREEN-SHARING their Mac. `planMacRemoteEnable` loads its PF anchor
+ * as step 2 — and that anchor's whole point is `block drop … port 5900` on
+ * every interface except the tunnel. The owner's live session arrived on a
+ * non-tunnel interface, so it died the moment the anchor loaded, and every
+ * reconnect was refused with macOS's "Make sure Screen Sharing or Remote
+ * Management … is enabled" — while the CLI printed "The channel is up."
+ * NOTHING preserved the owner's pre-existing Screen Sharing, NOTHING verified
+ * the service was accepting connections after `-restart -agent`, and the
+ * fail-closed revert DEACTIVATED Screen Sharing outright (the owner's own
+ * channel, taken away by our error path).
+ *
+ * The three shapes below close exactly that: capture the prior state BEFORE
+ * the plan runs, verify the service landed AFTER it, and roll back TO THE
+ * PRIOR STATE — never to a blind "off".
+ */
+export interface MacRemotePreEnableState {
+  /** Screen Sharing was enabled before our enable (the owner may be USING it
+   *  right now — the mishap case). null = could not read. */
+  screenSharingWasEnabled: boolean | null;
+  /** A VNC credential file existed before (the owner may have had their own). */
+  vncCredentialWasPresent: boolean | null;
+  /** screensharingd was listening on 5900 before. null = could not read. */
+  listenerWasListening: boolean | null;
+  /** Live inbound VNC sessions at capture time (the sessions the enable is
+   *  about to sever). */
+  liveVncSessions: number;
+  /** ISO timestamp of the capture. */
+  capturedAt: string;
+}
+
+/** Read everything the restore path needs, BEFORE any step of the enable plan
+ *  mutates the machine. Read-only; degrades to null per key, never throws. */
+export async function captureMacRemotePreEnableState(io: MacRemoteIo): Promise<MacRemotePreEnableState> {
+  const [sharing, vncFile, netstat] = await Promise.all([
+    probeMacRemoteListener(io),
+    io.exists(VNC_SETTINGS_FILE),
+    io.run('netstat', ['-an', '-p', 'tcp']),
+  ]);
+  const port = parseVncPortState(netstat.stdout, netstat.code);
+  return {
+    screenSharingWasEnabled: sharing,
+    vncCredentialWasPresent: vncFile,
+    listenerWasListening: port.listening,
+    liveVncSessions: port.established,
+    capturedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Post-enable self-verification (the "is it actually UP" check the mishap
+ * lacked). `accepting` is STRICTLY the 5900 listener fact: true only on a
+ * positive LISTEN, false when netstat answered and no listener exists (the
+ * refusing state), null when the read failed. The other read-backs ride
+ * `failures` as warnings — they are already enforced by the plan's own exit
+ * codes, and rolling back a HEALTHY listener over a flaky secondary read
+ * would re-inflict the very session drop this exists to prevent.
+ *
+ * THE ONE EXCEPTION (ticket b9e45021): `screenSharingLanded` reports the ARD
+ * access flag as its own fact. A DEFINITE negative — the flag read back as 0
+ * or was never set — means kickstart "succeeded" while granting access to an
+ * account that cannot hold it (the sudo-defaulted "root" shape: macOS ships
+ * root disabled). The CLI treats that as a HARD failure and rolls back; a
+ * listening port over a wrong-principal grant is not a success. An
+ * UNREADABLE flag (null) still only warns, so a flaky read never rolls back
+ * a healthy listener.
+ */
+export function verifyMacRemoteEnableLanded(reads: {
+  netstatStdout: string;
+  netstatCode: number;
+  allowScreenSharing: string;
+  allowScreenSharingCode?: number;
+  allowScreenSharingStderr?: string;
+  vncCredentialPresent: boolean;
+}): { accepting: boolean | null; failures: string[]; screenSharingLanded: boolean | null } {
+  const failures: string[] = [];
+  const port = parseVncPortState(reads.netstatStdout, reads.netstatCode);
+  if (port.listening !== true) {
+    failures.push(
+      port.listening === false
+        ? 'screensharingd is NOT listening on 5900 — the service is refusing connections (the 5945f239 shape)'
+        : 'could not read the 5900 listener (netstat failed) — landing is UNVERIFIED',
+    );
+  }
+  const sharing = parseAllowScreenSharing(reads.allowScreenSharing, reads.allowScreenSharingCode, reads.allowScreenSharingStderr);
+  if (sharing !== true) failures.push('ALLOW_SCREENSHARING did not read back as 1');
+  if (!reads.vncCredentialPresent) failures.push(`${VNC_SETTINGS_FILE} is absent — the dedicated credential did not land`);
+  return { accepting: port.listening, failures, screenSharingLanded: sharing };
+}
+
+/**
+ * Post-restore verification for `remote-access disable` when a pre-enable
+ * state was recorded: clean means the anchor no longer touches 5900 (pass OR
+ * block — an unblocked port is the whole point), the brokered credential is
+ * gone, and the service sits in the state the owner had before us (on and
+ * LISTENING when Screen Sharing was theirs; off when it was not).
+ */
+export function verifyMacRemoteRestore(reads: {
+  netstatStdout: string;
+  netstatCode: number;
+  allowScreenSharing: string;
+  allowScreenSharingCode?: number;
+  allowScreenSharingStderr?: string;
+  vncFileExists: boolean;
+  anchorRules: string;
+  /** The recorded pre-enable Screen Sharing state (what "restored" means). */
+  expectScreenSharingOn: boolean;
+}): { clean: boolean; remaining: string[] } {
+  const remaining: string[] = [];
+  const pf = parsePfAnchor(reads.anchorRules);
+  if (pf.passPorts.includes(VNC_PORT) || pf.blockPorts.includes(VNC_PORT)) {
+    remaining.push('the PF anchor still carries 5900 rules — the port is not unblocked');
+  }
+  if (reads.vncFileExists) remaining.push(`${VNC_SETTINGS_FILE} still exists (brokered credential not removed)`);
+  const sharing = parseAllowScreenSharing(reads.allowScreenSharing, reads.allowScreenSharingCode, reads.allowScreenSharingStderr);
+  if (sharing === null) {
+    remaining.push('could not read ALLOW_SCREENSHARING back — restore is UNVERIFIED');
+  } else if (sharing !== reads.expectScreenSharingOn) {
+    remaining.push(
+      reads.expectScreenSharingOn
+        ? 'Screen Sharing read back OFF — the owner had it ON before the enable'
+        : 'Screen Sharing read back ON — the owner had it OFF before the enable',
+    );
+  }
+  const port = parseVncPortState(reads.netstatStdout, reads.netstatCode);
+  if (reads.expectScreenSharingOn && port.listening !== true) {
+    remaining.push(
+      port.listening === false
+        ? 'the service is not LISTENING on 5900 — the owner cannot reconnect (the 5945f239 shape)'
+        : 'could not read the 5900 listener — restore is UNVERIFIED',
+    );
+  }
+  return { clean: remaining.length === 0, remaining };
+}
+
+/**
+ * Roll back TO THE OWNER'S PRIOR STATE — not to a blind "off" (the mishap's
+ * amplifier: the fail-closed path used to deactivate Screen Sharing the owner
+ * was actively using). Ordering mirrors the enable: unblock the network FIRST
+ * (flush the anchor), then fix the service. When the prior state is unknown
+ * this degrades to the historical full revoke, which is the safe direction
+ * for a machine we could not read.
+ *
+ * HONEST LIMIT, stated once: we deliberately never READ the owner's VNC
+ * password or their pre-enable access list, so the restore returns the service
+ * to "on, account auth, network-unblocked" — not a byte-exact clone. The CLI
+ * says so; a `why` string never claims more than that.
+ */
+export function planMacRemoteRestore(
+  prior: MacRemotePreEnableState | null,
+  tunnelInterface: string,
+): MacRemoteStep[] {
+  const steps: MacRemoteStep[] = [
+    {
+      cmd: 'pfctl',
+      args: ['-a', 'com.digby.brokered', '-F', 'rules'],
+      why: `UNBLOCK FIRST — clear the anchor (${tunnelInterface}) so 5900 answers on every interface again; the enable's block rule is what severs live sessions`,
+    },
+    {
+      cmd: 'rm',
+      args: ['-f', VNC_SETTINGS_FILE],
+      why: 'remove the dedicated VNC credential — account auth is the pre-enable default (a prior owner VNC password is not restorable: we never read it)',
+    },
+  ];
+  if (prior?.screenSharingWasEnabled === true) {
+    steps.push(
+      {
+        cmd: KICKSTART,
+        args: ['-configure', '-clientopts', '-setvnclegacy', '-vnclegacy', 'no'],
+        why: 'Screen Sharing was ON before the enable — return auth to the account password (undo the legacy-VNC switch)',
+      },
+      {
+        cmd: KICKSTART,
+        args: ['-activate'],
+        why: 'Screen Sharing was ON before the enable — leave the service ENABLED for its owner (restore, not revoke)',
+      },
+      {
+        cmd: KICKSTART,
+        args: ['-restart', '-agent'],
+        why: 'restart the agent so the restored configuration is live and accepting connections now',
+      },
+    );
+  } else {
+    steps.push(
+      { cmd: KICKSTART, args: ['-deactivate'], why: 'Screen Sharing was OFF before the enable (or unknown) — restore the off state' },
+      { cmd: KICKSTART, args: ['-configure', '-access', '-off'], why: 'deny inbound access (the pre-enable posture was not accepting)' },
+      { cmd: KICKSTART, args: ['-stop'], why: 'stop the running agent and helpers' },
+    );
+  }
+  steps.push({
+    cmd: 'netstat',
+    args: ['-an', '-p', 'tcp'],
+    why: 'VERIFY the restore: read the 5900 listener back (expect LISTEN when the prior state was on)',
+  });
+  return steps;
+}
+
+/**
+ * The recovery recipe printed when an enable (or restore) leaves the channel
+ * refusing — the mishap's manual escape hatch, documented so it lives in more
+ * than one head. Remote Login (SSH) must have been on for lines 1-3; the
+ * physical fallback is line 4.
+ */
+export const REMOTE_ACCESS_RECOVERY_RECIPE = [
+  'Recovery (from ANOTHER machine, if this Mac now refuses Screen Sharing):',
+  `  1. ssh <user>@<mac>  (needs Remote Login ON)`,
+  `  2. sudo pfctl -a com.digby.brokered -F rules   # unblock 5900 immediately`,
+  `  3. sudo ${KICKSTART} -activate -restart -agent   # bring Screen Sharing back`,
+  `  4. sudo "$HOME/Library/Application Support/Digby/bin/digby-agent" remote-access disable`,
+  'If SSH was off too, this needs physical access: Screen Sharing on the console itself.',
+].join('\n');
 
 /**
  * Execute a plan. Returns the per-step outcome WITHOUT the argv of any step

@@ -65,6 +65,8 @@ describe('BrowserTakeover', () => {
     expect(host.innerHTML).toBe('');
     await render(withRun('none'), false);
     expect(host.innerHTML).toBe('');
+    await render({ ...withRun('none', true), currentDriver: 'computer' }, true);
+    expect(host.innerHTML).toBe('');
   });
 
   it('"Take over" requests it and waits for the run to pause', async () => {

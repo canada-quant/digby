@@ -19,6 +19,7 @@ import { randomBytes, createHash } from 'crypto';
 import axios from 'axios';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
+import { stashOAuthReturnTo, takeOAuthReturnTo, withConnectedMarker, oauthSuccessRedirect } from '../integrations/oauth-return';
 import { encryptWith, decryptWith } from './crypto';
 import { EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
@@ -135,6 +136,7 @@ export class XOAuthController {
       const codeChallenge = codeChallengeFromVerifier(codeVerifier);
 
       await storeOAuthState(state, { userId, codeVerifier, label });
+      await stashOAuthReturnTo('x', state, req.query.returnTo, userId);
 
       const params = new URLSearchParams({
         response_type:         'code',
@@ -249,6 +251,11 @@ export class XOAuthController {
 
       await invalidateIntegrationStatusCache(userId); // surface the new connection immediately (don't wait for TTL)
       logger.info(`X OAuth: connected userId=${userId}, label=${label}, screenName=${screenName ?? 'unknown'}`);
+      const chatReturn = await takeOAuthReturnTo('x', state);
+      if (chatReturn) {
+        res.redirect(oauthSuccessRedirect(frontendUrl, withConnectedMarker(chatReturn, 'x'), ''));
+        return;
+      }
       res.redirect(`${frontendUrl}/account?tab=integrations&x=connected`);
     } catch (error: any) {
       logger.error(`X OAuth callback error: ${error.response?.data

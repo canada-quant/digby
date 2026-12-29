@@ -184,9 +184,12 @@ export async function busyChatIds(chatIds: string[]): Promise<Set<string>> {
 
 export interface AgentScheduleView {
   id: string;
+  name?: string | null;
   prompt: string;
   kind: 'once' | 'recurring';
   intervalSec: number | null;
+  cronExpr?: string | null;
+  timezone?: string | null;
   nextRunAt: Date | string | null;
   enabled: boolean;
   lastFiredAt: Date | string | null;
@@ -197,9 +200,12 @@ export interface AgentScheduleView {
 function toScheduleView(s: any): AgentScheduleView {
   return {
     id: s.id,
+    ...(typeof s.name === 'string' && s.name ? { name: s.name } : {}),
     prompt: String(s.prompt ?? ''),
     kind: s.kind === 'once' ? 'once' : 'recurring',
     intervalSec: typeof s.intervalSec === 'number' ? s.intervalSec : null,
+    ...(typeof s.cronExpr === 'string' && s.cronExpr ? { cronExpr: s.cronExpr } : {}),
+    ...(typeof s.timezone === 'string' && s.timezone ? { timezone: s.timezone } : {}),
     nextRunAt: s.nextRunAt ?? null,
     enabled: s.enabled === true,
     lastFiredAt: s.lastFiredAt ?? null,
@@ -213,10 +219,32 @@ export async function listAgentSchedules(chatId: string): Promise<AgentScheduleV
   return (await listSchedules(chatId)).map(toScheduleView);
 }
 
-export async function createAgentSchedule(opts: { ownerId: string; chatId: string; prompt: string; kind: 'once' | 'recurring'; intervalSec: number }): Promise<AgentScheduleView & { warning?: string }> {
+export async function createAgentSchedule(opts: {
+  ownerId: string;
+  chatId: string;
+  prompt: string;
+  kind: 'once' | 'recurring';
+  intervalSec?: number;
+  name?: string | null;
+  cronExpr?: string | null;
+  timezone?: string | null;
+  maxRuns?: number;
+}): Promise<AgentScheduleView & { warning?: string }> {
   const platform = await import('../platform/platform.service');
-  // The owner set it up in the Agents screen: owner-authored and owner-subscribed (its results are content they asked for).
-  const res: any = await platform.scheduleChatRun({ userId: opts.ownerId, chatId: opts.chatId, prompt: opts.prompt, kind: opts.kind, intervalSec: opts.intervalSec, promptSetBy: 'user', ownerSubscribed: true });
+  // The owner set it up in the Agents screen or live owner turn: owner-authored and owner-subscribed (its results are content they asked for).
+  const res: any = await platform.scheduleChatRun({
+    userId: opts.ownerId,
+    chatId: opts.chatId,
+    prompt: opts.prompt,
+    kind: opts.kind,
+    ...(typeof opts.intervalSec === 'number' ? { intervalSec: opts.intervalSec } : {}),
+    ...(opts.name ? { name: opts.name } : {}),
+    ...(opts.cronExpr ? { cronExpr: opts.cronExpr } : {}),
+    ...(opts.timezone ? { timezone: opts.timezone } : {}),
+    ...(typeof opts.maxRuns === 'number' ? { maxRuns: opts.maxRuns } : {}),
+    promptSetBy: 'user',
+    ownerSubscribed: true,
+  });
   return { ...toScheduleView(res), ...(res?.capWarning ? { warning: String(res.capWarning) } : {}) };
 }
 

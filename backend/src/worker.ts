@@ -53,6 +53,7 @@ import { startBoxHealthReporter, workerDrainFile } from './modules/digby/fleet/i
 import { startClaimDrainGuard } from './modules/digby/coding/worker-drain-guard';
 import { processTagMeta } from './modules/digby/platform/process-tag';
 import { EVENT_WATCH_RENEW_JOB_ID, EVENT_WATCH_RENEW_INTERVAL_SEC } from './modules/digby/push-triggers/event-watch.service';
+import { AMBIENT_WATCH_CRON_JOB_ID, AMBIENT_WATCH_CRON_INTERVAL_SEC } from './modules/digby/proactive/account-watch.service';
 import { startWorkerSlotPublisher } from './modules/digby/coding/worker-slots';
 import { READINESS_JOB_ID as DECISION_GATE_READINESS_JOB_ID, readinessIntervalSec as decisionGateReadinessIntervalSec } from './modules/digby/platform/decision-gate-readiness';
 import { LIVE_CHAT_AUDIT_JOB_ID, LIVE_CHAT_AUDIT_INTERVAL_SEC } from './modules/digby/platform/live-chat-audit';
@@ -401,6 +402,10 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // each project at most every 7 d. The repo file is never touched (the cron box has no worktree).
   // DB + utility model only — NOT volume-bound. Kill switch LEARNINGS_DREAM_DISABLED=1 (read inside).
   { id: 'learnings-dream', intervalSec: 86400 },
+  // skill-curator: daily non-destructive sweep over users' personal SKILL.md libraries — computes overlap
+  // merge proposals and caches per-user curator summaries in context-store (never mutates/deletes skills).
+  // DB-only — NOT volume-bound.
+  { id: 'skill-curator', intervalSec: 86400 },
   // merge-intents (MERGE-INTENT-AWAIT 2026-10-20): the harness-owned waits — every 2 min it re-runs every merge
   // gate on the exact head of each queued merge intent (≤ 10 a pass; a PR read + a check-runs read each, the full
   // gate only once CI is complete) and merges at green, then re-probes the await_condition wakes (≤ 20 a pass);
@@ -425,7 +430,9 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // only — NOT volume-bound. Off in air-gap mode (DIGBY_AIRGAP=1, read inside).
   { id: 'work-sync', intervalSec: 300 },
   { id: 'inbound-email-imap', intervalSec: 60 },
+  { id: 'inbound-signal-poll', intervalSec: 30 },
   { id: EVENT_WATCH_RENEW_JOB_ID, intervalSec: EVENT_WATCH_RENEW_INTERVAL_SEC },
+  { id: AMBIENT_WATCH_CRON_JOB_ID, intervalSec: AMBIENT_WATCH_CRON_INTERVAL_SEC },
 ];
 
 /**
@@ -692,6 +699,11 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const r = await runLearningsDreamCycle(); // never throws; a no-op under LEARNINGS_DREAM_DISABLED=1
       return `learnings dream: ${r.projects} project(s), ${r.clusters} cluster(s), ${r.absorbed} absorbed`;
     },
+    'skill-curator': async () => {
+      const { runSkillCuratorSweepOnce } = await import('./modules/digby/skills/skill-curator.service');
+      const r = await runSkillCuratorSweepOnce(); // never throws; non-destructive summary sweep only
+      return `skill curator: ${r.usersExamined} user(s), ${r.usersWithOverlaps} with overlaps (${r.overlapPairsFound} pair(s))`;
+    },
     meetings: async () => {
       // SUP-4: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
       const { runMeetingsCronOnce } = await import('./modules/digby/meetings/meetings.cron');
@@ -717,9 +729,17 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runInboundEmailImapCronOnce } = await import('./modules/digby/inbound/channels/email-imap.cron');
       return runInboundEmailImapCronOnce();
     },
+    'inbound-signal-poll': async () => {
+      const { runInboundSignalPollCronOnce } = await import('./modules/digby/inbound/selfhost-gateways');
+      return runInboundSignalPollCronOnce();
+    },
     [EVENT_WATCH_RENEW_JOB_ID]: async () => {
       const { runEventWatchRenewalOnce } = await import('./modules/digby/push-triggers/event-watch.service');
       return runEventWatchRenewalOnce();
+    },
+    [AMBIENT_WATCH_CRON_JOB_ID]: async () => {
+      const { runAmbientWatchCronOnce } = await import('./modules/digby/proactive/account-watch.service');
+      return runAmbientWatchCronOnce();
     },
     'training-capture': async () => {
       const { runTrainingCaptureOnce } = await import('./modules/digby/training/trajectory-export');
@@ -742,13 +762,31 @@ export function configuredConcurrency(): number {
   return Number.isFinite(rawConc) && rawConc >= 0 ? rawConc : 2;
 }
 
-export function startWorker(opts?: { tickMs?: number; concurrency?: number; cronTickMs?: number }): WorkerHandle {
+/**
+ * Digby Lite in-process client-workspace coding slots (`digby code --local` / `digby acp`).
+ * Bounded to 0..8 (default 2). Only client-workspace runs are claimed — server Docker
+ * sandboxes are never claimed in Lite mode.
+ */
+export function configuredLiteClientConcurrency(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = (env.LITE_CLIENT_CODING_CONCURRENCY ?? '').trim();
+  if (!raw) return 2;
+  const n = parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 0) return 2;
+  return Math.min(8, n);
+}
+
+export function startWorker(opts?: { tickMs?: number; concurrency?: number; cronTickMs?: number; clientWorkspaceOnly?: boolean }): WorkerHandle {
   const tickMs = opts?.tickMs ?? 2_000;
   // 0 is a VALID setting (2026-08-26 coding-box split): a 0-slot worker runs
   // the durable cron tier (watchdog/digests/drain — Postgres-leased, no
   // duplication) but never claims runs — box A's role after sessions moved to
   // the dedicated coding box C. Absent/invalid env keeps the old default.
-  const concurrency = opts?.concurrency ?? configuredConcurrency();
+  // In Digby Lite (DIGBY_LITE=1), an in-process worker started with concurrency: 0
+  // automatically opens bounded client-workspace-only slots so `digby code --local`
+  // and `digby acp` work out of the box without requiring a Docker sandbox.
+  const liteAutoClient = process.env.DIGBY_LITE === '1' && opts?.concurrency === 0 && opts?.clientWorkspaceOnly === undefined;
+  const concurrency = liteAutoClient ? configuredLiteClientConcurrency() : (opts?.concurrency ?? configuredConcurrency());
+  const clientWorkspaceOnly = opts?.clientWorkspaceOnly ?? liteAutoClient;
   const workerId = `worker-${os.hostname()}-${process.pid}`;
   const active = new Map<string, string>(); // runId → sessionId
   let stopped = false;
@@ -882,7 +920,10 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
       if (!claimGuard.allowsClaims()) return;
       let claim: ClaimedRun | null = null;
       try {
-        claim = await claimNextRun(workerId, { interactiveOnly: lastSlot });
+        claim = await claimNextRun(workerId, {
+          interactiveOnly: lastSlot,
+          ...(clientWorkspaceOnly ? { clientWorkspaceOnly: true } : {}),
+        });
       } catch (err: any) {
         logger.error(`coding worker ${workerId}: claim failed (retrying next tick): ${err.message}`);
         return;
@@ -1006,7 +1047,12 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
     const t0 = Date.now();
     stopped = true;
     clearInterval(timer);
-    cronLoop.stop();
+    // Stop claiming new cron jobs immediately and drain in-flight cron handlers
+    // concurrently with active coding runs so deploys never hard-kill active crons
+    // mid-flight and strand 10-min leases.
+    const cronDrainPromise = cronLoop.stopAndDrain
+      ? cronLoop.stopAndDrain(30_000).catch(() => {})
+      : (cronLoop.stop(), Promise.resolve());
     stopBoxHealth();
     stopSlotPublisher(); // a draining worker's slots are leaving — stop counting them (sync, best-effort removal)
     await cronRegistration.catch(() => {});
@@ -1045,6 +1091,8 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
       logger.warn(`coding worker ${workerId}: drain bound ${maxMs}ms reached with ${leftover} run(s) still active — interrupting them (checkpoints retained)`);
       await stop();
     }
+    touchAlive();
+    await cronDrainPromise;
     const done = { drained: initial - leftover, interrupted: leftover, ms: Date.now() - t0 };
     logger.info(`coding worker ${workerId}: drain complete — ${done.drained} finished in place, ${done.interrupted} interrupted, ${done.ms}ms`);
     try { fs.rmSync(DRAIN_FILE, { force: true }); } catch { /* best-effort */ }
@@ -1088,9 +1136,26 @@ if (require.main === module) {
         return null;
       })
       : null;
+    // Chat code interpreter remote sandbox responder: lets web processes without
+    // Docker offload run_python sandboxes to a coding worker over Redis.
+    const pythonResponder = configuredConcurrency() > 0
+      ? import('./modules/digby/coding/chat-python-remote').then((m) => m.startChatPythonResponder()).catch(() => null)
+      : Promise.resolve(null);
+    const selfhostGateways = import('./modules/digby/inbound/selfhost-gateways')
+      .then((m) => m.startSelfhostInboundGateways())
+      .catch(() => null);
 
+    let shuttingDown = false;
     const shutdown = async (signal: string) => {
+      if (shuttingDown) {
+        logger.info(`${signal} received while shutdown already in progress — ignoring duplicate signal`);
+        return;
+      }
+      shuttingDown = true;
+      await selfhostGateways.then((g) => g?.stop()).catch(() => {});
       await readResponder?.stop().catch(() => {}); // the NEW worker answers Files-tab reads from here on
+      await Promise.race([pythonResponder, new Promise<null>((r) => setTimeout(() => r(null), 2_000))])
+        .then((h) => h?.stop()).catch(() => {});
       logger.info(`${signal} received — DRAINING: no new claims, active run(s) finish in place, exit when idle (WORKER_DRAIN_MAX_MS bound)`);
       await worker.drain();
       // audit 2026-10-08 W3-1 (plumbing F1): await the finished runs' follow-up

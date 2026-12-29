@@ -78,6 +78,7 @@ import CustomToolsSection from './CustomToolsSection';
 import ConnectorCatalogSection from './ConnectorCatalogSection';
 import MicrosoftCard from './MicrosoftCard';
 import WorkSyncPanel from './WorkSyncPanel';
+import AmbientWatchPanel from './AmbientWatchPanel';
 import InboundChannelsSection from './InboundChannelsSection';
 import { beginGoogleOAuth, googleOAuthErrorGuidance, googleOAuthErrorToast, EMBEDDED_WEBVIEW_GOOGLE_HELP } from '@/lib/oauth-connect';
 
@@ -1509,6 +1510,8 @@ export function IntegrationsTab() {
                 onRename={handleRename}
               />
             ))}
+
+            <AmbientWatchPanel />
 
             {/* AGT-8: "Sync my files" — the personal Google Drive sync (own status fetch; hidden in air-gap mode). */}
             <WorkSyncPanel provider="google" />

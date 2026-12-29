@@ -226,7 +226,7 @@ describe('executeIntegrationTool', () => {
     expect(gh.getFileContents).toHaveBeenCalledWith(U, 'o', 'r', 'src/a.ts', 'main');
     await executeIntegrationTool(U, 'github_get_file_contents', { owner: 'o', repo: 'r', path: 'x.ts' });
     expect(gh.getFileContents).toHaveBeenLastCalledWith(U, 'o', 'r', 'x.ts', undefined);
-    await expect(executeIntegrationTool(U, 'github_get_file_contents', { repo: 'r', path: 'x' })).resolves.toMatch(/needs owner and repo/);
+    await expect(executeIntegrationTool(U, 'github_get_file_contents', { repo: 'r', path: 'x' })).resolves.toMatch(/owner is required/);
     gh.getFileContents.mockResolvedValue('');
     await expect(executeIntegrationTool(U, 'github_get_file_contents', { owner: 'o', repo: 'r', path: 'x' })).resolves.toMatch(/^No result from GitHub/);
     gh.getFileContents.mockResolvedValue('y'.repeat(130_000));

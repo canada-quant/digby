@@ -29,7 +29,6 @@ import {
   recordAnswerKeyBlock,
 } from './tools';
 import { guardWebToolCall } from './answer-key-guard';
-import { webPipeDeadlineDisabled } from './web-pipe';
 import { pageRecallDisabled, pageRecallKey, pageRecallTtlSec, rememberPageKeys } from './web-pipe-page-recall';
 import { VIEW_IMAGE_TOOL, VIEW_IMAGE_PROMPT_LINE, viewImageToolDisabled } from './view-image';
 import { sessionBrowserToolEnabled } from './tools';
@@ -74,6 +73,7 @@ import { isProviderQuotaRejection } from './provider-quota';
 import { workerSeatFailureReason, helperSeatFallbackDisabled, helperSeatAttributionLine, HelperSeatFallback, HELPER_SEAT_ROLE, leadSeatFallbackDisabled, leadSeatConnectionFailure, leadSeatHttpFailure, pickLeadFallback, LEAD_SEAT_ROLE, LEAD_BUILTIN_FALLBACK_ORDER, orderFallbackCandidates } from './helper-seat';
 import type { ModelRoleKey } from '../model-endpoints/model-roles.service';
 import { noteProviderRejection, providerCooldownUntil, PROVIDER_COOLDOWN_WINDOW_MS, PROVIDER_COOLDOWN_MS } from './provider-cooldown';
+import { seatBreakerConsult, noteSeatBreakerFailure, noteSeatBreakerSuccess, isSeatBreakerHardFailure } from './seat-breaker';
 import { providerToolLimitDetail, learnToolLimit, toolLimitKey, trimToolsToLimit, toolTrimSystemNote } from './provider-limits';
 import { registerRunToolSchemas } from './run-tools-registry';
 // Progressive tool disclosure (2026-09-27, owner: "way smarter than just
@@ -109,8 +109,8 @@ import {
 import { readToolLaneHint, decideLaneToolSets, chatLaneDiet, laneDietMeta, type ToolLaneHint, type ChatLaneDiet } from './tool-diet';
 import { reportClipV2Disabled, workerReportCapChars } from './report-clip';
 import { persistWorkerReport, readWorkerReport } from './worker-report-store';
-import { RunReadCache, runReadCacheDisabled, isReadOnlyToolName } from './run-read-cache';
-import { classifyInvalidRequest, latchSeatInvalidRequest, seatInvalidRequestLatch, INVALID_REQUEST_KIND_LABELS, classifyContentFilter, contentFilterLaneDisabled, contentFilterModelNote } from './seat-invalid-request';
+import { RunReadCache, runReadCacheDisabled, isReadOnlyToolName, PARALLEL_READ_CONCURRENCY } from './run-read-cache';
+import { classifyInvalidRequest, latchSeatInvalidRequest, seatInvalidRequestLatch, INVALID_REQUEST_KIND_LABELS, classifyContentFilter, contentFilterLaneDisabled, contentFilterModelNote, shouldSkipSeatLatchForImagePayload } from './seat-invalid-request';
 import { isSystemOrderRejection, systemFirstNormalizeDisabled } from './system-first';
 import { EditCheckpoints } from './edit-checkpoints';
 import { toolFamilyProfile } from './tool-profile';
@@ -121,7 +121,7 @@ import { EditDiagnosticsTracker, withLanguageServerDiagnostics } from './edit-di
 // ENG-13: the session's language servers (lsp/session.ts) and how they start in the sandbox (lsp/transport.ts).
 import { acquireLspSession, lspDisabled } from './lsp/session';
 import { createLspSpawner, lspKillInsideScript, LSP_RUNNER_BUNDLED_TSSERVER } from './lsp/transport';
-import { ChatImage, toImageContentParts } from './chat-images';
+import { ChatImage, describeImagesForTextOnlyModel, toImageContentParts, hasImageParts, MAX_IMAGES, MAX_TOTAL_BYTES } from './chat-images';
 import {
   isEmptyTruncatedTurn,
   isTruncatedToolCallTurn,
@@ -203,6 +203,7 @@ import {
 import { PLATFORM_TOOL_NAMES } from '../platform/platform-tool-names';
 import { getValidToken } from '../github/token-manager';
 import { isContainerMode, noteSessionContainerIdentity } from './container.service';
+import { resolveRemoteExecutionBackend, type RemoteExecutionBackend } from './execution-backend';
 // ENG-11: every workspace operation (exec, interactive processes, the isolated
 // target's lifecycle) goes through the run's Workspace — the built-in docker
 // target by default (byte-compatible with the container.service calls this
@@ -210,7 +211,9 @@ import { isContainerMode, noteSessionContainerIdentity } from './container.servi
 import { createDefaultWorkspace, openRunWorkspace, type Workspace, type WorkspaceSpec } from './workspace';
 import { containerReplacementNotice } from './container-identity';
 import { gatherSessionCredentialEnv, credentialEnvNote } from './session-credentials';
-import { credentialScrubValues, ghProxyShellPrefix } from './credential-proxy'; // build 2026-10-08 ISO (+ 2026-10-11 ISO-GH: the gh kit prefix)
+import { shellCredentialEnvFor, READ_ONLY_WORKER_SHELL_UNSET, READ_ONLY_WORKER_ENV_FILE_PREFIX } from './worker-shell-posture';
+import { workerPostureOf } from './run-command-remote-write';
+import { credentialScrubValues, ghProxyShellPrefix, countRawPlatformCreds } from './credential-proxy'; // build 2026-10-08 ISO (+ 2026-10-11 ISO-GH: the gh kit prefix)
 import { getPlan, applyPlan, planToUpdate, renderPlanReminder, getLastSelfAuditPlanSig, recordSelfAuditPlanSig } from './plan.service';
 import { noProgressBrakeDisabled, noProgressBrakeThreshold, isProgressTool, noProgressNotice, NO_PROGRESS_RECHECK_EVERY, noProgressBrakeV2Disabled, noProgressEscalationNotice, isChangeTool, NO_PROGRESS_MAX_RUNGS } from './no-progress-brake';
 import { kickCodeIndexSync, buildCodeMatchesBlock } from './code-index.service';
@@ -221,6 +224,7 @@ import { activeRoleRegistry } from './roles/role-registry';
 import { createIsolatedWorkerWorktree, workerIsolationDisabled } from './worker-isolation';
 import { isHelperTier, seatKeyOf } from './roles/role-schema';
 import { refreshCodingRoles as refreshCodingRolesForRun } from './roles/coding-roles.service';
+import { discoverRepoRoles, repoRoleProblemLines, repoWorkerRolesDisabled, runRoleLookup, workerRolePrompt, type RepoRole } from './roles/repo-roles';
 import { metricTriggerKindFor } from './metric-trigger-kind';
 import { storeFindings, buildSessionMemoryInventory } from './coding-retrieval.service';
 import { recordVerify, captureVerifyFingerprint, getVerifyState, captureWorktreeTree, readHeadSha, recordVerifyAbsent } from './verify-state';
@@ -448,7 +452,9 @@ import {
 } from './verify.service';
 import { runGatedVerifyChain } from './verify-container-slots'; // build 2026-10-09 VS: per-process FIFO + per-container slot
 import { raceToolHardTimeout, toolHardTimeoutText } from './tool-hard-timeout';
-import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, CONTEXT_CHAR_BUDGET, compactionTriggerChars, modelErrorTerminalNote, MEMORY_READ_TOOLS, memoryReadReoffloadSkipDisabled, compactStepDecision } from './compaction';
+import { raceToolWait, TOOL_WAIT_CANCELLED_RESULT, type ToolWaitLimit } from './tool-wait-bound';
+import { webPipeDeadlineDisabled, webPipeForegroundDeadline } from './web-pipe';
+import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, CONTEXT_CHAR_BUDGET, compactionTriggerChars, modelErrorTerminalNote, MEMORY_READ_TOOLS, memoryReadReoffloadSkipDisabled, compactStepDecision, estimateImageWireBytes, downgradeOldestImages, DEFAULT_MAX_IMAGE_WIRE_BYTES } from './compaction';
 import { UsageAccumulator, estimateTurnUsage } from './cost';
 import { trimToPreModel, RunCheckpoint } from './run-state';
 import { loadSessionUsage, commitRunUsage, mergeRunIntoSession, emptySessionUsage, SessionUsage } from './usage-store';
@@ -630,12 +636,22 @@ function delegateSchemas(): ReturnType<typeof buildDelegateSchemas> {
   return delegateSchemaMemo.schemas;
 }
 
-/** The delegation schemas this run offers (background-aware unless the kill switch is set). */
-function delegateToolSchemas(): any[] {
-  const d = delegateSchemas();
+/**
+ * The delegation schemas this run offers (background-aware unless the kill switch is set).
+ * `repoRoles`: this run's REPOSITORY roles (roles/repo-roles.ts) — they join the role enum
+ * and roster after the instance's roles, built fresh for the run (never memoized: they are
+ * the run's, not the registry's). None ⇒ the memoized registry schemas, byte-identical.
+ */
+function delegateToolSchemas(repoRoles: readonly ActiveRole[] = []): any[] {
+  const d = repoRoles.length ? buildDelegateSchemas([...activeRoleRegistry().roles, ...repoRoles]) : delegateSchemas();
   return delegateBackgroundDisabled()
     ? [d.DELEGATE_SCHEMA, d.DELEGATE_PARALLEL_SCHEMA]
     : [d.DELEGATE_SCHEMA_BG, d.DELEGATE_PARALLEL_SCHEMA_BG, DELEGATE_STATUS_SCHEMA];
+}
+
+/** Every role this run may delegate to: the instance's (registry order), then the run's repository roles. */
+function runWorkerRoleNames(ctx: Pick<ToolContext, 'repoWorkerRoles'>): string[] {
+  return [...new Set([...activeRoleNames(), ...(ctx.repoWorkerRoles ?? []).map((r) => r.name)])];
 }
 
 // ── Progressive tool disclosure (2026-09-09) ──
@@ -707,6 +723,22 @@ export const WEB_TOOL_NAMES = new Set(TOOL_DEFINITIONS.map(t => t.function.name)
  *  seen off its failure result via the same grounding rule (tool-preflight). */
 const DOC_SEAM_ID_TOOLS = new Set(['update_document', 'read_document', 'fill_pdf_form']);
 
+/** Synthetic tool result pushed for sibling calls skipped when a batch pauses on ask_user / user denial / staged confirmation. */
+export const BATCH_PAUSED_SKIP_RESULT =
+  '[HARNESS — skipped: batch paused after ask_user / user denial / staged confirmation; inspect the response above and re-issue only what still applies]';
+
+function isStagedConfirmationResult(result: unknown): boolean {
+  if (typeof result !== 'string') return false;
+  const trimmed = result.trimStart();
+  if (!trimmed.startsWith('{') || !trimmed.includes('"needsConfirmation"')) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return !!(parsed && typeof parsed === 'object' && (parsed as any).needsConfirmation === true);
+  } catch {
+    return /"needsConfirmation"\s*:\s*true\b/.test(trimmed.slice(0, 600));
+  }
+}
+
 export interface AgentRunInput {
   worktree: string;
   sessionId: string;
@@ -767,6 +799,10 @@ export interface AgentRunInput {
   webPipeMaxBatchQueries?: number;
   /** Interactive plain-chat relative timeout cap (ms) for web_pipe. */
   webPipeInteractiveTimeoutMs?: number;
+  /** Optional foreground wait limit per tool name (e.g. web_pipe lookup deadline). */
+  toolWaitLimit?: (toolName: string) => ToolWaitLimit | null;
+  /** Invoked whenever human-blocking ask_user / requestApproval waits accrue (Wave 9B Class 1.2). */
+  onHumanWaitMs?: (ms: number) => void;
   /** When false, youtube_pipe stays on fast captions only (no slow local audio STT fallback). */
   youtubeSttAllowed?: boolean;
   projectName: string;
@@ -1385,20 +1421,24 @@ export const AGENTS_MD_NOTICE_CHARS = 12_000;
 
 export async function buildAgentGuide(worktree: string, opts: { nudge?: boolean } = {}): Promise<string> {
   const blocks: string[] = [];
-  try {
-    const agents = await fs.readFile(path.join(worktree, 'AGENTS.md'), 'utf8');
-    // Truncation HONESTY (P6 — spark B10/G10): the old bare slice silently cut
-    // an 83k guide to its first 8k with no marker, so lanes trusted a guide
-    // they had never seen most of. Mark the cut with byte counts, and above
-    // 12k also name the channel that IS reliably injected (.digby/rules/*.md).
-    const truncMarker = agents.length > AGENTS_MD_INJECT_CHARS
-      ? `\n[GUIDE TRUNCATED: showing ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} of ${agents.length.toLocaleString('en-US')} chars — put must-see doctrine in .digby/rules/]`
-      : '';
-    blocks.push(`=== AGENTS.md (project agent guide — follow it) ===\n${agents.slice(0, AGENTS_MD_INJECT_CHARS)}${truncMarker}`);
-    if (agents.length > AGENTS_MD_NOTICE_CHARS) {
-      blocks.push(`[GUIDE NOTICE] AGENTS.md is ${agents.length.toLocaleString('en-US')} chars but only its first ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} are injected — files in .digby/rules/*.md are the reliable always-injected channel for doctrine every run must see.`);
-    }
-  } catch { /* none */ }
+  for (const candidate of ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.gemini/GEMINI.md', '.github/copilot-instructions.md']) {
+    try {
+      const agents = await fs.readFile(path.join(worktree, candidate), 'utf8');
+      if (!agents.trim()) continue;
+      // Truncation HONESTY (P6 — spark B10/G10): the old bare slice silently cut
+      // an 83k guide to its first 8k with no marker, so lanes trusted a guide
+      // they had never seen most of. Mark the cut with byte counts, and above
+      // 12k also name the channel that IS reliably injected (.digby/rules/*.md).
+      const truncMarker = agents.length > AGENTS_MD_INJECT_CHARS
+        ? `\n[GUIDE TRUNCATED: showing ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} of ${agents.length.toLocaleString('en-US')} chars — put must-see doctrine in .digby/rules/]`
+        : '';
+      blocks.push(`=== ${candidate} (project agent guide — follow it) ===\n${agents.slice(0, AGENTS_MD_INJECT_CHARS)}${truncMarker}`);
+      if (agents.length > AGENTS_MD_NOTICE_CHARS) {
+        blocks.push(`[GUIDE NOTICE] ${candidate} is ${agents.length.toLocaleString('en-US')} chars but only its first ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} are injected — files in .digby/rules/*.md are the reliable always-injected channel for doctrine every run must see.`);
+      }
+      break;
+    } catch { /* absent */ }
+  }
   try {
     const learnings = await fs.readFile(path.join(worktree, '.digby', 'notes', 'learnings.md'), 'utf8');
     // Only inject if the user/agent has actually recorded something (skip the empty stub).
@@ -1450,6 +1490,72 @@ export async function buildAgentGuide(worktree: string, opts: { nudge?: boolean 
       );
     }
   } catch { /* best-effort */ }
+  return blocks.join('\n\n');
+}
+
+/**
+ * Local-checkout equivalent of `buildAgentGuide` for `digby code --local` & `digby acp`.
+ * Reads `AGENTS.override.md` / `AGENTS.md` (falling back to `CLAUDE.md`),
+ * `.digby/notes/learnings.md`, and `.digby/rules/*.md` over `clientWorkspace` ops
+ * with identical bounded truncation honesty. Never throws.
+ */
+export async function buildClientAgentGuide(
+  reader: {
+    listDir(p: string): Promise<Array<{ name: string; type: string }>>;
+    readFile(p: string): Promise<{ content: string; bytes: number }>;
+  },
+  guideFiles?: readonly string[],
+): Promise<string> {
+  const allowed = guideFiles ? new Set(guideFiles) : null;
+  const blocks: string[] = [];
+  for (const candidate of ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.gemini/GEMINI.md', '.github/copilot-instructions.md']) {
+    if (allowed && !allowed.has(candidate)) continue;
+    try {
+      const read = await reader.readFile(candidate);
+      const agents = read.content;
+      if (agents && agents.trim()) {
+        const truncMarker = agents.length > AGENTS_MD_INJECT_CHARS
+          ? `\n[GUIDE TRUNCATED: showing ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} of ${agents.length.toLocaleString('en-US')} chars — put must-see doctrine in .digby/rules/]`
+          : '';
+        blocks.push(`=== ${candidate} (project agent guide — follow it) ===\n${agents.slice(0, AGENTS_MD_INJECT_CHARS)}${truncMarker}`);
+        if (agents.length > AGENTS_MD_NOTICE_CHARS) {
+          blocks.push(`[GUIDE NOTICE] ${candidate} is ${agents.length.toLocaleString('en-US')} chars but only its first ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} are injected — files in .digby/rules/*.md are the reliable always-injected channel for doctrine every run must see.`);
+        }
+        break;
+      }
+    } catch { /* absent */ }
+  }
+  if (!allowed || allowed.has('.digby/notes/learnings.md')) {
+    try {
+      const learnings = (await reader.readFile('.digby/notes/learnings.md')).content;
+      if (learnings.replace(/<!--[\s\S]*?-->/g, '').split('\n').some(l => l.trim().startsWith('- '))) {
+        blocks.push(`=== .digby/notes/learnings.md (durable learned conventions) ===\n${sliceLearningsForInjection(learnings, 4000)}`);
+      }
+    } catch { /* none */ }
+  }
+  if (!allowed || allowed.has('.digby/rules')) {
+    try {
+      const entries = await reader.listDir('.digby/rules');
+      const files = entries
+        .filter(e => e.type === 'file' && e.name.endsWith('.md') && !e.name.startsWith('.'))
+        .map(e => e.name)
+        .sort();
+      const loaded: Array<{ file: string; body: string }> = [];
+      const omitted: string[] = [];
+      let unreadable: string | null = null;
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (unreadable !== null || i >= RULES_FILES_MAX) { omitted.push(f); continue; }
+        try {
+          loaded.push({ file: f, body: (await reader.readFile(`.digby/rules/${f}`)).content });
+        } catch {
+          unreadable = f;
+          omitted.push(f);
+        }
+      }
+      blocks.push(...sliceRulesFilesForInjection(loaded, { omitted: { files: omitted, totalFiles: files.length, unreadable } }));
+    } catch { /* none */ }
+  }
   return blocks.join('\n\n');
 }
 
@@ -1946,7 +2052,8 @@ async function runToolUntraced(
   if (tc.name === 'delegate') {
     if (!ctx.delegate) return 'Delegation is not available here (workers cannot delegate further).';
     const role = String(args.role || '');
-    if (!isCodingRole(role)) return `Unknown role "${role}". Valid roles: ${activeRoleNames().join(', ')}.`;
+    // The run's lookup also knows its repository roles (roles/repo-roles.ts); absent (a bare ctx) = the registry.
+    if (!(ctx.resolveWorkerRole ? ctx.resolveWorkerRole(role) : isCodingRole(role))) return `Unknown role "${role}". Valid roles: ${runWorkerRoleNames(ctx).join(', ')}.`;
     const todoId = args.todo_id != null && !Number.isNaN(Number(args.todo_id)) ? Number(args.todo_id) : undefined;
     // Model tiering (audit #10): only the documented tier names pass through —
     // anything else falls back to the role default (a hallucinated raw model id
@@ -1983,13 +2090,15 @@ async function runToolUntraced(
       ...(wantsIsolate(t) ? { isolate: true } : {}),
     });
     for (const t of tasks) {
-      if (!isCodingRole(t?.role)) return `Unknown role "${t?.role}". Valid: ${activeRoleNames().join(', ')}.`;
+      // The run's lookup also knows its repository roles (roles/repo-roles.ts); absent (a bare ctx) = the registry.
+      const def = ctx.resolveWorkerRole ? ctx.resolveWorkerRole(String(t?.role ?? '')) : (isCodingRole(t?.role) ? workerRole(t.role) : undefined);
+      if (!def) return `Unknown role "${t?.role}". Valid: ${runWorkerRoleNames(ctx).join(', ')}.`;
       // An ISOLATED writer is safe in parallel (its own worktree, merged back);
       // a shared-worktree writer still is not (owner gap audit #10). Under the
       // kill switch isolation cannot happen, so the legacy refusal applies to
       // writers again — the switch must never REOPEN the concurrent-writes
       // hole this guard exists to close.
-      if (isWriterRole(t.role) && (!wantsIsolate(t) || workerIsolationDisabled())) {
+      if (isWriterRole(def) && (!wantsIsolate(t) || workerIsolationDisabled())) {
         return workerIsolationDisabled()
           ? `Role "${t.role}" writes to the shared worktree — it cannot run in parallel${wantsIsolate(t) ? ' while WORKER_ISOLATION_DISABLED is set (isolation is off, so concurrent writes would corrupt the worktree)' : ''}. Use delegate() for coder/editor one at a time.`
           : `Role "${t.role}" writes to the shared worktree — it cannot run in parallel. Either pass isolate: true (its own worktree, merged back), or use delegate() for coder/editor one at a time.`;
@@ -2153,6 +2262,8 @@ async function agentLoopBody(
   input: AgentRunInput,
   opts: {
     maxSteps: number; allowSubagents: boolean; eventPrefix?: string; role?: WorkerRole; agentLabel?: string;
+    /** Unique per-worker handle attached to `subagent:text` / `subagent:reasoning` frames so DeltaCoalescer never splices concurrent `delegate_parallel` workers. */
+    workerHandle?: string;
     /** ENG-8: the worker's role definition, captured at dispatch so an admin edit mid-run never changes a running worker (absent → looked up by `role`). */
     roleDef?: ActiveRole;
     /** Autonomous chat peer (consult_checkers / Dig deeper): grants full chat read/compute/web/context tool parity via peer-tools.ts instead of the narrow coding worker subset, while keeping writes/side-effects lead-only. */
@@ -2394,7 +2505,11 @@ async function agentLoopBody(
   const [repoContextBase, agentGuide, [userMem, projectMem, sessionMem], journalEntries, learningsBlock, codeMatchesBlock, memoryInventory, divergenceNotice] = profile.workspaceTools
     ? await Promise.all([
         buildRepoContext(input.worktree),
-        buildAgentGuide(input.worktree, { nudge: !!opts.allowSubagents }),
+        input.clientWorkspace
+          ? (input.clientWorkspace.binding.localHints?.guideFiles?.length
+            ? buildClientAgentGuide(input.clientWorkspace, input.clientWorkspace.binding.localHints.guideFiles)
+            : Promise.resolve(''))
+          : buildAgentGuide(input.worktree, { nudge: !!opts.allowSubagents }),
         Promise.all([getUserCodingMemory(input.userId), getProjectMemory(input.projectId), getSessionMemory(input.sessionId)]),
         // Cross-run memory (run journal): what earlier runs in THIS chat did,
         // decided, and learned. Workers inherit it — they re-run THIS assembly
@@ -2432,22 +2547,59 @@ async function agentLoopBody(
   const memoryBlock = profile.workspaceTools
     ? [formatCodingMemoryBlock(userMem, projectMem, sessionMem), chatDecisionsBridge, formatJournalBlock(journalEntries, input.machineTriggered ? MACHINE_JOURNAL_BLOCK_CAP : undefined), learningsBlock, codeMatchesBlock, memoryInventory].filter(Boolean).join('\n\n')
     : '';
-  const emit = (ev: string, data: any) => input.emit((opts.eventPrefix || '') + ev, data);
+  const emit = (ev: string, data: any) => {
+    const prefixed = (opts.eventPrefix || '') + ev;
+    const payload =
+      opts.workerHandle
+      && opts.eventPrefix === 'subagent:'
+      && (ev === 'text' || ev === 'reasoning')
+      && data && typeof data === 'object' && !('handle' in data)
+        ? { ...data, handle: opts.workerHandle }
+        : data;
+    input.emit(prefixed, payload);
+  };
   // On-tool-failure learnings requery (audit #11): when a tool result comes back
   // failure-shaped, the nudger searches source='learning' with the error text and
   // the single best hit is appended to the tool result — the moment a recorded
   // gotcha pays for itself. Throttled inside to ≤3 requeries per run; best-effort.
   const learningNudge = profile.workspaceTools ? createFailureLearningNudger(input.projectId) : null;
 
+  // ── REPOSITORY WORKER ROLES (roles/repo-roles.ts): the worktree's
+  //    .digby/roles/*.md (and .digby/agents/*.md) become roles THIS run may
+  //    delegate to — validated by the same schema + worker ceiling as every
+  //    role; the instance's role wins a name; untrusted repository content
+  //    (no symlinks, bounded, worker sees a provenance header). Lives in this
+  //    run only — never in the shared registry. Kill switch:
+  //    REPO_WORKER_ROLES_DISABLED=1 ⇒ no read at all. ──
+  let repoRoles: RepoRole[] = [];
+  let repoRoleProblems: string[] = [];
+  if (!opts.role && opts.allowSubagents && profile.kind === 'coding' && input.worktree && !input.clientWorkspace && !repoWorkerRolesDisabled()) {
+    try {
+      const found = await discoverRepoRoles(input.worktree, { taken: (n) => !!workerRole(n) });
+      repoRoles = found.roles;
+      repoRoleProblems = repoRoleProblemLines(found.problems);
+      for (const line of repoRoleProblems) emit('progress', { message: `Worker role file ${line}`, stage: 'roles' });
+      if (found.roles.length || found.problems.length) {
+        logger.info(`coding agent: ${found.roles.length} repository worker role(s)${found.roles.length ? ` (${found.roles.map(r => r.name).join(', ')})` : ''}${found.problems.length ? `; ${found.problems.length} file note(s)` : ''}`);
+      }
+    } catch (err: any) {
+      logger.warn(`coding agent: repository worker roles unavailable this run (non-fatal): ${err?.message || err}`);
+      repoRoles = [];
+      repoRoleProblems = [];
+    }
+  }
+  // The run's role lookup: the instance's active role wins, else a repository role of this run.
+  const lookupRole = runRoleLookup(workerRole, repoRoles);
+
   // Role guidance: orchestrator gets the roster + delegation doctrine; a worker
-  // gets its focused role prompt.
+  // gets its focused role prompt (a repository role's under its provenance header).
   const autoDoctrine = !opts.role && profile.kind === 'coding' && opts.allowSubagents && input.permissionMode === 'auto'
     ? AUTO_WORKFLOW_DOCTRINE : '';
   const roleGuidance = opts.peerResearch && input.doctrineOverride
     ? ''
     : opts.role
-      ? `${roleDef!.prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
-      : (profile.kind === 'coding' ? `${orchestratorRoleGuidance()}${autoDoctrine}` : '');
+      ? `${workerRolePrompt(roleDef!)}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
+      : (profile.kind === 'coding' ? `${orchestratorRoleGuidance(repoRoles.length || repoRoleProblems.length ? { roles: repoRoles, problems: repoRoleProblems } : undefined)}${autoDoctrine}` : '');
   const baseDoctrine = input.doctrineOverride ?? systemPrompt(input, repoContext, memoryBlock, agentGuide, buildCodingDateTimeBlock(userTimezone));
   // PersistBench low-salience quarantine framing (Phase 4 SOTA): keep volatile
   // context clearly demarcated as passive background metadata so the model
@@ -2537,7 +2689,7 @@ async function agentLoopBody(
     : roleDef
       ? allSchemas.filter(t => roleDef.tools.includes(t.function.name))
       : profile.kind === 'coding'
-        ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(), LOAD_TOOL_GROUP_SCHEMA]
+        ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(repoRoles), LOAD_TOOL_GROUP_SCHEMA]
         : [...allSchemas.filter(t => CHAT_ORCH_TOOLS.has(t.function.name)),
            // Chat mode may delegate RESEARCH/CHECK helpers (web_pipe inside the
            // helper model) — never writer/coding roles; enforced in the closure.
@@ -2612,6 +2764,24 @@ async function agentLoopBody(
       })
     : Promise.resolve(null as RunPlugins | null);
 
+  // Hoist session shell credential gathering (only for workspace runs that actually have a shell)
+  // so it overlaps the run-start fan-out and container setup without adding serial latency,
+  // and skip it completely on non-workspace chat/supervisor/peer runs.
+  const credEnvPromise: Promise<Record<string, string>> =
+    (!profile.workspaceTools || input.clientWorkspace)
+      ? Promise.resolve({} as Record<string, string>)
+      : gatherSessionCredentialEnv(input.userId, input.githubLabel, {
+          sessionId: input.sessionId,
+          shell: true,
+        }).catch((err: any) => {
+          logger.warn(`coding: session credential gather FAILED for user ${String(input.userId).slice(0, 8)} session ${input.sessionId} — reason: ${err?.message || err} — the session shell runs WITHOUT stored credentials this run (not "user has none")`, {
+            sessionId: input.sessionId,
+            ...(input.runId ? { runId: input.runId } : {}),
+            source: 'coding-agent',
+          });
+          return {} as Record<string, string>;
+        });
+
   const [
     codeInterpreterOffered,
     userMcpLoaded,
@@ -2659,7 +2829,11 @@ async function agentLoopBody(
       ? import('../skills/run-skills')
         .then(({ loadRunSkills }) => loadRunSkills({
           userId: input.userId,
-          worktree: profile.workspaceTools ? input.worktree : null,
+          worktree: profile.workspaceTools && !input.clientWorkspace ? input.worktree : null,
+          clientWorkspace: profile.workspaceTools && input.clientWorkspace?.binding.localHints?.skillRoots?.length
+            ? input.clientWorkspace
+            : null,
+          clientSkillRoots: input.clientWorkspace?.binding.localHints?.skillRoots ?? null,
           proposal: !opts.peerResearch && input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
             ? {
               sessionId: input.sessionId,
@@ -2939,10 +3113,23 @@ async function agentLoopBody(
   // `let`, not `const`: the shell executor re-resolves this once mid-run when it
   // is false (ticket 093e9a61) so a single miss at run start cannot disable
   // every shell tool for the whole firing. See execShell below.
+  // Pluggable remote execution backend (SSH / Daytona / Modal) — inert when CODING_EXECUTION_BACKEND is unset or 'docker'.
+  const remoteBackend: RemoteExecutionBackend | null = profile.workspaceTools && !input.clientWorkspace && !input.workspace
+    ? resolveRemoteExecutionBackend()
+    : null;
+  let remoteBackendReady = false;
+  let remoteBackendError: string | null = null;
+  if (remoteBackend) {
+    const ensured = await remoteBackend.ensureSession(input.sessionId, { worktree: input.worktree });
+    remoteBackendReady = ensured.ok;
+    remoteBackendError = ensured.ok ? null : (ensured.error || `Remote ${remoteBackend.kind} backend unavailable`);
+    if (ensured.ok && ensured.note) emit('progress', { message: ensured.note, stage: 'container' });
+  }
+
   // ENG-11: the run's Workspace. No spec = the built-in docker target, built
   // synchronously (ensure() is exactly ensureSessionContainer(sessionId)).
   // ENG-12: a local checkout never gets a server workspace or container.
-  const workspace: Workspace | null = !profile.workspaceTools || input.clientWorkspace
+  const workspace: Workspace | null = !profile.workspaceTools || input.clientWorkspace || remoteBackend
     ? null
     : input.workspace
       ? await openRunWorkspace({ sessionId: input.sessionId, worktree: input.worktree, spec: input.workspace })
@@ -2978,31 +3165,32 @@ async function agentLoopBody(
   if (containerReplacement) {
     emit('progress', { message: 'Session container was replaced since the last run — background processes and container-local files from the old container are gone', stage: 'container' });
   }
-  // Chat-parity credentials for the session shell: the user's connected GitHub /
-  // Google / Slack / Asana tokens + the MCP gateway token, merged into every
-  // command's env (so `git push`/`gh`, private clones, and curling MCP tools work
-  // as the user). Gathered once per run; best-effort (empty if nothing connected).
-  // build 2026-10-08 ISO: sessionId + shell let the credential proxy (CODING_CREDENTIAL_PROXY) replace the raw platform tokens.
-  // aa6b6da2: a GATHER FAILURE must never read as "the user has no stored credentials" — log the named reason (the shell then runs with none, which IS the observable contract, but the cause is on record and alertable).
-  // agentWarn (FO-48 convention, defined further down): every coding-loop warn carries { sessionId, runId, source } — reviewer F7.
-  // ENG-12: a local-checkout run's shell is the user's own — server-stored credentials never ride it.
-  const credEnv = input.clientWorkspace ? {} as Record<string, string> : await gatherSessionCredentialEnv(input.userId, input.githubLabel, { sessionId: input.sessionId, shell: !!profile.workspaceTools }).catch((err: any) => {
-    logger.warn(`coding: session credential gather FAILED for user ${String(input.userId).slice(0, 8)} session ${input.sessionId} — reason: ${err?.message || err} — the session shell runs WITHOUT stored credentials this run (not "user has none")`, {
-      sessionId: input.sessionId,
-      ...(input.runId ? { runId: input.runId } : {}),
-      source: 'coding-agent',
+  // Chat-parity credentials for the session shell (hoisted above so workspace runs
+  // gather in parallel with run-start fan-out & container setup; non-workspace runs
+  // skip gatherSessionCredentialEnv completely).
+  const credEnv = await credEnvPromise;
+  // Read-only worker shell posture (worker-shell-posture.ts): withhold platform
+  // credentials from workers that can neither write the worktree nor publish.
+  // The output scrubber keeps the full credEnv so any value echoed via another
+  // route is still masked.
+  const shellCred = shellCredentialEnvFor(credEnv, profile.workspaceTools ? roleDef?.permissions : undefined);
+  if (shellCred.scoped) {
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.CREDENTIAL_PROXY, sessionId: input.sessionId, runId: input.runId, stamp: metricStamp, value: 1,
+      meta: { phase: 'worker_env', mode: 'read_only_withheld', role: opts.role ?? null, rawPlatform: countRawPlatformCreds(shellCred.env), withheld: Object.keys(credEnv).length - Object.keys(shellCred.env).length },
     });
-    return {} as Record<string, string>;
-  });
+  }
+  const shellCredEnv = shellCred.env;
   // Tell the agent WHICH credential env vars its shell already carries (names
   // only) — so it reaches for wrangler/aws/brev/etc. instead of asking for keys.
   // ENG-12: a local checkout gets its own doctrine instead of the server shell notes below.
   if (profile.workspaceTools && input.clientWorkspace && messages[0]?.role === 'system') messages[0].content += input.clientWorkspace.systemNote();
   else if (profile.workspaceTools && messages[0]?.role === 'system') {
-    const note = credentialEnvNote(credEnv);
+    const note = credentialEnvNote(shellCredEnv, { readOnlyWorker: shellCred.scoped });
     if (note) messages[0].content += note;
     // Fresh-shell discipline (applies to every coding mode).
     messages[0].content += `\n\n[SHELL STATE]\nEach run_command runs in a FRESH shell — cd, export, and PATH changes do NOT persist to the next command. So:\n- Reference tools/files by ABSOLUTE path, or cd inside the SAME command (\`cd sub && npm test\`).\n- To install a CLI, use its standard installer/prefix; $HOME/.local/bin, $HOME/bin and /usr/local/bin are ALWAYS on PATH, so a normally-installed tool is found next command. Check with \`command -v <tool>\` before assuming it's missing. $HOME IS /tmp: under disk pressure a pre-exec guard wipes /tmp between commands (preserving ONLY $HOME/.local, $HOME/bin and /tmp/digby-proc), so installs elsewhere in /tmp (pip --target /tmp/…, scratch tool dirs) can vanish before the next command — put tool payloads in $HOME/.local (pip install --user) or in the worktree. That keep-list survives the WIPE, not a CONTAINER REPLACEMENT (ticket 9a391db3): the whole writable layer — including $HOME/.local and $HOME/bin when HOME=/tmp — goes with a swapped container, so a tool that answered fine earlier and now exits 127 is that, not a broken PATH: re-check with \`command -v <tool>\` and reinstall it (image-shipped bins in /usr/local/bin and anything vendored in the worktree survive).\n- To make an env var or PATH addition PERSIST across commands, append it to $DIGBY_ENV (already exported; sourced before every command): \`echo 'export FOO=bar' >> "$DIGBY_ENV"\`. Do NOT re-run installs or re-symlink each turn — persist once via $DIGBY_ENV.\n- FILE TOOLS ARE WORKTREE-SCOPED: read_file/write_file/edit_file/list_dir reject absolute paths outside the worktree, and the shell's real /tmp is a DIFFERENT filesystem than a worktree "tmp/" dir — a write_file to "/tmp/x" would never reach run_command's /tmp (this split-brain ran a stale script in prod once). Keep scratch files shared with the shell INSIDE the worktree and reference them relative to the worktree (the shell's cwd), or write them inside run_command itself.`;
+    if (remoteBackend && remoteBackendReady) messages[0].content += remoteBackend.systemNote();
   }
   // ENG-11 / SEC-9: where commands run and the network / runtime posture.
   // '' for the default docker target with network on (prompt unchanged).
@@ -3044,7 +3232,10 @@ async function agentLoopBody(
   //      it (2026-08-20 canlaw wipe).
   // The prefix is idempotent and harmless for the process/readiness scripts too.
   const DIGBY_ENV = `${input.worktree}/.digby/session/env.sh`;
-  const shellPrefix = `export DIGBY_ENV=${JSON.stringify(DIGBY_ENV)}; export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; [ -f "$DIGBY_ENV" ] && . "$DIGBY_ENV" 2>/dev/null; ` + ghProxyShellPrefix(credEnv); // build 2026-10-11 ISO-GH: '' unless the proxy env carries the gh kit
+  const shellPrefix = `export DIGBY_ENV='${DIGBY_ENV.replace(/'/g, `'\\''`)}'; export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; `
+    + (shellCred.scoped ? READ_ONLY_WORKER_ENV_FILE_PREFIX : `[ -f "$DIGBY_ENV" ] && . "$DIGBY_ENV" 2>/dev/null; `)
+    + ghProxyShellPrefix(shellCredEnv) // build 2026-10-11 ISO-GH: '' unless the proxy env carries the gh kit
+    + (shellCred.scoped ? READ_ONLY_WORKER_SHELL_UNSET : '');
   const execShell = async (command: string, cwd?: string, timeoutMs = 300_000) => {
     // Every never-ran return carries an explicit non-zero marker (126: not
     // executable here) so run_command's verdict can never read it as a clean
@@ -3067,6 +3258,16 @@ async function agentLoopBody(
     // Schooltime lanes). One bounded re-resolve per run recovers the firing.
     // Only the transition false->true is attempted, so the added cost to a lane
     // with no container at all is ONE provisioning attempt per run, not per call.
+    if (remoteBackend) {
+      if (!remoteBackendReady) {
+        return {
+          stdout: '',
+          stderr: `[${remoteBackend.kind} backend] ${remoteBackendError || 'remote execution backend is unavailable'}\n[exit: 126]`,
+        };
+      }
+      const r = await remoteBackend.exec(input.sessionId, shellPrefix + command, cwd || input.worktree, timeoutMs, shellCredEnv);
+      return { stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
+    }
     const ws = workspace!;
     if (ws.failClosed && !useContainer && !shellRecoveryTried) {
       shellRecoveryTried = true;
@@ -3086,7 +3287,7 @@ async function agentLoopBody(
       return { stdout: '', stderr: 'Isolated execution is temporarily unavailable (the session container is not healthy and re-provisioning it failed). Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched and the next run re-provisions automatically.\n[exit: 126]' };
     }
     const wrapped = shellPrefix + ws.shellPrefix() + command;
-    const r = await ws.exec(wrapped, { cwd: cwd || input.worktree, timeoutMs, env: credEnv });
+    const r = await ws.exec(wrapped, { cwd: cwd || input.worktree, timeoutMs, env: shellCredEnv });
     return { stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
   };
 
@@ -3135,7 +3336,7 @@ async function agentLoopBody(
     role: string, task: string, title: string, todoId?: number, dOpts?: { model?: string; harnessReview?: boolean; isolate?: boolean },
   ): Promise<string | { execute: (env?: WorkerEnv) => Promise<string> }> => {
     // ENG-8: the definition is captured HERE and travels with the worker.
-    const def = workerRole(role);
+    const def = lookupRole(role); // the instance's role, else this run's repository role (repo-roles.ts)
     if (!def) return `Unknown role "${role}".`;
     if (profile.kind !== 'coding' && !def.permissions.chatLane) {
       const customChatRoles = activeRoleRegistry().roles.filter(r => r.source === 'custom' && r.permissions.chatLane).map(r => `, ${r.name}`).join('');
@@ -3155,7 +3356,7 @@ async function agentLoopBody(
     // broken recovery path (251e9329) and chat tasks embed the USER's
     // question (a "how do I write to a file" question must not refuse).
     // The harness's own reviewer dispatch quotes the original task (which names files to create) — not a file-artifact demand on the reviewer.
-    const fileWriteRefusal = profile.kind === 'coding' && !dOpts?.harnessReview ? readOnlyFileWriteRefusal(role, task) : null;
+    const fileWriteRefusal = profile.kind === 'coding' && !dOpts?.harnessReview ? readOnlyFileWriteRefusal(def, task) : null;
     if (fileWriteRefusal) return fileWriteRefusal;
     delegationCount += 1;
     // SNAPSHOT this delegation's ordinal NOW (ticket 95210e7e review finding 2):
@@ -3177,7 +3378,7 @@ async function agentLoopBody(
     // (model-roles config) — on Edge the built-in DashScope helper has no
     // key, so helper-tier delegations 401'd until this was configurable.
     const helperModel = await resolveRoleModelForRun('coding_helper', HELPER_MODEL);
-    const ruleModel = resolveWorkerModel(role, dOpts?.model, input.model, helperModel);
+    const ruleModel = resolveWorkerModel(def, dOpts?.model, input.model, helperModel);
     // Per-role worker seats (harness roadmap item 4, 2026-09-19): the
     // admin's model for this role's seat (Reviewer follows the Double
     // Checker by default → an independent review model; Architect /
@@ -3193,7 +3394,7 @@ async function agentLoopBody(
         seatModel = '';
       }
     }
-    const workerModel = resolveWorkerModel(role, dOpts?.model, input.model, helperModel, seatModel || undefined);
+    const workerModel = resolveWorkerModel(def, dOpts?.model, input.model, helperModel, seatModel || undefined);
     const routedBySeat = workerModel !== ruleModel;
     if (routedBySeat) {
       recordLoopMetric({
@@ -3235,7 +3436,8 @@ async function agentLoopBody(
         if (iso) dEmit('progress', { message: `worker runs in an ISOLATED worktree (${iso.branch}) — its changes merge back on completion`, stage: 'isolation' });
         const workerWorktree = iso?.worktree ?? input.worktree;
         dEmit('subagent_start', { title, role, model: workerModel, ...(routedBySeat ? { seat: seatKey } : {}), ...(env ? { background: true, handle: env.handle } : {}) });
-        const workerOpts = { maxSteps: def.maxSteps, allowSubagents: false, eventPrefix: 'subagent:' as const, role, roleDef: def, agentLabel: title || def.label, resultEnvelope: true };
+        const workerHandle = env?.handle ?? `w${myOrdinal}`;
+        const workerOpts = { maxSteps: def.maxSteps, allowSubagents: false, eventPrefix: 'subagent:' as const, role, roleDef: def, agentLabel: title || def.label, workerHandle, resultEnvelope: true };
         // Helper-SEAT semantics travel with the worker: a helper-tier role (or
         // an explicit model:'helper') runs the Helper model in its FAST shape —
         // on a DeepSeek built-in that means thinking off, no reasoning_effort
@@ -3566,7 +3768,7 @@ async function agentLoopBody(
       bgMetric('sync_fallback', null, { reason: 'no_chat', tasks: specs.length, via });
       return { handled: false, text: '[HARNESS: this session has no chat a late background report could be posted to — this ran in the FOREGROUND; the report is above.]' };
     }
-    const writer = specs.find(t => isCodingRole(t.role) && isWriterRole(t.role) && t.opts?.isolate !== true);
+    const writer = specs.find(t => { const d = lookupRole(t.role); return !!d && isWriterRole(d) && t.opts?.isolate !== true; });
     if (writer) {
       bgMetric('refused', null, { reason: 'writer_role', role: writer.role, tasks: specs.length, via });
       return { handled: true, text: `[BACKGROUND REFUSED — nothing was started] Role "${writer.role}" writes to the worktree, so it cannot run in the background (a concurrent write would race your own edits). Run it with a plain delegate (it blocks until done), or — for long independent work that should outlive this run — start_coding_session (its own worktree).` };
@@ -3602,6 +3804,9 @@ async function agentLoopBody(
   // round (await_condition registered a condition wake — the harness, not
   // another model turn, wakes the chat). Top-level runs only; first notice wins.
   let toolEndTurnRequest: string | null = null;
+  // Wave 9B Class 1.1 & 1.2: per-call human-interaction signals tracked across ctx callbacks.
+  let lastCallApprovalDenied = false;
+  let askUserWaitReportedThisCall = 0;
   const ctx: ToolContext = {
     worktree: input.worktree,
     sessionId: input.sessionId,
@@ -3653,7 +3858,7 @@ async function agentLoopBody(
     ...(workspace ? { workspace } : {}),
     // aa6b6da2: arms run_command's credential-name near-miss guard — the injected
     // NAMES (never values) so a misspelled name is flagged at the point of failure.
-    credentialEnvNames: Object.keys(credEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
+    credentialEnvNames: Object.keys(shellCredEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
     extraTools: input.extraTools,
     ...(userMcp ? { userMcp } : {}),
     ...(userCustomTools ? { userCustomTools } : {}),
@@ -3710,6 +3915,9 @@ async function agentLoopBody(
     // harness; the worker role for subagents).
     agentSurface: profile.kind === 'coding' ? 'coding' : 'chat',
     agentRole: opts.role,
+    // Worker posture for the run_command publish & read-only guards — enforced
+    // at execution for workers, undefined for the orchestrator.
+    ...(roleDef ? { workerPosture: workerPostureOf(roleDef) } : {}),
     requestApproval: async (tool, args, note) => {
       const approvalId = newApprovalId(input.sessionId);
       // Use the un-prefixed emit so a WORKER's approval prompt still reaches the
@@ -3737,8 +3945,13 @@ async function agentLoopBody(
       // forced a tool-less FINAL TURN right after the person answered).
       const approvalT0 = Date.now();
       const decision = await awaitApproval(approvalId, input.sessionId, approvalPrompt, stableStringify({ tool, args: args ?? null }), tool);
-      deadlineOffsetMs += Date.now() - approvalT0;
-      if (confirmChatId) void clearConfirmPending(confirmChatId);
+      const approvalWaitMs = Date.now() - approvalT0;
+      deadlineOffsetMs += approvalWaitMs;
+      if (approvalWaitMs > 0) {
+        try { input.onHumanWaitMs?.(approvalWaitMs); } catch { /* fail-open */ }
+      }
+      if (decision === 'deny') lastCallApprovalDenied = true;
+      if (confirmChatId) void clearConfirmPending(confirmChatId, approvalId);
       input.emit('permission_resolved', { approvalId, decision });
       return decision;
     },
@@ -3771,8 +3984,14 @@ async function agentLoopBody(
       }
       // The question doubles as the fleet supervisor's attention_needed summary.
       // Phase 4 seed: question text + options (see awaitAnswer).
+      const askWaitT0 = Date.now();
       const answer = await awaitAnswer(questionId, input.sessionId, question, stableStringify({ q: question, options: options || [] }));
-      if (confirmChatId) void clearConfirmPending(confirmChatId);
+      const askWaitMs = Date.now() - askWaitT0;
+      if (askWaitMs > 0) {
+        askUserWaitReportedThisCall += askWaitMs;
+        try { input.onHumanWaitMs?.(askWaitMs); } catch { /* fail-open */ }
+      }
+      if (confirmChatId) void clearConfirmPending(confirmChatId, questionId);
       input.emit('ask_user_resolved', { questionId, answered: answer != null });
       return answer;
     },
@@ -3789,6 +4008,9 @@ async function agentLoopBody(
           return bgPool.status(handle, Math.min(Math.max(0, waitSeconds) * 1000, backgroundStatusMaxWaitMs()));
         }
       : undefined,
+    // The delegate tool's role checks see this run's repository roles too (repo-roles.ts).
+    resolveWorkerRole: opts.allowSubagents ? lookupRole : undefined,
+    repoWorkerRoles: opts.allowSubagents && repoRoles.length ? repoRoles : undefined,
   };
 
   const parts: MessagePart[] = [];
@@ -4357,6 +4579,12 @@ async function agentLoopBody(
   //  kill switches; the provider breaker is unconditional (its
   //  PROVIDER_COOLDOWN_DISABLED kill switch was deleted with RSW-1 cluster 29). ──
   let cooldownNoticeUntil = 0;
+  // Per-spec seat-breaker quarantine holds observed during this run (so
+  // revert-and-probe honors both cross-process holds and mid-run trips).
+  const breakerHolds = new Map<string, number>();
+  // Count pre-header first-byte timeouts on the lead seat in THIS run so
+  // repeated FBTIMEOUTs latch sticky instead of burning 90 s per step.
+  let runFirstByteTimeouts = 0;
   // The seat this run is on (2026-09-27): names whose ADMIN CUSTOM FALLBACK the
   // lead lanes consult and the role seat_fallback rows are filed under.
   // The seat key a fallback row names: `AgentRunInput.seatRole` is the seat
@@ -4364,7 +4592,32 @@ async function agentLoopBody(
   // always a real model-roles seat key, typed as one on the fallback row.
   const seatRoleRaw = (input.seatRole && input.seatRole.trim()) || LEAD_SEAT_ROLE;
   const seatRoleKey = seatRoleRaw as ModelRoleKey;
-  if (!input.fastSeat && !leadSeatFallbackDisabled()) {
+  if (!input.fastSeat && !leadSeatFallbackDisabled() && leadFallbackState === 'none') {
+    const breaker = await seatBreakerConsult(seatRoleKey, seatModelSpec).catch(() => null);
+    if (breaker) {
+      const fb = await pickLeadFallback(seatModelSpec, provider.model, input.userId, seatRoleRaw, { spec: seatModelSpec, ...(breaker.lastHttpStatus ? { httpStatus: breaker.lastHttpStatus } : {}) }).catch(() => null);
+      if (fb) {
+        breakerHolds.set(seatModelSpec, breaker.until);
+        const failedLabel = provider.label;
+        const failedSpec = seatModelSpec;
+        const untilIso = new Date(breaker.until).toISOString();
+        const untilClock = untilIso.slice(11, 19) + 'Z';
+        const hardClass = breaker.lastHardReason ?? 'provider hard-down';
+        leadSeatFallback = { role: seatRoleKey, from: failedSpec, fromLabel: failedLabel, to: fb.model, reason: `seat breaker: quarantined after ${breaker.consecutiveHard} consecutive hard failures (${hardClass})`, ...(breaker.lastHttpStatus ? { httpStatus: breaker.lastHttpStatus } : {}), status: 'recovered', ...(fb.custom ? { customFallback: true } : {}) };
+        agentWarn(`coding agent [${agentLabel}]: lead seat ${failedLabel} (${failedSpec}) is quarantined by the seat breaker (${breaker.consecutiveHard} consecutive hard failures, ${hardClass}; until ${untilClock}) — starting this run on ${fb.model}`);
+        emit('progress', { message: `Coding seat ${failedLabel} is quarantined after ${breaker.consecutiveHard} consecutive hard provider failures — starting on ${fb.model}; ${failedLabel} is re-probed after ${untilClock}`, stage: 'seat-fallback' });
+        noteSeatFallback({ role: seatRoleKey, from: failedSpec, to: fb.model, reason: `seat breaker: quarantined after ${breaker.consecutiveHard} consecutive hard failures (${hardClass}) until ${untilClock}`, status: 'retrying', caller: 'lead', ...(breaker.lastHttpStatus ? { httpStatus: breaker.lastHttpStatus } : {}), latchedUntil: untilIso, sessionId: input.sessionId, runId: input.runId, stamp: metricStamp });
+        parts.push(stampPart({ type: 'text', text: `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) is quarantined by the seat breaker (${breaker.consecutiveHard} consecutive hard provider failures — ${hardClass}) — this run starts on ${fb.model}${fb.custom ? " (the admin's custom fallback)" : ''}; ${failedLabel} is re-probed after ${untilClock}, and a healthy answer there returns it to rotation.` }));
+        applyRunProviderExtras(fb.provider);
+        primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
+        provider = fb.provider;
+        seatModelSpec = fb.model;
+        contextBudget = budgetForSeat(fb.provider);
+        leadFallbackState = 'active';
+      }
+    }
+  }
+  if (!input.fastSeat && !leadSeatFallbackDisabled() && leadFallbackState === 'none') {
     const cd = providerCooldownUntil(provider.label);
     if (cd) {
       const fb = await pickLeadFallback(seatModelSpec, provider.model, input.userId, seatRoleRaw).catch(() => null);
@@ -4962,15 +5215,19 @@ async function agentLoopBody(
       // diagnosis survives `re` becoming a per-turn fact.
       ctx.runReemitSpent = severedStreamRecovered;
       if (leadFallbackState === 'revert') {
-        // Provider cooldown (autonomy loop #3): while the primary's provider is
-        // cooling down, stay on the fallback seat — no probe round trip per
-        // step. The first step after the cooldown reverts as before.
+        // Provider cooldown / seat breaker: while the primary's provider is
+        // cooling down OR its spec is quarantined after consecutive hard
+        // failures, stay on the fallback seat — no probe round trip per step.
+        // The first step after the hold lapses reverts as before (half-open re-probe).
         const cd = providerCooldownUntil(primaryProvider.label);
-        if (cd && provider !== primaryProvider) {
+        const breakerUntil = breakerHolds.get(primarySeatSpec ?? '') ?? 0;
+        const breakerHeld = breakerUntil > Date.now();
+        if ((cd || breakerHeld) && provider !== primaryProvider) {
           leadFallbackState = 'active';
-          if (cooldownNoticeUntil !== cd) {
-            cooldownNoticeUntil = cd;
-            emit('progress', { message: `Coding seat ${primaryProvider.label} is still rate-limited — staying on ${seatModelSpec} until ${new Date(cd).toISOString().slice(11, 19)}Z`, stage: 'seat-fallback' });
+          const until = Math.max(cd || 0, breakerHeld ? breakerUntil : 0);
+          if (cooldownNoticeUntil !== until) {
+            cooldownNoticeUntil = until;
+            emit('progress', { message: `Coding seat ${primaryProvider.label} is still held off (${breakerHeld && !cd ? 'quarantined by the seat breaker' : 'rate-limited'}) — staying on ${seatModelSpec} until ${new Date(until).toISOString().slice(11, 19)}Z`, stage: 'seat-fallback' });
           }
         } else {
           provider = primaryProvider;
@@ -5246,6 +5503,20 @@ async function agentLoopBody(
           compactionNonConvergingCuts = messagesChars(messages) > compactionTriggerChars(effectiveContextBudget())
             ? compactionNonConvergingCuts + 1 : 0;
           emit('progress', { message: 'Compacted earlier context to stay within limits', stage: 'compact' });
+        }
+      }
+      // Wave 9B Class 3.1: proactively cap cumulative base64 image wire bytes
+      // across multi-turn vision sessions (keeping the latest user turn intact)
+      // so old screenshots never trigger HTTP 413 payload storms.
+      if (estimateImageWireBytes(messages) > DEFAULT_MAX_IMAGE_WIRE_BYTES) {
+        const trimmed = downgradeOldestImages(messages, DEFAULT_MAX_IMAGE_WIRE_BYTES);
+        if (trimmed.downgraded > 0) {
+          messages.length = 0;
+          messages.push(...trimmed.messages);
+          emit('progress', {
+            message: `Omitted ${trimmed.downgraded} earlier image(s) to stay under the request wire-size limit (${Math.round(trimmed.beforeBytes / (1024 * 1024))}MB → ${Math.round(trimmed.afterBytes / (1024 * 1024))}MB)`,
+            stage: 'compact',
+          });
         }
       }
       // Live context-usage signal for the sidebar meter (char proxy vs the
@@ -5858,7 +6129,12 @@ async function agentLoopBody(
       //    Only if recovery keeps failing do we stop — HONESTLY, never as a
       //    fake success.
       if (turn.finishReason !== 'error' && leadFallbackState === 'active') leadFallbackState = 'revert';
-      if (turn.finishReason !== 'error') leadHttpTriedThisTurn.clear();
+      if (turn.finishReason !== 'error') {
+        leadHttpTriedThisTurn.clear();
+        // A healthy turn on the current spec resets its seat-breaker failure
+        // counter and escalation ladder (half-open re-probe succeeded).
+        void noteSeatBreakerSuccess(seatRoleKey, seatModelSpec).catch(() => false);
+      }
       if (turn.finishReason === 'error') {
         // ── LEAD SEAT REJECTED BY THE PROVIDER (owner 2026-09-17 "why isn't
         //    the fallback working so it just auto uses the fallback and then
@@ -5874,6 +6150,24 @@ async function agentLoopBody(
           ? leadSeatHttpFailure(turn)
           : null;
         if (leadHttp) {
+          // Seat breaker: count hard failures (5xx / unclamped FBTIMEOUT) on
+          // the failing spec so K consecutive failures quarantine it across
+          // runs and steps instead of re-probing a dead/stalled primary.
+          if (isSeatBreakerHardFailure(leadHttp)) {
+            const breakerTrip = await noteSeatBreakerFailure(seatRoleKey, seatModelSpec, leadHttp).catch(() => null);
+            if (breakerTrip?.until && breakerTrip.until > Date.now()) {
+              breakerHolds.set(seatModelSpec, breakerTrip.until);
+            }
+            if (breakerTrip?.tripped && breakerTrip.until) {
+              agentWarn(`coding agent: seat breaker quarantined ${seatRoleKey} spec ${seatModelSpec} after ${breakerTrip.consecutiveHard} consecutive hard failures (${leadHttp}) — runs start on the seat's fallback until ${new Date(breakerTrip.until).toISOString()}`);
+              recordLoopMetric({
+                kind: LOOP_METRIC_KINDS.SEAT_QUARANTINE,
+                sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+                value: breakerTrip.consecutiveHard,
+                meta: { role: seatRoleKey, spec: seatModelSpec, reason: leadHttp, consecutive: breakerTrip.consecutiveHard, trips: breakerTrip.trips, until: new Date(breakerTrip.until).toISOString(), durationS: Math.round((breakerTrip.until - Date.now()) / 1000) },
+              });
+            }
+          }
           // audit 2026-10-06 T1-6: a gateway 502/503/504 tries candidates OFF the
           // failing endpoint first (helper-seat.ts orderFallbackCandidates).
           const triedKey = (spec: string, payg: boolean) => (payg ? `${spec}#payg` : spec);
@@ -5889,11 +6183,15 @@ async function agentLoopBody(
           if (fb) {
             // Provider cooldown (autonomy loop #3): count the rejection; a trip
             // keeps later steps AND later runs off this provider without probing.
+            // Slow-timeout rejections (FBTIMEOUT / 524 / 504 / 408) arrive
+            // ~90-180 s apart so they count over the 10 min slow window.
             if (leadHttp !== 'billing') {
-              const trip = noteProviderRejection(provider.label);
+              const slowClass = leadHttp.startsWith('FBTIMEOUT')
+                || turn.errorStatus === 524 || turn.errorStatus === 504 || turn.errorStatus === 408;
+              const trip = noteProviderRejection(provider.label, Date.now(), { slow: slowClass });
               if (trip.tripped && trip.until) {
                 cooldownNoticeUntil = trip.until;
-                agentWarn(`coding agent: provider ${provider.label} tripped the cooldown breaker (${trip.strikes} rejections in ${Math.round(PROVIDER_COOLDOWN_WINDOW_MS / 1000)} s) — lead seats on it start on their fallback until ${new Date(trip.until).toISOString()}`);
+                agentWarn(`coding agent: provider ${provider.label} tripped the cooldown breaker (${trip.strikes} rejections in ${Math.round((trip.windowMs ?? PROVIDER_COOLDOWN_WINDOW_MS) / 1000)} s${slowClass ? ', slow-timeout class' : ''}) — lead seats on it start on their fallback until ${new Date(trip.until).toISOString()}`);
                 recordLoopMetric({
                   kind: LOOP_METRIC_KINDS.PROVIDER_COOLDOWN,
                   sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
@@ -5903,7 +6201,12 @@ async function agentLoopBody(
               }
             }
             leadHttpFallbackThisStep = true;
-            const sticky = leadHttp === 'billing';
+            if (leadHttp === 'FBTIMEOUT (no first byte)') runFirstByteTimeouts += 1;
+            // After >=2 pre-header FBTIMEOUTs in the same run, hold the healthy
+            // fallback sticky for the rest of THIS run rather than paying 90 s
+            // of dead wait on every remaining step; the next run probes fresh.
+            const stallSticky = leadHttp === 'FBTIMEOUT (no first byte)' && runFirstByteTimeouts >= 2;
+            const sticky = leadHttp === 'billing' || stallSticky;
             const failedLabel = provider.label;
             const failedSpec = seatModelSpec;
             // FO firing 38 (2026-09-28): a billing suspension ABSORBED by a healthy
@@ -5914,7 +6217,7 @@ async function agentLoopBody(
             // 429+failover toll. File the SAME deduped owner-action ticket (title
             // dedup collapses repeats across runs/sessions; occurrences = ongoing)
             // on the FIRST sticky fallback of the run.
-            const firstBillingThisRun = sticky && (!leadSeatFallback || leadSeatFallback.reason !== 'billing');
+            const firstBillingThisRun = leadHttp === 'billing' && (!leadSeatFallback || leadSeatFallback.reason !== 'billing');
             if (firstBillingThisRun) {
               void import('../feedback/feedback.service')
                 .then((m) => m.fileFeedbackTicket({
@@ -5936,9 +6239,11 @@ async function agentLoopBody(
             leadSeatFallback = { role: seatRoleKey, from: failedSpec, fromLabel: failedLabel, to: fb.model, reason: leadHttp, httpStatus: turn.errorStatus, status: 'recovered', ...(fb.custom ? { customFallback: true } : {}) };
             agentWarn(`coding agent [${agentLabel}]: lead seat ${failedLabel} (${failedSpec}) rejected the turn (${leadHttp}) — ${sticky ? 'rest of this run' : 'this turn'} on ${fb.model}`);
             emit('progress', {
-              message: sticky
-                ? `Coding seat ${failedLabel} is suspended for billing — the rest of this run uses ${fb.model}`
-                : `Coding seat ${failedLabel} returned ${leadHttp} — this turn runs on ${fb.model}${fb.sameEndpointDeferred?.length ? ' (a gateway-level failure — other models on the same endpoint are tried last)' : ''}; ${failedLabel} is retried next turn`,
+              message: stallSticky
+                ? `Coding seat ${failedLabel} repeatedly timed out/stalled (${leadHttp}) — the rest of this run uses ${fb.model}`
+                : sticky
+                  ? `Coding seat ${failedLabel} is suspended for billing — the rest of this run uses ${fb.model}`
+                  : `Coding seat ${failedLabel} returned ${leadHttp} — this turn runs on ${fb.model}${fb.sameEndpointDeferred?.length ? ' (a gateway-level failure — other models on the same endpoint are tried last)' : ''}; ${failedLabel} is retried next turn`,
               stage: 'seat-fallback',
             });
             noteSeatFallback({
@@ -5952,9 +6257,11 @@ async function agentLoopBody(
             if (firstThisRun) {
               parts.push(stampPart({
                 type: 'text',
-                text: sticky
-                  ? `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) is suspended for billing (${leadHttp}) — the rest of this run uses ${fb.model}${fb.custom ? ' (the admin\'s custom fallback)' : ''}. The owner must recharge that provider account.`
-                  : `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) returned ${leadHttp} — this turn runs on ${fb.model}${fb.custom ? ' (the admin\'s custom fallback)' : ''}; ${failedLabel} is retried on the next turn.`,
+                text: stallSticky
+                  ? `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) repeatedly stalled or timed out (${leadHttp}) — the rest of this run uses ${fb.model}${fb.custom ? " (the admin's custom fallback)" : ''}.`
+                  : sticky
+                    ? `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) is suspended for billing (${leadHttp}) — the rest of this run uses ${fb.model}${fb.custom ? ' (the admin\'s custom fallback)' : ''}. The owner must recharge that provider account.`
+                    : `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) returned ${leadHttp} — this turn runs on ${fb.model}${fb.custom ? ' (the admin\'s custom fallback)' : ''}; ${failedLabel} is retried on the next turn.`,
               }));
             }
             applyRunProviderExtras(fb.provider);
@@ -6076,10 +6383,17 @@ async function agentLoopBody(
         // 400 means OUR guess of the window was too big for this deployment —
         // the size lane below shrinks and learns a ceiling for the seat; a
         // 30-minute seat latch would instead move every run off the gateway.
-        const invalidReq = invalidReqRaw && invalidReqRaw.kind === 'context_too_long'
-          && isInferredContextSource(provider.contextCharsSource) && !registryContextFamilyDisabled()
+        // Wave 9B Class 3.1: an HTTP 413 (or context_too_long) on an
+        // image-bearing request is payload bloat, NOT a broken vision seat —
+        // route to the size-recovery lane to downgrade oldest images instead
+        // of latching a healthy vision seat off for 30 minutes.
+        const imagePayloadSkipLatch = shouldSkipSeatLatchForImagePayload(invalidReqRaw, hasImageParts(messages));
+        const invalidReq = imagePayloadSkipLatch
           ? null
-          : invalidReqRaw;
+          : (invalidReqRaw && invalidReqRaw.kind === 'context_too_long'
+            && isInferredContextSource(provider.contextCharsSource) && !registryContextFamilyDisabled()
+            ? null
+            : invalidReqRaw);
         // A context-too-long verdict gets ONE smaller retry on the SAME seat
         // first — tool schemas on demand — before the seat is latched unusable
         // and the run moved off it: the request being too big is a property of
@@ -6115,7 +6429,10 @@ async function agentLoopBody(
             continue; // the next iteration trims via the standard tool-limit path
           }
           // (c) latch + sticky fallback (also (b)'s second sighting).
-          const latch = latchSeatInvalidRequest(seatModelSpec, invalidReq);
+          // Defense-in-depth (Wave 9B Class 3.1): never latch a healthy vision seat on an image-bearing HTTP 413.
+          const latch = shouldSkipSeatLatchForImagePayload(invalidReq, hasImageParts(messages))
+            ? null
+            : latchSeatInvalidRequest(seatModelSpec, invalidReq);
           const untilIso = latch ? new Date(latch.until).toISOString() : undefined;
           const fb = !leadSeatFallbackDisabled() ? await pickLeadFallback(seatModelSpec, provider.model, input.userId, seatRoleKey).catch(() => null) : null;
           const failedLabel = provider.label;
@@ -6556,6 +6873,23 @@ async function agentLoopBody(
             });
           }
           let recovered = clipOversizedMessages(messages);
+          // Wave 9B Class 3.1: on HTTP 413 or size rejection with images,
+          // downgrade oldest image_url parts BEFORE retrying so the retry wire
+          // payload actually shrinks (keeping the latest user turn's images
+          // intact first; only touching latest turn if a second 413 still fails).
+          if ((st === 413 || providerNamesSize) && hasImageParts(recovered)) {
+            const curImgBytes = estimateImageWireBytes(recovered);
+            if (curImgBytes > 0) {
+              const imgTarget = Math.floor(curImgBytes / 2);
+              const imgTrimmed = downgradeOldestImages(recovered, imgTarget);
+              if (imgTrimmed.downgraded > 0) {
+                recovered = imgTrimmed.messages;
+              } else if (st === 413) {
+                const emergency = downgradeOldestImages(recovered, imgTarget, { preserveLatestUserTurn: false });
+                if (emergency.downgraded > 0) recovered = emergency.messages;
+              }
+            }
+          }
           if (messagesChars(recovered) > effectiveContextBudget()) {
             // mode 'full': size-rejection recovery wants the aggressive cut.
             const c = await compactMessages(recovered, input.sessionId, { mode: 'full' });
@@ -7686,30 +8020,97 @@ async function agentLoopBody(
       // consumes pre-started promises instead of starting its own. A turn with
       // ANY state-changing call keeps the strict sequential path (order is
       // load-bearing there). Kill switch PARALLEL_READ_TOOLS_DISABLED=1.
-      try {
-        ctx.webPipeDeadlineMs = !webPipeDeadlineDisabled()
-          && typeof input.webPipeInteractiveTimeoutMs === 'number'
-          && Number.isFinite(input.webPipeInteractiveTimeoutMs)
-          && input.webPipeInteractiveTimeoutMs > 0
-          ? Date.now() + input.webPipeInteractiveTimeoutMs
-          : undefined;
-      } catch { ctx.webPipeDeadlineMs = undefined; }
-      const parallelReads = new Map<string, Promise<string>>();
+      const roundVisionFeed: { mediaType: string; data: string }[] = [];
+      let roundVisionFeedBytes = 0;
+      let roundVisionFeedDropped = 0;
+      const refreshWebPipeDeadline = (): void => {
+        try {
+          const wl = input.toolWaitLimit?.('web_pipe');
+          const fgCut = !webPipeDeadlineDisabled() && wl && Number.isFinite(wl.cutAt)
+            ? webPipeForegroundDeadline(wl.cutAt)
+            : undefined;
+          const interactiveCut = !webPipeDeadlineDisabled()
+            && typeof input.webPipeInteractiveTimeoutMs === 'number'
+            && Number.isFinite(input.webPipeInteractiveTimeoutMs)
+            && input.webPipeInteractiveTimeoutMs > 0
+            ? Date.now() + input.webPipeInteractiveTimeoutMs
+            : undefined;
+          ctx.webPipeDeadlineMs = fgCut !== undefined && interactiveCut !== undefined
+            ? Math.min(fgCut, interactiveCut)
+            : (fgCut ?? interactiveCut);
+        } catch { ctx.webPipeDeadlineMs = undefined; }
+      };
+      refreshWebPipeDeadline();
+      interface PrestartedRead {
+        promise: Promise<string>;
+        started: boolean;
+        startedAt: number;
+        cancelQueued: () => void;
+        abort: () => void;
+      }
+      const parallelReads = new Map<string, PrestartedRead>();
       if (
         dispatchCalls.length > 1 &&
         !parallelReadToolsDisabled() &&
         !pluginDenials.size &&
-        dispatchCalls.every((tc) => isReadOnlyToolName(tc.name))
+        dispatchCalls.every((tc) => isReadOnlyToolName(tc.name) || userMcp?.isReadOnly?.(tc.name) === true || userCustomTools?.isReadOnly?.(tc.name) === true)
       ) {
         for (const tc of dispatchCalls) {
           let preArgs: any = {}; try { preArgs = JSON.parse(tc.arguments || '{}'); } catch { /* tolerate */ }
           try { emit('tool_call', { name: tc.name, args: preArgs }); } catch { /* preview best-effort */ }
         }
         checkpoint('dispatch', dispatchCalls.map((t) => ({ id: t.id, name: t.name, arguments: t.arguments })));
+        let inFlight = 0;
+        const waitQueue: Array<() => void> = [];
+        const releaseSlot = () => {
+          inFlight = Math.max(0, inFlight - 1);
+          const next = waitQueue.shift();
+          if (next) next();
+        };
         for (const tc of dispatchCalls) {
-          // Start NOW (concurrent), consume LATER in the loop — the loop's own
-          // hard-timeout race and result processing wrap this same promise.
-          parallelReads.set(tc.id, Promise.resolve().then(() => runTool(ctx, tc)));
+          let cancelled = false;
+          let slotAcquired = false;
+          let slotReleased = false;
+          const callAbort = new AbortController();
+          const releaseOnce = () => {
+            if (!slotAcquired || slotReleased) return;
+            slotReleased = true;
+            releaseSlot();
+          };
+          const entry: PrestartedRead = {
+            promise: null as unknown as Promise<string>,
+            started: false,
+            startedAt: 0,
+            cancelQueued: () => { cancelled = true; },
+            abort: () => {
+              if (!callAbort.signal.aborted) callAbort.abort();
+              entry.cancelQueued();
+              releaseOnce();
+            },
+          };
+          entry.promise = new Promise<string>((resolve, reject) => {
+            const launch = () => {
+              if (cancelled || callAbort.signal.aborted || input.isCancelled?.()) {
+                resolve(TOOL_WAIT_CANCELLED_RESULT);
+                return;
+              }
+              entry.started = true;
+              entry.startedAt = Date.now();
+              slotAcquired = true;
+              inFlight += 1;
+              const callCtx: ToolContext = { ...ctx, signal: callAbort.signal };
+              Promise.resolve()
+                .then(() => runTool(callCtx, tc))
+                .then(
+                  (res) => { releaseOnce(); resolve(res); },
+                  (err) => { releaseOnce(); reject(err); },
+                );
+            };
+            if (inFlight < PARALLEL_READ_CONCURRENCY) launch();
+            else waitQueue.push(launch);
+          });
+          entry.promise.catch(() => {});
+          parallelReads.set(tc.id, entry);
         }
         recordLoopMetric({
           kind: 'tool_parallel_batch', sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
@@ -7719,11 +8120,19 @@ async function agentLoopBody(
         agentWarn(`coding agent [${agentLabel}]: ${dispatchCalls.length} read-only calls dispatched in parallel`);
       }
       for (const tc of dispatchCalls) {
+        // Wave 9B Class 1.2: recompute ctx.webPipeDeadlineMs per call (after
+        // any blocking barrier such as ask_user / requestApproval / earlier tool).
+        refreshWebPipeDeadline();
+        lastCallApprovalDenied = false;
+        askUserWaitReportedThisCall = 0;
         // Phase 1: write-ahead checkpoint BEFORE each tool call executes —
         // at-least-once per in-flight turn on kill; completed turns never re-run.
         checkpoint('dispatch', dispatchCalls.slice(tci).map(t => ({ id: t.id, name: t.name, arguments: t.arguments })));
         tci += 1;
-        if (input.isCancelled?.()) break; // stop dispatching further tools once cancelled
+        if (input.isCancelled?.()) {
+          for (const e of parallelReads.values()) { e.cancelQueued(); e.abort(); }
+          break; // stop dispatching further tools once cancelled
+        }
         readCache?.noteDispatch(tc.name); // W2-12: a state-changing call clears the read cache
         // Zero-tool pre-final gate tally: every DISPATCHED evidence-bearing
         // call counts (even a failed probe is a real attempt at fresh evidence
@@ -7757,12 +8166,14 @@ async function agentLoopBody(
         // — is masked; the executor below still receives the REAL parsed
         // args (the tool vaults the value server-side; nothing else needs
         // it). No-op for every other tool call.
-        try {
-          const oqSecrets: any = await import('../platform/owner-question-secrets');
-          if (tc.name === 'flag_owner_question' && typeof oqSecrets?.maskDeliverSecretsForPreview === 'function') {
-            argsPreview = oqSecrets.maskDeliverSecretsForPreview(argsPreview);
-          }
-        } catch { /* preview masking is best-effort — never break the call */ }
+        if (tc.name === 'flag_owner_question') {
+          try {
+            const oqSecrets: any = await import('../platform/owner-question-secrets');
+            if (typeof oqSecrets?.maskDeliverSecretsForPreview === 'function') {
+              argsPreview = oqSecrets.maskDeliverSecretsForPreview(argsPreview);
+            }
+          } catch { /* preview masking is best-effort — never break the call */ }
+        }
         // N10 shadow — ONCE PER TURN, on the turn's first dispatched call
         // (every sibling in a batched turn shares this narration; the shadow
         // closes the previous turn's decision with THIS tool as its next
@@ -8107,11 +8518,29 @@ async function agentLoopBody(
               // elapsed time to the loop (it is not this run's work either way).
             } else {
               result = outcome.result;
-              if (askT0) deadlineOffsetMs += Date.now() - askT0;
+              if (askT0) {
+                const elapsed = Date.now() - askT0;
+                deadlineOffsetMs += elapsed;
+                if (tc.name === 'ask_user') {
+                  const unreported = Math.max(0, elapsed - askUserWaitReportedThisCall);
+                  if (unreported > 0) {
+                    try { input.onHumanWaitMs?.(unreported); } catch { /* fail-open */ }
+                  }
+                }
+              }
             }
           } else {
             result = await delegationWork;
-            if (askT0) deadlineOffsetMs += Date.now() - askT0;
+            if (askT0) {
+              const elapsed = Date.now() - askT0;
+              deadlineOffsetMs += elapsed;
+              if (tc.name === 'ask_user') {
+                const unreported = Math.max(0, elapsed - askUserWaitReportedThisCall);
+                if (unreported > 0) {
+                  try { input.onHumanWaitMs?.(unreported); } catch { /* fail-open */ }
+                }
+              }
+            }
           }
         } else {
           // build 2026-10-08 D-2 (SHADOW): a side-effecting call gets its PENDING intent row + idempotency key before
@@ -8136,11 +8565,27 @@ async function agentLoopBody(
             // a parallel batch was ALREADY started before the loop — consume
             // that promise (the hard-timeout race and every guard below wrap it
             // unchanged). Sequential calls start here exactly as before.
-            const hardTimedWork = raceToolHardTimeout(
-              parallelReads.get(tc.id) ?? runTool(ctx, tc), TOOL_HARD_TIMEOUT_MS,
-              () => toolHardTimeoutText(tc.name, TOOL_HARD_TIMEOUT_MS),
+            let cancelCut = false;
+            const preEntry = parallelReads.get(tc.id);
+            const remainingHardMs = preEntry && preEntry.startedAt > 0
+              ? Math.max(1, TOOL_HARD_TIMEOUT_MS - (Date.now() - preEntry.startedAt))
+              : TOOL_HARD_TIMEOUT_MS;
+            const hardTimedWork0 = raceToolHardTimeout(
+              preEntry?.promise ?? runTool(ctx, tc), remainingHardMs,
+              () => {
+                preEntry?.abort();
+                return toolHardTimeoutText(tc.name, TOOL_HARD_TIMEOUT_MS);
+              },
               () => toolQueuedMs,
             );
+            const hardTimedWork = input.isCancelled
+              ? raceToolWait(hardTimedWork0, { isCancelled: input.isCancelled }).then((w) => {
+                if (w.kind === 'done') return w.result;
+                cancelCut = true;
+                preEntry?.abort();
+                return TOOL_WAIT_CANCELLED_RESULT;
+              })
+              : hardTimedWork0;
             // SAA-1.6 PHASE 3b — race the call against the ELAPSED threshold. The
             // tool has ALREADY started above; this only decides what the loop does
             // if it is still running at `afterMs`. Sub-threshold ⇒ the tool's own
@@ -8159,7 +8604,7 @@ async function agentLoopBody(
             // Structural tenant isolation: strip any foreign-tenant JSON records
             // from scoped personal retrieval tools BEFORE readCache, intentJournal,
             // finishRun receipts, offload, persisted parts, or messages.
-            if (!asyncStarted) {
+            if (!asyncStarted && !cancelCut) {
               const tenantIso = stripForeignTenantRecords(tc.name, result, scopedTenantOwnerId);
               if (tenantIso.droppedCount > 0) {
                 result = tenantIso.text;
@@ -8172,13 +8617,12 @@ async function agentLoopBody(
             }
             // A handed-off call has no result yet — caching its "Started" text would
             // answer a later identical read with "Started" and never run it.
-            if (!asyncStarted) readCache?.record(tc.name, tc.arguments, result, step, receiptId);
-            if (intent && !asyncStarted) {
+            if (!asyncStarted && !cancelCut) readCache?.record(tc.name, tc.arguments, result, step, receiptId);
+            if (intent && !asyncStarted && !cancelCut) {
               delete ctx.intentKey;
               intentJournal.finish(intent, result, { receiptId, failureShaped: looksLikeToolFailure(result || '') });
-            } else if (intent && asyncStarted) {
-              // Handed off: the call has NOT settled, so the intent stays open
-              // rather than being settled on text that is not a result.
+            } else if (intent && (asyncStarted || cancelCut)) {
+              // Handed off or cancelled mid-flight: the call has NOT settled.
               delete ctx.intentKey;
               intentJournal.finish(intent, result, { receiptId, failureShaped: false });
             }
@@ -8386,6 +8830,15 @@ async function agentLoopBody(
           emit('image', generatedFileId
             ? { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, url: inlineGeneratedPath(generatedFileId), fileId: generatedFileId, prompt: img.prompt }
             : { mediaType: img.mediaType, data: img.data, name: img.name, source: img.source, pageUrl: img.pageUrl, app: img.app, ...(img.runNonce ? { runNonce: img.runNonce } : {}), ...(img.frameSeq !== undefined ? { frameSeq: img.frameSeq } : {}), ...(img.isFinalFrame !== undefined ? { isFinalFrame: img.isFinalFrame } : {}) });
+          if ((img as any).vision === true && typeof img.mediaType === 'string' && typeof img.data === 'string') {
+            const imgBytes = Math.max(0, Math.floor((img.data.length * 3) / 4));
+            if (roundVisionFeed.length < MAX_IMAGES && roundVisionFeedBytes + imgBytes <= MAX_TOTAL_BYTES) {
+              roundVisionFeed.push({ mediaType: img.mediaType, data: img.data });
+              roundVisionFeedBytes += imgBytes;
+            } else {
+              roundVisionFeedDropped += 1;
+            }
+          }
         }
 
         // Generated VIDEOS (generate_video, 2026-11-16): the same URL-only
@@ -8875,6 +9328,59 @@ async function agentLoopBody(
               intentMissLogTool = ''; intentMissLogCount = 0; // …and the measurement shadow with it
             }
           }
+        }
+
+        // Wave 9B Class 1.1: stop executing remaining sibling tool calls in
+        // this batch after ask_user, a user 'deny' from requestApproval, or a
+        // staged confirmation (needsConfirmation: true). Cancel/abort any
+        // remaining prestarted entries and push deterministic synthetic
+        // role:'tool' messages so assistant tool_call_id pairing stays 100%
+        // valid and the model immediately observes the human response.
+        const pauseBatchAfterHumanGate =
+          (tc.name === 'ask_user' && preflightResult === null)
+          || lastCallApprovalDenied
+          || (preflightResult === null && /^The user DENIED\b/.test(result || ''))
+          || (preflightResult === null && isStagedConfirmationResult(result));
+        if (pauseBatchAfterHumanGate && tci < dispatchCalls.length) {
+          for (const e of parallelReads.values()) {
+            e.cancelQueued();
+            e.abort();
+          }
+          for (const skippedTc of dispatchCalls.slice(tci)) {
+            messages.push({ role: 'tool', tool_call_id: skippedTc.id, content: BATCH_PAUSED_SKIP_RESULT });
+          }
+          break;
+        }
+      }
+
+      // Wave 9B Class 3.1: feed vision-marked fetched images to the model
+      // AFTER the dispatch loop closes (tool results remain contiguous),
+      // bounded by MAX_IMAGES and MAX_TOTAL_BYTES per turn.
+      if (roundVisionFeed.length || roundVisionFeedDropped > 0) {
+        const dropSuffix = roundVisionFeedDropped > 0
+          ? ` (${roundVisionFeedDropped} additional image(s) omitted to stay within the per-turn image byte limit; re-inspect individually via fetch_image if needed.)`
+          : '';
+        if (roundVisionFeed.length && provider.supportsVision === true) {
+          messages.push({
+            role: 'user',
+            content: [
+              { type: 'text', text: `[HARNESS — fetch_image read the stored file(s) above server-side; their pixels follow as image parts so YOU can see them. Describe what is ACTUALLY there — text, layout, defects — before judging or iterating on these pixels; never cite the generation prompt as verification.${dropSuffix}]` },
+              ...toImageContentParts(roundVisionFeed),
+            ],
+          });
+        } else if (roundVisionFeed.length) {
+          const described = await describeImagesForTextOnlyModel(roundVisionFeed, provider.model).catch(() => '');
+          messages.push({
+            role: 'user',
+            content: described
+              ? `[HARNESS — fetch_image read the stored file(s) above server-side. Because ${provider.model} is text-only, the vision reader transcribed the pixels below — rely on this transcription to answer:${dropSuffix}]\n\n${described}`
+              : `[HARNESS — fetch_image read the stored file(s) above server-side, but ${provider.model} is text-only and the vision reader could not transcribe the pixels. If an earlier read_chat_upload or image description is already in context, rely on it; otherwise say plainly that the image could not be viewed.${dropSuffix}]`,
+          });
+        } else {
+          messages.push({
+            role: 'user',
+            content: '[HARNESS — fetch_image read stored image(s) above server-side, but they exceeded the per-turn image byte limit and were omitted to avoid request payload errors; re-inspect individually via fetch_image if needed.]',
+          });
         }
       }
 

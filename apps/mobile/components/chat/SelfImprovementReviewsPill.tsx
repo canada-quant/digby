@@ -6,11 +6,11 @@
  *   - Renders nothing if `reviews` is empty or `isKid` is true.
  *   - Single review: quiet inline `💡 Self-improvement review  <actions> ▸`
  *     expanding to inspect reasons & tap `Undo` on reversible skill revisions.
- *   - 2+ reviews: collapsed by default as `💡 N self-improvement reviews ▾`
+ *   - 2+ reviews: collapsed by default as `💡 N self-improvement reviews ⌄`
  *     expanding to a left-hairline list of each review row + tappable `Undo`
- *     buttons.
+ *     buttons with native haptic feedback.
  *
- * Uses `useTheme()` tokens + pure React Native primitives only (zero WebViews,
+ * Uses `useTheme()` tokens + `lucide-react-native` icons only (zero WebViews,
  * zero raw UUIDs or internal hashes).
  */
 
@@ -23,6 +23,14 @@ import {
   Text,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Lightbulb,
+  RotateCcw,
+} from 'lucide-react-native';
 import {
   parseSelfImprovementReviews,
   rollbackSkillRevision,
@@ -69,17 +77,21 @@ export function SelfImprovementReviewsPill({
     : '';
 
   const toggleOpen = () => {
+    void Haptics.selectionAsync().catch(() => {});
     setOpen((prev) => !prev);
   };
 
   const handleUndo = async (action: SelfImprovementActionReceipt) => {
     const revId = action.revId;
     if (!revId || readOnly || reverting[revId] || reverted[revId]) return;
+    void Haptics.selectionAsync().catch(() => {});
     setReverting((cur) => ({ ...cur, [revId]: true }));
     try {
       await rollbackSkillRevision(api, revId);
       setReverted((cur) => ({ ...cur, [revId]: true }));
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       Alert.alert(tc('errorTitle'), t('selfImprovementRevertFailed'));
     } finally {
       setReverting((cur) => {
@@ -99,8 +111,9 @@ export function SelfImprovementReviewsPill({
     if (isDone) {
       return (
         <View style={styles.revertedBadge}>
+          <Check size={11.5} color={colors.success} strokeWidth={2.25} />
           <Text style={[styles.revertedText, { color: colors.success }]}>
-            ✓ {t('selfImprovementReverted')}
+            {t('selfImprovementReverted')}
           </Text>
         </View>
       );
@@ -114,7 +127,7 @@ export function SelfImprovementReviewsPill({
           styles.undoBtn,
           {
             borderColor: colors.border,
-            backgroundColor: pressed ? colors.surfaceAlt : 'transparent',
+            backgroundColor: pressed ? colors.hover : 'transparent',
             opacity: isBusy ? 0.55 : 1,
           },
         ]}
@@ -125,10 +138,10 @@ export function SelfImprovementReviewsPill({
         {isBusy ? (
           <ActivityIndicator size="small" color={colors.textMuted} />
         ) : (
-          <Text style={[styles.undoIcon, { color: colors.textMuted }]}>↺</Text>
+          <RotateCcw size={11} color={colors.textMuted} strokeWidth={2} />
         )}
         <Text style={[styles.undoText, { color: colors.textMuted }]}>
-          {isBusy ? t('selfImprovementUndoing') : t('selfImprovementUndo')}
+          {isBusy ? t('selfImprovementUndoing') : t('undo')}
         </Text>
       </Pressable>
     );
@@ -143,7 +156,7 @@ export function SelfImprovementReviewsPill({
         accessibilityState={{ expanded: open }}
         hitSlop={6}
       >
-        <Text style={[styles.bulbGlyph, { color: colors.warning }]} aria-hidden>💡</Text>
+        <Lightbulb size={13} color={colors.warning} strokeWidth={1.75} />
         {isMulti ? (
           <Text style={[styles.toggleTitle, { color: colors.textMuted }]} numberOfLines={1}>
             {t('selfImprovementCount', { count: validReviews.length })}
@@ -161,9 +174,11 @@ export function SelfImprovementReviewsPill({
             ) : null}
           </View>
         )}
-        <Text style={[styles.chevronGlyph, { color: colors.textFaint }]} aria-hidden>
-          {open ? '▾' : '▸'}
-        </Text>
+        {open ? (
+          <ChevronDown size={12.5} color={colors.textFaint} strokeWidth={2} />
+        ) : (
+          <ChevronRight size={12.5} color={colors.textFaint} strokeWidth={2} />
+        )}
       </Pressable>
 
       {open ? (
@@ -175,7 +190,7 @@ export function SelfImprovementReviewsPill({
               return (
                 <View key={review.id} style={styles.reviewEntry}>
                   <View style={styles.reviewEntryHeader}>
-                    <Text style={[styles.bulbGlyph, { color: colors.warning }]} aria-hidden>💡</Text>
+                    <Lightbulb size={12.5} color={colors.warning} strokeWidth={1.75} style={styles.rowIcon} />
                     <Text style={[styles.reviewEntryText, { color: colors.textFaint }]}>
                       <Text style={[styles.reviewEntryLabel, { color: colors.textMuted }]}>
                         {t('selfImprovementSingleTitle')}
@@ -238,12 +253,6 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     maxWidth: '100%',
   },
-  bulbGlyph: {
-    fontSize: 12,
-  },
-  chevronGlyph: {
-    fontSize: 11,
-  },
   singleHeaderTextWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -273,6 +282,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 6,
+  },
+  rowIcon: {
+    marginTop: 2,
   },
   reviewEntryLabel: {
     fontSize: 12,
@@ -317,9 +329,6 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     paddingHorizontal: 8,
     paddingVertical: 2.5,
-  },
-  undoIcon: {
-    fontSize: 11,
   },
   undoText: {
     fontSize: 11,

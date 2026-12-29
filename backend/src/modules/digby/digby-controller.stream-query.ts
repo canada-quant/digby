@@ -32,6 +32,7 @@ import { resolveStagedUploads, attachmentDropAnnotation } from './attachment-res
 import { persistChatUploads } from './chat-files.service';
 import prisma from '../../config/database';
 import { streamKidResponse, generateKidStatus } from './integrations/qwen-kid.integration';
+import { isKidUnsafeSerpHost } from './integrations/kid-safety';
 import { searchWithBrightData } from './mcp-search';
 import { boundSerpForContext } from './chat-agent/serp-bound';
 import { runBrowserAgentSession } from './browser-agent';
@@ -407,7 +408,7 @@ export class CrossModelStreamQueryHandlers {
             clearInterval(keepaliveTimer);
             return;
           }
-          try { res.write(': heartbeat\n\n'); } catch { /* client gone */ }
+          try { res.write('event: heartbeat\ndata: {}\n\n'); } catch { /* client gone */ }
         }, 20000);
         // A keepalive must never HOLD the event loop: under mocked-res test
         // harnesses res.writableEnded never flips and req 'close' never fires,
@@ -891,7 +892,10 @@ export class CrossModelStreamQueryHandlers {
             let webContext = '';
             if (kidWebConfigured) {
               try {
-                webContext = boundSerpForContext(await searchWithBrightData(message)).text;
+                webContext = boundSerpForContext(await searchWithBrightData(message), {
+                  excludeHost: isKidUnsafeSerpHost,
+                  strictFilter: true,
+                }).text;
               } catch (e: any) {
                 logger.warn(`kid web search failed (non-fatal): ${e?.message}`);
               }
@@ -1114,8 +1118,13 @@ export class CrossModelStreamQueryHandlers {
           let councilSlotReserved = false;
           const queueBusyMessage = async (): Promise<void> => {
             // Dig deeper never queues: a queued escalation would replay as a
-            // plain re-ask of the original question. Say so; the chip stays.
+            // plain re-ask of the original question. Refund any slot reserved
+            // before a lost start race (Wave 9A P2 #11), then say so; the chip stays.
             if (escalation) {
+              if (councilSlotReserved && userId) {
+                councilSlotReserved = false;
+                try { await refundDeepResearchQuota(userId); } catch { /* best-effort */ }
+              }
               sendEvent('error', { message: 'Digby is still working in this chat — tap Dig deeper again when it finishes.', code: 'ESCALATION_BUSY' });
               return;
             }
@@ -1151,11 +1160,15 @@ export class CrossModelStreamQueryHandlers {
               }
               try {
                 const { enqueueChatMessage } = await import('./chat-agent/message-queue.service');
+                // Enqueue only surviving loadedOk ids (Wave 9A P1 #7): already-expired
+                // ids were annotated onto `message` by resolveStagedUploads above —
+                // passing raw `uploadIds` would double-warn at drain.
+                const survivingUploadIds = loadedOk.map((l) => l.id);
                 const { id: pendingId, position } = await enqueueChatMessage({
                   chatId, userId, content: message, mode, source: 'user',
                   // Queued attachments (ac65d51e): the staged upload ids ride
                   // the pending row; the drain resolves them into the run.
-                  ...(uploadIds.length ? { uploadIds } : {}),
+                  ...(survivingUploadIds.length ? { uploadIds: survivingUploadIds } : {}),
                 }).catch(async (err) => {
                   // Neither started nor queued — the slot goes back.
                   if (councilSlotReserved) { councilSlotReserved = false; await refundDeepResearchQuota(userId); }
@@ -1387,10 +1400,17 @@ export class CrossModelStreamQueryHandlers {
           // the background.
           // CHAT-14: never on a participant's send — the prefetch would be the
           // OWNER's connected-app data (the run's context drops it as well).
+          // Buffer pre-run integration progress events until `runKey` is
+          // non-null (Wave 9A P2 #11): a lost start race that queues must never
+          // emit premature `progress` frames before `queued`.
+          const bufferedPreRunEvents: Array<{ type: string; data: unknown }> = [];
+          const bufferPreRunEvent = (type: string, data: unknown) => {
+            bufferedPreRunEvents.push({ type, data });
+          };
           const { additionalContext: integrationContext, imessagePairedAgentId } = participantSend
             ? { additionalContext: undefined, imessagePairedAgentId: undefined }
             : await buildIntegrationContextBounded(() =>
-              buildIntegrationContext({ userId: userId ?? null, message, sendEvent }),
+              buildIntegrationContext({ userId: userId ?? null, message, sendEvent: bufferPreRunEvent }),
             );
           // Guest location (owner 2026-09-23): guests have no memory `location`
           // fact, so local questions ("best place for tacos") had nothing to
@@ -1464,9 +1484,11 @@ export class CrossModelStreamQueryHandlers {
             if (!res.writableEnded) res.end();
             return;
           }
-          // P4: announce Auto-routed level ONLY once the run has actually
-          // started (strictly after busy/queue/parked-question/quota gates).
+          // P4 + Wave 9A P2 #11: announce Auto-routed level and buffered
+          // integration progress ONLY once the run has actually started
+          // (strictly after busy/queue/parked-question/quota gates).
           if (routing) sendEvent('routing', routing);
+          for (const ev of bufferedPreRunEvents) sendEvent(ev.type, ev.data);
           let unsubChat: (() => void) | null = null;
           let viewerEventsWritten = 0;
           const endChatSub = () => {

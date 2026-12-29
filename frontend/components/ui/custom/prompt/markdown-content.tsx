@@ -11,13 +11,11 @@
  * Size knobs (textSizeCls/h1Cls/…) let each surface pick its density.
  */
 
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { type Components, type Options as ReactMarkdownOptions } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
-import 'katex/dist/katex.min.css';
-import { normalizeMathDelimiters } from '@/lib/math-delimiters';
-import type { PluggableList } from 'unified';
+import { mayContainMath, normalizeMathDelimiters } from '@/lib/math-delimiters';
+import { useKatexPlugin } from '@/lib/katex-loader';
 import { cn } from '@/lib/utils';
 import { ListChecks } from 'lucide-react';
 import { normalizeMarkdownForRender } from '@/lib/markdown-normalize';
@@ -25,6 +23,7 @@ import { isInternalAppLink, linkifySessionRefs } from '@/lib/session-links';
 import { chatIdFromDeepLink, linkifyEntityRefs, parseEntityRefHref } from '@/lib/entity-refs';
 import { ChatOpenContext } from '@/lib/chat-open-context';
 import { rehypeActionsTaken } from '@/lib/rehype-actions-taken';
+import { rehypeSafeUnderline } from '@/lib/rehype-safe-underline';
 import { EntityRefChip } from './entity-ref-chip';
 import { linkifyWorktreePaths, parseWorktreeLinkHref } from '@/lib/worktree-links';
 import { WorktreeOpenContext } from '@/lib/worktree-open-context';
@@ -93,19 +92,34 @@ function nodeText(children: any): string {
 const PROSE_LINK_CLS =
   'text-ink underline decoration-line-2 underline-offset-[3px] hover:decoration-ink-3 transition-colors [overflow-wrap:break-word]';
 
+type PluggableList = NonNullable<ReactMarkdownOptions['rehypePlugins']>;
+
 // remarkPlugins must be referentially stable too — a new array per render
 // makes react-markdown re-run the whole plugin pipeline.
-// Math (roadmap CHAT-4): `$$…$$` only — single-dollar inline math stays OFF
-// because chat text uses `$` for money ("$5 and $10"). \(…\) / \[…\] are
-// rewritten to `$$` first (lib/math-delimiters.ts).
+// Math: `$$…$$` only — single-dollar inline math stays OFF because chat text
+// uses `$` for money ("$5 and $10"). \(…\) / \[…\] are rewritten to `$$` first
+// (lib/math-delimiters.ts). KaTeX is fetched lazily via useKatexPlugin.
 const REMARK_PLUGINS: PluggableList = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]];
-// KaTeX renders before the other rehype passes; a malformed formula renders as
-// its source in the error colour instead of throwing mid-stream.
-const KATEX: PluggableList[number] = [rehypeKatex, { throwOnError: false, strict: 'ignore', output: 'htmlAndMathml' }];
 // Digby Frontier: the streaming answer wraps each word for the fade-in (math is skipped).
-const REHYPE_STREAM_WORDS: PluggableList = [KATEX, rehypeActionsTaken, rehypeStreamWords];
-// "ACTIONS TAKEN" + its list → one card (lib/rehype-actions-taken.ts; owner 2026-10-08).
-const REHYPE_BASE: PluggableList = [KATEX, rehypeActionsTaken];
+const REHYPE_STREAM_WORDS: PluggableList = [rehypeSafeUnderline, rehypeActionsTaken, rehypeStreamWords];
+// "ACTIONS TAKEN" + its list → one card (lib/rehype-actions-taken.ts).
+const REHYPE_BASE: PluggableList = [rehypeSafeUnderline, rehypeActionsTaken];
+
+/**
+ * Math whose KaTeX chunk has not landed yet (or failed to load) renders as
+ * its TeX source instead of falling through to the code-block renderer.
+ */
+function MathSource({ display, children }: { display: boolean; children: string }) {
+  return display ? (
+    <div className="my-3 overflow-x-auto whitespace-pre font-mono text-[0.9em] text-ink-2" data-math-source="display">
+      {children}
+    </div>
+  ) : (
+    <code className="font-mono text-[0.9em] text-ink-2 [overflow-wrap:anywhere]" data-math-source="inline">
+      {children}
+    </code>
+  );
+}
 
 export const MarkdownContent = memo(function MarkdownContent({ children, compact = false, textSizeCls = 'leading-7', h1Cls = 'text-2xl', h2Cls = 'text-xl', h3Cls = 'text-lg', h4Cls = 'text-base', thCls = 'text-sm', tdCls = 'text-sm' }: { children: string; compact?: boolean; textSizeCls?: string; h1Cls?: string; h2Cls?: string; h3Cls?: string; h4Cls?: string; thCls?: string; tdCls?: string }) {
   // A fresh components map every render remounts the ENTIRE rendered markdown
@@ -205,6 +219,10 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
         // (below) so fenced blocks render through MarkdownCodeBlock, not a
         // double-wrapped <pre>.
         code: ({ className, children }: any) => {
+          if (/(?:^|\s)language-math(?:\s|$)/.test(className || '')) {
+            const display = /(?:^|\s)math-display(?:\s|$)/.test(className || '');
+            return <MathSource display={display}>{nodeText(children).replace(/\n$/, '')}</MathSource>;
+          }
           const match = /language-(\w+)/.exec(className || '');
           const isBlock = !!match || /\n/.test(nodeText(children));
           if (!isBlock) {
@@ -378,8 +396,14 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
     return normalizeMathDelimiters(normalizeMarkdownForRender(canOpenWorktree ? linkifyWorktreePaths(linked) : linked));
   }, [children, canOpenWorktree]);
 
+  const katex = useKatexPlugin(mayContainMath(normalized));
+  const rehypePlugins = useMemo<PluggableList>(() => {
+    const base = streamingWords ? REHYPE_STREAM_WORDS : REHYPE_BASE;
+    return katex ? [katex, ...base] : base;
+  }, [katex, streamingWords]);
+
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={streamingWords ? REHYPE_STREAM_WORDS : REHYPE_BASE} components={components}>
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={components}>
       {normalized}
     </ReactMarkdown>
   );

@@ -2,10 +2,11 @@
 /**
  * Digby macOS iMessage bridge agent — entry point.
  *
- * Commands:
- *   digby-agent pair     Interactive pairing (enter the code from the Digby web UI)
- *   digby-agent run      Run the agent loop (long-poll → execute → return result)
- *   digby-agent status   Print config + verify chat.db access
+ * Commands: the SINGLE SOURCE is src/cli-commands.ts (CLI_COMMANDS — ticket
+ * c3c85c5b). The usage banner, the docs-drift test and this file's dispatch
+ * all render from that one list, so a subcommand can never again ship
+ * implemented-but-undocumented (the `unattended` / `remote-access` /
+ * `calendar_consent_status` gap this ticket closed).
  */
 
 import { hostname, tmpdir } from 'os';
@@ -18,20 +19,25 @@ import { AgentConfig, AGENT_VERSION, loadConfig, reloadConfig, saveConfig, clear
 import { pairComplete, pollCommand, postResult, AgentCommand, fetchRelayFrames, postRelayFrame, isIdleRelayRefusal, RelayFrame } from './api';
 import { RelaySessionCodec, captureScreenRgba, keysymToKeyName, keysymToText } from './relay-session';
 import { retireBundledHelper, BUNDLED_AGENT_LABEL } from './retire-bundled-helper';
-import { writeRunningAgentStamp } from './running-agent';
+import { writeRunningAgentStamp, readRunningAgentStamp } from './running-agent';
+// a52f7c08: terminal/SSH context detection — a chat.db denial from a
+// Terminal shell is the LAUNCHING app's TCC verdict, not the daemon's.
+import { cliTccAttribution } from './tcc-context';
 import { trySelfUpdate, noteHealthyPoll, runWatchdog, selfTest } from './self-update';
 import { healRuntimeIfCoupled } from './runtime-dylib';
 import { listChats, getMessages, checkAccess } from './chatdb';
-// AGT-2 iMessage inbound — forwards allowlisted contacts' new messages over the agent link (inbound.ts).
+// AGT-2 iMessage inbound (agent 0.9.27, B1 port of public 769d2a7) — forwards allowlisted contacts' new messages over the agent link (inbound.ts).
 import { startInboundForwarder } from './inbound';
 import { readNewIncomingMessages, maxMessageRowId } from './inbound-chatdb';
 import { dirname as inboundStateDir } from 'path';
 import { writeFileSync as writeInboundState, readFileSync as readInboundState } from 'fs';
 import { sendMessage } from './sender';
 import { listEvents, calendarAuthStatus } from './calendar';
-import { readConsentEpisode } from './calendar-consent';
+import { readConsentEpisode, CalendarConsentEpisode } from './calendar-consent';
+import { nudgeAppCalendarBridgeIfNeeded } from './calendar-bridge';
 import * as browser from './browser';
 import * as computer from './computer';
+import { executeLocalFileCommand, signingKeyFromAgentToken } from './local-files';
 import { lastCaptureTruth, lastAutomationDenial, clearAutomationDenial, isAutomationDenialText } from './computer';
 import {
   computePermissionStatus,
@@ -79,18 +85,44 @@ import {
   UnattendedRefusal,
   MacUnattendedSnapshot,
 } from './unattended';
+// c3c85c5b: the CLI surface manifest (banner + docs-drift test source) and
+// the doctor/control-socket modules.
+import { usageBanner } from './cli-commands';
+import { askAgentControl, agentControlSocketPath, startAgentControlServer } from './agent-control';
+import {
+  calendarConsentSnapshot,
+  collectDaemonDoctorSnapshot,
+  daemonStartHint,
+  doctorCli,
+  fdaCheckVerdict,
+} from './doctor';
 import {
   probeMacRemoteAccess,
   probeMacRemoteListener,
   realMacRemoteIo,
   evaluateMacRemoteAccess,
+  macScopingComposite,
+  readPfConfAnchorReference,
+  hostBootTimeMs,
+  SCOPING_ATTESTATION_MAX_AGE_MS,
   remoteAccessAdvertValue,
   planMacRemoteEnable,
   planMacRemoteRevert,
+  planMacRemoteRestore,
   runMacRemotePlan,
   verifyMacRemoteRevert,
+  verifyMacRemoteRestore,
+  captureMacRemotePreEnableState,
+  verifyMacRemoteEnableLanded,
+  detectTunnelInterfaces,
+  pickTunnelInterface,
+  parseInterfaceList,
+  isTailnetAddress,
+  tunnelAdvertProven,
+  REMOTE_ACCESS_RECOVERY_RECIPE,
   privilegedRunRefusal,
   MAC_AGENT_CLI_QUOTED,
+  REMOTE_MANAGEMENT_PLIST,
   VNC_SETTINGS_FILE,
 } from './remote-access';
 
@@ -347,16 +379,43 @@ async function ensurePaired(): Promise<AgentConfig | null> {
   }
 }
 
+/** Ticket 2f775bfa (0.9.32): the ONE body behind both surfaces of
+ *  `calendar_consent_status` — the bridge REQUEST method dispatched by
+ *  `execute()` and the CLI subcommand in `main()`. 0.9.31 shipped the
+ *  request only, so terminal guidance ("run digby-agent
+ *  calendar_consent_status") hit the usage banner and NO command could read
+ *  consent state back; one definition means the two surfaces cannot drift
+ *  apart again. NON-REQUESTING either way: the persisted episode is a file
+ *  read and the status probe never fires an EventKit request, so it stays
+ *  poll-safe. */
+async function calendarConsentStatusReport(): Promise<{
+  consent: CalendarConsentEpisode | null;
+  /** true = readable now, false = not readable, null = unknown (the
+   *  status probe itself failed — never reported as a denial). */
+  readable: boolean | null;
+  client: string;
+}> {
+  const episode = readConsentEpisode();
+  const grantedNow = await calendarAuthStatus();
+  return {
+    consent: episode,
+    readable: grantedNow,
+    client: process.execPath || 'unknown',
+  };
+}
+
 /** Execute a single command from the backend. */
-async function execute(command: AgentCommand): Promise<unknown> {
+async function execute(command: AgentCommand, config?: AgentConfig): Promise<unknown> {
   const { method, params } = command;
   switch (method) {
     case 'list_chats':
       return listChats(Number(params.limit) || 20);
     case 'get_messages':
       return getMessages(String(params.chat || ''), Number(params.limit) || 25);
-    case 'send_message':
-      return sendMessage(String(params.to || ''), String(params.text || ''));
+    case 'send_message': {
+      const chatGuid = typeof params.chatGuid === 'string' && params.chatGuid.trim() ? params.chatGuid.trim() : undefined;
+      return sendMessage(String(params.to || ''), String(params.text || ''), chatGuid ? { chatGuid } : undefined);
+    }
     case 'ping':
       return { pong: true, version: AGENT_VERSION };
     // ── Calendar read (v0.7.2, ticket 1ea9a120) — EventKit read over the
@@ -406,15 +465,19 @@ async function execute(command: AgentCommand): Promise<unknown> {
     // was never asked is distinguishable from one that was asked and is
     // still undecided.
     case 'calendar_consent_status': {
-      const episode = readConsentEpisode();
-      const grantedNow = await calendarAuthStatus();
-      return {
-        consent: episode,
-        // true = readable now, false = not readable, null = unknown (the
-        // status probe itself failed — never reported as a denial).
-        readable: grantedNow,
-        client: process.execPath || 'unknown',
-      };
+      // c3c85c5b observation 2 + 2f775bfa (merged): docs named
+      // `calendar_consent_status` for weeks while the CLI fell through to the
+      // usage banner — the command existed ONLY here, in the backend-RPC
+      // dispatch. Both surfaces now share ONE body so the bridge request, the
+      // CLI subcommand and the control-socket op return the SAME shape and can
+      // never drift: index.ts's calendarConsentStatusReport() (2f775bfa's
+      // name, pinned non-requesting below) and doctor.ts's
+      // calendarConsentSnapshot() (the daemon-side body behind the
+      // control-socket op) carry the identical read-episode + status-probe
+      // shape, pinned from both sides by the calendar-consent suite. Still
+      // NON-REQUESTING: a file read + the authorization-status probe (the
+      // 0.9.8 rule).
+      return calendarConsentStatusReport();
     }
     // ── Browser automation (v0.2.0+) — driven by the backend's LocalBrowserDriver ──
     // v0.5.0 (4258335e): the per-task CDP-attach opt-in rides every browser_*
@@ -427,9 +490,54 @@ async function execute(command: AgentCommand): Promise<unknown> {
     case 'browser_extract':
       return browser.getContent('text', { attach: params.attach === true });
     case 'browser_click':
-      return browser.click(String(params.selector || ''), { attach: params.attach === true });
+      return browser.click(String(params.selector || ''), {
+        attach: params.attach === true,
+        ...(typeof params.ref === 'string' && params.ref ? { ref: params.ref } : {}),
+        ...(typeof params.element === 'string' && params.element ? { element: params.element } : {}),
+      });
     case 'browser_type':
-      return browser.type(String(params.selector || ''), String(params.text || ''), Boolean(params.submit), { attach: params.attach === true });
+      return browser.type(String(params.selector || ''), String(params.text || ''), Boolean(params.submit), {
+        attach: params.attach === true,
+        ...(typeof params.ref === 'string' && params.ref ? { ref: params.ref } : {}),
+        ...(typeof params.element === 'string' && params.element ? { element: params.element } : {}),
+        ...(typeof params.clear === 'boolean' ? { clear: params.clear } : {}),
+      });
+    case 'browser_select_option': {
+      const fn = (browser as Record<string, any>).selectOption;
+      if (typeof fn !== 'function') throw new Error('browser_select_option requires an updated browser driver');
+      return fn({
+        ref: typeof params.ref === 'string' ? params.ref : undefined,
+        selector: typeof params.selector === 'string' ? params.selector : undefined,
+        element: typeof params.element === 'string' ? params.element : undefined,
+        value: params.value !== undefined ? String(params.value) : undefined,
+        label: params.label !== undefined ? String(params.label) : undefined,
+        index: typeof params.index === 'number' ? params.index : undefined,
+        attach: params.attach === true,
+      });
+    }
+    case 'browser_press_key': {
+      const fn = (browser as Record<string, any>).pressKey;
+      if (typeof fn !== 'function') throw new Error('browser_press_key requires an updated browser driver');
+      return fn(
+        String(params.key || ''),
+        Array.isArray(params.modifiers) ? params.modifiers.map(String) : undefined,
+        {
+          ref: typeof params.ref === 'string' ? params.ref : undefined,
+          selector: typeof params.selector === 'string' ? params.selector : undefined,
+          attach: params.attach === true,
+        },
+      );
+    }
+    case 'browser_wait': {
+      const fn = (browser as Record<string, any>).waitFor;
+      if (typeof fn !== 'function') throw new Error('browser_wait requires an updated browser driver');
+      return fn({
+        seconds: Number(params.seconds) || undefined,
+        selector: typeof params.selector === 'string' ? params.selector : undefined,
+        text: typeof params.text === 'string' ? params.text : undefined,
+        attach: params.attach === true,
+      });
+    }
     case 'browser_scroll':
       return browser.scroll((params.direction as 'up' | 'down' | 'top' | 'bottom') || 'down', Number(params.amount) || undefined, { attach: params.attach === true });
     case 'browser_screenshot':
@@ -448,7 +556,11 @@ async function execute(command: AgentCommand): Promise<unknown> {
       return browser.close();
     // ── Computer use (v0.3.0+) — see the screen and drive it, via CGEvent ──
     case 'computer_screenshot':
-      return computer.screenshot();
+      // 6e72d4f4 (agent 0.9.31): optional captureDisplay param — a per-call
+      // capture-target override ('auto'|'main'|'frontmost'|'pointer', a 1-based
+      // display index, or an app/window name). Older backends send no params
+      // and get the env-default behavior byte-for-byte.
+      return computer.screenshot(params.captureDisplay !== undefined ? { captureDisplay: params.captureDisplay } : undefined);
     case 'computer_click':
       return computer.click(Number(params.x), Number(params.y), params.button === 'right' ? 'right' : 'left', Number(params.clicks) === 2 ? 2 : 1);
     case 'computer_type':
@@ -472,6 +584,16 @@ async function execute(command: AgentCommand): Promise<unknown> {
     // computer_screenshot's `elements`) — AXPress / set_value / focus / click.
     case 'computer_ax_action':
       return computer.axAction(params);
+    // ── Scoped Local-Folder Access ("Cowork Mode" — G19) ──────────────────
+    // Strictly allowlisted, fail-closed fs ops (verified locally against the
+    // signed allowlist + fs.realpathSync containment; zero shell/delete/exec).
+    case 'local_list_files':
+    case 'local_read_file':
+    case 'local_search_files':
+    case 'local_write_file':
+      return executeLocalFileCommand(method, params, {
+        signingKey: signingKeyFromAgentToken(config?.agentToken),
+      });
     // ── Permission onboarding actions (v0.6.0, ticket 2f646c10) — dispatched
     // by the Account → Integrations card's buttons. The card only enables them
     // while the agent is online (a dead helper can't bounce itself), and the
@@ -488,6 +610,11 @@ async function execute(command: AgentCommand): Promise<unknown> {
       // centralized PANE_URLS the agent's own guidance dialogs use.
       const pane = String(params.pane || '') as PermissionPane;
       if (!PANE_URLS[pane]) throw new Error(`Unknown permission pane: ${params.pane || '(none)'}`);
+      // For Calendars, macOS has no "+" button — trigger Digby.app's native
+      // EventKit prompt if still tier 0 so Digby appears in the Calendars pane.
+      if (pane === 'calendars') {
+        nudgeAppCalendarBridgeIfNeeded();
+      }
       await new Promise<void>((resolve, reject) =>
         execFile('open', [PANE_URLS[pane]], { timeout: 15000 }, (err) => (err ? reject(new Error(err.message)) : resolve())),
       );
@@ -858,6 +985,25 @@ async function runLoop(): Promise<void> {
   writeRunningAgentStamp(resolve(__dirname, 'index.js'));
   log(`ℹ️  running-agent stamp: ${AGENT_VERSION} pid ${process.pid} (${resolve(__dirname, 'index.js')})`);
 
+  // ── Agent control socket (ticket c3c85c5b) ────────────────────────────────
+  // The CLI's doctor / fda-check / status ask the daemon HERE so the verdict
+  // is evaluated in the daemon's TCC context — TCC attributes a probe to the
+  // responsible process, so a Terminal-run CLI is a different TCC subject
+  // from this launchd-run daemon even for the same binary. Read-only ops,
+  // 0600 socket, never fatal (a daemon that cannot bind loses only the
+  // CLI's daemon-side verdicts, which then label themselves honestly).
+  const control = await startAgentControlServer(
+    {
+      doctor: async () => collectDaemonDoctorSnapshot(),
+      calendarConsentStatus: () => calendarConsentSnapshot(),
+      // pid/version ride along so the CLI can name the authority it quotes
+      // ("daemon pid N — authoritative").
+      chatdb: () => ({ ...checkAccess(), pid: process.pid, version: AGENT_VERSION }),
+    },
+    { log },
+  );
+  if (control) log(`ℹ️  agent control socket: ${control.path}`);
+
   // ── 933e6ca4 + 405927c9: retire every non-self-managed install ────────────
   // A stale ai.digby.imessage-agent plist (the .app-bundled helper OR the
   // /Library/Digby .pkg install) polls beside us with the SAME token — the
@@ -928,8 +1074,8 @@ async function runLoop(): Promise<void> {
   // successor of a self-update / runtime swap attributes every lost grant
   // in ONE consolidated event. NON-REQUESTING ONLY: the grant state comes
   // from the permissions preflight (AXIsProcessTrusted / JXA CGPreflight /
-  // sqlite FDA check / capture-truth latch — strictly non-requesting (never
-  // calls probeScreenRecording on the status poll), plus
+  // sqlite FDA check / capture-truth latch — strictly non-requesting (v0.9.47:
+  // never calls probeScreenRecording on the status poll), plus
   // calendarAuthStatus() (authorizationStatusForEntityType —
   // the status API, never a request; it can NEVER raise a consent dialog).
   // NO path here calls probeScreenRecording() / requestAccessibilityPrompt()
@@ -943,14 +1089,15 @@ async function runLoop(): Promise<void> {
   // ONCE per change (never every 25 s poll).
   let lastRemoteAccessAdvert = '';
 
-  // ── AGT-2 iMessage INBOUND forwarder ──────────────────────────────────────
+  // ── AGT-2 iMessage INBOUND forwarder (agent 0.9.27) ───────────────────────
   // Beside the command long-poll: new incoming iMessages from the contacts the
   // owner allowlisted in Digby (Account → Integrations → iMessage) are POSTed
   // to /imessage/agent/inbound; everyone else's messages never leave the Mac.
   // Off until the owner adds a contact (the backend answers enabled:false for
-  // an empty allowlist). The watermark (last chat.db ROWID read) persists next
-  // to config.json so a relaunch never replays history. Never fatal: a chat.db
-  // read error (FDA missing) just logs and retries on the next tick.
+  // an empty allowlist; an older backend answers 404 = off). The watermark
+  // (last chat.db ROWID read) persists next to config.json so a relaunch never
+  // replays history. Never fatal: a chat.db read error (FDA missing) just logs
+  // and retries on the next tick. Read-only on chat.db.
   const inboundStatePath = `${inboundStateDir(configPath())}/inbound-state.json`;
   startInboundForwarder({
     getConfig: () => config,
@@ -1187,7 +1334,14 @@ async function runLoop(): Promise<void> {
       try {
         const prevEnabled = !!config.unattended?.enabled;
         const snap: MacUnattendedSnapshot = await probeMacUnattended(realMacIo, {
-          user: config.unattended?.backup?.user || process.env.USER || '',
+          // 0bbd8a39: the expected principal comes from the config the enable
+          // RECORDED — never process.env.USER. Under a launchd/agent shell
+          // USER can be unset or name the service account, and a guessed
+          // principal misreports the drift detector's baseline. Never
+          // enabled ⇒ '' (unknown) — the probe already treats '' as "ask
+          // about this process" for the admin read and fails open for the
+          // policy read, the same absent-never-accuses rule as the rest.
+          user: config.unattended?.backup?.user || '',
           enabled: prevEnabled,
         });
         unattendedAdvert = unattendedAdvertValue(snap);
@@ -1224,13 +1378,47 @@ async function runLoop(): Promise<void> {
         const listener = config.remoteAccess?.enabled ? true : await probeMacRemoteListener(realMacRemoteIo);
         if (listener === true) {
           const snap = await probeMacRemoteAccess(realMacRemoteIo, {
-            tunnelBound: config.remoteAccess?.tunnelOnly === true,
-            tunnelInterface: config.remoteAccess?.tunnelInterface || 'utun',
+            // d81d129b: the binding is PROBED here, not read from config — the
+            // old `tunnelBound` opt copied the hard-coded `tunnelOnly:false`
+            // the enable wrote, so no poll could ever carry `tunnel`.
+            // b9e45021: no 'utun' fallback — a config with no recorded interface
+            // reports UNSCOPED (the honest blocker), never a false green against
+            // the literal a mishap-era enable wrote. (55fbb889 removed the
+            // tunnelBound config-echo argument entirely: the `tunnel` token is
+            // the measured scoping composite below, never the config.)
+            tunnelInterface: config.remoteAccess?.tunnelInterface ?? '',
           });
-          const verdict = evaluateMacRemoteAccess(snap);
+          // 55fbb889: `tunnel` is the MEASURED scoping composite — the
+          // root-written attestation record + the continuous /etc/pf.conf
+          // anchor read + (when a root context runs us) the live pfctl read —
+          // never the config `tunnelOnly` echo, which no code path ever set
+          // true. This is the mechanism that lets a CORRECT enable go green:
+          // the enable (root) records the verified scoping, and this
+          // composition re-advertises it every poll while the pf.conf anchor
+          // reference still holds.
+          const scoping = macScopingComposite({
+            live: snap.firewallScopedToTunnel,
+            pfConfRef: await readPfConfAnchorReference(realMacRemoteIo),
+            attested: config.remoteAccess?.scoping ?? null,
+            bootTime: hostBootTimeMs(),
+          });
+          const verdict = evaluateMacRemoteAccess(snap, scoping);
           remoteAccessAdvert = remoteAccessAdvertValue({
             enabled: verdict.enabled,
-            tunnelOnly: config.remoteAccess?.tunnelOnly === true,
+            // d81d129b — THE PRODUCER: `tunnel` is emitted only when the live
+            // probe proves the binding (interface carries a tailnet address)
+            // AND the PF scoping is enforced. Unproven (or unreadable) scoping
+            // withholds the token — the backend then reports blocked, never a
+            // false green.
+            // 55fbb889 — the scoping half is the MEASURED COMPOSITE below (the
+            // live pfctl read when this poll runs as root; otherwise the
+            // root-attested record + the continuous /etc/pf.conf anchor read):
+            // an unprivileged daemon can still PROVE scoping from the record
+            // the root enable wrote, instead of reading blocked forever on an
+            // unreadable pfctl. The binding half stays d81d129b's live probe.
+            // (The composite subsumes the live read: a ROOT poll's pfctl
+            // answer IS the composite's live input — nothing double-counts.)
+            tunnelOnly: snap.tunnelBound === true && scoping.scoped === true,
             blockers: verdict.blockers,
             off: !verdict.enabled,
           });
@@ -1239,8 +1427,18 @@ async function runLoop(): Promise<void> {
             lastRemoteAccessAdvert = remoteAccessAdvert;
             if (verdict.blockers.length > 0) {
               log(`⚠️  remote-access: NOT ready — ${verdict.blockers.join('; ')} (run \`${MAC_AGENT_CLI_QUOTED} remote-access status\`)`);
-            } else if (verdict.enabled) {
+            } else if (verdict.enabled && snap.tunnelBound === true && scoping.scoped === true) {
               log('✅ remote-access: ready (tunnel-scoped, dedicated credential, designated account only)');
+            } else if (verdict.enabled && snap.tunnelBound !== true) {
+              // Enabled with no blockers but the binding not PROVEN (typically
+              // no tailnet-range address on the recorded interface) — the fleet
+              // still answers not-ready; say so instead of a bare "ready".
+              log(`⚠️  remote-access: NOT ready — tunnel binding not proven (run \`${MAC_AGENT_CLI_QUOTED} remote-access status\` for the cause)`);
+            } else if (verdict.enabled && scoping.scoped !== true) {
+              // m1 (adversarial review): this was one escaped string that
+              // printed the LITERAL `+ MAC_AGENT_CLI_QUOTED +` to the operator —
+              // a template literal interpolates it like every sibling log line.
+              log(`⏳  remote-access: enabled but the tunnel scoping is not attested — fail closed (run \`sudo ${MAC_AGENT_CLI_QUOTED} remote-access enable\` as root to verify and record it)`);
             } else {
               log('✅ remote-access: off — nothing is listening (the default; opt in per device to enable)');
             }
@@ -1355,7 +1553,7 @@ async function runLoop(): Promise<void> {
       }
       log(`→ command ${command.method} (${command.cmdId})`);
       try {
-        const result = await execute(command);
+        const result = await execute(command, config);
         // c44b19e9 (review D3): computer-use permission denials come back as
         // {ok:false, error} OBSERVATIONS (computer.ts never throws them), so
         // the watchdog must classify the RESULT's error text too — this is
@@ -1429,7 +1627,7 @@ async function pair(): Promise<void> {
 }
 
 /**
- * `digby-agent unattended <status|enable|disable>` — the macOS preset CLI
+ * `digby-agent unattended <status|enable <loginUser>|disable>` — the macOS preset CLI
  * (2026-10-28, owner request on card oq_f7955582).
  *
  * SECURITY POSTURE, enforced by this function's shape:
@@ -1443,11 +1641,12 @@ async function pair(): Promise<void> {
 async function unattendedCli(argv: string[]): Promise<void> {
   const sub = (argv[0] || 'status').toLowerCase();
   const config = loadConfig();
-  const user = process.env.USER || '';
   const enabled = !!config?.unattended?.enabled;
 
   if (sub === 'status') {
-    const snap = await probeMacUnattended(realMacIo, { user: config?.unattended?.backup?.user || user, enabled });
+    // 0bbd8a39: status reads the principal the enable RECORDED — an env-var
+    // guess (sudo / launchd shell) is never a principal source.
+    const snap = await probeMacUnattended(realMacIo, { user: config?.unattended?.backup?.user || '', enabled });
     const v = evaluateMacUnattended(snap);
     console.log(`Unattended preset: ${v.enabled ? 'ENABLED' : 'OFF (opt-in, per device)'}`);
     console.log(`Unattended-ready:  ${v.enabled && v.blockers.length === 0 ? 'YES' : 'NO'}`);
@@ -1467,7 +1666,22 @@ async function unattendedCli(argv: string[]): Promise<void> {
       console.error(`Not paired — run \`${MAC_AGENT_CLI_QUOTED} pair\` first (the fleet can only see a paired device).`);
       process.exit(1);
     }
-    const loginUser = (argv[1] || user).trim();
+    // 0bbd8a39 — NO env principal. The pre-fix code fell back to
+    // process.env.USER, which under sudo is "root" (the account the docs
+    // table row warns configures auto-login for root and strands the
+    // device at the login window) and under a launchd shell can be unset
+    // or name the service account — silently scoping the preset to the
+    // wrong principal. A missing argument here selects a principal, so it
+    // REFUSES (the b9e45021 shape).
+    const loginUser = (argv[1] || '').trim();
+    if (!loginUser) {
+      console.error('✗ enable requires the login user the preset scopes auto-login to — name it explicitly.');
+      console.error('  process.env.USER is NOT a safe default: under sudo it becomes "root", so the preset');
+      console.error('  configures auto-login for root and the device strands at the login window (the');
+      console.error('  0bbd8a39 / b9e45021 trap class).');
+      console.error('Usage: digby-agent unattended enable <loginUser>');
+      process.exit(1);
+    }
     console.log(`Enabling the unattended preset for "${loginUser}".`);
     console.log('This LOWERS this Mac\'s security while it is enabled: anyone with physical access to the');
     console.log('unlocked machine can use it, and the account password is kept on disk in /etc/kcpassword');
@@ -1538,7 +1752,7 @@ async function unattendedCli(argv: string[]): Promise<void> {
     return;
   }
 
-  console.log('Usage: digby-agent unattended <status|enable [loginUser]|disable>');
+  console.log('Usage: digby-agent unattended <status|enable <loginUser>|disable>');
   process.exit(1);
 }
 
@@ -1575,21 +1789,87 @@ async function remoteAccessCli(argv: string[]): Promise<void> {
   const sub = (argv[0] || 'status').toLowerCase();
   const config = loadConfig();
   const enabled = !!config?.remoteAccess?.enabled;
-  const iface = config?.remoteAccess?.tunnelInterface || 'utun';
+  // b9e45021: no 'utun' fallback — status prints what is actually recorded
+  // (an unset interface displays as "(unset)" and reads as unscoped), never
+  // a match against the literal a mishap-era enable wrote.
+  const iface = config?.remoteAccess?.tunnelInterface ?? '';
 
   if (sub === 'status') {
     const snap = await probeMacRemoteAccess(realMacRemoteIo, {
-      tunnelBound: config?.remoteAccess?.tunnelOnly === true,
+      // d81d129b: binding probed live (see the poll site).
       tunnelInterface: iface,
     });
-    const v = evaluateMacRemoteAccess(snap);
+    // 55fbb889: the scoping composite — a ROOT status reads pf live (and
+    // re-attests the record below); the unprivileged shape (live null) falls
+    // back to the root-written record + the continuous /etc/pf.conf anchor
+    // read. This is the same composite the daemon advertises, so the CLI and
+    // the fleet badge can no longer disagree — the exact ambiguity that
+    // produced the ticket's "the daemon attests locally, the fleet guesses
+    // remotely".
+    const scoping = macScopingComposite({
+      live: snap.firewallScopedToTunnel,
+      pfConfRef: await readPfConfAnchorReference(realMacRemoteIo),
+      attested: config?.remoteAccess?.scoping ?? null,
+      bootTime: hostBootTimeMs(),
+    });
+    const v = evaluateMacRemoteAccess(snap, scoping);
+    const ready = v.enabled && snap.tunnelBound === true && scoping.scoped === true && v.blockers.length === 0;
     console.log(`Brokered remote access: ${v.enabled ? 'ENABLED' : 'OFF (opt-in, per device)'}`);
-    console.log(`Remote-ready:           ${v.enabled && v.blockers.length === 0 ? 'YES' : 'NO'}`);
+    // d81d129b: local "ready" now matches the fleet verdict exactly — the
+    // `tunnel` token (bound AND enforced scoping) is required, so the CLI and
+    // the backend can never disagree about the same machine.
+    console.log(`Remote-ready:           ${ready ? 'YES' : 'NO'}`);
     for (const b of v.blockers) console.log(`  - ${b}`);
+    if (v.enabled && scoping.scoped !== true) {
+      const rec = config?.remoteAccess?.scoping;
+      console.log(
+        rec
+          ? `  - tunnel scoping record is ${rec.scoped ? 'positive but stale' : 'negative'} (last verified ${rec.verifiedAt}; run this as root to re-verify)`
+          : '  - no root-verified scoping record on this device (run `enable` as root to create one)',
+      );
+    }
     console.log(`screenSharing=${snap.screenSharingEnabled} vncCredential=${snap.vncCredentialPresent} ` +
-      `firewall=${snap.firewallEnabled} scopedToTunnel(${iface})=${snap.firewallScopedToTunnel} ` +
+      `firewall=${snap.firewallEnabled} scopedToTunnel(${iface || '(unset)'})=${snap.firewallScopedToTunnel} ` +
       `tunnelBound=${snap.tunnelBound} account=${config?.remoteAccess?.account ?? '(none)'}`);
-    console.log('Nothing was changed (status is read-only).');
+    // d81d129b (fix c) — NAME THE CAUSE when the binding is not proven: the
+    // not-ready line above is useless to an operator without this. The old
+    // build could only ever print the same permanent "not ready" with no
+    // diagnosis and no reachable green.
+    if (v.enabled && snap.tunnelBound !== true) {
+      const detected = await detectTunnelInterfaces(realMacRemoteIo);
+      const tailnet = detected.filter((c) => c.addresses.some(isTailnetAddress));
+      const parts: string[] = [];
+      if (iface === '') {
+        parts.push('no tunnel interface is recorded (run remote-access enable <account> [tunnelInterface])');
+      } else if (!snap.tunnelBound) {
+        parts.push(`recorded interface "${iface}" carries no tailnet-range address (100.64.0.0/10 or fd7a:115c:a1e0::/48)`);
+      }
+      if (snap.tunnelBound && snap.firewallScopedToTunnel !== true) {
+        parts.push(`the PF scoping reads ${snap.firewallScopedToTunnel === false ? 'NOT enforced' : 'unreadable (run under sudo)'} on "${iface || '(unset)'}"`);
+      }
+      parts.push(
+        tailnet.length > 0
+          ? `tunnel interfaces detected: ${tailnet.map((c) => `${c.name} (${c.addresses.find(isTailnetAddress)})`).join(', ')}`
+          : 'no utun on this Mac carries a tailnet address — a tunnel (e.g. Tailscale) must be UP for the binding to exist (docs/UNATTENDED_DEVICES.md §10.4)',
+      );
+      console.log(`tunnel binding NOT proven — ${parts.join('; ')}`);
+    }
+    // A ROOT status is the natural re-attest: it can read pfctl, so a
+    // definitive read refreshes the record the daemon composes from. It
+    // writes ONLY the agent's own config — never anything on macOS.
+    let reattested = false;
+    if (process.getuid?.() === 0 && snap.firewallScopedToTunnel !== null && config?.remoteAccess) {
+      saveConfig({
+        ...config,
+        remoteAccess: {
+          ...config.remoteAccess,
+          scoping: { scoped: snap.firewallScopedToTunnel === true, verifiedAt: new Date().toISOString() },
+        },
+      });
+      reattested = true;
+    }
+    if (reattested) console.log('Scoping re-attested (agent config only; nothing on macOS was changed).');
+    else console.log('Nothing was changed (status is read-only).');
     return;
   }
 
@@ -1609,14 +1889,95 @@ async function remoteAccessCli(argv: string[]): Promise<void> {
       console.error(refusal);
       process.exit(1);
     }
-    const account = (argv[1] || process.env.USER || '').trim();
-    const tunnelInterface = (argv[2] || 'utun').trim();
+    // b9e45021 — NO DEFAULTS. The pre-fix code fell back to process.env.USER
+    // for the account (which under sudo is "root", an account macOS ships
+    // DISABLED) and to the bare literal "utun" for the interface (not an
+    // interface name at all — macOS tunnels are utun0, utun3, utunN), so a
+    // bare `sudo … remote-access enable` silently built a channel scoped to
+    // a disabled account behind a PF rule that matches no traffic, and still
+    // printed the self-check success line. A missing argument here selects a
+    // security boundary, so it REFUSES instead of defaulting.
+    const account = (argv[1] || '').trim();
     if (!account) {
+      console.error('✗ enable requires the account to scope Screen Sharing to — name it explicitly.');
+      console.error('  process.env.USER is NOT a safe default: under sudo it becomes "root", an account');
+      console.error('  macOS ships DISABLED, so kickstart grants to it, exits 0, and the read-back stays');
+      console.error('  0 (the b9e45021 mishap).');
       console.error('Usage: digby-agent remote-access enable <account> [tunnelInterface]');
       process.exit(1);
     }
+    if (account === 'root') {
+      console.log('⚠  account "root" is disabled by default on macOS — kickstart will bind the grant to');
+      console.log('  it, the ALLOW_SCREENSHARING read-back will stay 0, and the self-check will fail and');
+      console.log('  roll back. Unless you enabled root (dsenableroot) on purpose, pick a real login');
+      console.log('  account.');
+    }
+    // b9e45021 — resolve the tunnel interface from the LIVE table, never a
+    // literal: EXPLICIT (validated to exist) or AUTO-DETECTED (only when
+    // exactly one utun carries a tailnet-range address).
+    let tunnelInterface = (argv[2] || '').trim();
+    let autoDetected = false;
+    if (!tunnelInterface) {
+      const candidates = await detectTunnelInterfaces(realMacRemoteIo);
+      const detection = pickTunnelInterface(candidates);
+      if (!detection.picked) {
+        console.error('✗ could not auto-detect the tunnel interface — name it explicitly. Auto-detect');
+        console.error('  only fires when exactly one utun interface carries a tailnet-range address');
+        console.error('  (100.64.0.0/10 or fd7a:115c:a1e0::/48). This Mac reports:');
+        if (candidates.length === 0) {
+          console.error('    (no utun interfaces found — either none carries a routable address, or the');
+          console.error('     interface table itself was unreadable; is the tailnet up?)');
+        }
+        for (const c of candidates) {
+          console.error(`    ${c.name}  ${c.addresses.length ? c.addresses.join(', ') : '(no routable address)'}`);
+        }
+        console.error('Usage: digby-agent remote-access enable <account> [tunnelInterface]');
+        process.exit(1);
+      }
+      tunnelInterface = detection.picked;
+      autoDetected = true;
+    } else {
+      // PROVE the interface exists BEFORE a single privileged step runs: a PF
+      // rule bound to a nonexistent interface (the literal "utun") matches
+      // nothing, so 5900 would be dropped on every real path including the
+      // tunnel the channel exists to serve.
+      const listRead = await realMacRemoteIo.run('ifconfig', ['-l']);
+      const list = parseInterfaceList(listRead.stdout, listRead.code);
+      if (!list || !list.includes(tunnelInterface)) {
+        console.error(`✗ interface "${tunnelInterface}" does not exist on this Mac — refusing BEFORE any`);
+        console.error('  privileged step (a PF rule bound to a nonexistent interface matches nothing, so');
+        console.error('  port 5900 would be dropped on every real path — the b9e45021 mishap).');
+        if (list) {
+          const utuns = list.filter((n) => /^utun\d+$/.test(n));
+          console.error(`  Existing tunnel interfaces: ${utuns.length ? utuns.join(', ') : '(none)'}`);
+        }
+        console.error('Usage: digby-agent remote-access enable <account> [tunnelInterface]');
+        process.exit(1);
+      }
+    }
+    // 5945f239 — capture the owner's CURRENT Screen Sharing state BEFORE any
+    // privileged step runs: the rollback paths below (and `disable`) restore
+    // THIS state rather than a blind "off", and the warning below needs the
+    // live-session count. Read-only; never throws.
+    const freshCapture = await captureMacRemotePreEnableState(realMacRemoteIo);
+    // RE-ENABLE GUARD (adversarial-review finding 2): the pre-enable record is
+    // the state BEFORE THE FIRST enable. A re-enable must NOT clobber it with
+    // the brokered state (sharing ON, credential present) — or a later
+    // `disable` would "restore" a state the owner never had (Screen Sharing
+    // left ON when it was originally OFF). The FRESH capture still feeds the
+    // live-session warning; the RECORD and the rollback keep the original.
+    const reEnable = config.remoteAccess?.enabled === true && !!config.remoteAccess?.preEnable;
+    const prior = reEnable ? config.remoteAccess!.preEnable! : freshCapture;
     console.log(`Enabling BROKERED remote access (Screen Sharing) for account "${account}",`);
     console.log(`firewalled to the tunnel interface "${tunnelInterface}".`);
+    // b9e45021 — echo WHEN a value was auto-detected, and say what the
+    // confirmation gate is: the operator must be able to see the resolved
+    // pair and stop before a single privileged step runs.
+    if (autoDetected) {
+      console.log(`"${tunnelInterface}" was AUTO-DETECTED (the one utun on this Mac carrying a tailnet`);
+      console.log('address) — abort with Ctrl-C if that is wrong; the password prompt below is the');
+      console.log('confirmation gate.');
+    }
     console.log('');
     console.log('This ENABLES a listening service on this Mac. The protections are:');
     console.log(`  - the PF anchor allows port 5900 ONLY on ${tunnelInterface} and drops it everywhere else`);
@@ -1626,41 +1987,179 @@ async function remoteAccessCli(argv: string[]): Promise<void> {
     console.log(`  - access limited to "${account}" only (never all users).`);
     console.log('It does NOT let the Digby agent type at the login window on its own.');
     console.log(`\`${MAC_AGENT_CLI_QUOTED} remote-access disable\` removes all of it, verified.`);
+    // 5945f239 — THE WARNING THE MISHAP LACKED. The enable severs the very
+    // session it may be typed through: the PF anchor drops 5900 on every
+    // interface except the tunnel the moment it loads (step 2 of the plan),
+    // so a session over any other path — a LAN Screen Sharing session, the
+    // most common case — dies mid-command and every reconnect is refused
+    // with macOS's "Make sure Screen Sharing … is enabled" error.
+    if (freshCapture.liveVncSessions > 0) {
+      console.log('');
+      console.log(`⚠  ${freshCapture.liveVncSessions} live Screen Sharing / VNC session(s) are connected to this Mac RIGHT NOW.`);
+    }
+    console.log('');
+    console.log('⚠  RUNNING THIS WILL DISCONNECT LIVE SCREEN-SHARING SESSIONS. From the moment the');
+    console.log(`firewall rule loads, port 5900 answers ONLY on ${tunnelInterface} — if you are reading this`);
+    console.log('THROUGH a Screen Sharing session, that session will be dropped and your usual reconnect');
+    console.log('path will be REFUSED (by design — that is the exposure boundary). Have a way back (the');
+    console.log('tunnel, or physical access to this Mac) before you press return.');
     const vncPassword = await readSecret('New VNC password for remote access (input hidden): ');
     if (!vncPassword) {
       console.error('No password entered — nothing was changed.');
       process.exit(1);
     }
+    // Backup FIRST (the unattended preset's pattern): persist the pre-enable
+    // state before a single privileged step runs, so a crash mid-plan still
+    // leaves the restore state on disk for the rollback and for `disable`.
+    // Spread the existing remoteAccess object so tunnelOnly / enabledAt
+    // survive (adversarial-review finding 7) and preEnable keeps the ORIGINAL
+    // record on a re-enable (finding 2).
+    saveConfig({
+      ...config,
+      remoteAccess: {
+        ...config.remoteAccess,
+        enabled: config.remoteAccess?.enabled ?? false,
+        account: config.remoteAccess?.account ?? account,
+        tunnelInterface: config.remoteAccess?.tunnelInterface ?? tunnelInterface,
+        preEnable: prior,
+      },
+    });
     const steps = planMacRemoteEnable({ vncPassword, account, tunnelInterface });
     const results = await runMacRemotePlan(realMacRemoteIo, steps, { secret: vncPassword });
     const failed = results.filter((r) => !r.ok);
     if (failed.length > 0) {
-      console.error('\n✗ Enable did NOT fully apply — the channel is being left OFF:');
+      console.error('\n✗ Enable did NOT fully apply — the channel is being rolled back:');
       for (const f of failed) console.error(`  - ${f.cmd}: ${f.why} (exit ${f.code})`);
-      // Fail CLOSED: a half-applied enable could leave the service listening
-      // without its firewall scoping, which is the exposure case this whole
-      // feature exists to prevent. Revert immediately.
-      console.error('  Revoking to a known-safe state...');
-      await runMacRemotePlan(realMacRemoteIo, planMacRemoteRevert(tunnelInterface));
+      // Fail CLOSED (5945f239): roll back TO THE OWNER'S PRE-ENABLE STATE, not
+      // to a blind "off" — the owner may have been USING Screen Sharing before
+      // us, and the old revert deactivated their service too (the mishap's
+      // amplifier).
+      console.error('  Restoring the pre-enable Screen Sharing state...');
+      // Print the rollback's own per-step outcomes (adversarial-review finding
+      // 3): a failed `pfctl -F rules` during rollback must be VISIBLE, not
+      // silently discarded — the unblock step is the one that ends the lockout.
+      const restoreResults = await runMacRemotePlan(realMacRemoteIo, planMacRemoteRestore(prior, tunnelInterface));
+      for (const r of restoreResults) console.error(`  ${r.ok ? '✓' : '⚠️  ROLLBACK STEP FAILED'} ${r.cmd} — ${r.why}`);
+      // The channel is rolled back — the config must not claim `enabled` over
+      // it (review finding 2b: a failed re-enable would otherwise leave
+      // enabled:true over a torn-down channel).
+      saveConfig({ ...config, remoteAccess: { ...config.remoteAccess, enabled: false, preEnable: prior } });
+      console.error(REMOTE_ACCESS_RECOVERY_RECIPE);
       process.exit(2);
     }
     for (const r of results) console.log(`✓ ${r.cmd} — ${r.why}`);
+    // 5945f239 — SELF-VERIFY. Exit codes and the PF read-back say nothing
+    // about whether screensharingd actually ACCEPTS CONNECTIONS after
+    // `-restart -agent`; the mishap printed "The channel is up" over a service
+    // that refused every reconnect. Poll the listener for a few seconds (the
+    // restart re-listens asynchronously) before declaring the channel up.
+    let landed: { accepting: boolean | null; failures: string[]; screenSharingLanded: boolean | null } | null = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 1000));
+      const [netstat, sharing, vncFile] = await Promise.all([
+        realMacRemoteIo.run('netstat', ['-an', '-p', 'tcp']),
+        realMacRemoteIo.run('defaults', ['read', REMOTE_MANAGEMENT_PLIST, 'ALLOW_SCREENSHARING']),
+        realMacRemoteIo.exists(VNC_SETTINGS_FILE),
+      ]);
+      landed = verifyMacRemoteEnableLanded({
+        netstatStdout: netstat.stdout,
+        netstatCode: netstat.code,
+        allowScreenSharing: sharing.stdout,
+        allowScreenSharingCode: sharing.code,
+        allowScreenSharingStderr: sharing.stderr,
+        vncCredentialPresent: vncFile,
+      });
+      if (landed.accepting === true) break;
+    }
+    // b9e45021 — the ARD access flag is a HARD gate, not a warning: a DEFINITE
+    // negative (flag read back 0 / never set) means kickstart granted to an
+    // account that cannot hold it (the sudo-defaulted "root" shape) — the old
+    // CLI printed its success line over exactly that state.
+    const flagDidNotLand = landed !== null && landed.screenSharingLanded === false;
+    if (!landed || landed.accepting !== true || flagDidNotLand) {
+      if (flagDidNotLand && landed !== null && landed.accepting === true) {
+        console.error('\n✗ SELF-CHECK FAILED: ALLOW_SCREENSHARING did not read back as 1 — kickstart');
+        console.error('  granted access to an account that cannot hold it (disabled or absent — the');
+        console.error('  b9e45021 "root" shape), so the channel is scoped to NOBODY. A listening port');
+        console.error('  over a wrong-principal grant is not a success; rolling back to the pre-enable');
+        console.error('  state...');
+      } else {
+        console.error('\n✗ SELF-CHECK FAILED: the service is NOT accepting connections after the restart');
+        console.error('  (screensharingd must be LISTENING on 5900 — a refusing service is the 5945f239');
+        console.error('  mishap shape, and "up" must never be printed over it). Rolling back to the');
+        console.error('  pre-enable state...');
+      }
+      for (const f of landed?.failures ?? []) console.error(`  - ${f}`);
+      // Same visible-outcome rollback as the failed-steps path (finding 3),
+      // and the same honest config state (finding 2b).
+      const restoreResults = await runMacRemotePlan(realMacRemoteIo, planMacRemoteRestore(prior, tunnelInterface));
+      for (const r of restoreResults) console.error(`  ${r.ok ? '✓' : '⚠️  ROLLBACK STEP FAILED'} ${r.cmd} — ${r.why}`);
+      saveConfig({ ...config, remoteAccess: { ...config.remoteAccess, enabled: false, preEnable: prior } });
+      console.error(REMOTE_ACCESS_RECOVERY_RECIPE);
+      process.exit(2);
+    }
+    for (const w of landed.failures) console.log(`⚠  landed with a warning: ${w}`);
+    // d81d129b — no more `tunnelOnly` in the saved config AT ALL. The old save
+    // wrote a hard-coded `tunnelOnly: false` ("the device cannot attest its own
+    // OUTBOUND broker binding"), and the poll then copied that flag into every
+    // advert — so no agent could ever emit `tunnel` and `remote-ready` was
+    // structurally unreachable. The binding is now PROBED LIVE on every poll
+    // (recorded interface must carry a tailnet-range address + the PF anchor
+    // must be enforced), so there is nothing to save: the config records the
+    // FACTS (account, interface), the probe supplies the truth.
     saveConfig({
       ...config,
       remoteAccess: {
         enabled: true,
         account,
         tunnelInterface,
-        // The device cannot attest its own OUTBOUND broker binding from a local
-        // probe, so this stays false until the broker path confirms it — which
-        // makes the fleet report "not ready" rather than a false green.
-        tunnelOnly: false,
+        // 55fbb889: the plan that just ran (as root) PROVED the scoping —
+        // step 1 asserts pf ON + the anchor referenced by the main ruleset
+        // (set -e: any failure aborts the enable), step 7 reads the anchor
+        // rules back. This record is the root-attested half the daemon
+        // composes the `tunnel` advert from, guarded by its continuous
+        // /etc/pf.conf anchor read and aged out after
+        // SCOPING_ATTESTATION_MAX_AGE_MS. The legacy `tunnelOnly` config echo
+        // is GONE from the schema (d81d129b) — the advert is measurement-
+        // driven now.
+        scoping: { scoped: true, verifiedAt: new Date().toISOString() },
+        preEnable: prior,
         enabledAt: new Date().toISOString(),
       },
     });
-    console.log('\nThe channel is up and firewalled to the tunnel.');
-    console.log('The fleet will show remote-ready: NO until the brokered tunnel binding is confirmed');
-    console.log('(that is deliberate — an unprovable exposure boundary never reads as ready).');
+    console.log('\n✓ SELF-CHECK PASSED: the service is LISTENING on 5900 and accepting connections.');
+    console.log('The channel is up and firewalled to the tunnel.');
+    // d81d129b — the completion line is now TRUE state, not a permanent
+    // not-ready: probe the binding once here and say what the fleet will
+    // actually show (it re-proves on every poll, so this can flip back when
+    // the tunnel drops — never a stale green).
+    const postSnap = await probeMacRemoteAccess(realMacRemoteIo, { tunnelInterface });
+    if (tunnelAdvertProven(postSnap)) {
+      console.log(`The fleet will show remote-ready: YES — ${tunnelInterface} carries a tailnet address`);
+      console.log('and the PF scoping is enforced (re-proven on every poll; if the tunnel drops, the');
+      console.log('device flips back to not-ready until it returns).');
+      console.log('The scoping record the unprivileged daemon composes from ages out after ' +
+        `${Math.round(SCOPING_ATTESTATION_MAX_AGE_MS / (24 * 60 * 60 * 1000))} days — re-verify any time with`);
+      console.log(`  sudo ${MAC_AGENT_CLI_QUOTED.slice(1, -1)} remote-access status`);
+    } else {
+      console.log(`The fleet will show remote-ready: NO — the binding is not proven yet:`);
+      console.log(`  ${tunnelInterface} must carry a tailnet-range address (100.64.0.0/10 or`);
+      console.log('  fd7a:115c:a1e0::/48) and the PF anchor must stay enforced. A tunnel (e.g.');
+      console.log('  Tailscale) must be UP on that interface — no tunnel ships with the agent');
+      console.log('  (docs/UNATTENDED_DEVICES.md §10.4). Run `remote-access status` for the cause.');
+    }
+    // 5945f239 — the honest capability report the mishap lacked at completion:
+    // say what this does NOT give (the agent still cannot type at a login
+    // window — prelogin_input stays unavailable) and what the owner just lost
+    // (their old connection path is now refused by design).
+    console.log('');
+    console.log('Honest limits, stated at completion:');
+    console.log('  - the Digby agent STILL cannot type at the login window — prelogin_input stays');
+    console.log('    unavailable; this channel serves an OPERATOR through the tunnel, not the agent.');
+    console.log(`  - connections NOT arriving on ${tunnelInterface} are refused by design. A Screen`);
+    console.log('    Sharing session over your LAN will no longer connect — that is the boundary working.');
+    console.log(`  - if this ever goes wrong: the recovery recipe is printed by a failed enable, and in`);
+    console.log('    docs/UNATTENDED_DEVICES.md §10.4 (SSH: unblock the PF anchor, kickstart -activate).');
     return;
   }
 
@@ -1679,31 +2178,71 @@ async function remoteAccessCli(argv: string[]): Promise<void> {
       console.error(revokeRefusal.replace('enable <account> [tunnelInterface]', 'disable'));
       process.exit(1);
     }
-    const steps = planMacRemoteRevert(iface);
+    // 5945f239 — restore, not blind revoke. When the enable recorded the
+    // owner's pre-enable state, `disable` puts the machine BACK where it was:
+    // a Mac whose Screen Sharing was ON keeps it ON (account auth, network
+    // unblocked) instead of having our revoke turn off a service the owner
+    // was using. The historical full revoke remains the path for a machine
+    // with no recorded prior state.
+    const prior = config.remoteAccess?.preEnable ?? null;
+    const restoringPriorOn = prior?.screenSharingWasEnabled === true;
+    const steps = prior ? planMacRemoteRestore(prior, iface) : planMacRemoteRevert(iface);
     const results = await runMacRemotePlan(realMacRemoteIo, steps);
     for (const r of results) console.log(`${r.ok ? '✓' : '⚠️ '} ${r.cmd} — ${r.why}`);
-    // VERIFY rather than assume: read the three surfaces back.
-    const [sharing, anchor] = await Promise.all([
-      realMacRemoteIo.run('defaults', ['read', '/Library/Preferences/com.apple.RemoteManagement', 'ALLOW_SCREENSHARING']),
+    // VERIFY rather than assume: read the surfaces back (netstat joins the
+    // battery for the restore branch — the listener is the fact that was
+    // missing when "off"/"restored" was printed over a refusing service).
+    const [sharing, anchor, netstat] = await Promise.all([
+      realMacRemoteIo.run('defaults', ['read', REMOTE_MANAGEMENT_PLIST, 'ALLOW_SCREENSHARING']),
       realMacRemoteIo.run('pfctl', ['-a', 'com.digby.brokered', '-sr']),
+      realMacRemoteIo.run('netstat', ['-an', '-p', 'tcp']),
     ]);
     const vncExists = await realMacRemoteIo.exists(VNC_SETTINGS_FILE);
-    const check = verifyMacRemoteRevert({
-      allowScreenSharing: sharing.stdout,
-      vncFileExists: vncExists,
-      anchorRules: anchor.stdout,
-    });
+    const check = prior
+      ? verifyMacRemoteRestore({
+          netstatStdout: netstat.stdout,
+          netstatCode: netstat.code,
+          allowScreenSharing: sharing.stdout,
+          allowScreenSharingCode: sharing.code,
+          allowScreenSharingStderr: sharing.stderr,
+          vncFileExists: vncExists,
+          anchorRules: anchor.stdout,
+          expectScreenSharingOn: restoringPriorOn,
+        })
+      : verifyMacRemoteRevert({
+          allowScreenSharing: sharing.stdout,
+          vncFileExists: vncExists,
+          anchorRules: anchor.stdout,
+        });
     saveConfig({
       ...config,
-      remoteAccess: { enabled: false, account: config.remoteAccess?.account, tunnelInterface: iface },
+      remoteAccess: {
+        enabled: false,
+        account: config.remoteAccess?.account,
+        tunnelInterface: iface,
+        // Keep the last recorded pre-enable state: it is the honest audit
+        // record of what this machine had before the channel existed.
+        preEnable: config.remoteAccess?.preEnable,
+        // 55fbb889: the scoping record dies with the channel — a revoked
+        // device must never keep advertising a root-verified scoping.
+        scoping: undefined,
+      },
     });
     if (check.clean) {
-      console.log('\n✓ Revoked and VERIFIED: the service is off, the credential file is gone, and the');
-      console.log('  firewall anchor no longer passes 5900.');
+      if (restoringPriorOn) {
+        console.log('\n✓ Removed the brokered channel and VERIFIED: 5900 is unblocked everywhere, the');
+        console.log('  dedicated credential is gone, and YOUR Screen Sharing is ON again (account auth)');
+        console.log('  and LISTENING. If you had more users allowed than the brokered account, re-check');
+        console.log('  System Settings → Sharing; the prior access list is not restorable from here.');
+      } else {
+        console.log('\n✓ Revoked and VERIFIED: the service is off, the credential file is gone, and the');
+        console.log('  firewall anchor no longer passes 5900.');
+      }
     } else {
       console.error('\n⚠️  Revoked, but VERIFICATION FOUND REMAINDERS:');
       for (const r of check.remaining) console.error(`  - ${r}`);
       console.error(`  Re-run \`${MAC_AGENT_CLI_QUOTED} remote-access disable\`, or remove these by hand.`);
+      console.error(REMOTE_ACCESS_RECOVERY_RECIPE);
       process.exit(2);
     }
     return;
@@ -1763,7 +2302,29 @@ function readSecret(promptText: string): Promise<string> {
   });
 }
 
-function status(): void {
+// a52f7c08: the running-agent stamp is the only local, no-network record of
+// the DAEMON's identity/liveness (written first-thing by runLoop, so a live
+// stamp names the launchd DigbyAgent process whose TCC context is its own —
+// the one actually reading chat.db for the platform). Used by the CLI
+// diagnostics to report daemon state without guessing at TCC.
+function daemonStateLine(): string {
+  const stamp = readRunningAgentStamp();
+  if (!stamp || !(stamp.pid > 0)) {
+    return 'no running-agent stamp — the daemon is not polling on this Mac (fresh install, or it never ran)';
+  }
+  let alive = false;
+  try {
+    process.kill(stamp.pid, 0);
+    alive = true;
+  } catch (e: any) {
+    alive = e?.code === 'EPERM'; // alive, owned by another user
+  }
+  return alive
+    ? `running (v${stamp.version}, pid ${stamp.pid}) — its own chat.db reads are the authoritative FDA verdict`
+    : `stamped v${stamp.version} pid ${stamp.pid}, but that pid is not alive — the daemon looks down (a separate problem from Full Disk Access)`;
+}
+
+async function status(): Promise<void> {
   const config = loadConfig();
   console.log(`Digby iMessage agent v${AGENT_VERSION}`);
   console.log(`Config: ${configPath()}`);
@@ -1772,8 +2333,49 @@ function status(): void {
   } else {
     console.log(`State:  paired → ${config.apiBaseUrl}  (agentId ${config.agentId})`);
   }
-  const access = checkAccess();
-  console.log(`chat.db access: ${access.ok ? 'OK' : 'DENIED — ' + access.error}`);
+  // c3c85c5b: TCC attributes the chat.db probe to the responsible process —
+  // this CLI process's context is the launching shell's Terminal, NOT the
+  // daemon's. Ask the daemon for its own verdict first; only when it is
+  // unreachable report this shell's read, clearly labelled as such.
+  const daemon = await askAgentControl('chatdb');
+  const daemonResult =
+    daemon && daemon.ok === true && daemon.result && typeof daemon.result === 'object'
+      ? (daemon.result as { ok?: boolean; error?: string; pid?: number; version?: string })
+      : null;
+  if (daemonResult) {
+    const pid = typeof daemonResult.pid === 'number' ? daemonResult.pid : null;
+    const ver = typeof daemonResult.version === 'string' ? daemonResult.version : AGENT_VERSION;
+    if (daemonResult.ok === true) {
+      console.log(`chat.db access (daemon pid ${pid ?? '?'}, v${ver}): OK`);
+    } else {
+      console.log(`chat.db access (daemon pid ${pid ?? '?'}, v${ver}): DENIED — ${daemonResult.error || 'unknown'} (authoritative)`);
+    }
+  } else if (daemon && daemon.ok === false && typeof daemon.error === 'string') {
+    // c3c85c5b: the daemon ANSWERED but its chatdb op errored — label that
+    // honestly; "daemon not running" would misreport a reachable daemon.
+    console.log(`chat.db access: UNKNOWN — the daemon is reachable but its probe failed: ${daemon.error}`);
+  } else {
+    // Daemon unreachable: this shell's read is the only local evidence and it
+    // is NOT the daemon's verdict (c3c85c5b). a52f7c08's attribution labels
+    // (folded): a Terminal/SSH read is charged to the LAUNCHING app — label
+    // it instead of instructing a Full Disk Access change that may already
+    // be correct.
+    const access = checkAccess();
+    if (access.ok) {
+      console.log("chat.db access: OK ⚠ daemon not running — this is this shell's context, not the daemon's (c3c85c5b)");
+      return;
+    }
+    const ctx = cliTccAttribution();
+    if (ctx.inherited && ctx.label) {
+      console.log(`chat.db access: DENIED from this shell (observed: ${access.raw || 'chat.db could not be opened'})`);
+      console.log(`  Attribution: macOS charges this read to ${ctx.label}, which does not hold Full Disk`);
+      console.log(`  Access — this is NOT evidence about the DigbyAgent daemon's grant.`);
+      console.log(`  Daemon: ${daemonStateLine()}.`);
+      console.log(`  Authoritative verdict: the daemon's own reads — Digby → Account → Integrations → iMessage.`);
+    } else {
+      console.log(`chat.db access: DENIED — ${access.error} ⚠ daemon not running — the above is this shell's context, not the daemon's (c3c85c5b)`);
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -1786,16 +2388,100 @@ async function main(): Promise<void> {
       await runLoop();
       break;
     case 'status':
-      status();
+      await status();
       break;
-    // Full Disk Access probe for THIS executable (ticket 51d8dbe0): install.sh
+    // ── digby-agent doctor (ticket c3c85c5b) ─────────────────────────────────
+    // The authoritative permission self-report: asks the daemon to evaluate
+    // every verdict in ITS TCC context; falls back to a clearly-labelled
+    // cli-context report (with the loud daemon-down warning) when it is
+    // unreachable. --json emits the stable machine shape; --open <pane>
+    // opens a Privacy & Security pane through the never-silent fallback
+    // chain. See doctor.ts.
+    case 'doctor':
+      await doctorCli(process.argv.slice(3));
+      break;
+    // Full Disk Access probe for the agent's grant (ticket 51d8dbe0): install.sh
     // runs it under the DigbyAgent binary so the add-the-file dance is only
     // walked when the grant is actually missing. Exits 0 when chat.db opens
-    // (granted), 3 when denied. Never touches the network.
+    // (granted), 3 when the DAEMON answers denied. Never touches the network.
+    //
+    // c3c85c5b: TCC attributes the probe to the RESPONSIBLE process — a
+    // probe run from Terminal measures the launching shell's Terminal
+    // context, not the launchd-run DigbyAgent daemon that holds the grant,
+    // so the old in-process check printed FDA_MISSING on a fully-granted
+    // Mac. The daemon is asked FIRST (3× retry: install.sh probes right
+    // after `launchctl load`, racing the socket's first listen); only when
+    // it is unreachable does this process's own read decide — and a shell
+    // denial then reports FDA_UNVERIFIED (exit 4, NEW), never a fake
+    // verified MISSING. The verdict/exit contract is the PURE
+    // fdaCheckVerdict (doctor.ts), pinned by the c3c85c5b suite.
     case 'fda-check': {
-      const access = checkAccess();
-      console.log(access.ok ? 'FDA_OK' : `FDA_MISSING: ${access.error || 'unknown'}`);
-      process.exit(access.ok ? 0 : 3);
+      const daemon = await askAgentControl('chatdb');
+      let daemonVerdict: { ok: boolean; error?: string; pid?: number; probeFailed?: boolean } | null = null;
+      if (daemon && daemon.ok === true && daemon.result && typeof daemon.result === 'object') {
+        const r = daemon.result as { ok?: boolean; error?: string; pid?: number };
+        daemonVerdict = {
+          ok: r.ok === true,
+          error: typeof r.error === 'string' ? r.error : undefined,
+          pid: typeof r.pid === 'number' ? r.pid : undefined,
+        };
+      } else if (daemon && daemon.ok !== true) {
+        // The daemon ANSWERED, but the op itself errored — report its error
+        // rather than silently falling back to the shell's context, which
+        // would misreport a reachable daemon as unreachable. Review round 2
+        // (m2): a reachable-but-errored probe is an UNKNOWN, never an
+        // authoritative FDA_MISSING — the probeFailed flag routes
+        // fdaCheckVerdict to FDA_UNVERIFIED (exit 4), so install.sh never
+        // walks the add-the-file dance over a failed probe.
+        daemonVerdict = {
+          ok: false,
+          probeFailed: true,
+          error: `agent control op failed: ${typeof daemon.error === 'string' ? daemon.error : 'unknown'}`,
+        };
+      }
+      const shell = checkAccess();
+      const verdict = fdaCheckVerdict({
+        daemon: daemonVerdict,
+        shell: { ok: shell.ok, error: shell.error },
+        sockPath: agentControlSocketPath(),
+      });
+      console.log(verdict.label);
+      if (verdict.exitCode === 4) {
+        // a52f7c08 (folded into the c3c85c5b daemon-first route): when the
+        // verdict could not be established, print the SAME diagnostics the
+        // attribution fix introduced — the likely responsible process and
+        // the daemon's stamp state — now only on the unverified path.
+        const ctx = cliTccAttribution();
+        if (ctx.inherited && ctx.label) {
+          console.log(`  macOS charges this read to the launching app (likely ${ctx.label}), which does not hold Full Disk Access.`);
+        }
+        console.log(`  Daemon: ${daemonStateLine()}.`);
+        console.log(`  Authoritative verdict: the daemon's own reads — Digby → Account → Integrations → iMessage.`);
+      }
+      process.exit(verdict.exitCode);
+    }
+    // ── calendar_consent_status, CLI surface (tickets c3c85c5b + 2f775bfa,
+    // merged) ── Docs named this command for weeks while the CLI fell
+    // through to the banner — it only existed in the backend-RPC dispatch
+    // above. The CLI asks the DAEMON first (control-socket op of the same
+    // name → the shared snapshot), because the episode it reports was
+    // observed in the DAEMON's EventKit/consent context; when the daemon is
+    // unreachable it falls back to the same NON-REQUESTING body evaluated in
+    // this process (2f775bfa), so consent stays diagnosable by command even
+    // while the agent loop is down — labelled with the context it was read
+    // in.
+    case 'calendar_consent_status': {
+      const r = await askAgentControl('calendar_consent_status');
+      if (r && r.ok === true && r.result !== undefined) {
+        console.log(JSON.stringify(r.result, null, 2));
+      } else {
+        const report = await calendarConsentStatusReport();
+        console.log(JSON.stringify(report, null, 2));
+        console.error(
+          `⚠ the daemon is not reachable — the above is this CLI process's own consent context, not the daemon's (c3c85c5b). Start it: ${daemonStartHint()}`,
+        );
+      }
+      break;
     }
     // ── "Unattended / Autonomous use" preset (2026-10-28) ──────────────────
     // `status`   — read-only verdict (what the fleet sees), no changes.
@@ -1837,7 +2523,10 @@ async function main(): Promise<void> {
       process.exit(await runWatchdog(agentRoot, backupDir, deadlineMs));
     }
     default:
-      console.log('Usage: digby-agent <pair|run|status|selftest|fda-check|update-watchdog>');
+      // c3c85c5b: the banner renders from cli-commands.ts (CLI_COMMANDS —
+      // the single source, carrying 2f775bfa's exact sub-parser syntax), so
+      // it names every implemented subcommand.
+      console.log(usageBanner());
       process.exit(1);
   }
 }
