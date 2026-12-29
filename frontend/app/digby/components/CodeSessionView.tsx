@@ -116,8 +116,7 @@ import { useResizable } from '@/lib/use-resizable';
 import { PANEL_MAX_PX, livePanelMaxWidth, panelMaxWidthForViewport, panelMaximizeAction, sidebarOpenWidthPx } from '@/lib/panel-size';
 import { usePanelViewport } from '@/lib/use-panel-viewport';
 import { usePolling } from '@/lib/use-polling';
-import ChatComposer, { COMPOSER_TOOL_BTN } from './ChatComposer';
-import ComposerAttachMenu from './ComposerAttachMenu';
+import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN } from './ChatComposer';
 import GhostComposerToggle from './GhostComposerToggle';
 import ChatModelPicker from './ChatModelPicker';
 // CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
@@ -173,7 +172,7 @@ import { useMinimalView, isMinimalHidden, minimalNoteLabel, groupMinimalNotes } 
 import { MinimalNoteLine } from './MinimalNoteLine';
 
 import {
-  Loader2, FolderGit2, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, CalendarClock,
+  Plus, Loader2, FolderGit2, FolderUp, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, CalendarClock,
   FileText, Mic, MicOff, Brain, Globe, LayoutDashboard, Network,
 } from 'lucide-react';
 
@@ -5899,11 +5898,20 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   callers (optionalAuthenticate → ownerUserId null) and the
                   chatless /stream send carries uploadId params, so nothing
                   about the posture was backend-enforced. */}
-              <ComposerAttachMenu
-                onPickFiles={() => fileInputRef.current?.click()}
-                onPickFolder={() => folderInputRef.current?.click()}
-                filesTitle={plain ? tComposer('addFiles') : tComposer('addFilesCoding')}
-              />
+              <button type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className={COMPOSER_ATTACH_BTN}
+                title={plain ? tComposer('addFiles') : tComposer('addFilesCoding')}
+                aria-label={tComposer('attachFiles')}>
+                <Plus className="size-[17px]" strokeWidth={1.75} />
+              </button>
+              <button type="button"
+                onClick={() => folderInputRef.current?.click()}
+                className={COMPOSER_TOOL_BTN}
+                title={tComposer('addFolder')}
+                aria-label={tComposer('attachFolder')}>
+                <FolderUp className="size-[16px]" strokeWidth={1.75} />
+              </button>
               {/* Ghost mode (2026-10-22) — the ONE ghost toggle beside the
                   composer (integ/ghost-composer: #1897's signed-in toggle and
                   the feat/ghost-composer-toggle branch merged into this one
