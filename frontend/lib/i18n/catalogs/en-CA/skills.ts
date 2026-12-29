@@ -8,6 +8,7 @@ const skills = {
   // Sections
   sectionsAria: 'Skills sections',
   sectionMine: 'My skills',
+  sectionHub: 'Discover',
   sectionSuggested: 'Suggested',
   sectionRegistry: 'Registry',
 
@@ -288,6 +289,49 @@ const skills = {
   revSource_rollback: 'Rollback',
   revSource_pre_rollback: 'Safety backup',
   revSource_other: 'Updated',
+
+  // Skill pins & overlap merge curator
+  pinSkill: 'Pin',
+  unpinSkill: 'Unpin',
+  pinAria: 'Pin {name} to protect from curator',
+  unpinAria: 'Unpin {name}',
+  pinnedBadge: 'Pinned',
+  pinnedToast: 'Pinned {name} — protected from retirement and merging',
+  unpinnedToast: 'Unpinned {name}',
+  pinFailed: 'Could not update pin state. Try again.',
+  curatorMergeHeading: 'Overlapping skills',
+  curatorMergeBtn: 'Merge into {name}',
+  curatorMergeAria: 'Merge {secondary} into {primary}',
+  curatorKeepBothBtn: 'Keep both',
+  curatorKeepBothAria: 'Keep both {primary} and {secondary}',
+  curatorMergedToast: 'Merged {secondary} into {primary} (backups saved in History)',
+  curatorDismissedToast: 'Keeping both {primary} and {secondary}',
+  curatorMergeFailed: 'Could not merge those skills. Try again.',
+
+  // Public Skills Hub & URL import (Discover tab)
+  hubIntro: 'Browse vetted open-standard SKILL.md workflows or preview any allowlisted HTTPS URL (agentskills.io or GitHub) with a full security scan before installing.',
+  hubUrlHeading: 'Import from URL',
+  hubUrlHelp: 'Paste a GitHub, raw.githubusercontent.com, or agentskills.io SKILL.md URL to scan and preview before saving.',
+  hubUrlPlaceholder: 'https://github.com/owner/repo/blob/main/SKILL.md',
+  hubUrlAria: 'Remote SKILL.md URL',
+  hubUrlRequired: 'Enter an HTTPS SKILL.md URL first.',
+  hubPreviewBtn: 'Preview & scan',
+  hubPreviewFailed: 'Could not fetch or parse that remote SKILL.md URL.',
+  hubInstallBtn: 'Install',
+  hubInstalledBadge: 'Installed',
+  hubInstalledToast: 'Installed {name} into My skills',
+  hubInstallFailed: 'Could not install that skill. Try again.',
+  hubSearchPlaceholder: 'Search skills by task, stack, or topic…',
+  hubSearchAria: 'Search Skills Hub',
+  hubSearchBtn: 'Search',
+  hubCategoriesAria: 'Filter skills by category',
+  hubCategoryAll: 'All',
+  hubLiveGithubToggle: 'Include live GitHub search',
+  hubLiveUnavailable: 'Live GitHub search is unavailable right now — showing curated offline skills.',
+  hubSourceGithub: 'GitHub',
+  hubLoading: 'Loading Skills Hub',
+  hubLoadError: "Couldn't load the Skills Hub.",
+  hubEmpty: 'No matching skills found. Try another keyword or paste a SKILL.md URL above.',
 } as const;
 
 export default skills;

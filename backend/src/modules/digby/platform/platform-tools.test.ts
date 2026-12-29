@@ -369,6 +369,7 @@ const EXPECTED_TOOLS = [
   'local_list_files', 'local_read_file', 'local_search_files', 'local_write_file',
   // Chat capabilities (platform/chat-capability-tools.ts)
   'get_chat_capabilities', 'set_chat_capability',
+  'list_agents', 'manage_agent',
 ];
 
 function makeCtx(overrides: Partial<ToolContext> = {}, approvals: Array<'allow' | 'always' | 'deny'> = []) {

@@ -5,6 +5,7 @@ import type en from '../en-CA/skills';
 const skills: NamespaceTranslation<typeof en> = {
   sectionsAria: 'Sections des compétences',
   sectionMine: 'Mes compétences',
+  sectionHub: 'Découvrir',
   sectionSuggested: 'Suggérées',
   sectionRegistry: 'Registre',
 
@@ -280,6 +281,49 @@ const skills: NamespaceTranslation<typeof en> = {
   revSource_rollback: 'Restauration',
   revSource_pre_rollback: 'Copie de sécurité',
   revSource_other: 'Mise à jour',
+
+  // Épinglage et fusion des compétences redondantes
+  pinSkill: 'Épingler',
+  unpinSkill: 'Désépingler',
+  pinAria: 'Épingler {name} pour la protéger du conservateur',
+  unpinAria: 'Désépingler {name}',
+  pinnedBadge: 'Épinglée',
+  pinnedToast: '{name} épinglée — protégée contre le retrait et la fusion',
+  unpinnedToast: '{name} désépinglée',
+  pinFailed: 'Impossible de modifier l’épinglage. Réessayez.',
+  curatorMergeHeading: 'Compétences redondantes',
+  curatorMergeBtn: 'Fusionner dans {name}',
+  curatorMergeAria: 'Fusionner {secondary} dans {primary}',
+  curatorKeepBothBtn: 'Garder les deux',
+  curatorKeepBothAria: 'Garder {primary} et {secondary}',
+  curatorMergedToast: '{secondary} fusionnée dans {primary} (sauvegardes dans Historique)',
+  curatorDismissedToast: '{primary} et {secondary} conservées séparément',
+  curatorMergeFailed: 'Impossible de fusionner ces compétences. Réessayez.',
+
+  // Catalogue public de compétences et importation par URL (onglet Découvrir)
+  hubIntro: 'Parcourez des modèles SKILL.md vérifiés ou prévisualisez toute URL HTTPS autorisée (agentskills.io ou GitHub) avec analyse de sécurité avant installation.',
+  hubUrlHeading: 'Importer depuis une URL',
+  hubUrlHelp: 'Collez une URL SKILL.md de GitHub, raw.githubusercontent.com ou agentskills.io pour l’analyser avant de l’enregistrer.',
+  hubUrlPlaceholder: 'https://github.com/owner/repo/blob/main/SKILL.md',
+  hubUrlAria: 'URL SKILL.md distante',
+  hubUrlRequired: 'Saisissez d’abord une URL HTTPS SKILL.md.',
+  hubPreviewBtn: 'Prévisualiser',
+  hubPreviewFailed: 'Impossible de récupérer ou d’analyser ce fichier SKILL.md distant.',
+  hubInstallBtn: 'Installer',
+  hubInstalledBadge: 'Installée',
+  hubInstalledToast: '{name} installée dans Mes compétences',
+  hubInstallFailed: 'Impossible d’installer cette compétence. Réessayez.',
+  hubSearchPlaceholder: 'Rechercher par tâche, technologie ou sujet…',
+  hubSearchAria: 'Rechercher dans le catalogue de compétences',
+  hubSearchBtn: 'Rechercher',
+  hubCategoriesAria: 'Filtrer les compétences par catégorie',
+  hubCategoryAll: 'Toutes',
+  hubLiveGithubToggle: 'Inclure la recherche GitHub en direct',
+  hubLiveUnavailable: 'Recherche GitHub en direct indisponible — affichage du catalogue local vérifié.',
+  hubSourceGithub: 'GitHub',
+  hubLoading: 'Chargement du catalogue de compétences',
+  hubLoadError: 'Impossible de charger le catalogue de compétences.',
+  hubEmpty: 'Aucune compétence correspondante. Essayez un autre mot-clé ou collez une URL SKILL.md ci-dessus.',
 };
 
 export default skills;

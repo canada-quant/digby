@@ -402,6 +402,10 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // each project at most every 7 d. The repo file is never touched (the cron box has no worktree).
   // DB + utility model only — NOT volume-bound. Kill switch LEARNINGS_DREAM_DISABLED=1 (read inside).
   { id: 'learnings-dream', intervalSec: 86400 },
+  // skill-curator: daily non-destructive sweep over users' personal SKILL.md libraries — computes overlap
+  // merge proposals and caches per-user curator summaries in context-store (never mutates/deletes skills).
+  // DB-only — NOT volume-bound.
+  { id: 'skill-curator', intervalSec: 86400 },
   // merge-intents (MERGE-INTENT-AWAIT 2026-10-20): the harness-owned waits — every 2 min it re-runs every merge
   // gate on the exact head of each queued merge intent (≤ 10 a pass; a PR read + a check-runs read each, the full
   // gate only once CI is complete) and merges at green, then re-probes the await_condition wakes (≤ 20 a pass);
@@ -694,6 +698,11 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runLearningsDreamCycle } = await import('./modules/digby/coding/learnings-dream');
       const r = await runLearningsDreamCycle(); // never throws; a no-op under LEARNINGS_DREAM_DISABLED=1
       return `learnings dream: ${r.projects} project(s), ${r.clusters} cluster(s), ${r.absorbed} absorbed`;
+    },
+    'skill-curator': async () => {
+      const { runSkillCuratorSweepOnce } = await import('./modules/digby/skills/skill-curator.service');
+      const r = await runSkillCuratorSweepOnce(); // never throws; non-destructive summary sweep only
+      return `skill curator: ${r.usersExamined} user(s), ${r.usersWithOverlaps} with overlaps (${r.overlapPairsFound} pair(s))`;
     },
     meetings: async () => {
       // SUP-4: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.

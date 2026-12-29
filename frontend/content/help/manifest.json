@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-28T22:13:21.593Z",
+  "generatedAt": "2026-12-29T02:07:12.572Z",
   "docs": [
     {
       "slug": "self-host",
@@ -798,6 +798,11 @@
           "depth": 3,
           "text": "Boundary — what this server is, and what it is not",
           "id": "boundary--what-this-server-is-and-what-it-is-not"
+        },
+        {
+          "depth": 3,
+          "text": "Remote MCP over HTTPS (/mcp behind TLS reverse proxy)",
+          "id": "remote-mcp-over-https-mcp-behind-tls-reverse-proxy"
         },
         {
           "depth": 2,

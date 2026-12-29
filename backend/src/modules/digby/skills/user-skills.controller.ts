@@ -33,6 +33,13 @@ import {
   updateUserSkill,
 } from './user-skills.service';
 import { fetchAndVerifySkillFromUrl } from './skill-url-import';
+import { previewSkillFromUrl, searchSkillHub } from './skill-hub.service';
+import {
+  dismissSkillOverlap,
+  enrichCuratorReportWithOverlaps,
+  mergeOverlappingSkills,
+  setSkillPinned,
+} from './skill-curator.service';
 import { sendScanError } from './skill-scan-records';
 import {
   applySkillCuratorAction,
@@ -136,10 +143,11 @@ export async function deleteSkill(req: AuthRequest, res: Response, next: NextFun
   }
 }
 
-/** GET /skills/roi — per-skill ROI metrics and non-destructive 90-day curator report. */
+/** GET /skills/roi — per-skill ROI metrics and non-destructive 90-day curator report (with overlap & pin enrichment). */
 export async function getSkillRoi(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const report = await curateSkillsReport(req.user!.id);
+    const base = await curateSkillsReport(req.user!.id);
+    const report = await enrichCuratorReportWithOverlaps(req.user!.id, base);
     res.json({ success: true, data: report });
   } catch (error) {
     next(error);
@@ -163,12 +171,72 @@ export async function recordSkillRoiOutcome(req: AuthRequest, res: Response, nex
   }
 }
 
-/** GET /skills/curator — non-destructive 90-day skill curator report. */
+/** GET /skills/curator — non-destructive skill curator report (ROI retirement/edit + overlap merge proposals + pins). */
 export async function getSkillCurator(req: AuthRequest, res: Response, next: NextFunction) {
   try {
-    const report = await curateSkillsReport(req.user!.id);
+    const base = await curateSkillsReport(req.user!.id);
+    const report = await enrichCuratorReportWithOverlaps(req.user!.id, base);
     res.json({ success: true, data: report });
   } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /skills/curator/merge — safely merge two overlapping user skills with SHA-256 rollback backups. */
+export async function postSkillCuratorMerge(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { primaryId, secondaryId } = req.body;
+    const result = await mergeOverlappingSkills(req.user!.id, primaryId, secondaryId);
+    res.json({ success: true, data: result });
+  } catch (error) {
+    if (sendScanError(res, error)) return;
+    next(error);
+  }
+}
+
+/** POST /skills/curator/dismiss-overlap — dismiss an overlap proposal ("Keep both") until either skill changes. */
+export async function postSkillCuratorDismissOverlap(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { primaryId, secondaryId } = req.body;
+    const result = await dismissSkillOverlap(req.user!.id, primaryId, secondaryId);
+    res.json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /skills/:id/pin — pin or unpin an owned skill to protect it from curator retirement/merge. */
+export async function postSkillPin(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const result = await setSkillPinned(req.user!.id, String(req.params.id), Boolean(req.body.pinned));
+    res.json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /skills/hub — search curated + optional live public GitHub SKILL.md entries. */
+export async function getSkillHub(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+    const category = typeof req.query.category === 'string' ? req.query.category : undefined;
+    const liveRaw = typeof req.query.live === 'string' ? req.query.live.toLowerCase() : '';
+    const liveGitHub = liveRaw === '1' || liveRaw === 'true';
+    const limit = typeof req.query.limit === 'number' ? req.query.limit : undefined;
+    const result = await searchSkillHub({ query, category, liveGitHub, limit });
+    res.json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /skills/hub/preview — fetch, parse, and security-scan a remote SKILL.md URL without saving. */
+export async function postSkillHubPreview(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const preview = await previewSkillFromUrl(req.body.url);
+    res.json({ success: true, data: preview });
+  } catch (error) {
+    if (sendScanError(res, error)) return;
     next(error);
   }
 }

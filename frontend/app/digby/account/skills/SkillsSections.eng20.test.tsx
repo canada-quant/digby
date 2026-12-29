@@ -1,24 +1,33 @@
 // @vitest-environment jsdom
 /**
  * Account → Skills (ENG-20) RENDERED into a real DOM against mocked APIs.
- * Pins: the three sections (My skills / Suggested with its pending count /
- * Registry) and the ?section= deep link; scan badges on My skills; a save the
- * scan blocks shows the findings in the form; the suggestion review (edit,
- * accept → a skill in My skills, reject, a blocked accept shows findings, the
- * source chat link and the agent label); the registry (install pinned, the
- * update notice and update, a tampered install's refusal); and an fr-CA render.
+ * Pins: the four sections (My skills / Built-in / Suggested with its pending
+ * count / Registry) and the ?section= deep link; scan badges on My skills; a
+ * save the scan blocks shows the findings in the form; the suggestion review
+ * (edit, accept → a skill in My skills, reject, a blocked accept shows
+ * findings, the source chat link); the registry (install pinned, the update
+ * notice and update, a tampered install's refusal); the BUILT-IN library
+ * (grouped by kind, coding-only marker, view, hide / show, "Make it mine",
+ * switched off on the server).
+ *
+ * Ported from the public repo (canada-quant/digby 3a57e9c, PR #132 — ENG-20);
+ * private had no i18n catalogs then (the fr-CA render was dropped) — it has
+ * them now (lane P3), so the fr-CA leg is back (PR #136 follow-up); no named
+ * agents (the agent label case is dropped); the Built-in cases are private.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act, createElement, type ReactElement } from 'react';
 
-const skillsApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), create: vi.fn(), importSkillMd: vi.fn(), update: vi.fn(), remove: vi.fn() }));
+const skillsApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), create: vi.fn(), importSkillMd: vi.fn(), importFromUrl: vi.fn(), setPinned: vi.fn(), update: vi.fn(), remove: vi.fn() }));
 const suggestionsApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), update: vi.fn(), accept: vi.fn(), reject: vi.fn(), remove: vi.fn() }));
 const registryApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), install: vi.fn(), update: vi.fn(), uninstall: vi.fn() }));
+const libraryApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), setHidden: vi.fn() }));
+const hubApi = vi.hoisted(() => ({ search: vi.fn(), previewUrl: vi.fn() }));
 vi.mock('@/lib/api/skills', async (orig) => {
   const real = await orig<typeof import('@/lib/api/skills')>();
-  return { ...real, skillsApi, skillSuggestionsApi: suggestionsApi, skillRegistryApi: registryApi };
+  return { ...real, skillsApi, skillSuggestionsApi: suggestionsApi, skillRegistryApi: registryApi, skillLibraryApi: libraryApi, skillHubApi: hubApi };
 });
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message: vi.fn(), warning: vi.fn() }));
 vi.mock('sonner', () => ({ toast: mockToast }));
@@ -46,6 +55,11 @@ const SUG = (n: number, name: string, over: Record<string, unknown> = {}) => ({
   sourceChatId: 'chat-9', agent: null, acceptedSkillId: null, createdAt: '2026-11-20T10:00:00.000Z', decidedAt: null,
   scan: { verdict: 'clean', counts: { block: 0, warn: 0 } }, ...over,
 });
+const LIB = [
+  { name: 'slide-deck', description: 'Build a presentation as a real .pptx deck.', category: 'Documents & data', surface: 'any', version: 'abcdef012345', hidden: false, customized: false },
+  { name: 'email-draft', description: 'Draft a clear email.', category: 'Research & writing', surface: 'any', version: 'abcdef012345', hidden: true, customized: false },
+  { name: 'code-review', description: 'Review a change.', category: 'Coding', surface: 'coding', version: 'abcdef012345', hidden: false, customized: true },
+];
 const REG = (n: number, name: string, over: Record<string, unknown> = {}) => ({
   id: ID(200 + n), name, description: `Registry ${name}.`,
   latest: { id: ID(300 + n), version: '1.0.0', author: 'Ada Admin', createdAt: null, source: 'published', importedFrom: null, signature: 'verified', state: 'ok', keyId: 'ed25519:0123456789abcdef', scan: { verdict: 'clean', counts: { block: 0, warn: 0 } } },
@@ -85,10 +99,29 @@ const axiosError = (status: number, data: unknown) => Object.assign(new Error('h
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.history.replaceState(null, '', '/digby/account?tab=skills');
+  window.history.replaceState(null, '', '/account?tab=skills');
   skillsApi.list.mockResolvedValue({ skills: MINE, limit: 50 });
-  suggestionsApi.list.mockResolvedValue({ pending: [SUG(1, 'weekly-report'), SUG(2, 'deploy-notes', { agent: { id: 'a1', name: 'Sales Scout' }, trigger: 'user_request', sourceChatId: null })], recent: [], limit: 20 });
+  suggestionsApi.list.mockResolvedValue({ pending: [SUG(1, 'weekly-report'), SUG(2, 'deploy-notes', { trigger: 'user_request', sourceChatId: null })], recent: [], limit: 20 });
   registryApi.list.mockResolvedValue({ skills: [], installed: 0, limit: 50 });
+  libraryApi.list.mockResolvedValue({ enabled: true, categories: ['Documents & data', 'Research & writing', 'Planning & everyday', 'Coding'], skills: LIB });
+  hubApi.search.mockResolvedValue({
+    items: [
+      {
+        id: 'curated:pr-review-checklist',
+        name: 'pr-review-checklist',
+        title: 'Pull Request Review Checklist',
+        description: 'Review PRs systematically.',
+        category: 'Coding',
+        source: 'curated',
+        author: 'Digby Community',
+        tags: ['git', 'pr'],
+        url: null,
+        body: '# PR Review\n\nCheck edge cases.',
+      },
+    ],
+    categories: ['Coding', 'DevOps & Cloud'],
+    liveStatus: 'skipped',
+  });
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
@@ -96,7 +129,7 @@ describe('sections', () => {
   it('opens on My skills with scan badges, and shows the pending count on Suggested', async () => {
     await mount();
     const tabs = Array.from(host.querySelectorAll('[role="tab"]')).map((t) => t.textContent?.replace(/\d+$/, '').trim());
-    expect(tabs).toEqual(['My skills', 'Built-in', 'Suggested', 'Registry']);
+    expect(tabs).toEqual(['My skills', 'Built-in', 'Discover', 'Suggested', 'Registry']);
     expect($('[data-skills-section="mine"]')!.getAttribute('aria-selected')).toBe('true');
     expect($('[data-pending-count]')!.textContent).toBe('2');
     expect($('[data-skill-row="standup"] [data-scan-badge]')!.textContent).toContain('Scan: clean');
@@ -104,7 +137,7 @@ describe('sections', () => {
   });
 
   it('follows the ?section= deep link and writes it back when switching', async () => {
-    window.history.replaceState(null, '', '/digby/account?tab=skills&section=registry');
+    window.history.replaceState(null, '', '/account?tab=skills&section=registry');
     await mount();
     expect($('[data-skills-section="registry"]')!.getAttribute('aria-selected')).toBe('true');
     expect($('[data-registry-empty]')!.textContent).toMatch(/Nothing in the registry yet/);
@@ -161,7 +194,7 @@ describe('Suggested — the review', () => {
     expect(row.textContent).toContain('After a multi-step task');
     expect(row.querySelector('a')!.getAttribute('href')).toBe('/?chatId=chat-9');
     const other = $('[data-suggestion-row="deploy-notes"]')!;
-    expect(other.textContent).toContain('Suggested by Sales Scout');
+    expect(other.textContent).toContain('Suggested by Digby');
     expect(other.textContent).toContain('You asked for it');
     expect(other.querySelector('a')).toBeNull();
 
@@ -204,7 +237,7 @@ describe('Suggested — the review', () => {
     expect($('[data-suggestions-empty]')!.textContent).toMatch(/No suggestions/);
     act(() => root.unmount()); host.remove();
     suggestionsApi.list.mockRejectedValue(new Error('down'));
-    window.history.replaceState(null, '', '/digby/account?tab=skills&section=suggested');
+    window.history.replaceState(null, '', '/account?tab=skills&section=suggested');
     await mount();
     expect(host.querySelector('[role="alert"]')!.textContent).toContain("Couldn't load suggestions.");
   });
@@ -231,7 +264,7 @@ describe('Registry', () => {
     });
     registryApi.list.mockResolvedValue({ skills: [withUpdate], installed: 1, limit: 50 });
     registryApi.update.mockResolvedValue({ ...withUpdate, installed: { ...(withUpdate.installed as unknown as Record<string, unknown>), versionId: ID(302), version: '1.0.1', updateAvailable: null } });
-    window.history.replaceState(null, '', '/digby/account?tab=skills&section=registry');
+    window.history.replaceState(null, '', '/account?tab=skills&section=registry');
     await mount();
     expect($('[data-skill-registry]')!.textContent).toContain('1 of 50 installed');
     await click(button('Update to 1.0.1'));
@@ -245,7 +278,7 @@ describe('Registry', () => {
       skills: [REG(1, 'deploy', { latest: null, installed: { versionId: ID(301), version: '1.0.0', state: 'tampered', stateMessage: 'x', installedAt: null, updateAvailable: null } })],
       installed: 1, limit: 50,
     });
-    window.history.replaceState(null, '', '/digby/account?tab=skills&section=registry');
+    window.history.replaceState(null, '', '/account?tab=skills&section=registry');
     await mount();
     const row = $('[data-registry-row="deploy"]')!;
     expect(row.querySelector('[data-signature="tampered"]')!.textContent).toContain('Tampered — refused');
@@ -254,22 +287,57 @@ describe('Registry', () => {
   });
 });
 
-describe('fr-CA', () => {
-  it('renders the sections, the suggestion list and the registry in French', async () => {
-    registryApi.list.mockResolvedValue({ skills: [REG(1, 'release-notes')], installed: 0, limit: 50 });
-    window.history.replaceState(null, '', '/digby/account?tab=skills&section=suggested');
-    await mount(createElement(SkillsTab), 'fr-CA');
-    const tabs = Array.from(host.querySelectorAll('[role="tab"]')).map((t) => t.textContent?.replace(/\d+$/, '').trim());
-    expect(tabs).toEqual(['Mes compétences', 'Intégrées', 'Suggérées', 'Registre']);
-    expect($('[data-suggestion-row="weekly-report"]')!.textContent).toContain('Suggérée par Digby');
-    expect($('[data-suggestion-row="weekly-report"]')!.textContent).toContain('Réviser');
-    expect($('[data-suggestion-row="deploy-notes"]')!.textContent).toContain('Suggérée par Sales Scout');
-    expect(host.textContent).not.toContain('Suggested by');
-    await click($('[data-skills-section="registry"]'));
-    expect($('[data-registry-row="release-notes"]')!.textContent).toContain('Signature vérifiée');
-    expect(button('Installer')).toBeDefined();
+describe('Built-in — the skill library', () => {
+  it('groups the library by kind with its markers, views a skill, and hides / shows one', async () => {
+    libraryApi.get.mockResolvedValue({ ...LIB[0], body: '1. Outline first.\n2. One point per slide.' });
+    libraryApi.setHidden.mockImplementation(async (name: string, hidden: boolean) => ({ ...LIB.find((x) => x.name === name)!, hidden }));
+    window.history.replaceState(null, '', '/account?tab=skills&section=builtin');
+    await mount();
+    expect($('[data-skills-section="builtin"]')!.getAttribute('aria-selected')).toBe('true');
+    expect(Array.from(host.querySelectorAll('[data-library-kind]')).map((x) => x.getAttribute('data-library-kind'))).toEqual(['Documents & data', 'Research & writing', 'Coding']);
+    expect($('[data-skill-library]')!.textContent).toContain('3 built-in skills · 1 hidden');
+    expect($('[data-library-row="code-review"] [data-surface="coding"]')!.textContent).toBe('Coding sessions only');
+    expect($('[data-library-row="code-review"] [data-customized]')!.textContent).toBe('Replaced by your skill');
+    expect($('[data-library-row="code-review"] [data-action="make-mine"]')).toBeNull();
+    expect($('[data-library-row="email-draft"] [data-hidden]')).not.toBeNull();
+
+    await click(button('View slide-deck'));
+    expect(libraryApi.get).toHaveBeenCalledWith('slide-deck');
+    expect($('[data-library-row="slide-deck"] [data-library-body]')!.textContent).toBe('1. Outline first.\n2. One point per slide.');
+
+    await click($('[data-library-row="slide-deck"] [data-action="hide"]'));
+    expect(libraryApi.setHidden).toHaveBeenCalledWith('slide-deck', true);
+    expect($('[data-library-row="slide-deck"] [data-hidden]')).not.toBeNull();
+    await click($('[data-library-row="email-draft"] [data-action="show"]'));
+    expect(libraryApi.setHidden).toHaveBeenCalledWith('email-draft', false);
+    expect($('[data-library-row="email-draft"] [data-hidden]')).toBeNull();
   });
 
+  it('"Make it mine" copies the skill into My skills, where the owner can edit it', async () => {
+    libraryApi.get.mockResolvedValue({ ...LIB[0], body: 'The deck steps.' });
+    skillsApi.create.mockResolvedValue({ id: ID(70), name: 'slide-deck', description: LIB[0].description, body: 'The deck steps.', createdAt: '', updatedAt: '', scan: { ...blockScanFull, verdict: 'clean', counts: { block: 0, warn: 0 }, findings: [] } });
+    window.history.replaceState(null, '', '/account?tab=skills&section=builtin');
+    await mount();
+    await click($('[data-library-row="slide-deck"] [data-action="make-mine"]'));
+    expect(skillsApi.create).toHaveBeenCalledWith({ name: 'slide-deck', description: LIB[0].description, body: 'The deck steps.' });
+    expect($('[data-library-row="slide-deck"] [data-customized]')).not.toBeNull();
+    await click($('[data-skills-section="mine"]'));
+    expect($('[data-skill-row="slide-deck"]')).not.toBeNull();
+  });
+
+  it('says so when the server switched the library off, and shows an honest load error', async () => {
+    libraryApi.list.mockResolvedValue({ enabled: false, categories: [], skills: LIB });
+    window.history.replaceState(null, '', '/account?tab=skills&section=builtin');
+    await mount();
+    expect($('[data-library-off]')!.textContent).toMatch(/switched off on this server/);
+    act(() => root.unmount()); host.remove();
+    libraryApi.list.mockRejectedValue(new Error('down'));
+    await mount();
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain("Couldn't load the built-in skills.");
+  });
+});
+
+describe('fr-CA', () => {
   it('renders My skills in French too: the header, the rows with their scan badges, and a save the scan blocks', async () => {
     skillsApi.create.mockRejectedValue(axiosError(422, { error: 'The skill was not saved: the scan found a problem that blocks it (instructions, line 3).', scan: blockScanFull, needsOverride: false }));
     await mount(createElement(SkillsTab), 'fr-CA');

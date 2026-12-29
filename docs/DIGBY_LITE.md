@@ -28,8 +28,10 @@ With Compose, from a checkout of this repository:
 docker compose -f docker-compose.lite.yml up -d
 ```
 
-Until a release publishes `ghcr.io/canada-quant/digby-lite`, build it yourself
-from the repository root, then use `digby-lite` as the image name:
+Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published to
+`ghcr.io/canada-quant/digby-lite:latest` on every release. To build the image
+locally from source instead, run from the repository root and use `digby-lite`
+as the image name:
 
 ```bash
 docker build -f docker/images/lite/Dockerfile -t digby-lite .

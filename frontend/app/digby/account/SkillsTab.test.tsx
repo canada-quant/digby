@@ -5,9 +5,9 @@
  * create, import a SKILL.md (with the ignored-keys note), edit (the body is
  * fetched on open) / rename, delete behind a confirm, client-side bounds and
  * duplicate checks, the server's 409 on the name field, the 50 cap, an honest
- * load error, and that a skill's text is shown as text. i18n follow-up: the
- * section's loading state, focus order (a form takes focus and gives it back,
- * a delete confirm focuses Cancel), and an fr-CA render.
+ * load error, and that a skill's text is shown as text.
+ *
+ * Ported from the public repo (canada-quant/digby b9dda22, PR #90 — ENG-6).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,17 +27,39 @@ const api = vi.hoisted(() => ({
   listAllRevisions: vi.fn(),
   listReferences: vi.fn(),
   rollbackRevision: vi.fn(),
+  importFromUrl: vi.fn(),
+  setPinned: vi.fn(),
+}));
+const roiApi = vi.hoisted(() => ({
+  getRoi: vi.fn(),
+  getCurator: vi.fn(),
+  learn: vi.fn(),
+  curatorAction: vi.fn(),
+  mergeOverlap: vi.fn(),
+  dismissOverlap: vi.fn(),
+}));
+const hubApi = vi.hoisted(() => ({
+  search: vi.fn(),
+  previewUrl: vi.fn(),
 }));
 vi.mock('@/lib/api/skills', async (orig) => {
   const real = await orig<typeof import('@/lib/api/skills')>();
   // ENG-20: the Suggested badge reads the suggestion list at mount — an empty one here.
-  return { ...real, skillsApi: api, skillSuggestionsApi: { ...real.skillSuggestionsApi, list: async () => ({ pending: [], recent: [], limit: 20 }) } };
+  return {
+    ...real,
+    skillsApi: api,
+    skillRoiApi: roiApi,
+    skillHubApi: hubApi,
+    skillSuggestionsApi: { ...real.skillSuggestionsApi, list: async () => ({ pending: [], recent: [], limit: 20 }) },
+  };
 });
 const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), message: vi.fn() }));
 vi.mock('sonner', () => ({ toast: mockToast }));
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }), useServerInsertedHTML: vi.fn() }));
+// The fr-CA leg mounts the LocaleProvider, which reads the app router.
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }), useServerInsertedHTML: () => {} }));
 
 import { SkillsTab, validateSkillDraft } from './SkillsTab';
+import type { SkillCurationReport } from '@/lib/api/skills';
 import { enCA } from '@/lib/i18n/catalogs/en-CA';
 import { LocaleProvider } from '@/lib/i18n/client';
 import { localeMessages } from '@/lib/i18n/messages';
@@ -91,13 +113,34 @@ async function submit(form: Element) {
   await flush();
 }
 
+const EMPTY_CURATOR_REPORT = {
+  generatedAt: '2026-12-01T12:00:00.000Z',
+  windowDays: 90,
+  nonDestructive: true as const,
+  summary: { totalTracked: 0, keepCount: 0, proposeEditCount: 0, proposeRetireCount: 0, highRoiCount: 0 },
+  skills: [],
+  keep: [],
+  proposeEdit: [],
+  proposeRetire: [],
+};
+
 beforeEach(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   for (const fn of Object.values(api)) fn.mockReset();
+  for (const fn of Object.values(roiApi)) fn.mockReset();
+  for (const fn of Object.values(hubApi)) fn.mockReset();
   for (const fn of Object.values(mockToast)) fn.mockReset();
   api.list.mockResolvedValue({ skills: [REVIEW, STANDUP], limit: 50 });
   api.listRevisions.mockResolvedValue({ skillId: REVIEW.id, skillName: REVIEW.name, revisions: [] });
   api.listReferences.mockResolvedValue({ skillId: REVIEW.id, skillName: REVIEW.name, references: [] });
+  roiApi.getRoi.mockResolvedValue(EMPTY_CURATOR_REPORT);
+  roiApi.getCurator.mockResolvedValue(EMPTY_CURATOR_REPORT);
+  hubApi.search.mockResolvedValue({
+    items: [],
+    categories: ['coding', 'research'],
+    total: 0,
+    liveStatus: 'skipped',
+  });
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -268,7 +311,35 @@ describe('validateSkillDraft + placement', () => {
   });
 });
 
+// Lane P3 (2026-11-22): every string comes from the `skills` catalog (public 8ad9e0c, PR #136).
+describe('Canadian French', () => {
+  it('the tab, its sections, the list and the validation messages render from fr-CA', async () => {
+    const { LocaleProvider } = await import('@/lib/i18n/client');
+    const { localeMessages } = await import('@/lib/i18n/messages');
+    const { frCA } = await import('@/lib/i18n/catalogs/fr-CA');
+    const { createTranslator } = await import('@/lib/i18n/translate');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => { root.render(createElement(LocaleProvider, { locale: 'fr-CA', messages: localeMessages('fr-CA') }, createElement(SkillsTab))); });
+    await flush();
+    expect(host.querySelector('h2')!.textContent).toBe('Compétences');
+    expect(host.textContent).toContain('celle du dépôt l’emporte');
+    expect(host.querySelector('code')!.textContent).toBe('.digby/skills'); // paths are code, never translated
+    expect(Array.from(host.querySelectorAll('[role="tab"]')).map((x) => x.textContent)).toEqual(['Mes compétences', 'Intégrées', 'Découvrir', 'Suggérées', 'Registre']);
+    expect(host.textContent).toContain('2 sur 50 compétences');
+    expect(host.textContent).not.toMatch(/My skills|New skill|of 50 skills/);
+    const fr = createTranslator('skills', 'fr-CA', frCA);
+    expect(validateSkillDraft({ name: 'a', description: 'one\ntwo', body: 'b' }, fr).description).toBe(frCA.skills.descriptionOneLine);
+  });
+});
+
 describe('states and focus order (i18n follow-up)', () => {
+  const field = (form: Element, label: string) => {
+    const l = Array.from(form.querySelectorAll('label')).find((x) => x.textContent === label)!;
+    return document.getElementById(l.htmlFor) as HTMLInputElement | HTMLTextAreaElement;
+  };
+
   it('while My skills loads, the header and the section tabs are already there, with a status spinner', async () => {
     api.list.mockReturnValue(new Promise(() => {}));
     await mount();
@@ -313,8 +384,12 @@ describe('states and focus order (i18n follow-up)', () => {
   });
 });
 
-describe('fr-CA', () => {
+describe('fr-CA (i18n follow-up)', () => {
   const NBSP = ' ';
+  const field = (form: Element, label: string) => {
+    const l = Array.from(form.querySelectorAll('label')).find((x) => x.textContent === label)!;
+    return document.getElementById(l.htmlFor) as HTMLInputElement | HTMLTextAreaElement;
+  };
 
   it('renders My skills, the add form with its errors, the import form and the delete confirm in French', async () => {
     await mount('fr-CA');
@@ -350,6 +425,154 @@ describe('fr-CA', () => {
     expect($('[role="group"]')!.getAttribute('aria-label')).toBe('Confirmer la suppression de review');
     expect($('[role="group"]')!.textContent).toContain(`Supprimer review${NBSP}? Cette action est irréversible.`);
     expect(host.textContent).not.toMatch(/New skill|of 50 skills|Delete review|can't be undone/);
+  });
+});
+
+describe('Skill ROI badges, 90-Day Curator & Teach / Capture form (Wave 1B · B5c)', () => {
+  const SAMPLE_REPORT: SkillCurationReport = {
+    generatedAt: '2026-12-01T12:00:00.000Z',
+    windowDays: 90,
+    nonDestructive: true as const,
+    summary: { totalTracked: 2, keepCount: 1, proposeEditCount: 0, proposeRetireCount: 1, highRoiCount: 1 },
+    skills: [
+      {
+        skillKey: 'review',
+        title: 'review',
+        source: 'user_skill' as const,
+        skillId: REVIEW.id,
+        learningId: null,
+        stats: {
+          skillKey: 'review', verifiedCompletions: 6, ownerEdits: 0, rejections: 0, errors: 0,
+          avgLatencyMs: 900, firstUsedAt: '2026-11-01T00:00:00Z', lastUsedAt: '2026-11-30T00:00:00Z',
+          lastNote: null, createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-30T00:00:00Z',
+        },
+        roi: { score: 88, tier: 'high' as const, totalOutcomes: 6, verifiedCompletionRate: 1, negativeRate: 0, daysSinceLastUse: 1, reason: 'High ROI' },
+        action: 'keep' as const,
+        recommendation: 'High verified ROI (score 88/100 across 6 runs). Keep active.',
+      },
+      {
+        skillKey: 'standup',
+        title: 'standup',
+        source: 'user_skill' as const,
+        skillId: STANDUP.id,
+        learningId: null,
+        stats: {
+          skillKey: 'standup', verifiedCompletions: 1, ownerEdits: 0, rejections: 0, errors: 0,
+          avgLatencyMs: 500, firstUsedAt: '2026-08-01T00:00:00Z', lastUsedAt: '2026-08-15T00:00:00Z',
+          lastNote: null, createdAt: '2026-08-01T00:00:00Z', updatedAt: '2026-08-15T00:00:00Z',
+        },
+        roi: { score: 42, tier: 'stale' as const, totalOutcomes: 1, verifiedCompletionRate: 1, negativeRate: 0, daysSinceLastUse: 108, reason: 'Unused for 108 days' },
+        action: 'propose_retire' as const,
+        recommendation: 'Unused for 108 days. Review whether to retire or refresh "standup" — nothing has been deleted automatically.',
+      },
+    ],
+    keep: [],
+    proposeEdit: [],
+    proposeRetire: [],
+  };
+  SAMPLE_REPORT.keep = [SAMPLE_REPORT.skills[0]];
+  SAMPLE_REPORT.proposeRetire = [SAMPLE_REPORT.skills[1]];
+
+  it('renders compact ROI score & tier badges on skill rows and keeps the 90-Day Curator collapsed by default', async () => {
+    roiApi.getRoi.mockResolvedValue(SAMPLE_REPORT);
+    roiApi.getCurator.mockResolvedValue(SAMPLE_REPORT);
+    await mount();
+
+    const reviewRow = $('[data-skill-row="review"]')!;
+    expect(reviewRow.querySelector('[data-roi-badge="high"]')!.textContent).toContain('ROI 88 · High ROI');
+    const standupRow = $('[data-skill-row="standup"]')!;
+    expect(standupRow.querySelector('[data-roi-badge="stale"]')!.textContent).toContain('ROI 42 · Stale');
+
+    // Progressive disclosure: Curator card starts collapsed
+    const toggle = $('[data-curator-toggle]')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toContain('90-Day Skill Curator');
+    expect(toggle.textContent).toContain('1 skill needs attention');
+    expect(toggle.textContent).toContain('1 high ROI');
+    expect($('[data-curator-panel]')).toBeNull();
+
+    // Expanding fetches fresh curator report and shows 1-click Keep / Archive controls
+    await click(toggle);
+    expect(roiApi.getCurator).toHaveBeenCalledTimes(1);
+    expect($('[data-curator-panel]')).not.toBeNull();
+    expect($('[data-curator-row="standup"]')!.textContent).toContain('Unused for 108 days');
+  });
+
+  it('1-click Keep and 1-click Archive call curatorAction and sync My skills list', async () => {
+    roiApi.getRoi.mockResolvedValue(SAMPLE_REPORT);
+    roiApi.getCurator.mockResolvedValue(SAMPLE_REPORT);
+    roiApi.curatorAction.mockResolvedValueOnce({
+      skillKey: 'standup', action: 'keep', archived: false, deletedSkillId: null,
+      stats: SAMPLE_REPORT.skills[1].stats,
+      roi: { ...SAMPLE_REPORT.skills[1].roi, tier: 'neutral', daysSinceLastUse: 0 },
+    });
+
+    await mount();
+    await click($('[data-curator-toggle]'));
+    await click($('[data-curator-keep="standup"]'));
+    expect(roiApi.curatorAction).toHaveBeenCalledWith('standup', 'keep');
+    expect(mockToast.success).toHaveBeenCalledWith('Kept standup active for another 90 days');
+
+    // Archive removes the owned UserSkill from My skills immediately when deletedSkillId is returned
+    roiApi.curatorAction.mockResolvedValueOnce({
+      skillKey: 'standup', action: 'archive', archived: true, deletedSkillId: STANDUP.id,
+      stats: SAMPLE_REPORT.skills[1].stats,
+      roi: SAMPLE_REPORT.skills[1].roi,
+    });
+    roiApi.getCurator.mockResolvedValueOnce(EMPTY_CURATOR_REPORT);
+    await click($('[data-curator-archive="standup"]'));
+    expect(roiApi.curatorAction).toHaveBeenCalledWith('standup', 'archive');
+    expect(mockToast.success).toHaveBeenCalledWith('Archived standup');
+    expect(rows()).toEqual(['review']);
+  });
+
+  it('Teach / Capture skill form validates locally and posts to skillRoiApi.learn', async () => {
+    roiApi.learn.mockResolvedValue({
+      id: 'lrn_123',
+      key: 'release_notes_style',
+      title: 'Release notes style',
+      instruction: 'Group PRs by user impact and omit internal refactors.',
+      triggerHint: 'drafting release notes',
+      status: 'proposed',
+      secretsRedacted: true,
+      roi: { score: 50, tier: 'neutral', totalOutcomes: 0, verifiedCompletionRate: null, negativeRate: null, daysSinceLastUse: 0, reason: '' },
+    });
+
+    await mount();
+    await click(button('Teach / Capture skill'));
+    const form = $('[data-skill-learn]')!;
+    await submit(form);
+    expect(roiApi.learn).not.toHaveBeenCalled();
+    expect(form.textContent).toContain('Give this skill a short title.');
+
+    await fill(field(form, 'Skill title'), 'Release notes style');
+    await fill(field(form, 'When to use (optional)'), 'drafting release notes');
+    await fill(field(form, 'Workflow or rule'), 'Group PRs by user impact and omit internal refactors.');
+    await submit(form);
+
+    expect(roiApi.learn).toHaveBeenCalledWith({
+      title: 'Release notes style',
+      triggerHint: 'drafting release notes',
+      instruction: 'Group PRs by user impact and omit internal refactors.',
+    });
+    expect($('[data-skill-learn]')).toBeNull();
+    expect(mockToast.success).toHaveBeenCalledWith('Captured skill draft Release notes style (credentials scrubbed)');
+  });
+
+  it('renders ROI badges, 90-Day Curator, and Teach / Capture form in fr-CA', async () => {
+    roiApi.getRoi.mockResolvedValue(SAMPLE_REPORT);
+    roiApi.getCurator.mockResolvedValue(SAMPLE_REPORT);
+    await mount('fr-CA');
+
+    expect($('[data-skill-row="review"]')!.textContent).toContain('Rendement élevé');
+    expect($('[data-curator-toggle]')!.textContent).toContain('Conservateur de compétences (90 jours)');
+    await click($('[data-curator-toggle]'));
+    expect($('[data-curator-panel]')!.textContent).toContain('Inutilisées depuis 90 jours et plus');
+    expect($('[data-curator-keep="standup"]')!.textContent).toContain('Conserver');
+    expect($('[data-curator-archive="standup"]')!.textContent).toContain('Archiver');
+
+    await click(button('Enseigner / Capturer une compétence'));
+    expect($('[data-skill-learn]')!.textContent).toContain('Capturer la compétence');
   });
 });
 
@@ -444,5 +667,129 @@ describe('Revision history & attached references (Account → Skills)', () => {
     expect(panel.textContent).toContain('Révisions récentes');
     expect(panel.textContent).toContain('Révision auto');
     expect(panel.textContent).toContain('Restaurer');
+  });
+});
+
+describe('Skill Curator Pinning, Overlap Merge & Discover Hub', () => {
+  it('toggles Pin/Unpin on a skill row and merges or dismisses overlapping skills in Curator', async () => {
+    const OVERLAP_PAIR = {
+      pairKey: 'review|standup',
+      primaryId: REVIEW.id,
+      primaryName: 'review',
+      primaryDescription: REVIEW.description,
+      secondaryId: STANDUP.id,
+      secondaryName: 'standup',
+      secondaryDescription: STANDUP.description,
+      similarity: 0.62,
+      sharedTopics: ['review', 'standup'],
+      reason: 'High overlap (62%) between "review" and "standup".',
+    };
+    const OVERLAP_REPORT: SkillCurationReport = {
+      ...EMPTY_CURATOR_REPORT,
+      proposeMerge: [OVERLAP_PAIR],
+      pinnedNames: [],
+    };
+    const PINNED_REPORT: SkillCurationReport = {
+      ...OVERLAP_REPORT,
+      pinnedNames: ['review'],
+    };
+    roiApi.getRoi.mockResolvedValueOnce(OVERLAP_REPORT).mockResolvedValue(PINNED_REPORT);
+    roiApi.getCurator.mockResolvedValueOnce(PINNED_REPORT).mockResolvedValue({
+      ...EMPTY_CURATOR_REPORT,
+      proposeMerge: [],
+      pinnedNames: ['review'],
+    });
+    api.setPinned.mockResolvedValueOnce({ skillId: REVIEW.id, skillName: 'review', pinned: true });
+    roiApi.mergeOverlap.mockResolvedValueOnce({
+      mergedSkill: { ...REVIEW, body: 'Combined body.' },
+      removedSkillId: STANDUP.id,
+      removedSkillName: 'standup',
+      secretsRedacted: false,
+      scan: { verdict: 'clean', counts: { block: 0, warn: 0 }, findings: [], truncated: false, scannerVersion: '1', scannedAt: null, override: null },
+    });
+
+    await mount();
+    expect($('[data-skill-pinned="review"]')).toBeNull();
+    await click($('[data-skill-pin="review"]'));
+    expect(api.setPinned).toHaveBeenCalledWith(REVIEW.id, true);
+    expect($('[data-skill-pinned="review"]')).not.toBeNull();
+
+    // Expand curator and click Merge
+    await click($('[data-curator-toggle]'));
+    expect($('[data-curator-merge-row="review|standup"]')).not.toBeNull();
+    await click($('[data-curator-merge="review|standup"]'));
+    expect(roiApi.mergeOverlap).toHaveBeenCalledWith(REVIEW.id, STANDUP.id);
+    expect(rows()).toEqual(['review']);
+  });
+
+  it('opens Discover tab, installs a curated catalog skill, and previews + imports a SKILL.md URL', async () => {
+    const CURATED_ITEM = {
+      id: 'curated:incident-triage',
+      name: 'incident-triage',
+      title: 'Incident Triage',
+      description: 'Structured incident triage checklist.',
+      category: 'DevOps & Cloud' as const,
+      author: 'Digby Curated',
+      tags: ['ops', 'incident'],
+      source: 'curated' as const,
+      url: null,
+      body: '1. Assess blast radius.\n2. Mitigate.',
+    };
+    hubApi.search.mockResolvedValue({
+      items: [CURATED_ITEM],
+      categories: ['Coding', 'DevOps & Cloud'],
+      liveStatus: 'skipped',
+    });
+    api.create.mockResolvedValueOnce({
+      id: '00000000-0000-4000-8000-000000000099',
+      name: 'incident-triage',
+      description: CURATED_ITEM.description,
+      body: CURATED_ITEM.body,
+      createdAt: '',
+      updatedAt: '',
+    });
+    hubApi.previewUrl.mockResolvedValueOnce({
+      sourceUrl: 'https://raw.githubusercontent.com/example/repo/main/SKILL.md',
+      resolvedUrl: 'https://raw.githubusercontent.com/example/repo/main/SKILL.md',
+      name: 'release-check',
+      description: 'Check release artifacts.',
+      body: 'Verify checksums before publishing.',
+      ignoredKeys: [],
+      secretsRedacted: false,
+      scan: { verdict: 'clean', counts: { block: 0, warn: 0 }, findings: [], truncated: false, scannerVersion: '1', scannedAt: null, override: null },
+    });
+    api.importFromUrl.mockResolvedValueOnce({
+      id: '00000000-0000-4000-8000-000000000100',
+      name: 'release-check',
+      description: 'Check release artifacts.',
+      body: 'Verify checksums before publishing.',
+      ignoredKeys: [],
+      sourceUrl: 'https://raw.githubusercontent.com/example/repo/main/SKILL.md',
+      resolvedUrl: 'https://raw.githubusercontent.com/example/repo/main/SKILL.md',
+      createdAt: '',
+      updatedAt: '',
+    });
+
+    await mount();
+    await click($('#skills-tab-hub'));
+    expect($('[data-skill-hub]')).not.toBeNull();
+    expect($('[data-hub-row="incident-triage"]')).not.toBeNull();
+
+    // 1-click install curated skill
+    await click($('[data-hub-install="incident-triage"]'));
+    expect(api.create).toHaveBeenCalledWith({
+      name: 'incident-triage',
+      description: CURATED_ITEM.description,
+      body: CURATED_ITEM.body,
+    });
+
+    // URL security preview + install
+    const urlInput = $('[data-hub-url-form] input[type="url"]') as HTMLInputElement;
+    await fill(urlInput, 'https://raw.githubusercontent.com/example/repo/main/SKILL.md');
+    await submit($('[data-hub-url-form]')!);
+    expect(hubApi.previewUrl).toHaveBeenCalledWith('https://raw.githubusercontent.com/example/repo/main/SKILL.md');
+    expect($('[data-hub-preview]')!.textContent).toContain('release-check');
+    await click($('[data-hub-install-preview]'));
+    expect(api.importFromUrl).toHaveBeenCalledWith('https://raw.githubusercontent.com/example/repo/main/SKILL.md');
   });
 });
