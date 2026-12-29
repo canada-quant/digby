@@ -912,3 +912,50 @@ describe('reaper per-session live re-check + kept-dir counts (2026-10-20)', () =
   });
 });
 
+describe('configureWorkspace — GitHub account re-pin clears stale githubUserId', () => {
+  it('clears stale githubUserId when re-pinning by label to a credential whose githubUserId is null', async () => {
+    const pm = prisma as any;
+    const prevTok = pm.gitHubOAuthToken;
+    pm.gitHubOAuthToken = {
+      findMany: jest.fn(async () => [
+        { id: 'cred-1', label: 'Personal', githubUserId: '1001', status: 'active' },
+        { id: 'cred-2', label: 'Work', githubUserId: null, status: 'active' },
+      ]),
+    };
+    try {
+      const existing = {
+        id: 'proj-repin',
+        userId: 'u-1',
+        repoProvider: 'github',
+        repoUrl: 'https://github.com/org/repo.git',
+        defaultBranch: 'main',
+        workspaceAt: null,
+        githubLabel: 'Personal',
+        githubUserId: '1001',
+        githubCredentialId: 'cred-1',
+      };
+      (prisma.crossModelProject.findFirst as jest.Mock).mockResolvedValueOnce(existing);
+      (prisma.crossModelProject.findUnique as jest.Mock).mockResolvedValue({
+        ...existing,
+        githubLabel: 'Work',
+        githubUserId: null,
+        githubCredentialId: 'cred-2',
+      });
+      (prisma.crossModelProject.update as jest.Mock).mockClear();
+
+      await configureWorkspace('proj-repin', 'u-1', { githubLabel: 'Work' });
+
+      expect(prisma.crossModelProject.update).toHaveBeenCalledWith({
+        where: { id: 'proj-repin' },
+        data: expect.objectContaining({
+          githubLabel: 'Work',
+          githubUserId: null,
+          githubCredentialId: 'cred-2',
+        }),
+      });
+    } finally {
+      pm.gitHubOAuthToken = prevTok;
+    }
+  });
+});
+

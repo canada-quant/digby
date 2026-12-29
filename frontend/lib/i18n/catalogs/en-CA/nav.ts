@@ -217,6 +217,8 @@ const nav = {
   archiveChatFailed: 'Failed to archive chat',
   renameChatFailed: 'Failed to rename chat',
   folderCreated: 'Folder "{name}" created',
+  folderCreatedWorkspaceFailed: 'Folder "{name}" was created, but its workspace could not be configured — open Workspace settings to retry.',
+  folderCreatedWorkspaceFailedDetail: 'Folder "{name}" was created, but workspace setup failed: {error}',
   createFolderFailed: 'Failed to create folder',
   shareLinkCreated: 'Share link created',
   shareLinkFailed: 'Failed to create share link',

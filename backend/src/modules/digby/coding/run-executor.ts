@@ -527,8 +527,12 @@ async function ensureRunnable(session: CodingSessionShape, userId: string, resto
         logger.warn(`coding workspace: local mirror self-heal for project ${session.projectId} failed (${healErr?.message ?? healErr}) — falling through to reattach`);
       }
     }
+    const hasImmutablePin = Boolean((project as any).githubUserId || (project as any).githubCredentialId);
     const token = project.provider === 'github'
-      ? await getValidToken(userId, project.githubLabel || undefined) : null;
+      ? await (await import('../github/github-binding.service'))
+          .resolveProjectGitHubToken(userId, project, { mode: 'read' })
+          .catch(() => (hasImmutablePin ? null : getValidToken(userId, project.githubLabel || undefined)))
+      : null;
     const wt = await reattachWorktree(session.projectId, session.id, project.repoUrl, session.baseBranch, session.branch, token, restore ?? null);
     await updateSessionState(session.id, { worktreePath: wt });
     session.worktreePath = wt;
@@ -2031,6 +2035,10 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
       provider: session.project!.provider,
       baseBranch: session.baseBranch,
       githubLabel: session.project!.githubLabel,
+      githubUserId: session.project!.githubUserId ?? null,
+      githubCredentialId: session.project!.githubCredentialId ?? null,
+      githubRepoId: session.project!.githubRepoId ?? null,
+      githubRepoOwnerId: session.project!.githubRepoOwnerId ?? null,
       history,
       chatSystemPrompt,
       ...(fleetNotice ? { fleetNotice } : {}),
@@ -3632,7 +3640,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
           // keeps it (its Dig-deeper turns run the chat agent, which reads it).
           const bornCoding = !!session.chatCreatedAt
             && Math.abs(new Date(session.createdAt).getTime() - new Date(session.chatCreatedAt).getTime()) < 60_000;
-          // Phase 3: never extract project state into the hidden User Space
+          // Wave 3 (P1-6): never extract project state into the hidden User Space
           // project from coding sessions (mirrors plain-chat User Space isolation).
           const skipUserSpaceProjectState = session.projectId && typeof (prisma as any)?.crossModelProject?.findUnique === 'function'
             ? await prisma.crossModelProject.findUnique({ where: { id: session.projectId }, select: { isUserSpace: true } })

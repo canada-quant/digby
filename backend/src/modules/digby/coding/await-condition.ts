@@ -598,6 +598,12 @@ export interface LaneFacts {
   userId: string;
   archived: boolean;
   githubLabel: string | null;
+  projectId?: string | null;
+  repoUrl?: string | null;
+  githubUserId?: string | null;
+  githubCredentialId?: string | null;
+  githubRepoId?: string | null;
+  githubRepoOwnerId?: string | null;
   /** The lane's newest run (`id` lets a merge intent scope a stop to the run that queued it). */
   lastRun: { id?: string | null; status: string | null; error: string | null; at: Date | null } | null;
 }
@@ -608,6 +614,8 @@ export interface ConditionPassDeps extends ProbeDeps {
   wake?: DirectWake;
   loadLane: (chatId: string) => Promise<LaneFacts | null>;
   getToken: (userId: string, label: string | null) => Promise<string | null>;
+  /** Explicit false (from runHarnessWaitsOnce when no custom getToken was supplied) enables immutable GitHub pin resolution. */
+  hasCustomGetToken?: boolean;
   suppress?: (hookEventId: string | null, reason: string) => Promise<boolean>;
   /** Wake keys (`<chatId>:<conditionKey>`) another wake already covered this pass (a merge intent's MERGED / BLOCKED wake covers pr_merged). */
   covered?: ReadonlySet<string>;
@@ -669,8 +677,28 @@ export async function runConditionWakesPass(deps: ConditionPassDeps): Promise<Co
       if (!lane) { await drop(rec, 'lane_gone', 'lane_gone'); continue; }
       if (lane.archived) { await drop(rec, 'lane_archived', 'lane_archived'); continue; }
       if (stoppedSince(lane, rec.createdAt)) { await drop(rec, 'lane_stopped', 'lane_stopped'); continue; }
-      const tk = `${lane.userId}|${lane.githubLabel ?? ''}`;
-      if (!tokens.has(tk)) tokens.set(tk, await deps.getToken(lane.userId, lane.githubLabel).catch(() => null));
+      const usePinned = Boolean((lane.githubUserId || lane.githubCredentialId) && deps.hasCustomGetToken === false);
+      const tk = usePinned
+        ? `${lane.userId}|${lane.githubUserId ?? ''}|${lane.githubCredentialId ?? ''}|${lane.githubLabel ?? ''}|${rec.spec.owner}/${rec.spec.repo}`
+        : `${lane.userId}|${lane.githubLabel ?? ''}`;
+      if (!tokens.has(tk)) {
+        const resolved = usePinned
+          ? await (await import('../github/github-binding.service')).resolveProjectGitHubToken(
+              lane.userId,
+              {
+                id: lane.projectId ?? null,
+                repoUrl: lane.repoUrl ?? `https://github.com/${rec.spec.owner}/${rec.spec.repo}`,
+                githubLabel: lane.githubLabel,
+                githubUserId: lane.githubUserId,
+                githubCredentialId: lane.githubCredentialId,
+                githubRepoId: lane.githubRepoId,
+                githubRepoOwnerId: lane.githubRepoOwnerId,
+              },
+              { mode: 'read' },
+            ).catch(() => null)
+          : await deps.getToken(lane.userId, lane.githubLabel).catch(() => null);
+        tokens.set(tk, resolved);
+      }
       const token = tokens.get(tk);
       c.checked += 1;
       let probe: ConditionProbe;

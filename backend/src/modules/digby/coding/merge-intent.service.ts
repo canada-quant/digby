@@ -337,7 +337,26 @@ export interface MergeIntentCounters { open: number; checked: number; merged: nu
 export async function loadLaneFactsDefault(chatId: string): Promise<LaneFacts | null> {
   const c = await prisma.crossModelChat.findUnique({
     where: { id: chatId },
-    select: { userId: true, archivedAt: true, codingState: { select: { status: true, project: { select: { githubLabel: true } } } } },
+    select: {
+      userId: true,
+      archivedAt: true,
+      codingState: {
+        select: {
+          status: true,
+          project: {
+            select: {
+              id: true,
+              repoUrl: true,
+              githubLabel: true,
+              githubUserId: true,
+              githubCredentialId: true,
+              githubRepoId: true,
+              githubRepoOwnerId: true,
+            } as any,
+          },
+        },
+      },
+    },
   });
   if (!c) return null;
   const cs = (c as any).codingState ?? null;
@@ -350,6 +369,12 @@ export async function loadLaneFactsDefault(chatId: string): Promise<LaneFacts | 
     userId: c.userId,
     archived: !!(c as any).archivedAt || cs?.status === 'archived',
     githubLabel: cs?.project?.githubLabel ?? null,
+    projectId: cs?.project?.id ?? null,
+    repoUrl: cs?.project?.repoUrl ?? null,
+    githubUserId: cs?.project?.githubUserId ?? null,
+    githubCredentialId: cs?.project?.githubCredentialId ?? null,
+    githubRepoId: cs?.project?.githubRepoId ?? null,
+    githubRepoOwnerId: cs?.project?.githubRepoOwnerId ?? null,
     lastRun: last ? { id: last.id ?? null, status: last.status ?? null, error: last.error ?? null, at: last.finishedAt ?? last.updatedAt ?? null } : null,
   };
 }
@@ -402,8 +427,12 @@ export function renderHarnessWaitsSummary(m: MergeIntentCounters, w: ConditionPa
 export async function runHarnessWaitsOnce(deps: HarnessWaitsDeps = {}): Promise<string> {
   const now = deps.now ?? new Date();
   const loadLane = deps.loadLane ?? loadLaneFactsDefault;
+  const hasCustomGetToken = Boolean(deps.getToken);
   const tokenCache = new Map<string, Promise<string | null>>();
-  const getTokenRaw = deps.getToken ?? (async (userId: string, label: string | null) => (await import('../github/token-manager')).getValidToken(userId, label || undefined));
+  const getTokenRaw = deps.getToken ?? (async (userId: string, label: string | null) => {
+    const { resolveProjectGitHubToken } = await import('../github/github-binding.service');
+    return resolveProjectGitHubToken(userId, { githubLabel: label }, { mode: 'write', skipRemoteProbe: true });
+  });
   const getToken = (userId: string, label: string | null): Promise<string | null> => {
     const k = `${userId}|${label ?? ''}`;
     if (!tokenCache.has(k)) tokenCache.set(k, getTokenRaw(userId, label).catch(() => null));
@@ -412,7 +441,7 @@ export async function runHarnessWaitsOnce(deps: HarnessWaitsDeps = {}): Promise<
   const covered = new Set<string>();
   let m: MergeIntentCounters = { open: 0, checked: 0, merged: 0, blocked: 0, waiting: 0, dropped: 0, errors: 0, updateBranch: 0, adopted: 0, rateLimited: 0, skipped: null };
   try {
-    m = await runMergeIntentPass({ ...deps, now, loadLane, getToken }, covered);
+    m = await runMergeIntentPass({ ...deps, now, loadLane, getToken, hasCustomGetToken }, covered);
   } catch (err: any) {
     m.skipped = `error ${String(err?.message ?? err).slice(0, 60)}`;
     logger.warn(`merge-intent: pass failed (next pass retries): ${err?.message ?? err}`);
@@ -420,7 +449,7 @@ export async function runHarnessWaitsOnce(deps: HarnessWaitsDeps = {}): Promise<
   let w: ConditionPassCounters | null = null;
   try {
     const pass = deps.conditionPass ?? runConditionWakesPass;
-    w = await pass({ now, loadLane, getToken, covered, ...(deps.wake ? { wake: deps.wake } : {}), ...(deps.noteRedWake ? { noteRedWake: deps.noteRedWake } : {}) });
+    w = await pass({ now, loadLane, getToken, hasCustomGetToken, covered, ...(deps.wake ? { wake: deps.wake } : {}), ...(deps.noteRedWake ? { noteRedWake: deps.noteRedWake } : {}) });
   } catch (err: any) {
     logger.warn(`await-condition: pass failed (next pass retries): ${err?.message ?? err}`);
   }
@@ -428,7 +457,12 @@ export async function runHarnessWaitsOnce(deps: HarnessWaitsDeps = {}): Promise<
 }
 
 async function runMergeIntentPass(
-  deps: HarnessWaitsDeps & { now: Date; loadLane: (chatId: string) => Promise<LaneFacts | null>; getToken: (userId: string, label: string | null) => Promise<string | null> },
+  deps: HarnessWaitsDeps & {
+    now: Date;
+    loadLane: (chatId: string) => Promise<LaneFacts | null>;
+    getToken: (userId: string, label: string | null) => Promise<string | null>;
+    hasCustomGetToken: boolean;
+  },
   covered: Set<string>,
 ): Promise<MergeIntentCounters> {
   const c: MergeIntentCounters = { open: 0, checked: 0, merged: 0, blocked: 0, waiting: 0, dropped: 0, errors: 0, updateBranch: 0, adopted: 0, rateLimited: 0, skipped: null };
@@ -563,7 +597,21 @@ async function runMergeIntentPass(
       if (!repoTargetAllowed(slug)) { await dropSilently(rec, 'isolation_boundary'); continue; }
       const policy = await resolvePolicy({ repo: slug, projectId: rec.projectId, userId: rec.userId });
       if (policy.policy === 'off') { await blocked(rec, { outcome: 'policy_off', cause: `source: ${policy.source}${policy.why ? ` — ${policy.why}` : ''}` }); continue; }
-      const token = await deps.getToken(lane.userId, lane.githubLabel);
+      const token = (lane.githubUserId || lane.githubCredentialId) && !deps.hasCustomGetToken
+        ? await (await import('../github/github-binding.service')).resolveProjectGitHubToken(
+            lane.userId,
+            {
+              id: lane.projectId ?? rec.projectId,
+              repoUrl: lane.repoUrl ?? `https://github.com/${slug}`,
+              githubLabel: lane.githubLabel,
+              githubUserId: lane.githubUserId,
+              githubCredentialId: lane.githubCredentialId,
+              githubRepoId: lane.githubRepoId,
+              githubRepoOwnerId: lane.githubRepoOwnerId,
+            },
+            { mode: 'write' },
+          )
+        : await deps.getToken(lane.userId, lane.githubLabel);
       if (!token) throw Object.assign(new Error('no GitHub token for the lane owner'), { noToken: true });
       const api = makeApi(token);
       c.checked += 1;

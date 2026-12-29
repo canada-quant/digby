@@ -32,6 +32,8 @@ import {
   Archive,
   ArchiveRestore,
   LogOut,
+  ChevronDown,
+  Github,
   Check,
 } from 'lucide-react';
 import {
@@ -55,6 +57,8 @@ import { authApi } from '@/lib/auth';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
 import { digbyApi, projectsApi, filesApi, type ProjectDetail, type ProjectSessionRow } from '@/lib/api/digby';
 import { receiptAgeLabel, splitSessionTitle } from '@/lib/session-title';
+import { codingApi, type GithubAccountSummary, type GithubRepo } from '@/lib/api/coding';
+import { GitHubRepoSourcePicker, formatAccountDisplay } from '../../components/GitHubRepoSourcePicker';
 import { fleetApi, type FleetDigest } from '@/lib/api/fleet';
 import { cn } from '@/lib/utils';
 import { usePolling } from '@/lib/use-polling';
@@ -98,11 +102,27 @@ export default function ProjectPage() {
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<Tab>(initialProjectTab);
-  // One-Digby workspace tab state
-  const [ws, setWs] = useState<{ provider: string | null; repoUrl: string | null; defaultBranch: string; provisioned: boolean; knowledgeBranch: string | null } | null | undefined>(undefined);
+  // One-Digby workspace tab state (Phase 2: includes immutable GitHub account binding)
+  const [ws, setWs] = useState<{
+    provider: string | null;
+    repoUrl: string | null;
+    defaultBranch: string;
+    provisioned: boolean;
+    knowledgeBranch: string | null;
+    githubLabel?: string | null;
+    githubUserId?: string | null;
+    githubCredentialId?: string | null;
+    githubRepoId?: string | null;
+    githubAccount?: { id: string; label: string; username: string | null; githubUserId: string | null; tokenKind: string | null } | null;
+    githubAccountDisconnected?: boolean;
+  } | null | undefined>(undefined);
   const [wsLoadError, setWsLoadError] = useState(false);
   const [wsBusy, setWsBusy] = useState(false);
   const [wsRepoUrl, setWsRepoUrl] = useState('');
+  const [githubRepos, setGithubRepos] = useState<GithubRepo[] | null>(null);
+  const [githubAccounts, setGithubAccounts] = useState<GithubAccountSummary[]>([]);
+  const [githubConnected, setGithubConnected] = useState(false);
+  const [githubReposLoading, setGithubReposLoading] = useState(false);
   // Project Pulse (owner 2026-09-04): this project's hourly digest, picked
   // client-side out of GET /fleet/digests. undefined = loading or a failed
   // fetch (render NOTHING — incl. child accounts, which the fleet routes 403);
@@ -600,6 +620,15 @@ export default function ProjectPage() {
       .then((w) => { setWs(w); setWsLoadError(false); })
       .catch(() => { setWs(null); setWsLoadError(true); });
   }, [activeTab, ws, projectId]);
+
+  useEffect(() => {
+    if (activeTab !== 'workspace' || githubRepos !== null || githubReposLoading) return;
+    setGithubReposLoading(true);
+    codingApi.listGithubRepos()
+      .then((r) => { setGithubConnected(r.connected); setGithubRepos(r.repos); setGithubAccounts(r.accounts ?? []); })
+      .catch(() => { setGithubConnected(false); setGithubRepos([]); setGithubAccounts([]); })
+      .finally(() => setGithubReposLoading(false));
+  }, [activeTab, githubRepos, githubReposLoading]);
 
   // Unified Chats + Sessions view: load eagerly when Chats tab is active once user is ready,
   // and whenever the archived toggle flips.
@@ -1209,38 +1238,71 @@ export default function ProjectPage() {
                 onRetry={() => { setWsLoadError(false); setWs(undefined); }}
               />
             ) : !ws?.provider ? (
-              <div className="text-center py-12 space-y-4">
-                <FolderGit2 className="size-12 mx-auto text-muted-foreground/40" />
-                <div>
-                  <h3 className="font-semibold text-lg mb-1">No workspace yet</h3>
-                  <p className="text-sm text-muted-foreground">Give this folder a git workspace: uploaded docs get committed as knowledge, and Digby can code in it.</p>
-                </div>
-                {isOwner && (
-                  <div className="space-y-3">
-                    <Button disabled={wsBusy} className="bg-send text-send-ink hover:opacity-90 border-0" onClick={async () => {
-                      setWsBusy(true);
-                      try { setWs(await projectsApi.configureWorkspace(projectId, {})); toast.success('Workspace initialized'); }
-                      catch (e: any) { toast.error(e?.response?.data?.error || 'Failed to initialize'); }
-                      finally { setWsBusy(false); }
-                    }}>
-                      {wsBusy ? <Loader2 className="size-4 mr-2 animate-spin" /> : <Plus className="size-4 mr-2" />}
-                      Initialize workspace
-                    </Button>
-                    <div className="flex items-center gap-2 max-w-md mx-auto">
-                      <Input placeholder="https://github.com/org/repo.git" value={wsRepoUrl} onChange={e => setWsRepoUrl(e.target.value)} className="text-sm" />
-                      <Button variant="outline" disabled={wsBusy || !wsRepoUrl.trim()} onClick={async () => {
+              isOwner ? (
+                <details className="group rounded-xl border bg-card/40">
+                  <summary className="flex items-center justify-between gap-2 px-4 py-3 text-sm font-medium cursor-pointer select-none list-none">
+                    <span className="flex items-center gap-2">
+                      <FolderGit2 className="size-4 text-muted-foreground" />
+                      Dedicated git workspace (optional)
+                    </span>
+                    <ChevronDown className="size-4 text-muted-foreground transition-transform group-open:rotate-180" />
+                  </summary>
+                  <div className="px-4 pb-4 pt-2 space-y-3 border-t">
+                    <p className="text-xs text-muted-foreground">
+                      Pin a primary git repository or local bare workspace to this folder so uploaded docs can be committed as knowledge and new chats open directly in a git worktree.
+                    </p>
+                    <GitHubRepoSourcePicker
+                      disabled={wsBusy}
+                      preloaded={githubRepos !== null ? { connected: githubConnected, accounts: githubAccounts, repos: githubRepos } : null}
+                      onSelect={async (sel) => {
+                        setWsBusy(true);
+                        try {
+                          setWs(await projectsApi.configureWorkspace(projectId, {
+                            repoUrl: sel.repoUrl,
+                            provider: 'github',
+                            defaultBranch: sel.defaultBranch,
+                            githubLabel: sel.githubLabel,
+                            githubCredentialId: sel.githubCredentialId,
+                            githubUserId: sel.githubUserId,
+                            githubRepoId: sel.githubRepoId,
+                            githubRepoOwnerId: sel.githubRepoOwnerId,
+                          }));
+                          toast.success(`Connected ${sel.fullName}`);
+                        } catch (e: any) {
+                          toast.error(e?.response?.data?.error || 'Failed to connect repository');
+                        } finally {
+                          setWsBusy(false);
+                        }
+                      }}
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" variant="outline" disabled={wsBusy} onClick={async () => {
+                        setWsBusy(true);
+                        try { setWs(await projectsApi.configureWorkspace(projectId, {})); toast.success('Workspace initialized'); }
+                        catch (e: any) { toast.error(e?.response?.data?.error || 'Failed to initialize'); }
+                        finally { setWsBusy(false); }
+                      }}>
+                        {wsBusy ? <Loader2 className="size-3.5 mr-1.5 animate-spin" /> : <Plus className="size-3.5 mr-1.5" />}
+                        Initialize local workspace
+                      </Button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Input placeholder="https://github.com/org/repo.git" value={wsRepoUrl} onChange={e => setWsRepoUrl(e.target.value)} className="text-sm h-9" />
+                      <Button size="sm" variant="outline" className="h-9 flex-shrink-0" disabled={wsBusy || !wsRepoUrl.trim()} onClick={async () => {
                         setWsBusy(true);
                         try { setWs(await projectsApi.configureWorkspace(projectId, { repoUrl: wsRepoUrl.trim() })); toast.success('Repository connected'); }
                         catch (e: any) { toast.error(e?.response?.data?.error || 'Failed to connect'); }
                         finally { setWsBusy(false); }
-                      }}>Connect repo</Button>
+                      }}>Connect by URL</Button>
                     </div>
                   </div>
-                )}
-              </div>
+                </details>
+              ) : (
+                <div className="text-center py-8 text-sm text-muted-foreground">No workspace configured yet.</div>
+              )
             ) : (
               <div className="space-y-4">
-                <div className="rounded-xl border p-4 space-y-2">
+                <div className="rounded-xl border p-4 space-y-2.5">
                   <div className="flex items-center gap-2">
                     <FolderGit2 className="size-4 text-brand-accent" />
                     <span className="font-medium text-sm capitalize">{ws.provider === 'local' ? 'Digby-hosted workspace' : `${ws.provider} repository`}</span>
@@ -1251,6 +1313,54 @@ export default function ProjectPage() {
                     <GitBranch className="size-3" /> {ws.defaultBranch}
                     {ws.knowledgeBranch && <span className="text-muted-foreground/70">· knowledge → {ws.knowledgeBranch}</span>}
                   </p>
+                  {ws.provider === 'github' && (
+                    <div className="pt-2 border-t border-border/60 flex flex-wrap items-center gap-2 text-xs">
+                      <Github className="size-3.5 text-muted-foreground flex-shrink-0" />
+                      {ws.githubAccountDisconnected ? (
+                        <span className="text-warn-ink font-medium">
+                          Pinned GitHub account disconnected — reconnect in Account → Integrations or switch account below.
+                        </span>
+                      ) : ws.githubAccount ? (
+                        <span className="text-muted-foreground">
+                          Account: <span className="text-foreground font-medium">{formatAccountDisplay(ws.githubAccount)}</span>
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">Account: default connected GitHub account</span>
+                      )}
+                      {isOwner && githubAccounts.length > 0 && (githubAccounts.length > 1 || ws.githubAccountDisconnected) && (
+                        <select
+                          aria-label="Bound GitHub account"
+                          disabled={wsBusy}
+                          value={ws.githubAccount?.id ?? ''}
+                          onChange={async (e) => {
+                            const picked = githubAccounts.find((a) => (a.id ?? '') === e.target.value);
+                            if (!picked) return;
+                            setWsBusy(true);
+                            try {
+                              setWs(await projectsApi.configureWorkspace(projectId, {
+                                githubCredentialId: picked.id ?? undefined,
+                                githubUserId: picked.githubUserId ?? undefined,
+                                githubLabel: picked.label,
+                              }));
+                              toast.success(`Switched GitHub account to ${formatAccountDisplay(picked)}`);
+                            } catch (err: any) {
+                              toast.error(err?.response?.data?.error || 'Could not switch GitHub account');
+                            } finally {
+                              setWsBusy(false);
+                            }
+                          }}
+                          className="ml-auto h-7 rounded-md border bg-background px-2 text-xs"
+                        >
+                          {!ws.githubAccount?.id && <option value="">Select GitHub account…</option>}
+                          {githubAccounts.map((a) => (
+                            <option key={a.id || a.label} value={a.id || ''}>
+                              {formatAccountDisplay(a)}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  )}
                 </div>
                 {isOwner && (
                   <div className="flex flex-wrap gap-2">
