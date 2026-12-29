@@ -30,8 +30,10 @@ import {
   upsertProceduralLearning,
 } from '../memory/procedural-learnings.service';
 import { redactInboundSecrets } from '../platform/secret-scan';
+import { foldLine, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md';
 import { scanSkill, type ScanVerdict } from './skill-scan';
 import { SkillScanError, blockedMessage, scanResultDto } from './skill-scan-records';
+import { createSuggestionFromRun } from './skill-suggestions.service';
 import { deleteUserSkill } from './user-skills.service';
 
 export const SKILL_ROI_NAMESPACE_PREFIX = 'skill-roi' as const;
@@ -180,6 +182,7 @@ export interface CaptureLearningResult {
   status: 'proposed';
   secretsRedacted: boolean;
   deduplicated?: boolean;
+  suggestionId?: string;
   scan?: { verdict: ScanVerdict; warnings: number };
   roi: SkillRoiScore;
 }
@@ -907,6 +910,54 @@ export async function captureLearningFromChat(
 
   await storePut(namespace, roiKey, roiRecord as unknown as Record<string, unknown>);
 
+  // Best-effort mirror to `skill_suggestions` so `/learn` and `Account → Skills → Teach`
+  // drafts surface immediately under `Account → Skills → Suggested` with 1-click Accept/Edit/Dismiss.
+  // Silently skips when duplicate, already a live user skill, at pending cap, scan-blocked,
+  // or when the Prisma delegate is absent (e.g. lightweight unit tests).
+  let suggestionId: string | undefined;
+  const suggestionName = (roiKey || cleanTitle)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  const suggestionDelegate = (prisma as any)?.skillSuggestion;
+  const scanDelegate = (prisma as any)?.skillScan;
+  if (
+    SKILL_NAME_RE.test(suggestionName) &&
+    typeof suggestionDelegate?.create === 'function' &&
+    typeof suggestionDelegate?.findFirst === 'function' &&
+    typeof suggestionDelegate?.count === 'function' &&
+    typeof scanDelegate?.create === 'function'
+  ) {
+    try {
+      const description = foldLine(cleanTrigger || cleanTitle).slice(0, SKILL_LIMITS.descriptionMax);
+      if (description) {
+        const outcome = await createSuggestionFromRun(
+          {
+            userId: input.userId,
+            sourceChatId: input.sourceChatId ?? null,
+            agent: null,
+          },
+          {
+            name: suggestionName,
+            description,
+            body: saved.learning.rule,
+            rationale: input.sourceChatId
+              ? 'Captured from chat via /learn.'
+              : 'Captured via Account → Skills → Teach.',
+            trigger: 'user_request',
+          },
+        );
+        if (outcome.ok) {
+          suggestionId = outcome.suggestionId;
+        }
+      }
+    } catch {
+      // Best-effort mirror: procedural learning + ROI baseline are already persisted.
+    }
+  }
+
   return {
     id: saved.learning.id,
     key: roiKey,
@@ -916,6 +967,7 @@ export async function captureLearningFromChat(
     status: 'proposed',
     secretsRedacted,
     ...(saved.deduplicated ? { deduplicated: true } : {}),
+    ...(suggestionId ? { suggestionId } : {}),
     scan: { verdict: scan.verdict, warnings: scan.counts.warn },
     roi: computeSkillRoiScore(roiRecord, now),
   };

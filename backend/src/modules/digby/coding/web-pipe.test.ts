@@ -1619,4 +1619,35 @@ describe('Wave 9B Class 4.1 & 4.2 — shared HostGate across standalone calls & 
     );
     expect(followUp.ok).toBe(true);
   });
+
+  test('bounds qwenSummarize HTTP timeout to remaining deadline (clamped to [5s, 60s])', async () => {
+    mockMcp.mockImplementation(async () => 'Substantive page content for digest timeout test. '.repeat(30));
+    mockPost.mockClear();
+    const deadlineMs = Date.now() + 12_000;
+    await runWebPipe('sess-dl-digest-timeout', { urls: ['https://fast1.example/a'] }, undefined, {
+      sameHostGapMs: 0,
+      deadlineMs,
+      deadlineReserveMs: 100,
+    });
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    const reqOpts = mockPost.mock.calls[0][2];
+    expect(reqOpts?.timeout).toBeGreaterThanOrEqual(5_000);
+    expect(reqOpts?.timeout).toBeLessThanOrEqual(12_000);
+  });
+
+  test('skips the 3s SERP provider-error backoff retry when < 5s remains on deadline', async () => {
+    const rateLimitBody = 'BrightData SERP failed: HTTP 429 x-brd-error-code: sr_rate_limit https://docs.brightdata.com/errors';
+    mockMcp.mockReset();
+    mockMcp.mockResolvedValue(rateLimitBody);
+    const t0 = Date.now();
+    const r = await runWebPipe('sess-dl-serp-retry-skip', { query: 'test query' }, undefined, {
+      sameHostGapMs: 0,
+      serpRetryMs: 3_000,
+      deadlineMs: Date.now() + 3_500,
+      deadlineReserveMs: 100,
+    });
+    expect(r.ok).toBe(false);
+    expect(mockMcp).toHaveBeenCalledTimes(1); // retry skipped because remaining < 5s
+    expect(Date.now() - t0).toBeLessThan(1_500);
+  });
 });

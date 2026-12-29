@@ -763,6 +763,27 @@ describe('durable cron wiring (Phase 3)', () => {
     await w.stop();
     expect(mockCronLoopStop).toHaveBeenCalledTimes(1);
   });
+
+  it('drain() awaits cronLoop.stopAndDrain(30_000) before returning (0-slot cron-only worker safety)', async () => {
+    let releaseCron!: () => void;
+    const stopAndDrain = jest.fn(() => new Promise<void>((r) => { releaseCron = r; }));
+    mockStartCronLoop.mockReturnValueOnce({ stop: mockCronLoopStop, stopAndDrain });
+    mockClaimNextRun.mockResolvedValue(null);
+
+    const w = startWorker({ tickMs: 60_000, concurrency: 0 });
+    await settle();
+
+    let drainFinished = false;
+    const drainP = w.drain({ pollMs: 5 }).then((res) => { drainFinished = true; return res; });
+    await settle(25);
+    expect(stopAndDrain).toHaveBeenCalledWith(30_000);
+    expect(drainFinished).toBe(false); // still waiting on in-flight cron
+
+    releaseCron();
+    const res = await drainP;
+    expect(drainFinished).toBe(true);
+    expect(res).toMatchObject({ drained: 0, interrupted: 0 });
+  });
 });
 
 // ── audit 2026-10-08 W3-1 (plumbing F1) — REPLAY of the drained-worker loss ──

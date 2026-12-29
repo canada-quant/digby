@@ -1047,7 +1047,12 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
     const t0 = Date.now();
     stopped = true;
     clearInterval(timer);
-    cronLoop.stop();
+    // Stop claiming new cron jobs immediately and drain in-flight cron handlers
+    // concurrently with active coding runs so deploys never hard-kill active crons
+    // mid-flight and strand 10-min leases.
+    const cronDrainPromise = cronLoop.stopAndDrain
+      ? cronLoop.stopAndDrain(30_000).catch(() => {})
+      : (cronLoop.stop(), Promise.resolve());
     stopBoxHealth();
     stopSlotPublisher(); // a draining worker's slots are leaving — stop counting them (sync, best-effort removal)
     await cronRegistration.catch(() => {});
@@ -1086,6 +1091,8 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
       logger.warn(`coding worker ${workerId}: drain bound ${maxMs}ms reached with ${leftover} run(s) still active — interrupting them (checkpoints retained)`);
       await stop();
     }
+    touchAlive();
+    await cronDrainPromise;
     const done = { drained: initial - leftover, interrupted: leftover, ms: Date.now() - t0 };
     logger.info(`coding worker ${workerId}: drain complete — ${done.drained} finished in place, ${done.interrupted} interrupted, ${done.ms}ms`);
     try { fs.rmSync(DRAIN_FILE, { force: true }); } catch { /* best-effort */ }
@@ -1138,7 +1145,13 @@ if (require.main === module) {
       .then((m) => m.startSelfhostInboundGateways())
       .catch(() => null);
 
+    let shuttingDown = false;
     const shutdown = async (signal: string) => {
+      if (shuttingDown) {
+        logger.info(`${signal} received while shutdown already in progress — ignoring duplicate signal`);
+        return;
+      }
+      shuttingDown = true;
       await selfhostGateways.then((g) => g?.stop()).catch(() => {});
       await readResponder?.stop().catch(() => {}); // the NEW worker answers Files-tab reads from here on
       await Promise.race([pythonResponder, new Promise<null>((r) => setTimeout(() => r(null), 2_000))])

@@ -117,6 +117,14 @@ describe('prompt hints (deterministic keyword → group)', () => {
     expect(hintGroupsForText('[TICKET DISPATCH] work the feedback tickets')).toEqual(['triage']);
     expect(hintGroupsForText('')).toEqual([]);
     expect(hintGroupsForText('fix the failing unit test in agent.ts')).toEqual([]);
+    // Deep memory / proactive triage & skills hints preload their groups
+    expect(hintGroupsForText('What is waiting on me right now?')).toContain('memory');
+    expect(hintGroupsForText('Show my open commitments')).toContain('memory');
+    expect(hintGroupsForText('Search my past chats for the Q3 estimate')).toContain('memory');
+    expect(hintGroupsForText('Review my procedural learnings')).toContain('memory');
+    expect(hintGroupsForText('Check the knowledge graph for Acme')).toContain('memory');
+    expect(hintGroupsForText('Show me the document outline')).toContain('memory');
+    expect(hintGroupsForText('Follow the deploy runbook skill')).toContain('skills');
   });
   it('a tool named verbatim counts only when THIS run carries it; never "core"; first mention wins, no duplicates', () => {
     expect(hintGroupsForText('call gmail_search then drive_get_doc', ['gmail_search', 'drive_get_doc', 'read_file'])).toEqual(['connector_google']);

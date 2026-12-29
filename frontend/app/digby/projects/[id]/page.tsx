@@ -66,6 +66,13 @@ import { ScrollableTabBar } from '@/components/ui/scrollable-tab-bar';
 import { useMinimalView } from '@/lib/view-mode';
 
 type Tab = 'chats' | 'files' | 'workspace' | 'members' | 'settings';
+const VALID_TABS: readonly Tab[] = ['chats', 'files', 'workspace', 'members', 'settings'];
+function initialProjectTab(): Tab {
+  if (typeof window === 'undefined') return 'chats';
+  const raw = new URLSearchParams(window.location.search).get('tab')?.toLowerCase();
+  if (raw === 'knowledge') return 'files';
+  return (VALID_TABS as readonly string[]).includes(raw ?? '') ? (raw as Tab) : 'chats';
+}
 type ChatStatusFilter = 'all' | 'running' | 'scheduled' | 'idle';
 type UnifiedProjectChatRow = ProjectSessionRow & {
   ownedByCaller?: boolean;
@@ -90,7 +97,7 @@ export default function ProjectPage() {
   const [user, setUser] = useState<any>(null);
   const [project, setProject] = useState<ProjectDetail | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<Tab>('chats');
+  const [activeTab, setActiveTab] = useState<Tab>(initialProjectTab);
   // One-Digby workspace tab state
   const [ws, setWs] = useState<{ provider: string | null; repoUrl: string | null; defaultBranch: string; provisioned: boolean; knowledgeBranch: string | null } | null | undefined>(undefined);
   const [wsLoadError, setWsLoadError] = useState(false);

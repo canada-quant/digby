@@ -238,7 +238,7 @@ export function formatLearnConfirmation(captured: CaptureLearningResult): string
   if (captured.scan?.verdict === 'warn') {
     parts.push('The safety scan noted a warning to check before activating.');
   }
-  parts.push('Review, edit, or activate it anytime in Account → Skills.');
+  parts.push('Review, edit, or activate it anytime in Account → Skills → Suggested.');
   return parts.join(' ');
 }
 

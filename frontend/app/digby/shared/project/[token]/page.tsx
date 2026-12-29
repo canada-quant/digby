@@ -6,7 +6,7 @@ import { useParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
-import { Combine, MessageSquare, FileText, Globe, ExternalLink } from 'lucide-react';
+import { Combine, Folder, MessageSquare, FileText, Globe, ExternalLink } from 'lucide-react';
 import { projectsApi } from '@/lib/api/digby';
 import { useBranding } from '@/app/branding/BrandingProvider';
 import { BrandSpinner } from '@/components/ui/custom/BrandSpinner';
@@ -40,8 +40,8 @@ export default function SharedProjectPage() {
   if (error) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen bg-background text-center px-4">
-        <div className="size-12 rounded-xl bg-muted flex items-center justify-center mb-4 text-2xl">
-          📁
+        <div className="size-12 rounded-xl bg-muted flex items-center justify-center mb-4">
+          <Folder className="h-8 w-8 mx-auto text-muted-foreground" />
         </div>
         <h1 className="text-xl font-bold mb-2">Folder not available</h1>
         <p className="text-muted-foreground text-sm mb-4">{error}</p>

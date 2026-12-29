@@ -1119,18 +1119,20 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const attachedNotesPromise = (chatId && userId && !ownerMemoryRestricted)
     ? Promise.resolve().then(() => attachedNotesBlockFor(chatId, userId)).then((v) => v || '').catch(() => '')
     : Promise.resolve('');
-  const findingCtxPromise = (chatId && userId && !ownerMemoryRestricted)
+  const findingBundlePromise: Promise<{ contextBlock: string; retrievalTerms: string | null }> = (chatId && userId && !ownerMemoryRestricted)
     ? import('../task-board/finding-chat.service')
-        .then((m) => (typeof m?.loadFindingChatContextBlock === 'function' ? m.loadFindingChatContextBlock(userId, chatId) : ''))
-        .then((v) => v || '')
-        .catch(() => '')
-    : Promise.resolve('');
-  const findingTermsPromise = (chatId && userId && !ownerMemoryRestricted)
-    ? import('../task-board/finding-chat.service')
-        .then((m) => (typeof m?.loadFindingChatRetrievalTerms === 'function' ? m.loadFindingChatRetrievalTerms(userId, chatId) : ''))
-        .then((v) => v || '')
-        .catch(() => '')
-    : Promise.resolve('');
+        .then(async (m) => {
+          if (typeof m?.loadFindingChatBundle === 'function') {
+            return m.loadFindingChatBundle(userId, chatId);
+          }
+          const contextBlock = typeof m?.loadFindingChatContextBlock === 'function'
+            ? (await m.loadFindingChatContextBlock(userId, chatId)) || ''
+            : '';
+          return { contextBlock, retrievalTerms: null };
+        })
+        .catch(() => ({ contextBlock: '', retrievalTerms: null }))
+    : Promise.resolve({ contextBlock: '', retrievalTerms: '' });
+  const findingCtxPromise = findingBundlePromise.then((b) => b.contextBlock || '');
   // Wave 10C: hoist t=0 independent supervisor reads above Step 1a so they
   // overlap chat-row, folder-chain, and project-scope lookups.
   const supervisorJournalPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_RUN_JOURNAL_DISABLED !== '1')
@@ -1332,7 +1334,10 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
             `hasUserMem=${!!memoryContext}, hasProjectState=${!!langGraphProjectStateBlock}`
           );
 
-          if (conversationHistory.length === 0 && chatId) {
+          // Only fall back to a second direct loadChatContext when the enriched load
+          // actually errored (or an untyped legacy mock omitted `historyLoadError`).
+          // On a clean Turn-1 new chat (`historyLoadError === false`), skip the duplicate DB query.
+          if (conversationHistory.length === 0 && chatId && enrichedCtx.historyLoadError !== false) {
             const fallbackCtx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
             if (fallbackCtx.conversationHistory.length > 0) {
               conversationHistory = fallbackCtx.conversationHistory;
@@ -1403,7 +1408,12 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       : (resolvedCardScope ? resolvedCardScope.crossProjectMemory : false);
   const skipEpisodicRecall = (hasNamedProjectScope && !crossProjectMemory) || trivialAck;
   if (crossProjectMemory && userId && chatId) {
-    const cardTerms = await findingTermsPromise;
+    const bundle = await findingBundlePromise;
+    const cardTerms = bundle.retrievalTerms !== null
+      ? bundle.retrievalTerms
+      : await import('../task-board/finding-chat.service')
+          .then((m) => (typeof m?.loadFindingChatRetrievalTerms === 'function' ? m.loadFindingChatRetrievalTerms(userId, chatId) : ''))
+          .catch(() => '');
     if (cardTerms) retrievalQuery = `${retrievalMessage}\n${cardTerms}`.trim();
   }
 

@@ -323,7 +323,7 @@ describe('availability from the instance setup table', () => {
     mockDb.crossModelChat[0].userId = ADMIN;
     const admin = await caps(ADMIN);
     expect(admin.body.data.reach.slack.details.howToSetUp).toEqual(expect.stringContaining('SLACK_BOT_TOKEN'));
-    expect(admin.body.data.reach.slack.details.setupHref).toBe('/account?tab=admin');
+    expect(admin.body.data.reach.slack.details.setupHref).toBe('/admin?tab=setup');
     // Admin in Debug mode sees the ids behind the chat; a user never does.
     expect(admin.body.data.debug).toEqual({ identityId: null, templateId: null });
     expect(user.body.data.debug).toBeUndefined();

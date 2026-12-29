@@ -100,11 +100,21 @@ describe('propose_skill — who gets it', () => {
 });
 
 describe('propose_skill — triggers, cap, labels', () => {
-  it('"user_request" needs the owner\'s message to ask for a skill', async () => {
+  it('"user_request" needs the owner\'s message to ask for a skill (including runbook / playbook / SOP phrasing)', async () => {
     const no = await loadRunSkills({ userId: ALICE, proposal: ctx({ userTurnText: 'Make the weekly report.' }) });
     expect(await call(no, { ...DRAFT, trigger: 'user_request' })).toMatchObject({ ok: false, reason: 'trigger_not_met' });
     const yes = await loadRunSkills({ userId: ALICE, proposal: ctx({ userTurnText: 'Great — save this as a skill please.' }) });
     expect(await call(yes, { ...DRAFT, trigger: 'user_request' })).toMatchObject({ ok: true, status: 'pending', duplicate: false });
+
+    for (const [idx, phrase] of [
+      'Turn this deploy flow into a runbook.',
+      'Draft a playbook for incident triage.',
+      'Create an SOP for handling refunds.',
+      'Write a skill for weekly reporting.',
+    ].entries()) {
+      const rs = await loadRunSkills({ userId: ALICE, proposal: ctx({ userTurnText: phrase }) });
+      expect(await call(rs, { ...DRAFT, name: `weekly-report-${idx}`, trigger: 'user_request' })).toMatchObject({ ok: true, status: 'pending' });
+    }
   });
 
   it('"reusable" needs three or more real tool calls in the run (gateway / skill tools do not count)', async () => {

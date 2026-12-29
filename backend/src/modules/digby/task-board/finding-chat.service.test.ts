@@ -234,4 +234,35 @@ describe('finding-chat.service', () => {
     expect(queries[1]).toBe('Chanel Souplissimo');
     expect(queries.join(' ').toLowerCase()).not.toContain('sourcing');
   });
+
+  it('loadFindingChatBundle returns both contextBlock and retrievalTerms in a single storeGet read', async () => {
+    const { storeGet } = require('../memory/context-store');
+    const { loadFindingChatBundle, FINDING_CONTEXT_STORE_NS } = await import('./finding-chat.service');
+    mockStore.set(`${FINDING_CONTEXT_STORE_NS}:chat-bundle-1:context`, {
+      ownerId: USER,
+      findingId: FINDING_ID,
+      kind: 'open_loop',
+      source: 'gmail',
+      sourceId: 't_1',
+      title: 'Q4 Renewal Proposal',
+      summary: 'Waiting on reply',
+      dueAt: null,
+      link: null,
+      checklist: ['Send quote'],
+      prepText: null,
+      draft: null,
+      sourceMeta: null,
+      hydratedExcerpt: 'Please confirm pricing.',
+      hydratedSubject: 'Re: Q4 Renewal',
+      hydratedFrom: 'alex@acme.test',
+      hydratedDate: null,
+      createdAt: '2026-12-07T00:00:00.000Z',
+    });
+    (storeGet as jest.Mock).mockClear();
+    const bundle = await loadFindingChatBundle(USER, 'chat-bundle-1');
+    expect(storeGet).toHaveBeenCalledTimes(1);
+    expect(bundle.contextBlock).toContain('Q4 Renewal Proposal');
+    expect(bundle.retrievalTerms).toContain('Q4 Renewal Proposal');
+    expect(bundle.retrievalTerms).toContain('Re: Q4 Renewal');
+  });
 });

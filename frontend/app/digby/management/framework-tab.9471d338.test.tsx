@@ -267,7 +267,7 @@ describe('FrameworkSurface — hardening pins (no user-project affordances)', ()
   });
 
   it('deep-links chats through the chat route (?chatId=), never a project page', () => {
-    expect(TAB).toContain('/digby?chatId=');
+    expect(TAB).toContain('/?chatId=');
     expect(TAB).not.toContain('/projects/');
   });
 });
