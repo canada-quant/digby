@@ -88,7 +88,7 @@ const OPEN_NOFOLLOW = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
  * `expectIno` (from an earlier lstat) must match the opened inode — a swap
  * between the check and the open is refused. Never throws.
  */
-async function readNoFollow(file: string, maxBytes: number, expectIno?: number): Promise<{ ok: true; buf: Buffer; size: number } | { ok: false; error: string }> {
+export async function readNoFollow(file: string, maxBytes: number, expectIno?: number): Promise<{ ok: true; buf: Buffer; size: number } | { ok: false; error: string }> {
   let handle: import('fs/promises').FileHandle | null = null;
   try {
     handle = await fs.open(file, OPEN_NOFOLLOW);
