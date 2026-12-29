@@ -65,14 +65,24 @@ describe('buildSkillIndex', () => {
     expect(text.length).toBeLessThanOrEqual(SKILL_INDEX_LIMITS.maxChars);
   });
 
-  it('stays within ~4 KB with 50 long descriptions — narrowing descriptions before dropping names', () => {
+  it('stays within ~6 KB with 50 long descriptions — narrowing descriptions before dropping names', () => {
     const many = Array.from({ length: 50 }, (_, k) => user(`skill-${String(k).padStart(2, '0')}`, 'd'.repeat(1000)));
     const text = buildSkillIndex(many);
     expect(text.length).toBeLessThanOrEqual(SKILL_INDEX_LIMITS.maxChars);
     const lines = text.split('\n').filter((l) => l.startsWith('- '));
     expect(lines).toHaveLength(50); // every name still listed, descriptions narrowed
-    for (const l of lines) expect(l.length).toBeLessThanOrEqual(80);
+    for (const l of lines) expect(l.length).toBeLessThanOrEqual(115);
     expect(text).not.toMatch(/more not listed/);
+  });
+
+  it('keeps rich descriptions (≥ 80 chars) for 26 user skills alongside the built-in library', () => {
+    const mine = Array.from({ length: 26 }, (_, k) => user(`ops-skill-${String(k).padStart(2, '0')}`, `Runbook description for operational workflow ${k} covering exact checks and verification steps.`));
+    const text = buildSkillIndex(mine);
+    expect(text.length).toBeLessThanOrEqual(SKILL_INDEX_LIMITS.maxChars);
+    expect(text).toContain('forward key guardrails from loaded skills into any delegated sub-agent');
+    const lines = text.split('\n').filter((l) => l.startsWith('- '));
+    expect(lines).toHaveLength(26);
+    for (const l of lines) expect(l.length).toBeGreaterThanOrEqual(80);
   });
 
   it('drops entries from the end (never exceeding the cap) when even short descriptions do not fit', () => {

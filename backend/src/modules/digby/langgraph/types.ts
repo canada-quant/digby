@@ -87,6 +87,8 @@ export interface EnrichedContext {
   projectStateBlock: string;
   /** Neural (or fallback) topic-shift verdict for this turn, shared across history pruning and follow-up handling. */
   topicShifted?: boolean;
+  /** True only when conversation-history loading errored and fell back to [] (false on legitimate Turn-1 empty chats). */
+  historyLoadError?: boolean;
 }
 
 /**

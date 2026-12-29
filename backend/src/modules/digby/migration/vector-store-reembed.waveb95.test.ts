@@ -387,6 +387,7 @@ describe('Wave B95 — Throttled checkpointed batch re-embedder across all 4 vec
     });
 
     let failUpstream = true;
+    const sleeps: number[] = [];
     const embedder: VectorBatchEmbedder = async (_spec, texts) => {
       if (texts[0] === 'digby vector store re-embed preflight') return [makeVec(1, 4)];
       if (failUpstream) {
@@ -403,16 +404,21 @@ describe('Wave B95 — Throttled checkpointed batch re-embedder across all 4 vec
       mode: 'rotate',
       batchSize: 2,
       throttleMs: 0,
+      maxRateLimitRetries: 2,
+      rateLimitBackoffMs: 400,
       expectedDims: 4,
       db: env.db,
       checkpointStore: env.checkpointStore,
       embedder,
+      sleep: async (ms) => { sleeps.push(ms); },
     });
 
     expect(paused.completed).toBe(false);
     expect(paused.pausedReason).toBe('transient_error');
     expect(paused.checkpoint.tables.digby_memory.done).toBe(false);
     expect(paused.checkpoint.tables.digby_memory.lastId).toBeNull();
+    expect(paused.passFailed).toBe(0);
+    expect(sleeps).toEqual([400, 800]);
     expect(env.tables.digby_memory[0].embedding).toBe('[9,9,9,9]');
 
     failUpstream = false;
@@ -433,6 +439,50 @@ describe('Wave B95 — Throttled checkpointed batch re-embedder across all 4 vec
     expect(resumed.passUpdated).toBe(2);
     expect(env.tables.digby_memory[0].embedding).toBe('[0.7,0.8,0.9,1]');
     expect(env.tables.digby_memory[1].embedding).toBe('[0.7,0.8,0.9,1]');
+  });
+
+  it('backs off on embed attempt timeouts and network resets without advancing lastId', async () => {
+    const env = makeFakeEnv({
+      digby_memory: [
+        { id: 'dm-1', content: 'row 1', embedding: null },
+        { id: 'dm-2', content: 'row 2', embedding: null },
+      ],
+      project_chunks: [],
+      user_memory_facts: [],
+      work_sync_chunks: [],
+    });
+
+    const sleeps: number[] = [];
+    let attempt = 0;
+    const embedder: VectorBatchEmbedder = async (_spec, texts) => {
+      if (texts[0] === 'digby vector store re-embed preflight') return [makeVec(1, 4)];
+      attempt += 1;
+      if (attempt === 1) throw new Error('embed attempt timeout after 8000ms');
+      const netErr: any = new Error('socket hang up');
+      netErr.code = 'ECONNRESET';
+      throw netErr;
+    };
+
+    const res = await runVectorStoreReembedPass({
+      targetSpec: 'sovereign:bge-m3',
+      tables: ['digby_memory'],
+      batchSize: 2,
+      throttleMs: 0,
+      maxRateLimitRetries: 2,
+      rateLimitBackoffMs: 300,
+      expectedDims: 4,
+      db: env.db,
+      checkpointStore: env.checkpointStore,
+      embedder,
+      sleep: async (ms) => { sleeps.push(ms); },
+    });
+
+    expect(res.completed).toBe(false);
+    expect(res.pausedReason).toBe('transient_error');
+    expect(res.checkpoint.tables.digby_memory.lastId).toBeNull();
+    expect(res.passFailed).toBe(0);
+    expect(sleeps).toEqual([300, 600]);
+    expect(env.execLog).toHaveLength(0);
   });
 
   it('marks pass scan_failed (never completed) when a table keyset query throws', async () => {

@@ -115,17 +115,15 @@ let _healthCheckInFlight = false;
  * Non-blocking: called before the first tool call attempt.
  */
 async function ensureGatewayHealthy(): Promise<boolean> {
-  // If we already know it's healthy (no prior failure), skip the probe
-  if (!_gatewayUnhealthy && _lastHealthProbeAt === 0) {
-    // First call ever — do a quick probe to establish baseline
-    _lastHealthProbeAt = Date.now();
-  } else if (!_gatewayUnhealthy) {
-    // Gateway was healthy last time we checked — trust it
+  // Skip blocking /health round-trips while the gateway is healthy (including
+  // cold start) so the first gateway call pays zero extra RTT; only probe
+  // /health after a failure marks the gateway unhealthy.
+  if (!_gatewayUnhealthy) {
     return true;
   }
 
   // Gateway was unhealthy — check if enough time has passed to re-probe
-  if (_gatewayUnhealthy && Date.now() - _lastHealthProbeAt < HEALTH_PROBE_INTERVAL) {
+  if (Date.now() - _lastHealthProbeAt < HEALTH_PROBE_INTERVAL) {
     logger.warn(`Digby Web Search: gateway unhealthy — skipping tool call (next probe in ${Math.ceil((HEALTH_PROBE_INTERVAL - (Date.now() - _lastHealthProbeAt)) / 1000)}s)`, { source: 'web-search' });
     return false;
   }
@@ -369,6 +367,8 @@ export function webHedgeMs(toolName: string): number {
 export const WEB_HEDGE_WALL_DEFAULT_MS = 18_000;
 /** Interactive single-page scrape wall (12 s): pairs with web_pipe's 9 s straggler cut so slow pages never hold up an answer for 18–30 s. */
 export const WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS = 12_000;
+/** Hard wall for multi-URL scrape_batch calls (30 s) so a degraded direct+gateway batch never hangs unbounded. */
+export const WEB_SCRAPE_BATCH_WALL_DEFAULT_MS = 30_000;
 export function webHedgeWallMs(toolName: string): number {
   if (!HEDGED_TOOLS.has(toolName)) return 0;
   const v = String(process.env.WEB_HEDGE_DISABLED ?? '').trim().toLowerCase();
@@ -377,6 +377,14 @@ export function webHedgeWallMs(toolName: string): number {
   if (Number.isFinite(n) && n >= 0) return Math.floor(n);
   if (toolName === 'scrape_as_markdown') return WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS;
   return WEB_HEDGE_WALL_DEFAULT_MS;
+}
+/** Bounded wall timeout for `scrape_batch` (respects `WEB_HEDGE_DISABLED=1` and `WEB_HEDGE_WALL_MS`). */
+export function webScrapeBatchWallMs(): number {
+  const v = String(process.env.WEB_HEDGE_DISABLED ?? '').trim().toLowerCase();
+  if (v === '1' || v === 'true' || v === 'on') return 0;
+  const n = Number(process.env.WEB_HEDGE_WALL_MS);
+  if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  return WEB_SCRAPE_BATCH_WALL_DEFAULT_MS;
 }
 
 /**
@@ -1050,7 +1058,9 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
     // and the hedged race below are bounded by the same budget from t0.
     const wallMs = redditOwned
       ? Math.max(webHedgeWallMs(toolName), 45_000)
-      : webHedgeWallMs(toolName);
+      : toolName === 'scrape_batch'
+        ? webScrapeBatchWallMs()
+        : webHedgeWallMs(toolName);
     const finish = async (direct: DirectOutcome, hedged: boolean): Promise<any> => {
       if (callerSignal?.aborted) return null;
       const directMs = Date.now() - t0;
@@ -1210,6 +1220,31 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       if (finalDirect.src === 'aborted' || callerSignal?.aborted) return null;
       return finish(finalDirect.d, true);
     }
+    if (wallMs > 0) {
+      const batchWallMs = wallMs;
+      const batchRemaining = Math.max(0, batchWallMs - (Date.now() - t0));
+      let directWallTimer: NodeJS.Timeout | undefined;
+      const directRace = await Promise.race([
+        directP.then((d) => ({ src: 'direct' as const, d })),
+        new Promise<{ src: 'wall' }>((res) => {
+          directWallTimer = setTimeout(() => res({ src: 'wall' as const }), batchRemaining);
+          directWallTimer.unref?.();
+        }),
+        callerAbortedP.then(() => ({ src: 'aborted' as const })),
+      ]);
+      if (directWallTimer) clearTimeout(directWallTimer);
+      if (directRace.src === 'aborted' || callerSignal?.aborted) return null;
+      if (directRace.src === 'wall') {
+        const waitedMs = Date.now() - t0;
+        recordWebFetchPath(toolName, { winner: 'none', hedged: false, directOutcome: 'batch_wall_timeout', directMs: waitedMs, wallMs: batchWallMs, ...planMeta }, waitedMs);
+        logger.warn(
+          `Digby Web Search: ${toolName} hit the ${batchWallMs} ms wall — returning the degraded (null) contract`,
+          { source: 'web-search', tool: toolName },
+        );
+        return null;
+      }
+      return finish(directRace.d, false);
+    }
     const unhedged = await Promise.race([
       directP.then((d) => ({ src: 'direct' as const, d })),
       callerAbortedP.then(() => ({ src: 'aborted' as const })),
@@ -1218,6 +1253,33 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
     return finish(unhedged.d, false);
     } finally {
       callerSignal?.removeEventListener('abort', onCallerAbort);
+    }
+  }
+
+  if (toolName === 'scrape_batch') {
+    const batchWallMs = webScrapeBatchWallMs();
+    if (batchWallMs > 0) {
+      const batchAbort = new AbortController();
+      const onCallerAbort = () => batchAbort.abort();
+      opts?.signal?.addEventListener('abort', onCallerAbort, { once: true });
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const res = await Promise.race([
+          gatewayTier(toolName, args, timeoutMsOverride, { ...opts, signal: batchAbort.signal }).then((v) => ({ src: 'gw' as const, v })),
+          new Promise<{ src: 'wall' }>((resolve) => {
+            timer = setTimeout(() => resolve({ src: 'wall' }), batchWallMs);
+            timer.unref?.();
+          }),
+        ]);
+        if (res.src === 'wall') {
+          batchAbort.abort();
+          return null;
+        }
+        return res.v;
+      } finally {
+        if (timer) clearTimeout(timer);
+        opts?.signal?.removeEventListener('abort', onCallerAbort);
+      }
     }
   }
 
@@ -1411,6 +1473,13 @@ async function gatewayTier(toolName: string, args: Record<string, any>, timeoutM
 
   // All gateway retries exhausted (direct was already tried first).
   recordCircuitFailure(toolName);
+  {
+    const errCode = String((lastError as any)?.code || '').toUpperCase();
+    if (errCode === 'ECONNREFUSED' || errCode === 'ENOTFOUND' || errCode === 'EAI_AGAIN') {
+      _gatewayUnhealthy = true;
+      _lastHealthProbeAt = Date.now();
+    }
+  }
   if (resumeWaitCount > 0) {
     // A resume that still ended in exhaustion is REAL evidence (the ladder ran,
     // the ban outlived the budget) — record it so `outcome` separates the two.

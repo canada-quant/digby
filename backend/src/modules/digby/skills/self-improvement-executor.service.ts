@@ -282,6 +282,45 @@ async function defaultAppendReviewToMessage(
   messageId: string,
   entry: SelfImprovementReviewEntry,
 ): Promise<boolean> {
+  const sanitizedEntry = sanitizePgJson(entry);
+  const maxEntries = SELF_IMPROVEMENT_LIMITS.maxReviewsPerMessage;
+
+  // Atomic Postgres jsonb_set update prevents lost-update races when concurrent
+  // writers update CrossModelMessage.metadata, and never touches crossmodel_chats.updatedAt.
+  if (typeof (prisma as any)?.$executeRaw === 'function') {
+    const entryJson = JSON.stringify(sanitizedEntry);
+    const updated = await prisma.$executeRaw`
+      UPDATE "crossmodel_messages"
+      SET "metadata" = jsonb_set(
+        CASE
+          WHEN jsonb_typeof("metadata") = 'object' THEN "metadata"
+          ELSE '{}'::jsonb
+        END,
+        '{selfImprovementReviews}',
+        (
+          SELECT COALESCE(jsonb_agg(elem ORDER BY ord), '[]'::jsonb)
+          FROM (
+            SELECT elem, ord
+            FROM jsonb_array_elements(
+              CASE
+                WHEN jsonb_typeof("metadata") = 'object'
+                  AND jsonb_typeof("metadata"->'selfImprovementReviews') = 'array'
+                THEN "metadata"->'selfImprovementReviews'
+                ELSE '[]'::jsonb
+              END || jsonb_build_array(${entryJson}::jsonb)
+            ) WITH ORDINALITY AS t(elem, ord)
+            ORDER BY ord DESC
+            LIMIT ${maxEntries}
+          ) sub
+        ),
+        true
+      )
+      WHERE "id" = ${messageId} AND "chatId" = ${chatId}
+    `;
+    return Number(updated) > 0;
+  }
+
+  // Fallback for partial-mock Prisma unit tests without $executeRaw.
   const msgDelegate = (prisma as any)?.crossModelMessage;
   if (!msgDelegate || typeof msgDelegate.findFirst !== 'function' || typeof msgDelegate.update !== 'function') {
     return false;
@@ -299,7 +338,7 @@ async function defaultAppendReviewToMessage(
   const prevReviews = Array.isArray(prevMeta.selfImprovementReviews)
     ? (prevMeta.selfImprovementReviews as SelfImprovementReviewEntry[])
     : [];
-  const nextReviews = [...prevReviews, entry].slice(-SELF_IMPROVEMENT_LIMITS.maxReviewsPerMessage);
+  const nextReviews = [...prevReviews, sanitizedEntry as SelfImprovementReviewEntry].slice(-maxEntries);
 
   // Updating CrossModelMessage.metadata never touches crossmodel_chats.updatedAt.
   await msgDelegate.update({
@@ -694,6 +733,35 @@ async function latestRevIdForSkill(
   }
 }
 
+function raceWithAbortSignal<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+): Promise<{ aborted: true } | { aborted: false; value: T }> {
+  if (signal.aborted) {
+    work.catch(() => {});
+    return Promise.resolve({ aborted: true });
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<{ aborted: true }>((resolve) => {
+    onAbort = () => resolve({ aborted: true });
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([
+    work.then((value) => ({ aborted: false as const, value })),
+    abortPromise,
+  ]).then(
+    (res) => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+      if (res.aborted) work.catch(() => {});
+      return res;
+    },
+    (err) => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+      throw err;
+    },
+  );
+}
+
 /**
  * Execute one bounded, preemptible autonomous self-improvement review pass.
  * Never throws (fail-open).
@@ -782,22 +850,28 @@ export async function runSelfImprovementReview(
     const toPreload = selectSkillsToPreload(allSkills, loadedSkills, turnCorpus);
 
     const readSkillMap = new Map<string, PreloadedSkill>();
-    for (const summary of toPreload) {
-      try {
-        const [full, refs] = await Promise.all([
-          deps.getUserSkill(userId, summary.id),
-          deps.listUserSkillReferences(userId, summary.id).catch(() => [] as SkillReferenceRecord[]),
-        ]);
-        readSkillMap.set(full.name.toLowerCase(), {
-          id: full.id,
-          name: full.name,
-          description: full.description,
-          body: full.body,
-          references: refs,
-        });
-      } catch {
-        // Skill may have been deleted concurrently; skip from read set.
-      }
+    const preloadedResults = await Promise.all(
+      toPreload.map(async (summary): Promise<PreloadedSkill | null> => {
+        try {
+          const [full, refs] = await Promise.all([
+            deps.getUserSkill(userId, summary.id),
+            deps.listUserSkillReferences(userId, summary.id).catch(() => [] as SkillReferenceRecord[]),
+          ]);
+          return {
+            id: full.id,
+            name: full.name,
+            description: full.description,
+            body: full.body,
+            references: refs,
+          };
+        } catch {
+          // Skill may have been deleted concurrently; skip from read set.
+          return null;
+        }
+      }),
+    );
+    for (const item of preloadedResults) {
+      if (item) readSkillMap.set(item.name.toLowerCase(), item);
     }
 
     const userPrompt = buildReviewUserPrompt({
@@ -810,9 +884,13 @@ export async function runSelfImprovementReview(
       ownerWatchTurn: input.ownerWatchTurn === true && input.unattended === true,
     });
 
-    // ── 4. Preemptible bounded LLM review pass ─────────────────────────────
-    let proposedOps: RawOperation[] = [];
+    // ── 4 & 5. Preemptible bounded LLM review + validated mutations ────────
+    // Running Step 5 inside the preemptible review slot keeps `signal` live
+    // across every mutation so `cancelForLiveTurn(chatId)` can abort promptly
+    // during both the LLM wait and any subsequent skill/memory write.
     let aborted = false;
+    const now = input.now ?? new Date();
+    const actions: SelfImprovementActionReceipt[] = [];
 
     const bgRun = await deps.runPreemptibleBackgroundReview({
       chatId,
@@ -825,22 +903,343 @@ export async function runSelfImprovementReview(
           aborted = true;
           return { done: true, inputTokens: 0, outputTokens: 0, actions: [] };
         }
-        const reply = await deps.utilityChat(
-          [
-            { role: 'system', content: REVIEW_SYSTEM_PROMPT },
-            { role: 'user', content: prompt },
-          ],
-          {
-            maxTokens: Math.max(128, Math.min(SELF_IMPROVEMENT_LIMITS.maxOutputTokens, remainingOutputTokens)),
-            temperature: 0.1,
-            timeout: 25_000,
-          },
+        const replyRace = await raceWithAbortSignal(
+          deps.utilityChat(
+            [
+              { role: 'system', content: REVIEW_SYSTEM_PROMPT },
+              { role: 'user', content: prompt },
+            ],
+            {
+              maxTokens: Math.max(128, Math.min(SELF_IMPROVEMENT_LIMITS.maxOutputTokens, remainingOutputTokens)),
+              temperature: 0.1,
+              timeout: 25_000,
+            },
+          ),
+          signal,
         );
-        if (signal.aborted) {
+        if (replyRace.aborted || signal.aborted) {
           aborted = true;
-          return { done: true, inputTokens: Math.ceil(prompt.length / 4), outputTokens: Math.ceil(reply.length / 4), actions: [] };
+          return { done: true, inputTokens: Math.ceil(prompt.length / 4), outputTokens: 0, actions: [] };
         }
-        proposedOps = deduplicateSingleHomeOps(parseOperationsFromLlmOutput(reply));
+        const reply = replyRace.value;
+        const proposedOps = deduplicateSingleHomeOps(parseOperationsFromLlmOutput(reply));
+
+        // ── 5. Apply validated operations under strict caps ────────────────
+        let skillMutations = 0;
+        let memoryUpdates = 0;
+        let hasUserProfileReceipt = false;
+        let hasMemoryReceipt = false;
+
+        for (const op of proposedOps) {
+          if (signal.aborted) {
+            aborted = true;
+            return {
+              done: true,
+              inputTokens: Math.ceil((REVIEW_SYSTEM_PROMPT.length + prompt.length) / 4),
+              outputTokens: Math.ceil(reply.length / 4),
+              actions: [],
+            };
+          }
+          try {
+            if (op.type === 'user_profile') {
+              if (memoryUpdates >= SELF_IMPROVEMENT_LIMITS.maxMemoryUpdatesPerPass) continue;
+              if (input.unattended === true) continue; // never infer user profile facts from unattended watch prompts
+              const key = op.key.trim().slice(0, 64);
+              const value = op.value.trim().slice(0, 300);
+              if (!key || !value || containsSecret(`${key} ${value}`)) continue;
+              const outcome = await deps.applyFlatFactProposal(
+                userId,
+                { add: { [key]: value }, remove: [], reject: [], llmMs: 0, budgetTokens: 0 },
+                input.userMessage,
+                'turn',
+                chatId,
+              );
+              if (outcome === 'changed') {
+                memoryUpdates += 1;
+                if (!hasUserProfileReceipt) {
+                  hasUserProfileReceipt = true;
+                  actions.push({
+                    kind: 'user_profile',
+                    label: formatSelfImprovementActionLabel({ kind: 'user_profile' }),
+                  });
+                }
+              }
+              continue;
+            }
+
+            if (op.type === 'memory') {
+              if (memoryUpdates >= SELF_IMPROVEMENT_LIMITS.maxMemoryUpdatesPerPass) continue;
+              if (input.unattended === true) continue; // never write unattended scheduled-watch observations directly into personal UserMemory
+              const key = op.key.trim().slice(0, 64);
+              const value = op.value.trim().slice(0, 300);
+              if (!key || !value || containsSecret(`${key} ${value}`)) continue;
+              const outcome = await deps.applyFlatFactProposal(
+                userId,
+                { add: { [key]: value }, remove: [], reject: [], llmMs: 0, budgetTokens: 0 },
+                input.userMessage,
+                'turn',
+                chatId,
+              );
+              if (outcome === 'changed') {
+                memoryUpdates += 1;
+                if (!hasMemoryReceipt) {
+                  hasMemoryReceipt = true;
+                  actions.push({
+                    kind: 'memory',
+                    label: formatSelfImprovementActionLabel({ kind: 'memory' }),
+                  });
+                }
+              }
+              continue;
+            }
+
+            if (op.type === 'procedural_learning') {
+              if (memoryUpdates >= SELF_IMPROVEMENT_LIMITS.maxMemoryUpdatesPerPass) continue;
+              const rule = op.rule.trim();
+              const triggerText = op.trigger?.trim() || 'workflow convention';
+              if (rule.length < 8 || containsSecret(`${triggerText} ${rule}`)) continue;
+              const procScan = scanSkill({
+                name: op.key?.trim() || 'procedural-learning',
+                description: triggerText,
+                body: rule,
+              });
+              if (procScan.verdict === 'block' || hasUnsafeAutoApproveFinding(procScan)) continue;
+              // Scope containment + project ownership verification (prevents writing
+              // project rules a non-owner member cannot Undo via Memory Studio):
+              let scopeType: ProceduralScopeType =
+                op.scope === 'project' && input.projectId ? 'project' : 'user';
+              if (scopeType === 'project' && input.projectId) {
+                const canWriteProj = await (deps.canWriteProjectScope ?? defaultCanWriteProjectScope)(
+                  userId,
+                  input.projectId,
+                ).catch(() => false);
+                if (!canWriteProj) {
+                  if (input.unattended === true) continue;
+                  scopeType = 'user';
+                }
+              }
+              const scopeId = scopeType === 'project' ? input.projectId! : userId;
+              // Interactive human turns auto-approve immediately; unattended scheduled
+              // watch runs degrade to propose-only (matching memory-tools invariant).
+              const autoApprove = input.unattended !== true;
+              const res = await deps.upsertProceduralLearning({
+                scopeType,
+                scopeId,
+                ...(op.key ? { key: op.key } : {}),
+                trigger: triggerText,
+                rule,
+                source: 'correction_auto',
+                sourceChatId: chatId,
+                actorUserId: userId,
+                autoApprove,
+              });
+              if (res.ok && !res.deduplicated) {
+                memoryUpdates += 1;
+                const reason = sanitizeReason(op.reason);
+                actions.push({
+                  kind: 'procedural_learning',
+                  label: formatSelfImprovementActionLabel({ kind: 'procedural_learning' }),
+                  ...(res.learning.status === 'approved'
+                    ? {
+                        learningId: res.learning.id,
+                        learningScopeType: scopeType,
+                        learningScopeId: scopeId,
+                      }
+                    : {}),
+                  ...(reason ? { reason } : {}),
+                });
+              }
+              continue;
+            }
+
+            if (op.type === 'skill_create') {
+              if (skillMutations >= SELF_IMPROVEMENT_LIMITS.maxSkillMutationsPerPass) continue;
+              const name = String(op.name ?? '').trim().toLowerCase().replace(/\s+/g, '-');
+              const description = foldLine(String(op.description ?? ''));
+              const body = String(op.body ?? '').replace(/\r\n?/g, '\n').trim();
+              if (!SKILL_NAME_RE.test(name)) continue;
+              if (!description || description.length > SKILL_LIMITS.descriptionMax || description.includes('\u0000')) continue;
+              if (!body || body.includes('\u0000') || Buffer.byteLength(body, 'utf8') > SKILL_LIMITS.fileMaxBytes) continue;
+              if (existingByName.has(name)) continue; // never overwrite via create
+
+              // Strict fail-closed scan on main skill body
+              const scan = scanSkill({ name, description, body });
+              if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) continue;
+
+              // Validate & scan optional attached references fail-closed
+              const validatedRefs = validateAndScanReferencesInput(name, op.references);
+              if (!validatedRefs.ok) continue;
+
+              const reason = sanitizeReason(op.reason) ?? 'Created by post-turn review';
+              const created = await deps.createUserSkill(
+                userId,
+                { name, description, body },
+                { source: 'background_review', reason, references: validatedRefs.map },
+              );
+
+              const savedRefs: SkillReferenceRecord[] = [];
+              for (const ref of validatedRefs.entries) {
+                if (signal.aborted) break;
+                const savedRef = await deps.upsertUserSkillReference(
+                  userId,
+                  created.id,
+                  created.name,
+                  ref.path,
+                  ref.content,
+                );
+                savedRefs.push(savedRef);
+              }
+
+              const revId = await latestRevIdForSkill(deps, userId, created.name);
+              existingByName.set(created.name.toLowerCase(), created);
+              readSkillMap.set(created.name.toLowerCase(), {
+                id: created.id,
+                name: created.name,
+                description: created.description,
+                body: created.body,
+                references: savedRefs,
+              });
+              skillMutations += 1;
+              actions.push({
+                kind: 'skill_created',
+                label: formatSelfImprovementActionLabel({ kind: 'skill_created', skillName: created.name }),
+                skillName: created.name,
+                skillId: created.id,
+                ...(revId ? { revId } : {}),
+                reason,
+              });
+              continue;
+            }
+
+            if (op.type === 'skill_patch') {
+              if (skillMutations >= SELF_IMPROVEMENT_LIMITS.maxSkillMutationsPerPass) continue;
+              const name = String(op.name ?? '').trim().toLowerCase();
+              // Strict read-before-patch invariant: skill MUST have been pre-loaded in full.
+              const existing = readSkillMap.get(name);
+              if (!existing) continue;
+
+              const nextBody = String(op.body ?? '').replace(/\r\n?/g, '\n').trim();
+              const nextDescription =
+                typeof op.description === 'string' && op.description.trim()
+                  ? foldLine(op.description)
+                  : undefined;
+              if (!nextBody || nextBody.includes('\u0000') || Buffer.byteLength(nextBody, 'utf8') > SKILL_LIMITS.fileMaxBytes) continue;
+              if (nextDescription && (nextDescription.length > SKILL_LIMITS.descriptionMax || nextDescription.includes('\u0000'))) continue;
+              if (nextBody === existing.body && (!nextDescription || nextDescription === existing.description)) continue;
+
+              // Strict fail-closed scan on patched body
+              const scan = scanSkill({
+                name: existing.name,
+                description: nextDescription ?? existing.description,
+                body: nextBody,
+              });
+              if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) continue;
+
+              const reason = sanitizeReason(op.reason) ?? 'Patched by post-turn review';
+              const updated = await deps.updateUserSkill(
+                userId,
+                existing.id,
+                {
+                  body: nextBody,
+                  ...(nextDescription && nextDescription !== existing.description ? { description: nextDescription } : {}),
+                },
+                { source: 'background_review', reason },
+              );
+
+              const revId = await latestRevIdForSkill(deps, userId, updated.name);
+              existing.body = updated.body;
+              existing.description = updated.description;
+              skillMutations += 1;
+              actions.push({
+                kind: 'skill_patched',
+                label: formatSelfImprovementActionLabel({ kind: 'skill_patched', skillName: updated.name }),
+                skillName: updated.name,
+                skillId: updated.id,
+                ...(revId ? { revId } : {}),
+                reason,
+              });
+              continue;
+            }
+
+            if (op.type === 'skill_patch_reference') {
+              if (skillMutations >= SELF_IMPROVEMENT_LIMITS.maxSkillMutationsPerPass) continue;
+              const name = String(op.name ?? '').trim().toLowerCase();
+              // Strict read-before-patch invariant: skill MUST exist and have been pre-loaded.
+              const existing = readSkillMap.get(name);
+              if (!existing) continue;
+
+              let normalizedPath: string;
+              try {
+                normalizedPath = normalizeSkillReferencePath(op.path);
+              } catch {
+                continue;
+              }
+              const nextContent = String(op.content ?? '').replace(/\r\n?/g, '\n');
+              if (
+                !nextContent.trim() ||
+                nextContent.includes('\u0000') ||
+                Buffer.byteLength(nextContent, 'utf8') > SKILL_REFERENCE_LIMITS.maxBytesPerFile
+              ) {
+                continue;
+              }
+
+              // Strict fail-closed scan on reference content
+              const scan = scanSkill({ name: existing.name, description: normalizedPath, body: nextContent });
+              if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) continue;
+
+              const previousRefs = toReferenceMap(existing.references);
+              if (previousRefs?.[normalizedPath] === nextContent) continue;
+
+              const savedRef = await deps.upsertUserSkillReference(
+                userId,
+                existing.id,
+                existing.name,
+                normalizedPath,
+                nextContent,
+              );
+              const nextRefsList = [
+                ...existing.references.filter((r) => r.path !== normalizedPath),
+                savedRef,
+              ].sort((a, b) => a.path.localeCompare(b.path));
+              const nextRefs = toReferenceMap(nextRefsList);
+
+              const reason = sanitizeReason(op.reason) ?? `Updated reference ${normalizedPath}`;
+              const rev = await deps.recordSkillRevision({
+                userId,
+                skillName: existing.name,
+                skillId: existing.id,
+                previousDescription: existing.description,
+                nextDescription: existing.description,
+                previousBody: existing.body,
+                nextBody: existing.body,
+                previousReferences: previousRefs,
+                references: nextRefs,
+                reason,
+                source: 'background_review',
+                now,
+              });
+
+              existing.references = nextRefsList;
+              skillMutations += 1;
+              actions.push({
+                kind: 'skill_reference_patched',
+                label: formatSelfImprovementActionLabel({
+                  kind: 'skill_reference_patched',
+                  skillName: existing.name,
+                  referencePath: normalizedPath,
+                }),
+                skillName: existing.name,
+                skillId: existing.id,
+                referencePath: normalizedPath,
+                revId: rev.revId,
+                reason,
+              });
+            }
+          } catch (opErr: any) {
+            logger.warn(`self-improvement: skipped ${op.type} op (non-fatal): ${opErr?.message ?? opErr}`);
+          }
+        }
+
         return {
           done: true,
           inputTokens: Math.ceil((REVIEW_SYSTEM_PROMPT.length + prompt.length) / 4),
@@ -858,313 +1257,6 @@ export async function runSelfImprovementReview(
     }
     if (bgRun.status === 'error') {
       return { status: 'error', error: bgRun.error, actions: [] };
-    }
-
-    // ── 5. Apply validated operations under strict caps ────────────────────
-    const now = input.now ?? new Date();
-    const actions: SelfImprovementActionReceipt[] = [];
-    let skillMutations = 0;
-    let memoryUpdates = 0;
-    let hasUserProfileReceipt = false;
-    let hasMemoryReceipt = false;
-
-    for (const op of proposedOps) {
-      try {
-        if (op.type === 'user_profile') {
-          if (memoryUpdates >= SELF_IMPROVEMENT_LIMITS.maxMemoryUpdatesPerPass) continue;
-          if (input.unattended === true) continue; // never infer user profile facts from unattended watch prompts
-          const key = op.key.trim().slice(0, 64);
-          const value = op.value.trim().slice(0, 300);
-          if (!key || !value || containsSecret(`${key} ${value}`)) continue;
-          const outcome = await deps.applyFlatFactProposal(
-            userId,
-            { add: { [key]: value }, remove: [], reject: [], llmMs: 0, budgetTokens: 0 },
-            input.userMessage,
-            'turn',
-            chatId,
-          );
-          if (outcome === 'changed') {
-            memoryUpdates += 1;
-            if (!hasUserProfileReceipt) {
-              hasUserProfileReceipt = true;
-              actions.push({
-                kind: 'user_profile',
-                label: formatSelfImprovementActionLabel({ kind: 'user_profile' }),
-              });
-            }
-          }
-          continue;
-        }
-
-        if (op.type === 'memory') {
-          if (memoryUpdates >= SELF_IMPROVEMENT_LIMITS.maxMemoryUpdatesPerPass) continue;
-          const key = op.key.trim().slice(0, 64);
-          const value = op.value.trim().slice(0, 300);
-          if (!key || !value || containsSecret(`${key} ${value}`)) continue;
-          const outcome = await deps.applyFlatFactProposal(
-            userId,
-            { add: { [key]: value }, remove: [], reject: [], llmMs: 0, budgetTokens: 0 },
-            input.userMessage,
-            'turn',
-            chatId,
-          );
-          if (outcome === 'changed') {
-            memoryUpdates += 1;
-            if (!hasMemoryReceipt) {
-              hasMemoryReceipt = true;
-              actions.push({
-                kind: 'memory',
-                label: formatSelfImprovementActionLabel({ kind: 'memory' }),
-              });
-            }
-          }
-          continue;
-        }
-
-        if (op.type === 'procedural_learning') {
-          if (memoryUpdates >= SELF_IMPROVEMENT_LIMITS.maxMemoryUpdatesPerPass) continue;
-          const rule = op.rule.trim();
-          const triggerText = op.trigger?.trim() || 'workflow convention';
-          if (rule.length < 8 || containsSecret(`${triggerText} ${rule}`)) continue;
-          const procScan = scanSkill({
-            name: op.key?.trim() || 'procedural-learning',
-            description: triggerText,
-            body: rule,
-          });
-          if (procScan.verdict === 'block' || hasUnsafeAutoApproveFinding(procScan)) continue;
-          // Scope containment + project ownership verification (prevents writing
-          // project rules a non-owner member cannot Undo via Memory Studio):
-          let scopeType: ProceduralScopeType =
-            op.scope === 'project' && input.projectId ? 'project' : 'user';
-          if (scopeType === 'project' && input.projectId) {
-            const canWriteProj = await (deps.canWriteProjectScope ?? defaultCanWriteProjectScope)(
-              userId,
-              input.projectId,
-            ).catch(() => false);
-            if (!canWriteProj) {
-              if (input.unattended === true) continue;
-              scopeType = 'user';
-            }
-          }
-          const scopeId = scopeType === 'project' ? input.projectId! : userId;
-          // Interactive human turns auto-approve immediately; unattended scheduled
-          // watch runs degrade to propose-only (matching memory-tools invariant).
-          const autoApprove = input.unattended !== true;
-          const res = await deps.upsertProceduralLearning({
-            scopeType,
-            scopeId,
-            ...(op.key ? { key: op.key } : {}),
-            trigger: triggerText,
-            rule,
-            source: 'correction_auto',
-            sourceChatId: chatId,
-            actorUserId: userId,
-            autoApprove,
-          });
-          if (res.ok && !res.deduplicated) {
-            memoryUpdates += 1;
-            const reason = sanitizeReason(op.reason);
-            actions.push({
-              kind: 'procedural_learning',
-              label: formatSelfImprovementActionLabel({ kind: 'procedural_learning' }),
-              ...(res.learning.status === 'approved'
-                ? {
-                    learningId: res.learning.id,
-                    learningScopeType: scopeType,
-                    learningScopeId: scopeId,
-                  }
-                : {}),
-              ...(reason ? { reason } : {}),
-            });
-          }
-          continue;
-        }
-
-        if (op.type === 'skill_create') {
-          if (skillMutations >= SELF_IMPROVEMENT_LIMITS.maxSkillMutationsPerPass) continue;
-          const name = String(op.name ?? '').trim().toLowerCase().replace(/\s+/g, '-');
-          const description = foldLine(String(op.description ?? ''));
-          const body = String(op.body ?? '').replace(/\r\n?/g, '\n').trim();
-          if (!SKILL_NAME_RE.test(name)) continue;
-          if (!description || description.length > SKILL_LIMITS.descriptionMax || description.includes('\u0000')) continue;
-          if (!body || body.includes('\u0000') || Buffer.byteLength(body, 'utf8') > SKILL_LIMITS.fileMaxBytes) continue;
-          if (existingByName.has(name)) continue; // never overwrite via create
-
-          // Strict fail-closed scan on main skill body
-          const scan = scanSkill({ name, description, body });
-          if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) continue;
-
-          // Validate & scan optional attached references fail-closed
-          const validatedRefs = validateAndScanReferencesInput(name, op.references);
-          if (!validatedRefs.ok) continue;
-
-          const reason = sanitizeReason(op.reason) ?? 'Created by post-turn review';
-          const created = await deps.createUserSkill(
-            userId,
-            { name, description, body },
-            { source: 'background_review', reason, references: validatedRefs.map },
-          );
-
-          const savedRefs: SkillReferenceRecord[] = [];
-          for (const ref of validatedRefs.entries) {
-            const savedRef = await deps.upsertUserSkillReference(
-              userId,
-              created.id,
-              created.name,
-              ref.path,
-              ref.content,
-            );
-            savedRefs.push(savedRef);
-          }
-
-          const revId = await latestRevIdForSkill(deps, userId, created.name);
-          existingByName.set(created.name.toLowerCase(), created);
-          readSkillMap.set(created.name.toLowerCase(), {
-            id: created.id,
-            name: created.name,
-            description: created.description,
-            body: created.body,
-            references: savedRefs,
-          });
-          skillMutations += 1;
-          actions.push({
-            kind: 'skill_created',
-            label: formatSelfImprovementActionLabel({ kind: 'skill_created', skillName: created.name }),
-            skillName: created.name,
-            skillId: created.id,
-            ...(revId ? { revId } : {}),
-            reason,
-          });
-          continue;
-        }
-
-        if (op.type === 'skill_patch') {
-          if (skillMutations >= SELF_IMPROVEMENT_LIMITS.maxSkillMutationsPerPass) continue;
-          const name = String(op.name ?? '').trim().toLowerCase();
-          // Strict read-before-patch invariant: skill MUST have been pre-loaded in full.
-          const existing = readSkillMap.get(name);
-          if (!existing) continue;
-
-          const nextBody = String(op.body ?? '').replace(/\r\n?/g, '\n').trim();
-          const nextDescription =
-            typeof op.description === 'string' && op.description.trim()
-              ? foldLine(op.description)
-              : undefined;
-          if (!nextBody || nextBody.includes('\u0000') || Buffer.byteLength(nextBody, 'utf8') > SKILL_LIMITS.fileMaxBytes) continue;
-          if (nextDescription && (nextDescription.length > SKILL_LIMITS.descriptionMax || nextDescription.includes('\u0000'))) continue;
-          if (nextBody === existing.body && (!nextDescription || nextDescription === existing.description)) continue;
-
-          // Strict fail-closed scan on patched body
-          const scan = scanSkill({
-            name: existing.name,
-            description: nextDescription ?? existing.description,
-            body: nextBody,
-          });
-          if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) continue;
-
-          const reason = sanitizeReason(op.reason) ?? 'Patched by post-turn review';
-          const updated = await deps.updateUserSkill(
-            userId,
-            existing.id,
-            {
-              body: nextBody,
-              ...(nextDescription && nextDescription !== existing.description ? { description: nextDescription } : {}),
-            },
-            { source: 'background_review', reason },
-          );
-
-          const revId = await latestRevIdForSkill(deps, userId, updated.name);
-          existing.body = updated.body;
-          existing.description = updated.description;
-          skillMutations += 1;
-          actions.push({
-            kind: 'skill_patched',
-            label: formatSelfImprovementActionLabel({ kind: 'skill_patched', skillName: updated.name }),
-            skillName: updated.name,
-            skillId: updated.id,
-            ...(revId ? { revId } : {}),
-            reason,
-          });
-          continue;
-        }
-
-        if (op.type === 'skill_patch_reference') {
-          if (skillMutations >= SELF_IMPROVEMENT_LIMITS.maxSkillMutationsPerPass) continue;
-          const name = String(op.name ?? '').trim().toLowerCase();
-          // Strict read-before-patch invariant: skill MUST exist and have been pre-loaded.
-          const existing = readSkillMap.get(name);
-          if (!existing) continue;
-
-          let normalizedPath: string;
-          try {
-            normalizedPath = normalizeSkillReferencePath(op.path);
-          } catch {
-            continue;
-          }
-          const nextContent = String(op.content ?? '').replace(/\r\n?/g, '\n');
-          if (
-            !nextContent.trim() ||
-            nextContent.includes('\u0000') ||
-            Buffer.byteLength(nextContent, 'utf8') > SKILL_REFERENCE_LIMITS.maxBytesPerFile
-          ) {
-            continue;
-          }
-
-          // Strict fail-closed scan on reference content
-          const scan = scanSkill({ name: existing.name, description: normalizedPath, body: nextContent });
-          if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) continue;
-
-          const previousRefs = toReferenceMap(existing.references);
-          if (previousRefs?.[normalizedPath] === nextContent) continue;
-
-          const savedRef = await deps.upsertUserSkillReference(
-            userId,
-            existing.id,
-            existing.name,
-            normalizedPath,
-            nextContent,
-          );
-          const nextRefsList = [
-            ...existing.references.filter((r) => r.path !== normalizedPath),
-            savedRef,
-          ].sort((a, b) => a.path.localeCompare(b.path));
-          const nextRefs = toReferenceMap(nextRefsList);
-
-          const reason = sanitizeReason(op.reason) ?? `Updated reference ${normalizedPath}`;
-          const rev = await deps.recordSkillRevision({
-            userId,
-            skillName: existing.name,
-            skillId: existing.id,
-            previousDescription: existing.description,
-            nextDescription: existing.description,
-            previousBody: existing.body,
-            nextBody: existing.body,
-            previousReferences: previousRefs,
-            references: nextRefs,
-            reason,
-            source: 'background_review',
-            now,
-          });
-
-          existing.references = nextRefsList;
-          skillMutations += 1;
-          actions.push({
-            kind: 'skill_reference_patched',
-            label: formatSelfImprovementActionLabel({
-              kind: 'skill_reference_patched',
-              skillName: existing.name,
-              referencePath: normalizedPath,
-            }),
-            skillName: existing.name,
-            skillId: existing.id,
-            referencePath: normalizedPath,
-            revId: rev.revId,
-            reason,
-          });
-        }
-      } catch (opErr: any) {
-        logger.debug(`self-improvement: skipped ${op.type} op (non-fatal): ${opErr?.message ?? opErr}`);
-      }
     }
 
     // Always advance per-chat review watermark once a review pass finishes.
@@ -1206,7 +1298,7 @@ export async function runSelfImprovementReview(
       entry,
     };
   } catch (err: any) {
-    logger.debug(`self-improvement: review failed for chat ${chatId} (fail-open): ${err?.message ?? err}`);
+    logger.warn(`self-improvement: review failed for chat ${chatId} (fail-open): ${err?.message ?? err}`);
     return { status: 'error', actions: [], error: String(err?.message ?? err).slice(0, 200) };
   }
 }
@@ -1219,6 +1311,6 @@ export function scheduleSelfImprovementReview(
   depOverrides?: Partial<SelfImprovementDeps>,
 ): void {
   void runSelfImprovementReview(input, depOverrides).catch((err: any) => {
-    logger.debug(`self-improvement: scheduled review error (fail-open): ${err?.message ?? err}`);
+    logger.warn(`self-improvement: scheduled review error (fail-open): ${err?.message ?? err}`);
   });
 }

@@ -719,4 +719,56 @@ describe('runSelfImprovementReview — read-before-patch, all 6 ops, fail-closed
     expect(unattendedRes.status).toBe('completed');
     expect(unattendedNonOwner.deps.upsertProceduralLearning).not.toHaveBeenCalled();
   });
+
+  it('acknowledges cancelForLiveTurn immediately even while utilityChat hangs forever (zero 1.5s timeout stall)', async () => {
+    let resolveStarted!: () => void;
+    const started = new Promise<void>((r) => { resolveStarted = r; });
+
+    const { deps } = makeHarness(async () => {
+      resolveStarted();
+      return new Promise<string>(() => { /* hangs forever */ });
+    });
+
+    const reviewPromise = runSelfImprovementReview(
+      {
+        userId: ALICE,
+        chatId: CHAT_1,
+        assistantMessageId: MSG_1,
+        userMessage: 'From now on always use bullet lists.',
+        assistantReply: 'Got it.',
+        toolNames: ['a', 'b', 'c', 'd'],
+      },
+      deps,
+    );
+
+    await started;
+    const t0 = Date.now();
+    const [cancelRes, reviewRes] = await Promise.all([
+      cancelForLiveTurn(CHAT_1, { timeoutMs: 1_500 }),
+      reviewPromise,
+    ]);
+    expect(cancelRes).toEqual({ cancelled: true, acknowledged: true });
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(reviewRes.status).toBe('aborted');
+    expect(deps.applyFlatFactProposal).not.toHaveBeenCalled();
+  });
+
+  it('wiring pin: run-executor.ts and chat-agent.service.ts track runSelfImprovementReview via trackBackground and exclude supervisor/ghost chats', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const runExecSrc = fs.readFileSync(path.join(__dirname, '../coding/run-executor.ts'), 'utf8');
+    const chatAgentSrc = fs.readFileSync(path.join(__dirname, '../chat-agent/chat-agent.service.ts'), 'utf8');
+
+    const runExecIdx = runExecSrc.indexOf('runSelfImprovementReview');
+    expect(runExecIdx).toBeGreaterThan(-1);
+    const runExecWindow = runExecSrc.slice(Math.max(0, runExecIdx - 1200), runExecIdx + 400);
+    expect(runExecWindow).toContain('trackBackground');
+    expect(runExecWindow).toContain('chatFlags?.ghostMode === true');
+
+    const chatIdx = chatAgentSrc.indexOf('runSelfImprovementReview');
+    expect(chatIdx).toBeGreaterThan(-1);
+    const chatWindow = chatAgentSrc.slice(Math.max(0, chatIdx - 900), chatIdx + 400);
+    expect(chatWindow).toContain('trackBackground');
+    expect(chatWindow).toContain('!isSupervisorChat');
+  });
 });

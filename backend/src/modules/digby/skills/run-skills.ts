@@ -144,7 +144,7 @@ export const PROPOSAL_GUIDE = [
 ].join('\n');
 
 /** The owner's own words asking for a skill (the explicit-request trigger). Bounded; exported for tests. */
-export const USER_ASKED_FOR_SKILL_RE = /\bskills?\b|\bcomp[ée]tences?\b|\breusable\b|\b(?:save|keep|remember|store|record)\b.{0,40}?\b(?:procedure|process|steps|workflow|recipe|playbook|how (?:to|you did))\b/i;
+export const USER_ASKED_FOR_SKILL_RE = /\bskills?\b|\bcomp[ée]tences?\b|\breusable\b|\b(?:save|keep|remember|store|record|turn|make|create|draft|write)\b.{0,40}?\b(?:procedure|process|steps|workflow|recipe|playbook|runbook|sop|skill|how (?:to|you did))\b/i;
 
 /** Tool calls that are not work (they do not count toward the multi-step trigger). */
 const NON_WORK_TOOLS = new Set<string>(['list_tool_groups', 'load_tools', 'load_tool_group', LOAD_SKILL_TOOL, READ_SKILL_FILE_TOOL, PROPOSE_SKILL_TOOL, 'update_plan', 'finish_run']);
@@ -223,6 +223,8 @@ export interface RunSkills {
   shadowed: string[];
   /** User-scope skills actually loaded via load_skill during this run. */
   loadedUserSkills(): ReadonlyArray<LoadedUserSkillUsage>;
+  /** Preserve already-loaded user skills across a mid-run skills hot-reload. */
+  seedLoadedUserSkills?(entries: ReadonlyArray<LoadedUserSkillUsage>): void;
   execute(name: string, args: unknown): Promise<string>;
 }
 
@@ -263,6 +265,7 @@ export async function loadRunSkills(opts: {
   clientWorkspace?: ClientRepoSkillReader | null;
   clientSkillRoots?: readonly string[] | null;
   proposal?: SkillProposalRunContext | null;
+  initialLoadedUserSkills?: ReadonlyArray<LoadedUserSkillUsage> | null;
 }): Promise<RunSkills | null> {
   let userRows: Array<{ id?: string; name: string; description: string }> = [];
   let userKnownAdult = false;
@@ -313,9 +316,22 @@ export async function loadRunSkills(opts: {
   }
   const byName = new Map<string, SkillIndexEntry>(skills.map((s) => [s.name, s]));
   const userSkillIdByName = new Map<string, string>();
+  const userSkillNames = new Set<string>();
   for (const r of userRows) {
+    userSkillNames.add(r.name);
     if (r.id) userSkillIdByName.set(r.name, r.id);
   }
+  // Track user-scope skills actually loaded during this run (for Skill ROI tracking & read-before-patch guard).
+  const loadedUserSkillMap = new Map<string, number>();
+  const seedLoadedUserSkills = (entries: ReadonlyArray<LoadedUserSkillUsage> | null | undefined): void => {
+    if (!entries?.length) return;
+    for (const entry of entries) {
+      if (entry?.name && !loadedUserSkillMap.has(entry.name)) {
+        loadedUserSkillMap.set(entry.name, Number.isFinite(entry.firstLoadedAt) ? entry.firstLoadedAt : Date.now());
+      }
+    }
+  };
+  seedLoadedUserSkills(opts.initialLoadedUserSkills);
   const hasRepo = repoByName.size > 0;
   const hasUserRefs = !hasRepo && opts.userId && userKnownAdult && userSkillIdByName.size > 0
     ? await hasAnyUserSkillReferences(opts.userId, [...userSkillIdByName.values()]).catch(() => false)
@@ -343,6 +359,10 @@ export async function loadRunSkills(opts: {
       parsed = await readSkillMd(s.dir, s.folder);
       if (!parsed.ok) return `Repository skill "${s.name}" could not be loaded now (${s.root}/${s.folder}/SKILL.md: ${parsed.error}).`;
       listing = await listSkillFiles(s.dir);
+    }
+    // Repo-shadowed user skill: still credit the owner's Skill ROI when loaded.
+    if (userKnownAdult && (userSkillIdByName.has(s.name) || userSkillNames.has(s.name)) && !loadedUserSkillMap.has(s.name)) {
+      loadedUserSkillMap.set(s.name, Date.now());
     }
     const filesLine = listing.files.length
       ? `Files in this skill's folder (read one with ${READ_SKILL_FILE_TOOL}({"name": "${s.name}", "path": "<path>"})): ${listing.files.join(', ')}${listing.more ? ' (+ more)' : ''}`
@@ -378,9 +398,6 @@ export async function loadRunSkills(opts: {
       REGISTRY_SKILL_RULES,
     ].join('\n');
   };
-
-  // Track user-scope skills actually loaded during this run (for Skill ROI tracking & read-before-patch guard).
-  const loadedUserSkillMap = new Map<string, number>();
 
   // ENG-20: propose_skill — the explainable triggers, read-before-patch guard, the per-run cap, then a PENDING suggestion.
   let proposalsMade = 0;
@@ -578,6 +595,7 @@ export async function loadRunSkills(opts: {
     shadowed,
     loadedUserSkills: () =>
       [...loadedUserSkillMap.entries()].map(([name, firstLoadedAt]) => ({ name, firstLoadedAt })),
+    seedLoadedUserSkills,
     execute,
   };
 }

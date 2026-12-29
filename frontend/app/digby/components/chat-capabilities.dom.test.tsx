@@ -160,13 +160,13 @@ describe('the Settings sections render per availability', () => {
 
   it('an admin sees "not set up — how" for a place this instance has not set up', async () => {
     const c = caps();
-    c.reach.slack = off('not_set_up', { channels: [], howToSetUp: 'Set SLACK_BOT_TOKEN …', setupHref: '/account?tab=admin' }) as any;
+    c.reach.slack = off('not_set_up', { channels: [], howToSetUp: 'Set SLACK_BOT_TOKEN …', setupHref: '/admin?tab=setup' }) as any;
     api.get.mockResolvedValue(c);
     await mount(createElement(ChatCapabilitiesSection, { chatId: 'chat-1' }));
     expect(sections()).toEqual(['template', 'reach', 'background']);
     const hint = host.querySelector('[data-reach-hint="slack"] a') as HTMLAnchorElement;
     expect(hint.textContent).toBe('Not set up on this Digby — how');
-    expect(hint.getAttribute('href')).toBe('/account?tab=admin');
+    expect(hint.getAttribute('href')).toBe('/admin?tab=setup');
   });
 
   it('an existing identity shows the name others see, its channels, its team and a paused state', async () => {

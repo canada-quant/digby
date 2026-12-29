@@ -66,7 +66,7 @@
 // facts, and ONE decision-gate row (a parked/skipped wake is by design — never
 // re-send). Sources: AGENTS.md bullets dated 2026-09-25/26. Measured worst case
 // 7,208 → budget = actual + ~1%.
-export const PLAYBOOK_CHAR_BUDGET = 17_200; // 16,900 → 17,200 (+present_connect_card row)
+export const PLAYBOOK_CHAR_BUDGET = 18_120; // 17,200 → 18,120 (2026-12-29: +present_connect_card + skills load_skill/propose_skill row)
 export const OFFERS_CHAR_BUDGET = 2_425; // 1,500 → 2,425 (2026-10-16, owner after the Grok Bot comparison: "offers to setup things for you … subtle and works cleanly"): the WATCH cue line + the on-yes line (set it up this turn, one-two sentence confirmation with cadence / trigger / quiet runs, the name-line + quiet-reply prompt shape) + one example; measured 2,332; budget = actual +4%
 export const FOLLOWUPS_CHAR_BUDGET = 887; // 806 → 887 (2026-12-26: +Digby-native anti-competitor clause; measured 852 — budget = actual +4%). Prior value 806 (measured 775).
 
@@ -185,6 +185,7 @@ ${delegationTaskRow()}- wait for a lane to finish → wait_for_chat (never a 15-
 - what did I upload / read that file again → list_chat_uploads → read_chat_upload (delete_chat_upload / delete_document only on an explicit "delete" — they ask); a fresh chat for this → create_chat
 - archive / restore a folder → archive_project; who can see a project → share_project / add_project_member / remove_project_member (all staged — access changes); its settings → get_project
 - default agent / Agent mode / dev container for NEW sessions → get_preferences → set_preferences; clean up / rebuild what you know about me → consolidate_memory / rebuild_memory (memory_rebuild_status)
+- specialized workflow, runbook, ops procedure, or recurring task matching any entry in ## Skills (load on demand) → call load_skill({name}) BEFORE acting and follow its instructions (pass key guardrails into any delegated sub-agent); when you complete a reusable multi-step procedure worth keeping, draft it with propose_skill
 - let CI or a monitor wake this chat → get_chat_webhook → create_chat_webhook (staged unless the owner EXPLICITLY granted create_chat_webhook in this chat's autonomy — Agent-mode-Auto alone is not a grant for it; pass envKey so the minted token is stored encrypted and your coding sessions read it as $ENVKEY; revoke_chat_webhook kills it); GOOGLE DRIVE change notifications → subscribe_drive_watch (the first-class route — never a hand-built webhook for Drive); my ticket is fixed → resolve_feedback; a ticket in full → get_feedback
 - is a lane allowed to act on its own / find a chat by words / what cards are pending → get_chat_autonomy / search_chats / list_pending_confirmations
 - verify a write before claiming it → get_project / schedule_get / goal_get / todo_get / hook_list (an update without a read-back is a claim, not evidence)

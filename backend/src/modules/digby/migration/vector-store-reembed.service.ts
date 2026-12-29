@@ -583,19 +583,27 @@ export async function runVectorStoreReembedPass(
         return { ok: true, vectors };
       } catch (err: any) {
         const cause = describeEmbedFailure(err);
-        if (embedFailureRateLimited(cause)) {
+        const is429 = embedFailureRateLimited(cause);
+        const isTransient = !is429 && isTransientEmbedError(err);
+        if (is429 || isTransient) {
+          const reason = is429
+            ? 'rate limited (429)'
+            : cause.status
+              ? `transient HTTP ${cause.status}`
+              : `transient ${cause.kind} (${String(err?.message ?? cause.message).slice(0, 120)})`;
           if (attempt < maxRateLimitRetries) {
             const backoff = rateLimitBackoffMs * Math.pow(2, attempt);
-            logger.warn(`${VECTOR_REEMBED_SOURCE}: rate limited (429) on "${targetSpec}" — backing off ${backoff}ms (attempt ${attempt + 1}/${maxRateLimitRetries})`);
+            logger.warn(`${VECTOR_REEMBED_SOURCE}: ${reason} on "${targetSpec}" — backing off ${backoff}ms (attempt ${attempt + 1}/${maxRateLimitRetries})`);
             await sleepFn(backoff);
             continue;
           }
-          return { ok: false, rateLimited: true, error: err };
+          logger.warn(`${VECTOR_REEMBED_SOURCE}: ${reason} on "${targetSpec}" — retries exhausted, pausing pass cleanly without advancing lastId`);
+          return { ok: false, rateLimited: is429, error: err };
         }
         return { ok: false, rateLimited: false, error: err };
       }
     }
-    return { ok: false, rateLimited: true, error: new Error('rate limit retries exhausted') };
+    return { ok: false, rateLimited: true, error: new Error('transient embed retries exhausted') };
   };
 
   let passScanned = 0;

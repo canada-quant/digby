@@ -296,7 +296,10 @@ const HINT_RULES: ReadonlyArray<[ToolGroupId, RegExp]> = [
   ['supervisor', /\bsupervisor\b|\binfra.?blocker/i],
   ['platform_actions', /\bautonomy\b|\bwebhooks?\b|\bpreferences\b|\barchive\b|\brename\b|\bimport (?:a |the |this )?repo\b|\bworkspace\b|\binfra_action\b/i],
   ['platform_reads', /\btelemetry\b|\bmodel roles?\b|\bseats?\b|\bpending confirmations?\b|\buploads?\b|\bsession files?\b/i],
+  ['memory', /\bwaiting on (?:me|you)\b|\bopen commitments?\b|\b(?:past|previous) chats?\b|\b(?:procedural )?learnings?\b|\bknowledge graph\b|\bdocument outline\b/i],
   ['lsp', /\blanguage server\b|\blsp\b|\bfind (?:all )?(?:references|usages|callers)\b|\bgo[- ]to[- ]definition\b|\brename (?:the |this |a )?(?:symbol|function|method|class|variable|identifier)\b/i],
+  ['local_files', /\blocal (?:files?|folders?|directory|directories)\b|\ballowed (?:local )?folders?\b|\bmy (?:desktop|documents|downloads) folder\b/i],
+  ['skills', /\bskills?\b|\bskill\.md\b|\brunbooks?\b|\bplaybooks?\b|\bprocedures?\b|\bsop\b/i],
 ];
 
 const TOOL_NAME_TOKEN = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;

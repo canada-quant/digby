@@ -30,6 +30,7 @@ import {
   upsertProceduralLearning,
 } from '../memory/procedural-learnings.service';
 import { redactInboundSecrets } from '../platform/secret-scan';
+import { foldLine, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md';
 import {
   hasUnsafeAutoApproveFinding,
   scanSkill,
@@ -37,9 +38,8 @@ import {
   type ScanVerdict,
 } from './skill-scan';
 import { SkillScanError, blockedMessage, scanResultDto } from './skill-scan-records';
-import { deleteUserSkill } from './user-skills.service';
-import { foldLine, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md';
 import { createSuggestionFromRun } from './skill-suggestions.service';
+import { deleteUserSkill } from './user-skills.service';
 
 export const SKILL_ROI_NAMESPACE_PREFIX = 'skill-roi' as const;
 export const SKILL_ROI_STALE_DAYS = 90;
@@ -673,7 +673,7 @@ export async function applySkillCuratorAction(
           select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
         })
         .catch(() => null);
-    } else if (!existing || existing.source === 'user_skill') {
+    } else if (!existing || existing.source !== 'procedural_learning') {
       // Only fall back to name lookup (including hyphenated slug) when no unlinked
       // procedural_learning ROI row exists — avoids touching an unrelated hand-written
       // UserSkill whose name collided with a /learn mirror.

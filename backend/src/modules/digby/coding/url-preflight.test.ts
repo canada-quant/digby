@@ -266,4 +266,21 @@ describe('notFoundMessage', () => {
     expect(msg).toMatch(/renders only in a browser/);
     expect(msg).not.toMatch(/rate-limited/);
   });
+
+  it('skipResolve skips the domain-resolve homepage fallback on wall timeout, 403/429/bot-block, or upstream block', async () => {
+    const scrape = jest.fn(async () => null);
+    const search = jest.fn(async () => 'https://blocked.example/');
+    const out = await scrapeViaDomainResolve('https://blocked.example/article', {
+      scrape,
+      search,
+      skipResolve: () => 'the host refused the scrape with HTTP 403',
+    });
+    expect(out.ok).toBe(false);
+    if (out.ok) throw new Error('unreachable');
+    expect(scrape).toHaveBeenCalledTimes(1);
+    expect(search).not.toHaveBeenCalled();
+    expect(out.searched).toBe(false);
+    expect(out.message).toContain('HTTP 403');
+    expect(out.message).toContain('domain-resolve fallback was skipped');
+  });
 });

@@ -356,11 +356,30 @@ async function defaultExecuteStep(ctx: BackgroundReviewStepContext): Promise<Bac
     return { done: true, inputTokens: 0, outputTokens: 0, actions: [] };
   }
   const maxTokens = Math.max(64, Math.min(800, ctx.remainingOutputTokens));
-  const reply = await utilityChat([{ role: 'user', content: ctx.prompt }], {
+  let onAbort: (() => void) | undefined;
+  const work = utilityChat([{ role: 'user', content: ctx.prompt }], {
     maxTokens,
     temperature: 0.2,
     timeout: 20_000,
   });
+  const abortPromise = new Promise<{ aborted: true }>((resolve) => {
+    onAbort = () => resolve({ aborted: true });
+    ctx.signal.addEventListener('abort', onAbort, { once: true });
+  });
+  let raced: { aborted: true } | { aborted: false; value: string };
+  try {
+    raced = await Promise.race([
+      work.then((value) => ({ aborted: false as const, value })),
+      abortPromise,
+    ]);
+  } finally {
+    if (onAbort) ctx.signal.removeEventListener('abort', onAbort);
+  }
+  if (raced.aborted || ctx.signal.aborted) {
+    work.catch(() => {});
+    return { done: true, inputTokens: approxInputTokens, outputTokens: 0, actions: [] };
+  }
+  const reply = raced.value;
   const approxOutputTokens = Math.ceil(reply.length / 4);
   return {
     done: true,
@@ -559,7 +578,7 @@ export class BackgroundReviewScheduler {
       } else {
         status = 'error';
         errorText = String(err?.message ?? err).slice(0, 200);
-        logger.debug(`background-review: failed for chat ${chatId} (fail-open): ${errorText}`);
+        logger.warn(`background-review: failed for chat ${chatId} (fail-open): ${errorText}`);
       }
     } finally {
       // ABA-safe cleanup: never clear a successor review registered for this chat.

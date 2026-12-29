@@ -696,7 +696,7 @@ function BrowserOptionsHub({
             </p>
           </div>
           <Link
-            href="/digby/account?tab=integrations"
+            href="/account?tab=integrations"
             className="rounded-full border border-line px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-line-2 hover:bg-hover transition-colors shrink-0"
           >
             {t('browserMacManage')}
@@ -712,7 +712,7 @@ function BrowserOptionsHub({
             <p className="text-[11px] text-muted-foreground truncate">{t('browserSavedLoginsDesc')}</p>
           </div>
           <Link
-            href="/digby/account?tab=logins"
+            href="/account?tab=logins"
             className="rounded-full border border-line px-2.5 py-1 text-[11px] font-medium text-ink-2 hover:border-line-2 hover:bg-hover transition-colors shrink-0"
           >
             {t('browserSavedLoginsManage')}

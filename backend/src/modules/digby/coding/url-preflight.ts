@@ -143,6 +143,13 @@ export interface ScrapeLadderDeps {
   scrape: (url: string) => Promise<string | null>;
   /** Run ONE search and return its SERP text (null = search unavailable). */
   search: (query: string) => Promise<string | null>;
+  /**
+   * Skip the domain-resolve homepage fallback when the direct scrape already
+   * failed for a non-path cause (wall timeout, 403/429/bot-block, or
+   * non-retryable upstream block) where resolving the domain homepage would
+   * only burn extra SERP + scrape latency on the same blocked/stalled host.
+   */
+  skipResolve?: (url: string) => boolean | string | null;
 }
 
 export type ScrapeLadderResult =
@@ -169,6 +176,16 @@ export async function scrapeViaDomainResolve(
   // No host, or the ladder switched off → the caller's own not-found copy.
   if (!domain || domainResolveDisabled()) {
     return { ok: false, message: notFoundMessage(rawUrl, domain, null), searched: false };
+  }
+
+  const skipReason = deps.skipResolve?.(rawUrl);
+  if (skipReason) {
+    const why = typeof skipReason === 'string' && skipReason.trim()
+      ? skipReason.trim()
+      : 'the first scrape timed out or was blocked upstream';
+    const skipBase = `Nothing was found on ${domain} — ${why}, so the domain-resolve fallback was skipped instead of retrying the same host. `;
+    const tail = 'Answer from the search results you already have or try an alternate source rather than retrying this URL.';
+    return { ok: false, message: `${skipBase}${tail}`, resolvedUrl: null, searched: false };
   }
 
   let serp: string | null = null;

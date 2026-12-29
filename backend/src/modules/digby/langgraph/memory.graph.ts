@@ -1690,6 +1690,7 @@ interface GetContextState {
   userMemoryBlock: string;
   projectStateBlock: string;
   topicShifted?: boolean;
+  historyLoadError?: boolean;
 }
 
 /**
@@ -1746,10 +1747,11 @@ async function loadConversationNode(state: GetContextState) {
       fullHistory: context.fullHistory || conversationHistory,
       // wasCompressed removed in v2
       chatThreadState: threadState,
+      historyLoadError: false,
     };
   } catch (err: any) {
     logger.error(`Memory: loadConversationNode failed for chat=${state.chatId}: ${err?.message || err}`);
-    return { conversationHistory: [], fullHistory: [], chatThreadState: null };
+    return { conversationHistory: [], fullHistory: [], chatThreadState: null, historyLoadError: true };
   }
 }
 
@@ -3356,6 +3358,7 @@ export async function getEnrichedContext(input: GetContextInput & { ghostMode?: 
       userMemoryBlock: result.userMemoryBlock || '',
       projectStateBlock: result.projectStateBlock || '',
       topicShifted: result.topicShifted === true,
+      historyLoadError: result.historyLoadError === true,
     };
   } catch (err) {
     logger.error('Memory: getEnrichedContext failed, falling back to basic context:', err);
@@ -3369,9 +3372,10 @@ export async function getEnrichedContext(input: GetContextInput & { ghostMode?: 
         // wasCompressed removed in v2 (compression eliminated)
         userMemoryBlock: userBlock,
         projectStateBlock: '',
+        historyLoadError: false,
       };
     }
-    return { conversationHistory: [], fullHistory: [], userMemoryBlock: '', projectStateBlock: '' };
+    return { conversationHistory: [], fullHistory: [], userMemoryBlock: '', projectStateBlock: '', historyLoadError: true };
   }
 }
 

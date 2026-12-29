@@ -104,4 +104,32 @@ describe('loadChatContextNode — empty history from the enriched load (PE-12)',
     expect(ctx.conversationHistory).toEqual([{ role: 'user', content: 'earlier' }]);
     expect(warns().some((m) => m.includes('empty history'))).toBe(false);
   });
+
+  it('a clean Turn-1 new chat (historyLoadError: false) skips the duplicate direct DB load completely', async () => {
+    mockEnriched.mockResolvedValue({
+      conversationHistory: [],
+      userMemoryBlock: '',
+      projectStateBlock: '',
+      historyLoadError: false,
+    });
+    const ctx = await run();
+    expect(mockLoadChatContext).not.toHaveBeenCalled();
+    expect(ctx.conversationHistory).toEqual([]);
+    expect(warns().some((m) => m.includes('empty history'))).toBe(false);
+  });
+
+  it('an errored history load (historyLoadError: true) still triggers the direct DB recovery load', async () => {
+    const recovered = [{ role: 'user', content: 'prior turn' }];
+    mockEnriched.mockResolvedValue({
+      conversationHistory: [],
+      userMemoryBlock: '',
+      projectStateBlock: '',
+      historyLoadError: true,
+    });
+    mockLoadChatContext.mockResolvedValue({ conversationHistory: recovered, userMemoryBlock: '' });
+    const ctx = await run();
+    expect(mockLoadChatContext).toHaveBeenCalledTimes(1);
+    expect(ctx.conversationHistory).toEqual(recovered);
+    expect(warns().some((m) => m.includes('recovered via direct DB load'))).toBe(true);
+  });
 });

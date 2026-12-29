@@ -748,6 +748,39 @@ describe('webHedgeWallMs — hard wall for a hedged call (ticket c58d3cdd)', () 
     expect(await callMcpTool('scrape_as_markdown', { url: 'https://example.com/ok' })).toBe('DIRECT');
   });
 
+  it('first gateway call skips blocking cold-start /health GET when gateway is healthy', async () => {
+    const prevUrl = process.env.MCP_DIGBY_URL;
+    process.env.MCP_DIGBY_TOKEN = 'tok';
+    process.env.MCP_DIGBY_URL = 'http://brightdata-mcp:8000/mcp';
+    try {
+      mockDirectAvailable.mockReturnValue(false);
+      const sse = require('stream').Readable.from([
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '# Page' }] } })}\n\n`,
+      ]);
+      mockPost.mockResolvedValue({ headers: { 'content-type': 'text/event-stream' }, data: sse });
+      const { callMcpTool } = load();
+      const out = await callMcpTool('scrape_as_markdown', { url: 'https://example.com/cold' });
+      expect(out).toBe('# Page');
+      expect(mockGet).not.toHaveBeenCalled();
+      expect(mockPost).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevUrl === undefined) delete process.env.MCP_DIGBY_URL;
+      else process.env.MCP_DIGBY_URL = prevUrl;
+    }
+  });
+
+  it('scrape_batch enforces a bounded wall timeout (webScrapeBatchWallMs) so stalled batches never hang unbounded', async () => {
+    process.env.WEB_HEDGE_WALL_MS = '80';
+    mockDirectAvailable.mockReturnValue(true);
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('LATE-BATCH'), 5_000)));
+    const { callMcpTool, webScrapeBatchWallMs } = load();
+    expect(webScrapeBatchWallMs()).toBe(80);
+    const t0 = Date.now();
+    const out = await callMcpTool('scrape_batch', { urls: ['https://example.com/a', 'https://example.com/b'] });
+    expect(out).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(1_200);
+  });
+
   it('REDDIT (review r2-B1): the gateway leg never races the slow reddit reader — no second BrightData call, the reader\'s answer ships even past the hedge trigger', async () => {
     // FAIL-FIRST PIN. At repair head e08c21c the 45 s WALL override did not
     // touch the hedge TRIGGER (webHedgeMs → 6 s for scrapes): at t=6s the
