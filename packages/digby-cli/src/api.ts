@@ -185,6 +185,10 @@ export class DigbyApi {
     return this.request('POST', '/skills', input);
   }
 
+  updateSkill(id: string, patch: { name?: string; description?: string; body?: string }): Promise<{ id: string; name: string; description: string }> {
+    return this.request('PATCH', `/skills/${encodeURIComponent(id)}`, patch);
+  }
+
   /**
    * Attach to the session's run stream. Yields run events until the server
    * closes the stream; `lastEventId` resumes after a dropped connection.

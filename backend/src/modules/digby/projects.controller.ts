@@ -7,7 +7,7 @@ import * as platformService from './platform/platform.service';
 import { getProjectSettings } from './langgraph/memory.graph';
 import { normalizePatienceMode } from './types';
 import { getLatestProjectStatus } from './fleet/project-status.service';
-import { resolveViewModeForRequest } from './view/view-mode';
+import { resolveViewModeForRequest, isAdminViewer } from './view/view-mode';
 import { displayParentNestingDisabled } from './platform/display-parent';
 import { isFrameworkProject, frameworkProjectRefusal } from './platform/platform.service';
 // TICKET d3d2ac90 (owner directive 2026-11-09): the Framework surface is
@@ -374,9 +374,16 @@ export async function updateProject(req: Request, res: Response) {
     const { id } = req.params;
     const { name, description, systemPrompt, emoji, color, isPublic, supervised, crossProjectMemory, codingModel, projectSupervisorEnabled, autoArchiveIdleDays, autoIngestGmailAttachments } = req.body;
 
+    const isAdmin = isAdminViewer(req.user as any);
+
     // P1: platform.service owns update (+ authz + audit).
+    // Fleet Supervisor is admin/owner-only (ticket ddbf9bb7): ignore `supervised`
+    // writes from non-admin accounts (without 403ing stale clients that still
+    // echo the field on folder saves).
     const updated = await platformService.updateProject({
-      userId, projectId: id, name, description, systemPrompt, emoji, color, isPublic, supervised, crossProjectMemory,
+      userId, projectId: id, name, description, systemPrompt, emoji, color, isPublic,
+      ...(isAdmin && supervised !== undefined ? { supervised } : {}),
+      crossProjectMemory,
       ...(codingModel !== undefined ? { codingModel: String(codingModel) } : {}),
       // Per-project supervisor lane (2026-09-13) — the sidebar/dashboard toggle binds here.
       ...(projectSupervisorEnabled !== undefined ? { projectSupervisorEnabled: !!projectSupervisorEnabled } : {}),
