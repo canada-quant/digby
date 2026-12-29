@@ -8,8 +8,8 @@ const mockUpdateUserSkill = jest.fn();
 const mockDeleteUserSkill = jest.fn();
 const mockRecordSkillRevision = jest.fn();
 const mockListUserSkillReferences = jest.fn();
-const mockStoreDelete = jest.fn(async () => undefined);
-const mockStoreListNamespace = jest.fn(async () => []);
+const mockStoreDelete = jest.fn(async (..._args: unknown[]) => undefined);
+const mockStoreListNamespace = jest.fn(async (..._args: unknown[]) => []);
 
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('./user-skills.service', () => ({
