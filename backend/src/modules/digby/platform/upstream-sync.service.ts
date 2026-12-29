@@ -425,6 +425,131 @@ function shaMatchesPrefix(fullSha: string, candidate: string): boolean {
   return full === cand || full.startsWith(cand) || cand.startsWith(full);
 }
 
+/** Exact SHA equality or >=12-hex prefix match (prevents 8-hex collisions). */
+function shaMatchesFullOrLongPrefix(a: string | null | undefined, b: string | null | undefined): boolean {
+  const an = String(a ?? '').trim().toLowerCase();
+  const bn = String(b ?? '').trim().toLowerCase();
+  if (!an || !bn) return false;
+  return (
+    an === bn ||
+    (an.length >= 12 && an.length < bn.length && bn.startsWith(an)) ||
+    (bn.length >= 12 && bn.length < an.length && an.startsWith(bn))
+  );
+}
+
+const MIN_PORTED_SUBJECT_LEN = 24;
+
+function normalizeCommitSubjectForPortMatch(rawMessage: string | undefined): string {
+  const firstLine = String(rawMessage ?? '').split('\n')[0].trim();
+  const withoutTrailingPr = firstLine.replace(/\s*\(#\d+\)\s*$/, '').trim();
+  return withoutTrailingPr.replace(/\s+/g, ' ').toLowerCase();
+}
+
+function extractTrailingPrNumber(rawMessage: string | undefined): number | null {
+  const firstLine = String(rawMessage ?? '').split('\n')[0].trim();
+  const m = firstLine.match(/\(#(\d+)\)\s*$/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+export interface PortedUpstreamRefs {
+  prNumbers: Set<number>;
+  normalizedSubjects: Set<string>;
+}
+
+/**
+ * Extract upstream PR numbers and exact commit subjects already cherry-picked
+ * or ported onto a fork without a full `git merge` or `@<sha>` watermark.
+ * Tracks newer `Revert` commits so reverted ports are not masked.
+ */
+export function extractPortedUpstreamRefs(
+  forkCommits: GithubCommitNode[],
+  upstreamRepo?: string | null,
+): PortedUpstreamRefs {
+  const prNumbers = new Set<number>();
+  const revertedPrs = new Set<number>();
+  const normalizedSubjects = new Set<string>();
+  const revertedSubjects = new Set<string>();
+
+  const repoSlug = upstreamRepo ? normalizeGithubRepoTarget(upstreamRepo) : null;
+  const repoPrRe = repoSlug
+    ? new RegExp(`(?:^|[^A-Za-z0-9_.-])${escapeRegExp(repoSlug)}#(\\d+)\\b`, 'gi')
+    : null;
+  const upstreamPrRe = /\bupstream\s*#(\d+)\b/gi;
+  const portParenRe = /\bport(?:ed|ing)?\s+upstream\b[^\n()]{0,80}\(([^)]+)\)/gi;
+  const trailerPrRe = /^Synced-Upstream-PRs:\s*([^\n]+)/gim;
+
+  const recordPr = (n: number, isRevert: boolean) => {
+    if (!Number.isInteger(n) || n <= 0) return;
+    if (isRevert) {
+      if (!prNumbers.has(n)) revertedPrs.add(n);
+    } else if (!revertedPrs.has(n)) {
+      prNumbers.add(n);
+    }
+  };
+
+  for (const c of forkCommits) {
+    const msg = String(c?.commit?.message ?? '');
+    if (!msg) continue;
+    const firstLine = msg.split('\n')[0].trim();
+    const revertMatch = firstLine.match(/^revert\s+"([^"]+)"/i);
+    const isRevert = /^revert\b/i.test(firstLine);
+
+    const subjForMatch = revertMatch
+      ? normalizeCommitSubjectForPortMatch(revertMatch[1])
+      : normalizeCommitSubjectForPortMatch(firstLine);
+    if (subjForMatch.length >= MIN_PORTED_SUBJECT_LEN) {
+      if (isRevert) {
+        if (!normalizedSubjects.has(subjForMatch)) revertedSubjects.add(subjForMatch);
+      } else if (!revertedSubjects.has(subjForMatch)) {
+        normalizedSubjects.add(subjForMatch);
+      }
+    }
+
+    if (repoPrRe) {
+      repoPrRe.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = repoPrRe.exec(msg)) !== null) recordPr(Number(m[1]), isRevert);
+    }
+    upstreamPrRe.lastIndex = 0;
+    let um: RegExpExecArray | null;
+    while ((um = upstreamPrRe.exec(msg)) !== null) recordPr(Number(um[1]), isRevert);
+
+    portParenRe.lastIndex = 0;
+    let pm: RegExpExecArray | null;
+    while ((pm = portParenRe.exec(msg)) !== null) {
+      const inner = pm[1];
+      const numRe = /#(\d+)\b/g;
+      let nm: RegExpExecArray | null;
+      while ((nm = numRe.exec(inner)) !== null) recordPr(Number(nm[1]), isRevert);
+    }
+
+    trailerPrRe.lastIndex = 0;
+    let tm: RegExpExecArray | null;
+    while ((tm = trailerPrRe.exec(msg)) !== null) {
+      const numRe = /#?(\d+)\b/g;
+      let nm: RegExpExecArray | null;
+      while ((nm = numRe.exec(tm[1])) !== null) recordPr(Number(nm[1]), isRevert);
+    }
+  }
+
+  return { prNumbers, normalizedSubjects };
+}
+
+export function isUpstreamCommitPorted(
+  commit: GithubCommitNode,
+  ported: PortedUpstreamRefs,
+): boolean {
+  const msg = commit?.commit?.message;
+  if (!msg) return false;
+  const prNum = extractTrailingPrNumber(msg);
+  if (prNum !== null && ported.prNumbers.has(prNum)) return true;
+  const norm = normalizeCommitSubjectForPortMatch(msg);
+  if (norm.length >= MIN_PORTED_SUBJECT_LEN && ported.normalizedSubjects.has(norm)) return true;
+  return false;
+}
+
 /**
  * Extract upstream commit SHAs referenced by squash-merged sync commits on a
  * fork (e.g. `chore(sync): smart upstream sync from canada-quant/digby@fbfe9063`).
@@ -520,6 +645,7 @@ export function findMergeBaseFromCommitLists(
     options?.upstreamRepo,
     options?.extraSyncedShas,
   );
+  const portedRefs = extractPortedUpstreamRefs(forkCommits, options?.upstreamRepo);
 
   const toSummary = (c: GithubCommitNode): UpstreamCommitSummary => ({
     sha: c.sha,
@@ -535,20 +661,22 @@ export function findMergeBaseFromCommitLists(
       Boolean(sha) &&
       (forkShas.has(sha) || syncedWatermarks.some((w) => shaMatchesPrefix(sha, w)));
     if (matched) {
+      const unported = upstreamCommits.slice(0, i).filter((c) => !isUpstreamCommitPorted(c, portedRefs));
       return {
         mergeBaseSha: upstreamCommits[i].sha,
-        commitsAhead: i,
+        commitsAhead: unported.length,
         truncated: false,
-        aheadCommits: upstreamCommits.slice(0, Math.min(i, MAX_AHEAD_COMMITS_REPORTED)).map(toSummary),
+        aheadCommits: unported.slice(0, MAX_AHEAD_COMMITS_REPORTED).map(toSummary),
       };
     }
   }
 
+  const unportedAll = upstreamCommits.filter((c) => !isUpstreamCommitPorted(c, portedRefs));
   return {
     mergeBaseSha: null,
-    commitsAhead: upstreamCommits.length,
-    truncated: upstreamCommits.length > 0,
-    aheadCommits: upstreamCommits.slice(0, MAX_AHEAD_COMMITS_REPORTED).map(toSummary),
+    commitsAhead: unportedAll.length,
+    truncated: unportedAll.length > 0,
+    aheadCommits: unportedAll.slice(0, MAX_AHEAD_COMMITS_REPORTED).map(toSummary),
   };
 }
 
@@ -757,7 +885,7 @@ export function buildSmartUpstreamSyncPrompt(args: {
     `   - Before merging, record the trusted pre-merge commit SHA (\`PRE_MERGE_SHA=$(git rev-parse HEAD)\`) so verification scripts can be audited against the pre-merge baseline.`,
     `   - Ensure an \`upstream\` git remote points to \`https://github.com/${upstreamRepo}.git\` (add or update it locally if missing; never push to upstream).`,
     `   - Run \`git fetch upstream ${upstreamRef}\` and inspect \`git log --oneline HEAD..FETCH_HEAD\`.`,
-    `   - Merge upstream cleanly: \`git merge --no-edit FETCH_HEAD\`.`,
+    `   - Merge upstream cleanly: \`git merge --no-edit FETCH_HEAD\`. If the fork still uses legacy module paths and a full merge would exceed the fork PR gate's changed-file cap or cause a massive path rename, cleanly cherry-pick the unported upstream commits onto the fork's module layout instead, and include \`Synced-Upstream-PRs: #<N>, ...\` in the PR body (or \`${upstreamRepo}@${shortHead}\` in the PR title when all commits through \`${shortHead}\` are included).`,
     `2. **Resolve conflicts carefully (preserve both sides & keep deletions deleted):**`,
     `   - For every conflicted file, preserve both the new upstream improvements AND this fork's customizations, safety guards, and regression tests.`,
     `   - Never discard fork fixes or silently drop upstream behavior.`,
@@ -793,28 +921,31 @@ export function deriveSmartSyncPhase(args: {
   sessionStatus: string | null;
   latestRunStatus: string | null;
   runningRevision: string | null;
+  forkHeadSha?: string | null;
   deployPending: boolean;
   lastDeployAt: string | null;
   lastDeployResult: 'success' | 'failed' | null;
 }): { phase: SmartSyncPhase; phaseLabel: string } {
-  const { record, sessionStatus, latestRunStatus, runningRevision, deployPending, lastDeployAt, lastDeployResult } = args;
+  const { record, sessionStatus, latestRunStatus, runningRevision, forkHeadSha, deployPending, lastDeployAt, lastDeployResult } = args;
   if (!record) return { phase: 'idle', phaseLabel: 'No smart sync started yet' };
 
   const runActive = latestRunStatus === 'queued' || latestRunStatus === 'running';
   const sessionActive = sessionStatus === 'provisioning' || sessionStatus === 'running';
 
-  // Deployed check: running revision matches merge commit, OR a post-merge deploy succeeded.
+  // Deployed check: running revision matches merge commit, fork has already
+  // deployed a newer commit past the merge, OR a post-merge deploy succeeded.
   if (record.mergeCommitSha) {
     const revNorm = (runningRevision || '').trim().toLowerCase();
     const mergeNorm = record.mergeCommitSha.trim().toLowerCase();
+    const forkNorm = (forkHeadSha || '').trim().toLowerCase();
     // m3: compare full SHAs directly; only allow prefix matching when one side
     // is a shorter (≥12 hex) prefix of the other, preventing 8-hex collisions.
-    const revMatchesMerge =
-      Boolean(revNorm && mergeNorm) &&
-      (revNorm === mergeNorm ||
-        (revNorm.length >= 12 && revNorm.length < mergeNorm.length && mergeNorm.startsWith(revNorm)) ||
-        (mergeNorm.length >= 12 && mergeNorm.length < revNorm.length && revNorm.startsWith(mergeNorm)));
-    if (revMatchesMerge) {
+    const revMatchesMerge = shaMatchesFullOrLongPrefix(revNorm, mergeNorm);
+    const revDeployedPastMerge =
+      Boolean(revNorm && forkNorm && mergeNorm) &&
+      shaMatchesFullOrLongPrefix(revNorm, forkNorm) &&
+      !shaMatchesFullOrLongPrefix(forkNorm, mergeNorm);
+    if (revMatchesMerge || revDeployedPastMerge) {
       return { phase: 'deployed', phaseLabel: `Deployed (${mergeNorm.slice(0, 8)})` };
     }
     if (record.deployTriggeredAt) {
@@ -1020,6 +1151,7 @@ export async function fetchUpstreamComparison(args: {
             /* best-effort squash watermark lookup */
           }
           const watermarks = extractSyncedUpstreamShas(forkCommits, targets.upstreamRepo, extraSyncedShas);
+          const portedRefs = extractPortedUpstreamRefs(forkCommits, targets.upstreamRepo);
           if (watermarks.length > 0) {
             if (isTruncated) {
               try {
@@ -1067,7 +1199,9 @@ export async function fetchUpstreamComparison(args: {
                 }
               }
               if (matchedIdx >= 0) {
-                const remaining = commits.slice(matchedIdx + 1);
+                const remaining = commits
+                  .slice(matchedIdx + 1)
+                  .filter((c) => !isUpstreamCommitPorted(c, portedRefs));
                 mergeBaseSha = commits[matchedIdx].sha;
                 totalAhead = remaining.length;
                 isTruncated = false;
@@ -1088,6 +1222,16 @@ export async function fetchUpstreamComparison(args: {
                   }
                 }
               }
+            }
+          } else if (!isTruncated && commits.length > 0 && (portedRefs.prNumbers.size > 0 || portedRefs.normalizedSubjects.size > 0)) {
+            const unported = commits.filter((c) => !isUpstreamCommitPorted(c, portedRefs));
+            if (unported.length < commits.length) {
+              totalAhead = unported.length;
+              aheadCommits = unported
+                .slice(-MAX_AHEAD_COMMITS_REPORTED)
+                .reverse()
+                .map(toSummary);
+              if (totalAhead === 0) impact = emptyImpact();
             }
           }
         }
@@ -1166,20 +1310,44 @@ export async function fetchUpstreamComparison(args: {
       }
     }
 
-    // Case 2: Direct upstream install (no separate fork) — compare running revision against upstream head.
-    const upResp = await axios.get(`https://api.github.com/repos/${targets.upstreamRepo}/commits`, {
-      headers,
-      params: { sha: targets.upstreamBranch, per_page: 15 },
-      timeout: 12000,
-    });
-    const upCommits: GithubCommitNode[] = Array.isArray(upResp.data) ? upResp.data : [];
-    const upstreamHeadSha = upCommits[0]?.sha ?? null;
+    // Case 2: Direct published-image install (no separate fork) — published
+    // GHCR images are only cut on tagged GitHub Releases (`publish-images.yml`),
+    // never on every untagged commit pushed to `main`. Compare `runningRevision`
+    // against the latest published release tag's commit SHA when a release
+    // exists so an instance already on the latest release (e.g. v1.3.11) shows
+    // "Up to date" instead of nagging "Update to v1.3.11" for unreleased commits
+    // on `main`. Fall back to `upstreamBranch` only when no release exists.
+    const latestRelease = await latestReleasePromise;
+    let upstreamHeadSha: string | null = null;
+    if (latestRelease?.tagName) {
+      try {
+        const relCommitResp = await axios.get(
+          `https://api.github.com/repos/${targets.upstreamRepo}/commits/${encodeURIComponent(latestRelease.tagName)}`,
+          { headers, timeout: 12000 },
+        );
+        if (typeof relCommitResp.data?.sha === 'string' && relCommitResp.data.sha.trim()) {
+          upstreamHeadSha = relCommitResp.data.sha.trim();
+        }
+      } catch {
+        /* fall back to upstreamBranch HEAD below */
+      }
+    }
+    if (!upstreamHeadSha) {
+      const upResp = await axios.get(`https://api.github.com/repos/${targets.upstreamRepo}/commits`, {
+        headers,
+        params: { sha: targets.upstreamBranch, per_page: 15 },
+        timeout: 12000,
+      });
+      const upCommits: GithubCommitNode[] = Array.isArray(upResp.data) ? upResp.data : [];
+      upstreamHeadSha = upCommits[0]?.sha ?? null;
+    }
+
     let commitsAhead = 0;
     let aheadCommits: UpstreamCommitSummary[] = [];
     let impact = emptyImpact();
     let truncated = false;
 
-    if (runningRevision && upstreamHeadSha && runningRevision.toLowerCase() !== upstreamHeadSha.toLowerCase()) {
+    if (runningRevision && upstreamHeadSha && !shaMatchesPrefix(upstreamHeadSha, runningRevision)) {
       try {
         const cmp = await axios.get(
           `https://api.github.com/repos/${targets.upstreamRepo}/compare/${encodeURIComponent(runningRevision)}...${encodeURIComponent(upstreamHeadSha)}`,
@@ -1220,7 +1388,7 @@ export async function fetchUpstreamComparison(args: {
       commitsBehind: null,
       truncated,
       aheadCommits,
-      latestRelease: await latestReleasePromise,
+      latestRelease,
       impact,
       error: null,
     };
@@ -1418,31 +1586,6 @@ export async function getUpstreamSyncStatus(opts: {
       record = prRes.record;
       if (prRes.changed) recordDirty = true;
     }
-
-    // Auto-deploy handoff (m6 note: GET /admin/deploy/upstream reconciles the
-    // tracked sync record and performs this single idempotent handoff once an
-    // autoMerge PR lands). M4 fix: call requestDeploy FIRST and stamp
-    // deployTriggeredAt ONLY after requestDeploy resolves so a transient failure
-    // never strands the UI in a permanent phantom "deploying" state.
-    if (
-      record.autoDeploy &&
-      record.mergeCommitSha &&
-      !record.deployTriggeredAt &&
-      deployEnabled(env)
-    ) {
-      try {
-        await requestDeploy({ mode: 'fork', by: record.startedBy });
-        record = { ...record, deployTriggeredAt: new Date().toISOString() };
-        await writeUpstreamSyncRecord(record);
-        recordDirty = false;
-      } catch (err: any) {
-        logger.warn(`upstream-sync: auto-deploy trigger failed (latch not set; will retry): ${err?.message}`);
-      }
-    }
-
-    if (recordDirty) {
-      await writeUpstreamSyncRecord(record).catch(() => {});
-    }
   }
 
   // Derive extraSyncedShas AFTER reconciling PR state so the first poll that
@@ -1461,6 +1604,53 @@ export async function getUpstreamSyncStatus(opts: {
     extraSyncedShas,
   });
 
+  // Auto-deploy handoff (m6 note: GET /admin/deploy/upstream reconciles the
+  // tracked sync record and performs this single idempotent handoff once an
+  // autoMerge PR lands). M4 fix: call requestDeploy FIRST and stamp
+  // deployTriggeredAt ONLY after requestDeploy resolves so a transient failure
+  // never strands the UI in a permanent phantom "deploying" state.
+  // Skip firing a redundant deploy when the merge commit is already live or
+  // superseded by a newer externally-deployed fork build (e.g. deploy.yml).
+  if (
+    record?.sessionId &&
+    record.autoDeploy &&
+    record.mergeCommitSha &&
+    !record.deployTriggeredAt &&
+    deployEnabled(env)
+  ) {
+    const alreadyDeployed =
+      shaMatchesFullOrLongPrefix(running.revision, record.mergeCommitSha) ||
+      Boolean(
+        running.revision &&
+          comparison.forkHeadSha &&
+          shaMatchesFullOrLongPrefix(running.revision, comparison.forkHeadSha) &&
+          !shaMatchesFullOrLongPrefix(comparison.forkHeadSha, record.mergeCommitSha),
+      ) ||
+      Boolean(
+        deployStatus?.result === 'success' &&
+          deployStatus.at &&
+          deployStatus.at >= record.startedAt,
+      );
+    if (alreadyDeployed) {
+      record = { ...record, deployTriggeredAt: deployStatus?.at ?? new Date().toISOString() };
+      await writeUpstreamSyncRecord(record).catch(() => {});
+      recordDirty = false;
+    } else {
+      try {
+        await requestDeploy({ mode: 'fork', by: record.startedBy });
+        record = { ...record, deployTriggeredAt: new Date().toISOString() };
+        await writeUpstreamSyncRecord(record);
+        recordDirty = false;
+      } catch (err: any) {
+        logger.warn(`upstream-sync: auto-deploy trigger failed (latch not set; will retry): ${err?.message}`);
+      }
+    }
+  }
+
+  if (record && recordDirty) {
+    await writeUpstreamSyncRecord(record).catch(() => {});
+  }
+
   let isPending = false;
   try {
     const { deployPending } = await import('./deploy.service');
@@ -1474,6 +1664,7 @@ export async function getUpstreamSyncStatus(opts: {
     sessionStatus,
     latestRunStatus,
     runningRevision: running.revision,
+    forkHeadSha: comparison.forkHeadSha,
     deployPending: isPending,
     lastDeployAt: deployStatus?.at ?? null,
     lastDeployResult: deployStatus?.result ?? null,
@@ -1702,7 +1893,7 @@ export async function startSmartUpstreamSync(opts: {
     targets: { ...targets, upstreamBranch: upstreamRef },
     token,
     runningRevision: running.revision,
-    refresh: true,
+    refresh: Boolean(parsedRef),
   });
 
   // M1 hardening: force review-first (disable autoMerge) whenever upstream
