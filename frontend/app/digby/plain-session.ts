@@ -19,6 +19,7 @@ import type { ActivePatienceMode } from '@/lib/preferences';
 import { depthPrefToWire, parseCheckState, parseChips, progressTextFor, reduceCheckState, type CheckState, type DepthChip, type DepthQuotaView, type PlainModeSource } from '@/lib/depth-ux';
 import { TASK_EVENT_TYPE, parseTaskEvent } from '@/lib/task-card';
 import { upsertTaskPartParts } from '@/lib/transcript-parts';
+import { clientTimezone } from '@/lib/device-location';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
 
 /**
@@ -747,6 +748,9 @@ export interface PlainSendParams {
       ChatId-less guest sends only; the backend honors it solely for anonymous
       streams and falls back to an approximate IP lookup when it is absent. */
   userLocation?: string;
+  /** Device location ("lat,lon" rounded to ~1 km) when the user allowed browser
+      geolocation and the fix is fresh (lib/device-location.ts). */
+  userGeo?: string;
   /** Ghost mode (2026-10-22): true = this send's models are routed to the
       admin-designated self-hosted endpoint and the turn is kept out of memory
       / learning / cross-chat surfacing. The open /digby/stream endpoint
@@ -841,9 +845,15 @@ export async function buildPlainStreamUrl(p: PlainSendParams): Promise<string> {
     p.uploadIds?.forEach(id => q.append('uploadId', id));
     url = `${apiBase}/digby/stream?${q}`;
   }
-  // Guest location rides the GET query on BOTH branches (the register body
-  // does not carry it) — the stream handler reads it for anonymous callers only.
-  const loc = p.userLocation ? `&${new URLSearchParams({ userLocation: p.userLocation.slice(0, 120) })}` : '';
+  // Location & timezone ride the GET query on BOTH branches (the register body
+  // does not carry them): tz needs no permission, userGeo rides when allowed,
+  // and guest userLocation stays supported for anonymous streams.
+  const where = new URLSearchParams();
+  if (p.userLocation) where.set('userLocation', p.userLocation.slice(0, 120));
+  if (p.userGeo && /^-?\d{1,2}(\.\d+)?,-?\d{1,3}(\.\d+)?$/.test(p.userGeo)) where.set('userGeo', p.userGeo);
+  const tz = clientTimezone();
+  if (tz) where.set('tz', tz);
+  const loc = where.toString() ? `&${where}` : '';
   return `${url}${loc}&_t=${Date.now()}`;
 }
 

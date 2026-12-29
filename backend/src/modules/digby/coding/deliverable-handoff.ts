@@ -127,6 +127,7 @@ import { taskIdForSession } from '../chat-agent/task-ids';
 import type { LoadedUpload } from '../chat-files.service';
 import { sniffMime } from './chat-images';
 import { isDeniedSecretPath, isSecretBasename } from './secret-path-guard';
+import { harnessGitEnv, withNoExternalDiff } from './harness-git';
 
 // ── Switches + caps ──────────────────────────────────────────────────────────
 
@@ -717,7 +718,8 @@ function git(root: string, args: string[], signal?: AbortSignal): Promise<string
   return new Promise((resolve) => {
     if (signal?.aborted) { resolve(null); return; }
     try {
-      execFile('git', ['-C', root, ...args], { timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, ...(signal ? { signal } : {}) }, (err, stdout) => {
+      // Security hardening (harness-git.ts): minimal env, hooks / fsmonitor / external diff off.
+      execFile('git', withNoExternalDiff(['-C', root, ...args]), { env: harnessGitEnv({ home: process.env.HOME, safeDirectory: true, cwd: root }), timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, ...(signal ? { signal } : {}) }, (err, stdout) => {
         resolve(err ? null : String(stdout ?? ''));
       });
     } catch { resolve(null); }

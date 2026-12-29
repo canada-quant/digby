@@ -299,6 +299,9 @@ export const PLATFORM_MUTATING_TOOLS = [
   // ticket 37a875ee); NOT consequential (the owner's paste is the authorization
   // — a card would be one more "STOP ASKING ME").
   'store_secret',
+  // In-chat integration Connect card (platform/connect-card.ts): stages a link
+  // card in the current chat; mints nothing (the provider's consent page grants).
+  'present_connect_card',
   // destructive ↓ (also ask-only)
   'delete_chat', 'delete_project',
 ] as const;

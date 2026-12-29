@@ -63,6 +63,7 @@ import {
   deleteSavedLogin,
   listSavedLogins,
   originHost,
+  setAllowUnattended,
 } from './saved-logins.service';
 import {
   resolveSavedLoginConfirmation,
@@ -146,6 +147,18 @@ export async function askEveryTimeHandler(req: AuthRequest, res: Response, next:
     if (!rows.some((r) => r.id === id)) return res.status(404).json({ error: 'Saved login not found' });
     const revoked = await revokeStandingApprovals(userId, id);
     res.json({ success: true, data: { revoked } });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function setUnattendedHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const allow = req.body?.allow;
+    if (typeof allow !== 'boolean') return res.status(400).json({ error: 'allow must be true or false' });
+    await setAllowUnattended(req.user!.id, String(req.params.id), allow);
+    logger.info(`browser agent: saved login ${String(req.params.id)} — unattended runs ${allow ? 'allowed' : 'not allowed'}`);
+    res.json({ success: true, data: { allowUnattended: allow } });
   } catch (error) {
     next(error);
   }

@@ -96,6 +96,7 @@ import { orgBrandingRoutes } from './modules/digby/org/org-branding.routes';
 import { orgSpendBudgetRoutes } from './modules/digby/org/org-spend-budget.routes';
 import { brandingPackPublicRoutes, brandingPackAdminRoutes } from './modules/digby/branding/branding-pack.routes';
 import obsidianVaultRoutes from './modules/digby/obsidian/obsidian-vault.routes';
+import ntfyRoutes from './modules/digby/notifications/ntfy.routes';
 import { clientIpForHash } from './modules/digby/visitors/visitor.service';
 import { hashIp } from './modules/digby/visitors/ip-hash';
 import { streamLimiterSkip, uploadLimiterSkip, guestStreamAttachLimiterSkip, guestStreamAttachLimiterKey, authLimiterKey } from './middleware/rate-limit-paths';
@@ -722,6 +723,7 @@ mountApi(app, '', memoryStudioRoutes); // Phase 3B (G14) — Memory, Knowledge G
 mountApi(app, '', instancesRoutes); // Digby Edge Phase 3 — cloud-side instance pairing management (ADMIN)
 mountApi(app, '', cloudLinkRoutes); // Digby Edge Phase 3 — edge-side cloud link (ADMIN)
 mountApi(app, '/push', pushRoutes); // mobile push-token registration (M1) — behind the guard; rejectChild (Digby Kids never push)
+mountApi(app, '', ntfyRoutes); // self-hosted ntfy push notification channel; owner-only, per-route rejectChild
 mountApi(app, '/reports', reportsRoutes); // content reports (M2-prep 1.2/1.4) — behind the guard; rejectChild; GET+review are admin-gated
 mountApi(app, '', webhookAuthedRoutes); // per-chat webhook token lifecycle (owner-only); the OPEN fire router lives in digby-open.routes.ts
 mountApi(app, '', visitorAdminRoutes); // first-party visitor analytics — Account → Admin → Users & traffic (admin-gated per handler); the OPEN POST /visit-events lives in digby-open.routes.ts

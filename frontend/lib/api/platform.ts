@@ -13,7 +13,11 @@ export type AgentTokenScope =
   | 'folders:read'
   | 'folders:write'
   | 'schedules:write'
-  | 'code:run';
+  | 'code:run'
+  | 'account:read'
+  | 'account:write'
+  | 'notes:read'
+  | 'notes:write';
 
 export interface AgentTokenSummary {
   id: string;

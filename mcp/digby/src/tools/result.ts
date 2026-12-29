@@ -14,6 +14,10 @@ export const UUID_SHAPE =
 export const uuid = (label: string) =>
   z.string().regex(UUID_SHAPE, `Invalid ${label} ID`);
 
+/** A uuid OR a unique ≥8-character hex prefix (schedules / todos). */
+export const uuidOrPrefix = (label: string) =>
+  z.string().refine((v) => UUID_SHAPE.test(v) || /^[0-9a-f]{8,}$/i.test(v), `Invalid ${label} ID (a uuid or a unique ≥8-character hex prefix)`);
+
 export type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 
 /** Compact text rendering: a one-line summary followed by the REST JSON. */

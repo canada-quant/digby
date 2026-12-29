@@ -16,6 +16,7 @@ import { randomBytes, createHash } from 'crypto';
 import axios from 'axios';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
+import { stashOAuthReturnTo, takeOAuthReturnTo, withConnectedMarker, oauthSuccessRedirect } from '../integrations/oauth-return';
 import { encrypt, EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
 import logger from '../../../utils/logger';
@@ -141,6 +142,7 @@ export class XeroOAuthController {
       const codeVerifier  = generateCodeVerifier();
       const codeChallenge = generateCodeChallenge(codeVerifier);
       await storeOAuthState(state, userId, codeVerifier, label);
+      await stashOAuthReturnTo('xero', state, req.query.returnTo, userId);
 
       // Build the authorization URL manually using encodeURIComponent so that
       // spaces in the scope string are encoded as %20 (not + which
@@ -283,6 +285,11 @@ export class XeroOAuthController {
 
       await invalidateIntegrationStatusCache(userId); // surface the new connection immediately (don't wait for TTL)
       logger.info(`Xero OAuth: connected userId=${userId}, org=${orgName}`);
+      const chatReturn = await takeOAuthReturnTo('xero', state);
+      if (chatReturn) {
+        res.redirect(oauthSuccessRedirect(frontendUrl, withConnectedMarker(chatReturn, 'xero'), ''));
+        return;
+      }
       res.redirect(`${frontendUrl}/account?tab=integrations&xero=connected`);
     } catch (error: any) {
       // The consent succeeded but this instance cannot STORE the token (no

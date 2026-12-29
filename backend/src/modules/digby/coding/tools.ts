@@ -30,6 +30,7 @@ import logger from '../../../utils/logger';
 import { logHandled } from '../../../utils/log-level';
 import { redactUrlCredentials } from '../../../utils/redact-credentials';
 import { git } from './workspace.service';
+import { harnessGitRemoteInvocation } from './harness-git';
 import { applyPlan, PlanUpdate, validatePlanUpdate, renderPlanValidationFailure } from './plan.service';
 import { readDigbyConfig, readDigbyConfigDetailed, resolveVerifyChain, runVerifyChain, loopConfig, type DigbyConfig, type VerifyChainEntry, type VerifyResult } from './verify.service';
 import { stageTimeoutAdvice, killedAtMsFromTail } from './loop-defaults';
@@ -1601,13 +1602,6 @@ const describeShrinkFinding = (f: ShrinkFinding): string => {
   return `${f.file} [${f.reason}] ${bytes}${lines}`;
 };
 
-function authedPushUrl(repoUrl: string, token: string): string {
-  const u = new URL(repoUrl);
-  u.username = 'x-access-token';
-  u.password = token;
-  return u.toString();
-}
-
 /**
  * BLANK project + connected GitHub → create a PRIVATE repo on first push,
  * persist it on the project, and upgrade ctx in place. Session fa767dbf: the
@@ -1700,9 +1694,10 @@ export async function ensureGithubRepoForBlank(ctx: ToolContext): Promise<string
   // Push the base branch first (best-effort) so PRs have a base on the remote.
   if (ctx.baseBranch) {
     try {
-      await execFileAsync('git', ['push', authedPushUrl(cloneUrl, token), `refs/heads/${ctx.baseBranch}:refs/heads/${ctx.baseBranch}`], {
+      const remote = harnessGitRemoteInvocation(cloneUrl, token, { cwd: ctx.worktree, home: ctx.worktree, noGlobalConfig: true });
+      await execFileAsync('git', ['push', remote.url, `refs/heads/${ctx.baseBranch}:refs/heads/${ctx.baseBranch}`], {
         cwd: ctx.worktree, timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
-        env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+        env: remote.env,
       });
     } catch { /* base may not exist locally in mirror worktrees — PR falls back to first-parent */ }
   }
@@ -2110,12 +2105,13 @@ export async function pushGoalText(ctx: ToolContext): Promise<string> {
  *  the advisory fires); null = indeterminate (fetch/network/object error —
  *  the advisory renders NOTHING, never a false claim either way). */
 export async function pushedShaLandsOnBase(
-  ctx: ToolContext, url: string, base: string, pushedSha: string,
+  ctx: ToolContext, url: string, base: string, pushedSha: string, token?: string | null,
 ): Promise<boolean | null> {
   try {
-    await execFileAsync('git', ['fetch', url, `refs/heads/${base}`], {
+    const remote = harnessGitRemoteInvocation(url, token, { cwd: ctx.worktree, home: ctx.worktree, noGlobalConfig: true });
+    await execFileAsync('git', ['fetch', remote.url, `refs/heads/${base}`], {
       cwd: ctx.worktree, timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-      env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+      env: remote.env,
     });
   } catch {
     return null; // base branch unreadable (e.g. absent on a brand-new repo)
@@ -2178,14 +2174,17 @@ export async function pushSessionBranch(ctx: ToolContext, opts?: { allowBase?: b
   const token = ctx.getGithubToken ? await ctx.getGithubToken() : null;
   if (!token) return 'No connected GitHub account/token — connect GitHub in Settings → Integrations to push.';
   try {
-    const url = authedPushUrl(ctx.repoUrl, token);
+    // Never embed the token in the push/fetch URL (a repo-local
+    // `url.<evil>.insteadOf` could rewrite it and exfiltrate the token).
+    // Credentials ride strictly in host-scoped `http.<origin>.extraHeader` +
+    // longest-match `insteadOf` protection.
+    const remote = harnessGitRemoteInvocation(ctx.repoUrl, token, { cwd: ctx.worktree, home: ctx.worktree, noGlobalConfig: true });
     // Push HEAD to the branch NAME actually checked out (falling back to the
-    // session branch) — see currentHeadBranch. execFile (no shell) keeps the
-    // token out of any shell history/args logging beyond this call.
+    // session branch) — see currentHeadBranch.
     const headBranch = guardHeadBranch;
-    await execFileAsync('git', ['push', url, `HEAD:refs/heads/${headBranch}`], {
+    await execFileAsync('git', ['push', remote.url, `HEAD:refs/heads/${headBranch}`], {
       cwd: ctx.worktree, timeout: 120_000, maxBuffer: 8 * 1024 * 1024,
-      env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+      env: remote.env,
     });
     ctx.emit('branch_pushed', { branch: headBranch });
     // Citable-ids follow-up: the pushed sha IS HEAD — capture it best-effort so
@@ -2220,9 +2219,9 @@ export async function pushSessionBranch(ctx: ToolContext, opts?: { allowBase?: b
     let verdict = '';
     if (pushedSha) {
       try {
-        await execFileAsync('git', ['fetch', url, `refs/heads/${headBranch}`], {
+        await execFileAsync('git', ['fetch', remote.url, `refs/heads/${headBranch}`], {
           cwd: ctx.worktree, timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-          env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+          env: remote.env,
         });
         await git(['merge-base', '--is-ancestor', pushedSha, 'FETCH_HEAD'], ctx.worktree, 15_000);
         verdict = ' (verified: ancestry)';
@@ -2264,7 +2263,7 @@ export async function pushSessionBranch(ctx: ToolContext, opts?: { allowBase?: b
       const goalText = await pushGoalText(ctx);
       if (goalText && goalLandingOnBaseRe(base).test(goalText)) {
         try {
-          const landed = await pushedShaLandsOnBase(ctx, url, base, pushedSha);
+          const landed = await pushedShaLandsOnBase(ctx, ctx.repoUrl, base, pushedSha, token);
           if (landed === false) {
             recordLoopMetric({
               kind: LOOP_METRIC_KINDS.GUARD_STRIKE, sessionId: ctx.sessionId, runId: ctx.runId ?? undefined,
@@ -4751,9 +4750,10 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
               await git(['cat-file', '-e', `${advisoryHeadSha}^{commit}`], ctx.worktree, 10_000);
             } catch {
               try {
-                await execFileAsync('git', ['fetch', '-q', authedPushUrl(ctx.repoUrl, token), advisoryHeadSha], {
+                const remote = harnessGitRemoteInvocation(ctx.repoUrl, token, { cwd: ctx.worktree, home: ctx.worktree, noGlobalConfig: true });
+                await execFileAsync('git', ['fetch', '-q', remote.url, advisoryHeadSha], {
                   cwd: ctx.worktree, timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-                  env: { PATH: process.env.PATH, HOME: ctx.worktree, GIT_TERMINAL_PROMPT: '0' },
+                  env: remote.env,
                 });
               } catch { /* fail-open: GitTreeIO probe fails → disk fallback */ }
             }
