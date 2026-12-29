@@ -142,7 +142,7 @@ describe('AppRail SSR markup — initial (pre-hydration) state', () => {
   });
 
   it('a resizable controller drives the width AND renders the shared handle (md+ visibility)', () => {
-    const fake: Resizable = { width: 333, startResize: () => {}, reset: () => {}, nudge: () => {} };
+    const fake: Resizable = { width: 333, startResize: () => {}, reset: () => {}, nudge: () => {}, resizeTo: () => {} };
     const html = render(true, { resizable: fake, resizeLabel: 'Resize test rail' });
     expect(html).toContain('--rail-w:333px');
     expect(html).toContain('role="separator"');
@@ -152,7 +152,7 @@ describe('AppRail SSR markup — initial (pre-hydration) state', () => {
 
   it('no handle without a resizable controller; no handle while closed', () => {
     expect(render(true)).not.toContain('role="separator"');
-    const fake: Resizable = { width: 333, startResize: () => {}, reset: () => {}, nudge: () => {} };
+    const fake: Resizable = { width: 333, startResize: () => {}, reset: () => {}, nudge: () => {}, resizeTo: () => {} };
     expect(render(false, { resizable: fake })).not.toContain('role="separator"');
   });
 

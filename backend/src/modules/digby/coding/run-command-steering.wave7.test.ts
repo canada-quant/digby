@@ -1,7 +1,7 @@
 /**
- * Wave 7 — open-weight run_command_publish steering & built-in role prompt pins
+ * Wave 7 — open-weight run_command_publish & run_command_read_only steering pins
  * (ZERO allowlist weakening: every guard still refuses/observes identically,
- * with clearer per-cause steering messages, schema hints, and role prompts).
+ * with clearer per-cause steering messages and role prompts).
  */
 
 jest.mock('../../../utils/logger', () => ({
@@ -57,10 +57,15 @@ jest.mock('./code-index.service', () => ({
   kickCodeIndexSync: jest.fn(),
 }));
 
-import { CODING_TOOL_SCHEMA, executeCodingTool, type ToolContext } from './tools';
+import { executeCodingTool, type ToolContext } from './tools';
 import { BUILTIN_ROLES } from './roles/role-registry';
+import { workerPostureOf, type WorkerPosture } from './run-command-remote-write';
+import { READ_ONLY_DENY_ENFORCE_ENV } from './run-command-readonly-allow';
 
-const mkCtx = () => {
+const CODER = workerPostureOf(BUILTIN_ROLES.find((r) => r.name === 'coder'))!;
+const REVIEWER = workerPostureOf(BUILTIN_ROLES.find((r) => r.name === 'reviewer'))!;
+
+const mkCtx = (posture?: WorkerPosture) => {
   const execShell = jest.fn(async () => ({ stdout: 'ok', stderr: '' }));
   const ctx = {
     worktree: '/tmp/wt',
@@ -72,36 +77,52 @@ const mkCtx = () => {
     alwaysAllow: new Set<string>(),
     requestApproval: async () => 'allow' as const,
     execShell,
+    ...(posture ? { workerPosture: posture } : {}),
   } as unknown as ToolContext;
   return { ctx, execShell };
 };
 
 afterEach(() => {
+  delete process.env[READ_ONLY_DENY_ENFORCE_ENV];
   delete process.env.RUN_COMMAND_PUSH_GUARD_ENFORCE;
 });
 
 describe('Wave 7 — run_command steering without weakening allowlists', () => {
-  it('run_command schema description steers models onto native tools and literal commands', () => {
-    const schema = CODING_TOOL_SCHEMA.find((t) => t.function.name === 'run_command');
-    expect(schema).toBeDefined();
-    expect(schema!.function.description).toContain('read_file/grep/glob/git_*/verify/check_ci');
-    expect(schema!.function.description).toContain('literal program names');
+  it('worker publish guard branches message & useInstead for shell expansion and ssh runner while preserving envelope keys', async () => {
+    const { ctx: c1, execShell: s1 } = mkCtx(CODER);
+    const expOut = await executeCodingTool(c1, 'run_command', { command: 'git $SUBCMD origin HEAD' });
+    expect(s1).not.toHaveBeenCalled();
+    const expEnv = JSON.parse(expOut.slice(expOut.indexOf('{')));
+    expect(expEnv).toMatchObject({ ok: false, reason: 'run_command_publish_guard', worker: 'coder' });
+    expect(expEnv.message).toContain('literal program names');
+    expect(expEnv.useInstead).toContain('literal git/gh subcommands');
+
+    const { ctx: c2, execShell: s2 } = mkCtx(CODER);
+    const sshOut = await executeCodingTool(c2, 'run_command', { command: "ssh box-a 'git status'" });
+    expect(s2).not.toHaveBeenCalled();
+    const sshEnv = JSON.parse(sshOut.slice(sshOut.indexOf('{')));
+    expect(sshEnv).toMatchObject({ ok: false, reason: 'run_command_publish_guard', worker: 'coder' });
+    expect(sshEnv.message).toContain('remote');
+    expect(sshEnv.useInstead).toContain('orchestrator');
   });
 
-  it('publish guard enforces with clear steering on machine runs when RUN_COMMAND_PUSH_GUARD_ENFORCE=1 and emits notices in observe-only mode', async () => {
-    process.env.RUN_COMMAND_PUSH_GUARD_ENFORCE = '1';
-    const { ctx: c1, execShell: s1 } = mkCtx();
-    const out1 = await executeCodingTool(c1, 'run_command', { command: 'git push origin main' });
-    expect(s1).not.toHaveBeenCalled();
-    const env1 = JSON.parse(out1.slice(out1.indexOf('{')));
-    expect(env1).toMatchObject({ ok: false, reason: 'run_command_publish_guard' });
-    expect(env1.message).toContain('git push');
+  it('enforced read-only refusal includes the per-reason nativeReplacement hint', async () => {
+    process.env[READ_ONLY_DENY_ENFORCE_ENV] = '1';
 
-    delete process.env.RUN_COMMAND_PUSH_GUARD_ENFORCE;
-    const { ctx: c2, execShell: s2 } = mkCtx();
-    const out2 = await executeCodingTool(c2, 'run_command', { command: 'git push origin feat/x' });
-    expect(s2).toHaveBeenCalledTimes(1);
-    expect(out2).toContain('[publish-intent notice]');
+    const { ctx: c1, execShell: s1 } = mkCtx(REVIEWER);
+    const sedOut = await executeCodingTool(c1, 'run_command', { command: 'sed -n 1,20p README.md' });
+    expect(s1).not.toHaveBeenCalled();
+    const sedEnv = JSON.parse(sedOut.slice(sedOut.indexOf('{')));
+    expect(sedEnv.reason).toBe('run_command_read_only_worker');
+    expect(sedEnv.message).toContain('read_file (with startLine/endLine) or grep');
+    expect(sedEnv.useInstead).toContain('read_file (with startLine/endLine) or grep');
+
+    const { ctx: c2, execShell: s2 } = mkCtx(REVIEWER);
+    const globOut = await executeCodingTool(c2, 'run_command', { command: 'ls src/*.ts' });
+    expect(s2).not.toHaveBeenCalled();
+    const globEnv = JSON.parse(globOut.slice(globOut.indexOf('{')));
+    expect(globEnv.message).toContain('glob or grep');
+    expect(globEnv.useInstead).toContain('glob or grep');
   });
 
   it('built-in coder, editor, verifier, and reviewer prompts carry the literal-command and read-only steering', () => {

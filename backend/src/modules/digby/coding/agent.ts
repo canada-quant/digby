@@ -210,7 +210,9 @@ import { resolveRemoteExecutionBackend, type RemoteExecutionBackend } from './ex
 import { createDefaultWorkspace, openRunWorkspace, type Workspace, type WorkspaceSpec } from './workspace';
 import { containerReplacementNotice } from './container-identity';
 import { gatherSessionCredentialEnv, credentialEnvNote } from './session-credentials';
-import { credentialScrubValues, ghProxyShellPrefix } from './credential-proxy'; // build 2026-10-08 ISO (+ 2026-10-11 ISO-GH: the gh kit prefix)
+import { shellCredentialEnvFor, READ_ONLY_WORKER_SHELL_UNSET, READ_ONLY_WORKER_ENV_FILE_PREFIX } from './worker-shell-posture';
+import { workerPostureOf } from './run-command-remote-write';
+import { credentialScrubValues, ghProxyShellPrefix, countRawPlatformCreds } from './credential-proxy'; // build 2026-10-08 ISO (+ 2026-10-11 ISO-GH: the gh kit prefix)
 import { getPlan, applyPlan, planToUpdate, renderPlanReminder, getLastSelfAuditPlanSig, recordSelfAuditPlanSig } from './plan.service';
 import { noProgressBrakeDisabled, noProgressBrakeThreshold, isProgressTool, noProgressNotice, NO_PROGRESS_RECHECK_EVERY, noProgressBrakeV2Disabled, noProgressEscalationNotice, isChangeTool, NO_PROGRESS_MAX_RUNGS } from './no-progress-brake';
 import { kickCodeIndexSync, buildCodeMatchesBlock } from './code-index.service';
@@ -221,6 +223,7 @@ import { activeRoleRegistry } from './roles/role-registry';
 import { createIsolatedWorkerWorktree, workerIsolationDisabled } from './worker-isolation';
 import { isHelperTier, seatKeyOf } from './roles/role-schema';
 import { refreshCodingRoles as refreshCodingRolesForRun } from './roles/coding-roles.service';
+import { discoverRepoRoles, repoRoleProblemLines, repoWorkerRolesDisabled, runRoleLookup, workerRolePrompt, type RepoRole } from './roles/repo-roles';
 import { metricTriggerKindFor } from './metric-trigger-kind';
 import { storeFindings, buildSessionMemoryInventory } from './coding-retrieval.service';
 import { recordVerify, captureVerifyFingerprint, getVerifyState, captureWorktreeTree, readHeadSha, recordVerifyAbsent } from './verify-state';
@@ -630,12 +633,22 @@ function delegateSchemas(): ReturnType<typeof buildDelegateSchemas> {
   return delegateSchemaMemo.schemas;
 }
 
-/** The delegation schemas this run offers (background-aware unless the kill switch is set). */
-function delegateToolSchemas(): any[] {
-  const d = delegateSchemas();
+/**
+ * The delegation schemas this run offers (background-aware unless the kill switch is set).
+ * `repoRoles`: this run's REPOSITORY roles (roles/repo-roles.ts) — they join the role enum
+ * and roster after the instance's roles, built fresh for the run (never memoized: they are
+ * the run's, not the registry's). None ⇒ the memoized registry schemas, byte-identical.
+ */
+function delegateToolSchemas(repoRoles: readonly ActiveRole[] = []): any[] {
+  const d = repoRoles.length ? buildDelegateSchemas([...activeRoleRegistry().roles, ...repoRoles]) : delegateSchemas();
   return delegateBackgroundDisabled()
     ? [d.DELEGATE_SCHEMA, d.DELEGATE_PARALLEL_SCHEMA]
     : [d.DELEGATE_SCHEMA_BG, d.DELEGATE_PARALLEL_SCHEMA_BG, DELEGATE_STATUS_SCHEMA];
+}
+
+/** Every role this run may delegate to: the instance's (registry order), then the run's repository roles. */
+function runWorkerRoleNames(ctx: Pick<ToolContext, 'repoWorkerRoles'>): string[] {
+  return [...new Set([...activeRoleNames(), ...(ctx.repoWorkerRoles ?? []).map((r) => r.name)])];
 }
 
 // ── Progressive tool disclosure (2026-09-09) ──
@@ -2032,7 +2045,8 @@ async function runToolUntraced(
   if (tc.name === 'delegate') {
     if (!ctx.delegate) return 'Delegation is not available here (workers cannot delegate further).';
     const role = String(args.role || '');
-    if (!isCodingRole(role)) return `Unknown role "${role}". Valid roles: ${activeRoleNames().join(', ')}.`;
+    // The run's lookup also knows its repository roles (roles/repo-roles.ts); absent (a bare ctx) = the registry.
+    if (!(ctx.resolveWorkerRole ? ctx.resolveWorkerRole(role) : isCodingRole(role))) return `Unknown role "${role}". Valid roles: ${runWorkerRoleNames(ctx).join(', ')}.`;
     const todoId = args.todo_id != null && !Number.isNaN(Number(args.todo_id)) ? Number(args.todo_id) : undefined;
     // Model tiering (audit #10): only the documented tier names pass through —
     // anything else falls back to the role default (a hallucinated raw model id
@@ -2069,13 +2083,15 @@ async function runToolUntraced(
       ...(wantsIsolate(t) ? { isolate: true } : {}),
     });
     for (const t of tasks) {
-      if (!isCodingRole(t?.role)) return `Unknown role "${t?.role}". Valid: ${activeRoleNames().join(', ')}.`;
+      // The run's lookup also knows its repository roles (roles/repo-roles.ts); absent (a bare ctx) = the registry.
+      const def = ctx.resolveWorkerRole ? ctx.resolveWorkerRole(String(t?.role ?? '')) : (isCodingRole(t?.role) ? workerRole(t.role) : undefined);
+      if (!def) return `Unknown role "${t?.role}". Valid: ${runWorkerRoleNames(ctx).join(', ')}.`;
       // An ISOLATED writer is safe in parallel (its own worktree, merged back);
       // a shared-worktree writer still is not (owner gap audit #10). Under the
       // kill switch isolation cannot happen, so the legacy refusal applies to
       // writers again — the switch must never REOPEN the concurrent-writes
       // hole this guard exists to close.
-      if (isWriterRole(t.role) && (!wantsIsolate(t) || workerIsolationDisabled())) {
+      if (isWriterRole(def) && (!wantsIsolate(t) || workerIsolationDisabled())) {
         return workerIsolationDisabled()
           ? `Role "${t.role}" writes to the shared worktree — it cannot run in parallel${wantsIsolate(t) ? ' while WORKER_ISOLATION_DISABLED is set (isolation is off, so concurrent writes would corrupt the worktree)' : ''}. Use delegate() for coder/editor one at a time.`
           : `Role "${t.role}" writes to the shared worktree — it cannot run in parallel. Either pass isolate: true (its own worktree, merged back), or use delegate() for coder/editor one at a time.`;
@@ -2528,15 +2544,42 @@ async function agentLoopBody(
   // gotcha pays for itself. Throttled inside to ≤3 requeries per run; best-effort.
   const learningNudge = profile.workspaceTools ? createFailureLearningNudger(input.projectId) : null;
 
+  // ── REPOSITORY WORKER ROLES (roles/repo-roles.ts): the worktree's
+  //    .digby/roles/*.md (and .digby/agents/*.md) become roles THIS run may
+  //    delegate to — validated by the same schema + worker ceiling as every
+  //    role; the instance's role wins a name; untrusted repository content
+  //    (no symlinks, bounded, worker sees a provenance header). Lives in this
+  //    run only — never in the shared registry. Kill switch:
+  //    REPO_WORKER_ROLES_DISABLED=1 ⇒ no read at all. ──
+  let repoRoles: RepoRole[] = [];
+  let repoRoleProblems: string[] = [];
+  if (!opts.role && opts.allowSubagents && profile.kind === 'coding' && input.worktree && !input.clientWorkspace && !repoWorkerRolesDisabled()) {
+    try {
+      const found = await discoverRepoRoles(input.worktree, { taken: (n) => !!workerRole(n) });
+      repoRoles = found.roles;
+      repoRoleProblems = repoRoleProblemLines(found.problems);
+      for (const line of repoRoleProblems) emit('progress', { message: `Worker role file ${line}`, stage: 'roles' });
+      if (found.roles.length || found.problems.length) {
+        logger.info(`coding agent: ${found.roles.length} repository worker role(s)${found.roles.length ? ` (${found.roles.map(r => r.name).join(', ')})` : ''}${found.problems.length ? `; ${found.problems.length} file note(s)` : ''}`);
+      }
+    } catch (err: any) {
+      logger.warn(`coding agent: repository worker roles unavailable this run (non-fatal): ${err?.message || err}`);
+      repoRoles = [];
+      repoRoleProblems = [];
+    }
+  }
+  // The run's role lookup: the instance's active role wins, else a repository role of this run.
+  const lookupRole = runRoleLookup(workerRole, repoRoles);
+
   // Role guidance: orchestrator gets the roster + delegation doctrine; a worker
-  // gets its focused role prompt.
+  // gets its focused role prompt (a repository role's under its provenance header).
   const autoDoctrine = !opts.role && profile.kind === 'coding' && opts.allowSubagents && input.permissionMode === 'auto'
     ? AUTO_WORKFLOW_DOCTRINE : '';
   const roleGuidance = opts.peerResearch && input.doctrineOverride
     ? ''
     : opts.role
-      ? `${roleDef!.prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
-      : (profile.kind === 'coding' ? `${orchestratorRoleGuidance()}${autoDoctrine}` : '');
+      ? `${workerRolePrompt(roleDef!)}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
+      : (profile.kind === 'coding' ? `${orchestratorRoleGuidance(repoRoles.length || repoRoleProblems.length ? { roles: repoRoles, problems: repoRoleProblems } : undefined)}${autoDoctrine}` : '');
   const baseDoctrine = input.doctrineOverride ?? systemPrompt(input, repoContext, memoryBlock, agentGuide, buildCodingDateTimeBlock(userTimezone));
   // PersistBench low-salience quarantine framing (Phase 4 SOTA): keep volatile
   // context clearly demarcated as passive background metadata so the model
@@ -2626,7 +2669,7 @@ async function agentLoopBody(
     : roleDef
       ? allSchemas.filter(t => roleDef.tools.includes(t.function.name))
       : profile.kind === 'coding'
-        ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(), LOAD_TOOL_GROUP_SCHEMA]
+        ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(repoRoles), LOAD_TOOL_GROUP_SCHEMA]
         : [...allSchemas.filter(t => CHAT_ORCH_TOOLS.has(t.function.name)),
            // Chat mode may delegate RESEARCH/CHECK helpers (web_pipe inside the
            // helper model) — never writer/coding roles; enforced in the closure.
@@ -3070,12 +3113,24 @@ async function agentLoopBody(
     });
     return {} as Record<string, string>;
   });
+  // Read-only worker shell posture (worker-shell-posture.ts): withhold platform
+  // credentials from workers that can neither write the worktree nor publish.
+  // The output scrubber keeps the full credEnv so any value echoed via another
+  // route is still masked.
+  const shellCred = shellCredentialEnvFor(credEnv, profile.workspaceTools ? roleDef?.permissions : undefined);
+  if (shellCred.scoped) {
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.CREDENTIAL_PROXY, sessionId: input.sessionId, runId: input.runId, stamp: metricStamp, value: 1,
+      meta: { phase: 'worker_env', mode: 'read_only_withheld', role: opts.role ?? null, rawPlatform: countRawPlatformCreds(shellCred.env), withheld: Object.keys(credEnv).length - Object.keys(shellCred.env).length },
+    });
+  }
+  const shellCredEnv = shellCred.env;
   // Tell the agent WHICH credential env vars its shell already carries (names
   // only) — so it reaches for wrangler/aws/brev/etc. instead of asking for keys.
   // ENG-12: a local checkout gets its own doctrine instead of the server shell notes below.
   if (profile.workspaceTools && input.clientWorkspace && messages[0]?.role === 'system') messages[0].content += input.clientWorkspace.systemNote();
   else if (profile.workspaceTools && messages[0]?.role === 'system') {
-    const note = credentialEnvNote(credEnv);
+    const note = credentialEnvNote(shellCredEnv, { readOnlyWorker: shellCred.scoped });
     if (note) messages[0].content += note;
     // Fresh-shell discipline (applies to every coding mode).
     messages[0].content += `\n\n[SHELL STATE]\nEach run_command runs in a FRESH shell — cd, export, and PATH changes do NOT persist to the next command. So:\n- Reference tools/files by ABSOLUTE path, or cd inside the SAME command (\`cd sub && npm test\`).\n- To install a CLI, use its standard installer/prefix; $HOME/.local/bin, $HOME/bin and /usr/local/bin are ALWAYS on PATH, so a normally-installed tool is found next command. Check with \`command -v <tool>\` before assuming it's missing. $HOME IS /tmp: under disk pressure a pre-exec guard wipes /tmp between commands (preserving ONLY $HOME/.local, $HOME/bin and /tmp/digby-proc), so installs elsewhere in /tmp (pip --target /tmp/…, scratch tool dirs) can vanish before the next command — put tool payloads in $HOME/.local (pip install --user) or in the worktree. That keep-list survives the WIPE, not a CONTAINER REPLACEMENT (ticket 9a391db3): the whole writable layer — including $HOME/.local and $HOME/bin when HOME=/tmp — goes with a swapped container, so a tool that answered fine earlier and now exits 127 is that, not a broken PATH: re-check with \`command -v <tool>\` and reinstall it (image-shipped bins in /usr/local/bin and anything vendored in the worktree survive).\n- To make an env var or PATH addition PERSIST across commands, append it to $DIGBY_ENV (already exported; sourced before every command): \`echo 'export FOO=bar' >> "$DIGBY_ENV"\`. Do NOT re-run installs or re-symlink each turn — persist once via $DIGBY_ENV.\n- FILE TOOLS ARE WORKTREE-SCOPED: read_file/write_file/edit_file/list_dir reject absolute paths outside the worktree, and the shell's real /tmp is a DIFFERENT filesystem than a worktree "tmp/" dir — a write_file to "/tmp/x" would never reach run_command's /tmp (this split-brain ran a stale script in prod once). Keep scratch files shared with the shell INSIDE the worktree and reference them relative to the worktree (the shell's cwd), or write them inside run_command itself.`;
@@ -3121,7 +3176,10 @@ async function agentLoopBody(
   //      it (2026-08-20 canlaw wipe).
   // The prefix is idempotent and harmless for the process/readiness scripts too.
   const DIGBY_ENV = `${input.worktree}/.digby/session/env.sh`;
-  const shellPrefix = `export DIGBY_ENV=${JSON.stringify(DIGBY_ENV)}; export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; [ -f "$DIGBY_ENV" ] && . "$DIGBY_ENV" 2>/dev/null; ` + ghProxyShellPrefix(credEnv); // build 2026-10-11 ISO-GH: '' unless the proxy env carries the gh kit
+  const shellPrefix = `export DIGBY_ENV='${DIGBY_ENV.replace(/'/g, `'\\''`)}'; export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; `
+    + (shellCred.scoped ? READ_ONLY_WORKER_ENV_FILE_PREFIX : `[ -f "$DIGBY_ENV" ] && . "$DIGBY_ENV" 2>/dev/null; `)
+    + ghProxyShellPrefix(shellCredEnv) // build 2026-10-11 ISO-GH: '' unless the proxy env carries the gh kit
+    + (shellCred.scoped ? READ_ONLY_WORKER_SHELL_UNSET : '');
   const execShell = async (command: string, cwd?: string, timeoutMs = 300_000) => {
     // Every never-ran return carries an explicit non-zero marker (126: not
     // executable here) so run_command's verdict can never read it as a clean
@@ -3151,7 +3209,7 @@ async function agentLoopBody(
           stderr: `[${remoteBackend.kind} backend] ${remoteBackendError || 'remote execution backend is unavailable'}\n[exit: 126]`,
         };
       }
-      const r = await remoteBackend.exec(input.sessionId, shellPrefix + command, cwd || input.worktree, timeoutMs, credEnv);
+      const r = await remoteBackend.exec(input.sessionId, shellPrefix + command, cwd || input.worktree, timeoutMs, shellCredEnv);
       return { stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
     }
     const ws = workspace!;
@@ -3173,7 +3231,7 @@ async function agentLoopBody(
       return { stdout: '', stderr: 'Isolated execution is temporarily unavailable (the session container is not healthy and re-provisioning it failed). Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched and the next run re-provisions automatically.\n[exit: 126]' };
     }
     const wrapped = shellPrefix + ws.shellPrefix() + command;
-    const r = await ws.exec(wrapped, { cwd: cwd || input.worktree, timeoutMs, env: credEnv });
+    const r = await ws.exec(wrapped, { cwd: cwd || input.worktree, timeoutMs, env: shellCredEnv });
     return { stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
   };
 
@@ -3222,7 +3280,7 @@ async function agentLoopBody(
     role: string, task: string, title: string, todoId?: number, dOpts?: { model?: string; harnessReview?: boolean; isolate?: boolean },
   ): Promise<string | { execute: (env?: WorkerEnv) => Promise<string> }> => {
     // ENG-8: the definition is captured HERE and travels with the worker.
-    const def = workerRole(role);
+    const def = lookupRole(role); // the instance's role, else this run's repository role (repo-roles.ts)
     if (!def) return `Unknown role "${role}".`;
     if (profile.kind !== 'coding' && !def.permissions.chatLane) {
       const customChatRoles = activeRoleRegistry().roles.filter(r => r.source === 'custom' && r.permissions.chatLane).map(r => `, ${r.name}`).join('');
@@ -3242,7 +3300,7 @@ async function agentLoopBody(
     // broken recovery path (251e9329) and chat tasks embed the USER's
     // question (a "how do I write to a file" question must not refuse).
     // The harness's own reviewer dispatch quotes the original task (which names files to create) — not a file-artifact demand on the reviewer.
-    const fileWriteRefusal = profile.kind === 'coding' && !dOpts?.harnessReview ? readOnlyFileWriteRefusal(role, task) : null;
+    const fileWriteRefusal = profile.kind === 'coding' && !dOpts?.harnessReview ? readOnlyFileWriteRefusal(def, task) : null;
     if (fileWriteRefusal) return fileWriteRefusal;
     delegationCount += 1;
     // SNAPSHOT this delegation's ordinal NOW (ticket 95210e7e review finding 2):
@@ -3264,7 +3322,7 @@ async function agentLoopBody(
     // (model-roles config) — on Edge the built-in DashScope helper has no
     // key, so helper-tier delegations 401'd until this was configurable.
     const helperModel = await resolveRoleModelForRun('coding_helper', HELPER_MODEL);
-    const ruleModel = resolveWorkerModel(role, dOpts?.model, input.model, helperModel);
+    const ruleModel = resolveWorkerModel(def, dOpts?.model, input.model, helperModel);
     // Per-role worker seats (harness roadmap item 4, 2026-09-19): the
     // admin's model for this role's seat (Reviewer follows the Double
     // Checker by default → an independent review model; Architect /
@@ -3280,7 +3338,7 @@ async function agentLoopBody(
         seatModel = '';
       }
     }
-    const workerModel = resolveWorkerModel(role, dOpts?.model, input.model, helperModel, seatModel || undefined);
+    const workerModel = resolveWorkerModel(def, dOpts?.model, input.model, helperModel, seatModel || undefined);
     const routedBySeat = workerModel !== ruleModel;
     if (routedBySeat) {
       recordLoopMetric({
@@ -3654,7 +3712,7 @@ async function agentLoopBody(
       bgMetric('sync_fallback', null, { reason: 'no_chat', tasks: specs.length, via });
       return { handled: false, text: '[HARNESS: this session has no chat a late background report could be posted to — this ran in the FOREGROUND; the report is above.]' };
     }
-    const writer = specs.find(t => isCodingRole(t.role) && isWriterRole(t.role) && t.opts?.isolate !== true);
+    const writer = specs.find(t => { const d = lookupRole(t.role); return !!d && isWriterRole(d) && t.opts?.isolate !== true; });
     if (writer) {
       bgMetric('refused', null, { reason: 'writer_role', role: writer.role, tasks: specs.length, via });
       return { handled: true, text: `[BACKGROUND REFUSED — nothing was started] Role "${writer.role}" writes to the worktree, so it cannot run in the background (a concurrent write would race your own edits). Run it with a plain delegate (it blocks until done), or — for long independent work that should outlive this run — start_coding_session (its own worktree).` };
@@ -3744,7 +3802,7 @@ async function agentLoopBody(
     ...(workspace ? { workspace } : {}),
     // aa6b6da2: arms run_command's credential-name near-miss guard — the injected
     // NAMES (never values) so a misspelled name is flagged at the point of failure.
-    credentialEnvNames: Object.keys(credEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
+    credentialEnvNames: Object.keys(shellCredEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
     extraTools: input.extraTools,
     ...(userMcp ? { userMcp } : {}),
     // ENG-6: the run's skill executor (load_skill / read_skill_file); absent ⇒ those names answer not_available.
@@ -3800,6 +3858,9 @@ async function agentLoopBody(
     // harness; the worker role for subagents).
     agentSurface: profile.kind === 'coding' ? 'coding' : 'chat',
     agentRole: opts.role,
+    // Worker posture for the run_command publish & read-only guards — enforced
+    // at execution for workers, undefined for the orchestrator.
+    ...(roleDef ? { workerPosture: workerPostureOf(roleDef) } : {}),
     requestApproval: async (tool, args, note) => {
       const approvalId = newApprovalId(input.sessionId);
       // Use the un-prefixed emit so a WORKER's approval prompt still reaches the
@@ -3890,6 +3951,9 @@ async function agentLoopBody(
           return bgPool.status(handle, Math.min(Math.max(0, waitSeconds) * 1000, backgroundStatusMaxWaitMs()));
         }
       : undefined,
+    // The delegate tool's role checks see this run's repository roles too (repo-roles.ts).
+    resolveWorkerRole: opts.allowSubagents ? lookupRole : undefined,
+    repoWorkerRoles: opts.allowSubagents && repoRoles.length ? repoRoles : undefined,
   };
 
   const parts: MessagePart[] = [];

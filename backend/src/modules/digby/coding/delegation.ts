@@ -19,7 +19,7 @@
 
 import { clipAtBoundary, clippedTail, reportClipV2Disabled, workerReportCapChars, workerReportBudgetSentence, LEGACY_REPORT_CAP } from './report-clip';
 import { HELPER_MODEL } from './coding-model';
-import { CodingRole, WorkerRole, isHelperTierRole, isWriterRole, workerRole } from './roles';
+import { CodingRole, RoleRef, isHelperTierRole, isWriterRole, workerRole } from './roles';
 import { BUILTIN_ROLES } from './roles/role-registry';
 import { seatKeyOf } from './roles/role-schema';
 
@@ -41,7 +41,7 @@ import { seatKeyOf } from './roles/role-schema';
  * helper (DashScope) has no key, so every helper-tier delegation 401'd until
  * the admin could point the seat at a custom endpoint.
  */
-export function resolveWorkerModel(role: WorkerRole, requested: string | undefined, orchestratorModel: string, helperModel: string = HELPER_MODEL, seatModel?: string): string {
+export function resolveWorkerModel(role: RoleRef, requested: string | undefined, orchestratorModel: string, helperModel: string = HELPER_MODEL, seatModel?: string): string {
   if (requested === 'helper') return helperModel;
   if (requested === 'premium') return orchestratorModel;
   if (requested) return requested;
@@ -160,14 +160,14 @@ function findFileWriteDemand(brief: string): RegExpExecArray | null {
  * mismatch, both re-routes, the read-only escape hatch, and that no budget
  * was consumed.
  */
-export function readOnlyFileWriteRefusal(role: WorkerRole, task: string): string | null {
+export function readOnlyFileWriteRefusal(role: RoleRef, task: string): string | null {
   if (isWriterRole(role)) return null; // writer roles can produce file artifacts
   const brief = String(task || '');
   if (!brief) return null;
   const m = findFileWriteDemand(brief);
   if (!m) return null;
   const snippet = brief.slice(Math.max(0, m.index - 40), m.index + m[0].length + 40).replace(/\s+/g, ' ').trim();
-  const label = workerRole(role)?.label ?? role;
+  const label = typeof role === 'string' ? (workerRole(role)?.label ?? role) : role.label;
   return `[DELEGATION REFUSED — read-only role cannot produce a file artifact (ticket 68a36304)] `
     + `The ${label} worker has NO file-writing tools (its role prompt says "Do NOT modify files"), so this brief's file-output requirement cannot be executed. `
     + `Matched demand: "…${snippet}…". `

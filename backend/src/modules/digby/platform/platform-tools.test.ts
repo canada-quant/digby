@@ -367,6 +367,8 @@ const EXPECTED_TOOLS = [
   'recall_past_chats', 'list_learnings', 'manage_learning', 'query_knowledge_graph', 'get_document_outline',
   // Authorized local folders (platform/local-files-tools.ts)
   'local_list_files', 'local_read_file', 'local_search_files', 'local_write_file',
+  // Chat capabilities (platform/chat-capability-tools.ts)
+  'get_chat_capabilities', 'set_chat_capability',
 ];
 
 function makeCtx(overrides: Partial<ToolContext> = {}, approvals: Array<'allow' | 'always' | 'deny'> = []) {

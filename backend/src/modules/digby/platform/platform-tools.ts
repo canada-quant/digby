@@ -141,6 +141,7 @@ import { evaluateActionRules, stageRuleConfirmation, consumeRuleConfirmation, bu
 // platform.service (already static here) + the names leaf; every heavy dep is a
 // dynamic import inside its handlers. Safe to import statically.
 import { ACCOUNT_TOOL_SCHEMA, isAccountTool, executeAccountTool, stageAccountTool } from './account-tools';
+import { chatCapabilityNeedsCard, chatCapabilityArgsForLog } from './chat-capability-tools';
 import { RESOURCE_TOOL_SCHEMA, isResourceTool, executeResourceTool } from './resource-tools';
 // Honest preview clip for staged-confirmation summaries (loopjacking
 // representation fix, todo cd366b85 — see the leaf's header).
@@ -1895,6 +1896,8 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
   // by default) but is no longer in NEVER_AUTONOMOUS_TOOLS — it is card-free only
   // on an EXPLICIT 'manual' grant naming it (see EXPLICIT_GRANT_ONLY_TOOLS).
   'create_chat_webhook',
+  // chat-capability-tools.ts: set_chat_capability is consequential only for kinds that let other people reach a chat.
+  'set_chat_capability',
   // control tools (capability gap audit P0, 2026-09-24): stopping a run,
   // answering a run's question, deciding a permission request, pausing or
   // resuming a cadence all act ON a target lane — target-scoped like
@@ -1934,7 +1937,7 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
  *     'machine_delegated'; kill switch AUTONOMY_DELEGATION_DISABLED=1).
  * Everything else about set_chat_autonomy still stages.
  */
-const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */, 'local_write_file' /* G19 Cowork Mode: writing to a user's paired desktop always requires explicit live-turn approval */]);
+const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */, 'set_chat_capability' /* letting other people reach a chat — only card-bound kinds reach this set */, 'local_write_file' /* G19 Cowork Mode: writing to a user's paired desktop always requires explicit live-turn approval */]);
 
 /**
  * EXPLICIT-GRANT-ONLY tools (owner ruling oq_d45410a4, ticket d53eed71).
@@ -2759,6 +2762,10 @@ export function summarizeConsequentialCall(name: string, args: any): string {
     }
     case 'cancel_schedule':
       return `Cancel (disable) schedule ${args?.id}.`;
+    case 'set_chat_capability': {
+      const c = args?.change && typeof args.change === 'object' ? args.change : {};
+      return `Change chat ${args?.chatId || 'this chat'}: ${String(c.kind ?? 'a setting')}${c.provider ? ` (${c.provider})` : ''}.`;
+    }
     // Control tools (WI-J, 2026-09-25): the default `name({...})` summary said
     // nothing about what stays true while the card is pending — a staged pause
     // read like a done pause. Each summary names the unchanged state.
@@ -2859,6 +2866,7 @@ function redactedArgsForLog(name: string, args: any): string {
     case 'set_chat_autonomy': return pick(['chatId', 'allowedTools', 'scheduleCap']);
     case 'send_to_instance': return pick(['instanceId', 'chatId']);
     case 'create_share_link': return pick(['chatId', 'expiresInDays']);
+    case 'set_chat_capability': return chatCapabilityArgsForLog(args);
     // control tools (2026-09-24): ids + the decision enum only (reason is user-authored text).
     case 'stop_run': return pick(['chatId']);
     case 'answer_chat_question': return pick(['chatId', 'questionId']);
@@ -3070,16 +3078,19 @@ async function gateConsequentialPlatformTool(
    *  resolver already checked it: a real human turn, Auto / chat mode, not a
    *  never-auto-approvable category, no admin floor); triggeredBy = the rule
    *  that makes this call ask, stamped on a card this gate stages. */
-  rules: { userAllow?: boolean; triggeredBy?: string } = {},
+  rules: { userAllow?: boolean; triggeredBy?: string; forceCard?: boolean } = {},
 ): Promise<{ denied: string | null; execArgs?: any; direct?: 'work_tool' }> {
   const confirmationId = typeof args?.confirmationId === 'string' ? args.confirmationId : '';
   // set_chat_instructions on THIS chat (T3b, 2026-09-24) is NOT consequential:
   // the executor's own live-user-turn rule governs it, byte-identical to before
   // the tool learned chatId. Only a FOREIGN target (another chat) runs the
   // card / autonomy-grant / parent-implicit ladder below.
-  if (name === 'set_chat_instructions' && !confirmationId) {
+  if (name === 'set_chat_instructions' && !confirmationId && !rules.forceCard) {
     const target = typeof args?.chatId === 'string' ? args.chatId.trim() : '';
     if (!target || target === ctx.sessionId) return { denied: null, execArgs: args };
+  }
+  if (name === 'set_chat_capability' && !confirmationId && !rules.forceCard && !chatCapabilityNeedsCard(args)) {
+    return { denied: null, execArgs: args };
   }
   // Default-to-THIS-chat (2026-09-08): schedule_message's chatId is optional —
   // omitted means the chat this run is in (ctx.sessionId IS the current chat on
@@ -3798,6 +3809,7 @@ export async function executePlatformTool(ctx: ToolContext, name: string, args: 
   if (CONSEQUENTIAL_PLATFORM_TOOLS.has(name)) {
     const gate = await gateConsequentialPlatformTool(ctx, name, args, {
       userAllow: !!ruled && ruled.decision === 'allow' && ruled.source === 'user_rule',
+      ...(ruleAsks ? { forceCard: true } : {}),
       ...(ruleAsks && ruled?.triggeredBy ? { triggeredBy: ruled.triggeredBy } : {}),
     });
     if (gate.denied !== null) return gate.denied;

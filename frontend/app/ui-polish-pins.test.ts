@@ -125,7 +125,12 @@ describe('UI polish — auth + coarse-pointer follow-up (live QA 2026-09-14)', (
     expect(page).toContain('<RailBrandRow onCollapse={() => setSidebarOpen(false)} />');
     // The mic label leads with the unsupported-with-reason branch — it still names its states.
     expect(page).toContain("aria-label={!voiceInputSupported ? tComposer('voiceInputUnsupported') : isTranscribing ? tComposer('transcribing')");
-    expect(page).toContain("aria-label={tComposer('attachFiles')}");
+    // The attach control is the shared ComposerAttachMenu (ONE button —
+    // "Upload folder" lives inside its menu); the label is a composer-catalog
+    // key on that shared trigger.
+    expect(page).toContain('<ComposerAttachMenu');
+    expect(read('app/digby/components/ComposerAttachMenu.tsx')).toContain("aria-label={t('attachMenu')}");
+    expect(enCA.composer.attachMenu).toBe('Attach files or folder');
   });
 
   it('PWA install prompt sits above the composer and has a named 44px dismiss', () => {

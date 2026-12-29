@@ -594,6 +594,7 @@ export interface DeployCardViewProps {
   confirmingMerge: boolean;
   autoMerge: boolean;
   message: string | null;
+  startedSyncSessionId?: string | null;
   onSetConfirmingDeploy: (next: boolean) => void;
   onSetConfirmingMerge: (next: boolean) => void;
   onSetAutoMerge: (next: boolean) => void;
@@ -644,6 +645,7 @@ export function DeployCardView({
   confirmingMerge,
   autoMerge,
   message,
+  startedSyncSessionId,
   onSetConfirmingDeploy,
   onSetConfirmingMerge,
   onSetAutoMerge,
@@ -683,7 +685,7 @@ export function DeployCardView({
             <Badge variant="secondary" className="text-[11px] font-normal">fork mode</Badge>
           ) : null}
           {deploying ? <Badge variant="outline" className="text-[11px]">deploying…</Badge> : null}
-          {sync && sync.phase !== 'idle' ? syncPhaseBadge(sync.phase) : null}
+          {sync && sync.phase !== 'idle' && !(sync.phase === 'deployed' && commitsAhead > 0) ? syncPhaseBadge(sync.phase) : null}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -739,7 +741,9 @@ export function DeployCardView({
                 <span className="font-medium">
                   Upstream:{' '}
                   <code className="rounded bg-muted px-1">
-                    {upstream.targets.upstreamRepo}@{upstream.targets.upstreamBranch}
+                    {!isForkMode && !upstream.targets.isFork && comp?.latestRelease?.tagName
+                      ? upstream.targets.upstreamRepo
+                      : `${upstream.targets.upstreamRepo}@${upstream.targets.upstreamBranch}`}
                   </code>
                 </span>
                 {comp?.latestRelease ? (
@@ -818,7 +822,9 @@ export function DeployCardView({
             {sync && sync.phase !== 'idle' && syncRecord ? (
               <div className="rounded border bg-background/80 p-2.5 space-y-2 text-xs" data-testid="smart-sync-status">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium">{sync.phaseLabel}</span>
+                  <span className={sync.phase === 'deployed' && commitsAhead > 0 ? 'text-muted-foreground' : 'font-medium'}>
+                    {sync.phase === 'deployed' && commitsAhead > 0 ? `Last sync: ${sync.phaseLabel}` : sync.phaseLabel}
+                  </span>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       size="sm"
@@ -895,7 +901,11 @@ export function DeployCardView({
                   disabled={busySmartSync || syncActive}
                   data-testid="smart-sync-button"
                 >
-                  <Sparkles className="mr-1.5 size-3.5" />
+                  {busySmartSync || syncActive ? (
+                    <RefreshCw className="mr-1.5 size-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="mr-1.5 size-3.5" />
+                  )}
                   {busySmartSync || syncActive
                     ? 'Smart sync running…'
                     : deployState?.enabled && autoMerge
@@ -933,7 +943,21 @@ export function DeployCardView({
           </div>
         ) : null}
 
-        {message ? <p className="text-xs text-foreground">{message}</p> : null}
+        {message ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-foreground" data-testid="deploy-action-message">
+            <span>{message}</span>
+            {startedSyncSessionId ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-xs"
+                onClick={() => onOpenChat(startedSyncSessionId)}
+              >
+                Open sync session <ExternalLink className="ml-1 size-3" />
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* Standard host Deploy / Update now controls */}
         <div className="flex flex-wrap items-center gap-2">
@@ -959,13 +983,21 @@ export function DeployCardView({
             </div>
           ) : (
             <>
-              <Button size="sm" variant={upstream?.canSmartSync ? 'outline' : 'default'} onClick={() => onSetConfirmingDeploy(true)} disabled={deploying} data-testid="deploy-now-button">
-                <RefreshCw className="mr-1.5 size-3.5" />{' '}
-                {isForkMode
-                  ? 'Deploy now'
-                  : commitsAhead > 0 && comp?.latestRelease?.tagName
-                    ? `Update to ${comp.latestRelease.tagName}`
-                    : 'Update now'}
+              <Button
+                size="sm"
+                variant={upstream?.canSmartSync || (!isForkMode && commitsAhead === 0) ? 'outline' : 'default'}
+                onClick={() => onSetConfirmingDeploy(true)}
+                disabled={deploying}
+                data-testid="deploy-now-button"
+              >
+                <RefreshCw className={`mr-1.5 size-3.5 ${deploying ? 'animate-spin' : ''}`} />{' '}
+                {deploying
+                  ? 'Deploying…'
+                  : isForkMode
+                    ? 'Deploy now'
+                    : commitsAhead > 0 && comp?.latestRelease?.tagName
+                      ? `Update to ${comp.latestRelease.tagName}`
+                      : 'Update now'}
               </Button>
               {canManageSelfHost && onOpenSelfHostManager && !isForkMode ? (
                 <Button size="sm" variant="outline" onClick={onOpenSelfHostManager} data-testid="mac-manage-server-button">
@@ -1033,6 +1065,8 @@ function DeployCard({
   const [confirmingMerge, setConfirmingMerge] = useState(false);
   const [autoMerge, setAutoMerge] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [startedSyncSessionId, setStartedSyncSessionId] = useState<string | null>(null);
+  const [deployRequestedAt, setDeployRequestedAt] = useState<string | null>(null);
 
   const loadDeploy = useCallback(async () => {
     try {
@@ -1071,28 +1105,69 @@ function DeployCard({
 
   const activeSyncPhase = upstream?.sync?.phase;
   useEffect(() => {
-    const polling = !!state?.pending || busyDeploy || activeSyncPhase === 'syncing' || activeSyncPhase === 'deploying';
+    const polling =
+      !!state?.pending ||
+      busyDeploy ||
+      !!deployRequestedAt ||
+      activeSyncPhase === 'syncing' ||
+      activeSyncPhase === 'deploying';
     if (!polling) return;
     const timer = setInterval(() => {
       void loadDeploy();
       void loadUpstream(false);
-    }, 5000);
+    }, deployRequestedAt ? 2000 : 5000);
     return () => clearInterval(timer);
-  }, [state?.pending, busyDeploy, activeSyncPhase, loadDeploy, loadUpstream]);
+  }, [state?.pending, busyDeploy, deployRequestedAt, activeSyncPhase, loadDeploy, loadUpstream]);
+
+  // Surface a truthful terminal outcome when a user-triggered deploy finishes
+  // (especially when fork-mode auto-update finishes in <1s with "up to date").
+  useEffect(() => {
+    if (!deployRequestedAt || state?.pending) return;
+    const st = state?.status;
+    if (!st?.at || st.at < deployRequestedAt) return;
+    setDeployRequestedAt(null);
+    const revShort = (st.revision || state?.running?.revision || '').slice(0, 8);
+    if (st.result === 'failed') {
+      const errText = `Deploy failed${st.reason ? `: ${st.reason}` : ''} — expand Last deploy log below.`;
+      setMessage(errText);
+      toast.error(errText);
+    } else if (/\bup to date\b/i.test(st.logTail || '')) {
+      const upRepo = upstream?.targets.upstreamRepo || 'upstream';
+      const ahead = upstream?.comparison?.commitsAhead ?? 0;
+      const isForkHost = (state?.running?.mode ?? upstream?.deployDefaultMode) === 'fork';
+      const upText = isForkHost && ahead > 0
+        ? `Fork is already up to date${revShort ? ` (${revShort})` : ''} — nothing to rebuild. Use Smart sync upstream above to pull the ${ahead} newer commit${ahead === 1 ? '' : 's'} from ${upRepo}.`
+        : isForkHost
+          ? `Fork is already up to date${revShort ? ` (${revShort})` : ''} — nothing to rebuild.`
+          : `Already running the latest published release${revShort ? ` (${revShort})` : ''} — no restart needed.`;
+      setMessage(upText);
+      toast.success(upText);
+    } else {
+      const okText = `Deploy succeeded${revShort ? ` — running ${revShort}` : ''}.`;
+      setMessage(okText);
+      toast.success(okText);
+    }
+  }, [deployRequestedAt, state?.pending, state?.status, state?.running?.revision, upstream?.targets.upstreamRepo, upstream?.comparison?.commitsAhead]);
 
   const deploy = useCallback(async () => {
     setBusyDeploy(true);
     setMessage(null);
+    setStartedSyncSessionId(null);
+    const reqAt = new Date().toISOString();
     try {
       // No mode in the request: the host applies its own default
       // (DEPLOY_DEFAULT_MODE — 'fork' on fork-first boxes, 'pull' upstream),
       // and no tag either: the host keeps the operator's .env DIGBY_IMAGE_TAG
       // pin (a one-click deploy never un-pins to latest).
       await deployApi.deployNow({});
-      setMessage('Deploy queued — updating this instance\u2019s stack. This page may disconnect briefly.');
+      setDeployRequestedAt(reqAt);
+      setMessage('Deploy queued — checking your stack and updating if behind…');
       await loadDeploy();
     } catch (e: any) {
-      setMessage(e?.response?.data?.error || 'Deploy request failed');
+      setDeployRequestedAt(null);
+      const errMsg = e?.response?.data?.error || 'Deploy request failed';
+      setMessage(errMsg);
+      toast.error(errMsg);
     } finally {
       setBusyDeploy(false);
       setConfirmingDeploy(false);
@@ -1103,19 +1178,19 @@ function DeployCard({
     if (typeof deployApi.smartSync !== 'function') return;
     setBusySmartSync(true);
     setMessage(null);
+    setStartedSyncSessionId(null);
     try {
       const r = await deployApi.smartSync({
         autoMerge,
         autoDeploy: !!state?.enabled,
       });
+      setStartedSyncSessionId(r?.sessionId ?? null);
       setMessage('Smart upstream sync started — the coding model is merging upstream, auditing config compatibility, and running checks.');
       toast.success('Smart upstream sync session started');
       await loadUpstream(false);
-      if (r?.sessionId) {
-        // Keep user on card with direct "Open sync session" button; no surprise redirect.
-      }
     } catch (e: any) {
-      const errMsg = e?.response?.data?.error || 'Failed to start Smart Sync';
+      const errMsg = e?.response?.data?.error || e?.message || 'Failed to start Smart Sync';
+      setStartedSyncSessionId(e?.response?.data?.sessionId ?? null);
       setMessage(errMsg);
       toast.error(errMsg);
       await loadUpstream(false);
@@ -1174,6 +1249,7 @@ function DeployCard({
       confirmingMerge={confirmingMerge}
       autoMerge={autoMerge}
       message={message}
+      startedSyncSessionId={startedSyncSessionId}
       onSetConfirmingDeploy={setConfirmingDeploy}
       onSetConfirmingMerge={setConfirmingMerge}
       onSetAutoMerge={setAutoMerge}
