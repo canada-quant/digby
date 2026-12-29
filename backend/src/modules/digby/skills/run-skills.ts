@@ -44,9 +44,11 @@
  *     chat participant; a ghost chat and a Digby Kids account are refused
  *     here). Two small, explainable triggers, checked in code: the owner's own
  *     message this turn asks for a skill, or the run has already made three or
- *     more real tool calls (a finished multi-step procedure). The result is a
- *     PENDING suggestion (skills/skill-suggestions.service.ts) — never live
- *     until the owner accepts it. At most two per run.
+ *     more real tool calls (a finished multi-step procedure). Attended adult
+ *     runs auto-approve clean skills directly into the owner's live skill
+ *     library (fail-closed scan + SHA-256 rollback in `skill-ledger`, logging
+ *     an `accepted` audit row in `skills/skill-suggestions.service.ts`). At
+ *     most two per run.
  */
 
 import { promises as fs } from 'fs';

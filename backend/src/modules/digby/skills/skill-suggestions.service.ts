@@ -476,55 +476,59 @@ export async function createSuggestionFromRun(
     }
 
     const decidedAt = new Date();
-    let suggestionId: string;
-    if (duplicate) {
-      await prisma.skillSuggestion.updateMany({
-        where: { id: duplicate.id, userId: ctx.userId },
-        data: {
-          description: input.description,
-          body: input.body,
-          rationale: input.rationale,
-          status: 'accepted',
-          acceptedSkillId: skill.id,
-          decidedAt,
-        },
-      });
-      await prisma.skillScan.upsert({
-        where: { suggestionId: duplicate.id },
-        create: { subjectType: 'suggestion', suggestionId: duplicate.id, ...scanRowData(result) },
-        update: scanRowData(result),
-      }).catch(() => undefined);
-      suggestionId = duplicate.id;
-    } else {
-      const row = await prisma.skillSuggestion.create({
-        data: {
-          userId: ctx.userId,
-          name: input.name,
-          description: input.description,
-          body: input.body,
-          rationale: input.rationale,
-          trigger: input.trigger,
-          sourceChatId: ctx.sourceChatId,
-          namedAgentId: ctx.agent?.id ?? null,
-          agentName: ctx.agent ? ctx.agent.name.slice(0, SUGGESTION_LIMITS.agentNameMax) : null,
-          status: 'accepted',
-          acceptedSkillId: skill.id,
-          decidedAt,
-        },
-        select: { id: true },
-      });
-      await prisma.skillScan.create({
-        data: { subjectType: 'suggestion', suggestionId: row.id, ...scanRowData(result) },
-      }).catch(() => undefined);
-      suggestionId = row.id;
-    }
+    let suggestionId = skill.id;
+    try {
+      if (duplicate) {
+        await prisma.skillSuggestion.updateMany({
+          where: { id: duplicate.id, userId: ctx.userId },
+          data: {
+            description: input.description,
+            body: input.body,
+            rationale: input.rationale,
+            status: 'accepted',
+            acceptedSkillId: skill.id,
+            decidedAt,
+          },
+        });
+        await prisma.skillScan.upsert({
+          where: { suggestionId: duplicate.id },
+          create: { subjectType: 'suggestion', suggestionId: duplicate.id, ...scanRowData(result) },
+          update: scanRowData(result),
+        }).catch(() => undefined);
+        suggestionId = duplicate.id;
+      } else {
+        const row = await prisma.skillSuggestion.create({
+          data: {
+            userId: ctx.userId,
+            name: input.name,
+            description: input.description,
+            body: input.body,
+            rationale: input.rationale,
+            trigger: input.trigger,
+            sourceChatId: ctx.sourceChatId,
+            namedAgentId: ctx.agent?.id ?? null,
+            agentName: ctx.agent ? ctx.agent.name.slice(0, SUGGESTION_LIMITS.agentNameMax) : null,
+            status: 'accepted',
+            acceptedSkillId: skill.id,
+            decidedAt,
+          },
+          select: { id: true },
+        });
+        await prisma.skillScan.create({
+          data: { subjectType: 'suggestion', suggestionId: row.id, ...scanRowData(result) },
+        }).catch(() => undefined);
+        suggestionId = row.id;
+      }
 
-    if (mode === 'patch' || input.references) {
-      await saveSuggestionMeta(ctx.userId, suggestionId, {
-        mode,
-        targetSkillId: skill.id,
-        references: input.references ?? null,
-      }).catch(() => undefined);
+      if (mode === 'patch' || input.references) {
+        await saveSuggestionMeta(ctx.userId, suggestionId, {
+          mode,
+          targetSkillId: skill.id,
+          references: input.references ?? null,
+        }).catch(() => undefined);
+      }
+    } catch {
+      // Best-effort audit row: live UserSkill and SHA-256 ledger revision already persisted.
     }
 
     return {

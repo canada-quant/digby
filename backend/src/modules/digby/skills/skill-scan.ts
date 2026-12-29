@@ -501,6 +501,9 @@ export const UNSAFE_AUTO_APPROVE_CATEGORIES: ReadonlySet<ScanCategory> = new Set
   'safety_bypass',
   'exfiltration',
   'hidden_unicode',
+  'remote_code',
+  'obfuscation',
+  'secret',
 ]);
 
 /** True when a scan contains any category that must never be auto-approved without manual review. Pure. */

@@ -666,14 +666,26 @@ export async function applySkillCuratorAction(
 
   let ownedSkill: { id: string; name: string; description?: string; body?: string; createdAt: Date; updatedAt: Date } | null = null;
   if (typeof prisma?.userSkill?.findFirst === 'function') {
-    const hyphenKey = skillKey.replace(/_/g, '-');
-    const nameMatch = hyphenKey !== skillKey ? { in: [skillKey, hyphenKey] } : skillKey;
-    ownedSkill = await prisma.userSkill
-      .findFirst({
-        where: { userId: input.userId, name: nameMatch },
-        select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
-      })
-      .catch(() => null);
+    if (existing?.skillId) {
+      ownedSkill = await prisma.userSkill
+        .findFirst({
+          where: { id: existing.skillId, userId: input.userId },
+          select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
+        })
+        .catch(() => null);
+    } else if (!existing || existing.source === 'user_skill') {
+      // Only fall back to name lookup (including hyphenated slug) when no unlinked
+      // procedural_learning ROI row exists — avoids touching an unrelated hand-written
+      // UserSkill whose name collided with a /learn mirror.
+      const hyphenKey = skillKey.replace(/_/g, '-');
+      const nameMatch = hyphenKey !== skillKey ? { in: [skillKey, hyphenKey] } : skillKey;
+      ownedSkill = await prisma.userSkill
+        .findFirst({
+          where: { userId: input.userId, name: nameMatch },
+          select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
+        })
+        .catch(() => null);
+    }
   }
 
   const resolvedSkillId = existing?.skillId ?? ownedSkill?.id ?? null;

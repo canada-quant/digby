@@ -240,12 +240,32 @@ const LEARNING_STOPWORDS = new Set([
   'are', 'but', 'can', 'all', 'any', 'its', 'you', 'our', 'use', 'has', 'had', 'was', 'may',
 ]);
 
+function normalizeContentToken(part: string): string {
+  let s = part;
+  if (s.length >= 6 && s.endsWith('ing')) {
+    s = s.slice(0, -3);
+    if (s.length >= 4 && s[s.length - 1] === s[s.length - 2]) s = s.slice(0, -1);
+  } else if (s.length >= 5 && s.endsWith('ies')) {
+    s = `${s.slice(0, -3)}y`;
+  } else if (s.length >= 5 && s.endsWith('ed')) {
+    s = s.slice(0, -2);
+    if (s.length >= 4 && s[s.length - 1] === s[s.length - 2]) s = s.slice(0, -1);
+  } else if (s.length >= 4 && s.endsWith('s') && !s.endsWith('ss')) {
+    s = s.slice(0, -1);
+  }
+  if (s.length >= 5 && s.endsWith('e')) s = s.slice(0, -1);
+  return s;
+}
+
 function contentTokenSet(text: string): Set<string> {
   const raw = String(text || '').toLowerCase().match(/[a-z0-9_./-]{3,}/g) || [];
   const out = new Set<string>();
   for (const token of raw) {
     for (const part of token.split(/[^a-z0-9]+/)) {
-      if (part.length >= 3 && !LEARNING_STOPWORDS.has(part)) out.add(part);
+      if (part.length >= 3 && !LEARNING_STOPWORDS.has(part)) {
+        const norm = normalizeContentToken(part);
+        if (norm.length >= 3 && !LEARNING_STOPWORDS.has(norm)) out.add(norm);
+      }
     }
   }
   return out;
@@ -272,8 +292,14 @@ export function isSemanticallyDuplicateLearning(
   b: { trigger: string; rule: string },
   mode: 'proposed' | 'approved' | 'rejected',
 ): boolean {
-  const ruleStats = tokenOverlapStats(contentTokenSet(a.rule), contentTokenSet(b.rule));
+  const aRuleTokens = contentTokenSet(a.rule);
+  const bRuleTokens = contentTokenSet(b.rule);
+  const ruleStats = tokenOverlapStats(aRuleTokens, bRuleTokens);
   if (mode === 'rejected') {
+    const minSize = Math.min(aRuleTokens.size, bRuleTokens.size);
+    if (minSize >= 2 && minSize <= 4) {
+      return ruleStats.shared >= 2 && ruleStats.overlapMin >= 0.8;
+    }
     return ruleStats.shared >= 5 && (ruleStats.jaccard >= 0.55 || ruleStats.overlapMin >= 0.78);
   }
   if (mode === 'approved') {
@@ -385,7 +411,7 @@ export async function upsertProceduralLearning(input: {
     }
     const rejectedDup = rejectedPool.find(
       (e) =>
-        (e.key === key && e.rule.toLowerCase() === normRule) ||
+        e.rule.toLowerCase() === normRule ||
         (input.source === 'cross_project_promotion' && e.key === key) ||
         isSemanticallyDuplicateLearning({ trigger, rule }, { trigger: e.trigger, rule: e.rule }, 'rejected'),
     );
