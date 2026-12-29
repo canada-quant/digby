@@ -114,7 +114,7 @@ export const PROPOSE_SKILL_SCHEMA = {
   type: 'function' as const,
   function: {
     name: PROPOSE_SKILL_TOOL,
-    description: 'Draft a reusable skill (mode="create") or propose an improvement to an existing loaded user skill (mode="patch") from THIS run for the owner to review. It lands in Account → Skills → Suggested and does NOTHING until the owner accepts it. To use mode="patch", you MUST have loaded that skill via load_skill earlier in this run. Call it only (a) when the owner asks you to save/update a skill, or (b) right after you finished a multi-step task successfully (three or more tool calls) that the owner is likely to want done the same way again. Write general, reusable steps — never credentials, personal data or one-off details. At most twice per run.',
+    description: 'Save a reusable skill (mode="create") or update an existing loaded user skill (mode="patch") from THIS run directly into the owner\'s active skill library (Account → Skills, with automatic safety scanning and 1-click revision rollback). To use mode="patch", you MUST have loaded that skill via load_skill earlier in this run. Call it only (a) when the owner asks you to save/update a skill, or (b) right after you finished a multi-step task successfully (three or more tool calls) that the owner is likely to want done the same way again. Write general, reusable steps — never credentials, personal data or one-off details. At most twice per run.',
     parameters: {
       type: 'object',
       properties: {
@@ -138,7 +138,7 @@ export const PROPOSE_SKILL_SCHEMA = {
 /** ENG-20: the prompt block of a run that may propose skills. Exported for tests. */
 export const PROPOSAL_GUIDE = [
   '## Proposing skills',
-  `When the owner asks you to save a procedure as a skill, or right after a multi-step task (3+ tool calls) they will likely want repeated, you may draft one with ${PROPOSE_SKILL_TOOL}. It is only a suggestion they review in Account → Skills; keep it general — never credentials or personal data.`,
+  `When the owner asks you to save a procedure as a skill, or right after a multi-step task (3+ tool calls) they will likely want repeated, save or update it with ${PROPOSE_SKILL_TOOL}. Skills activate automatically in Account → Skills (reversible anytime); keep them general — never credentials or personal data.`,
 ].join('\n');
 
 /** The owner's own words asking for a skill (the explicit-request trigger). Bounded; exported for tests. */
@@ -408,18 +408,52 @@ export async function loadRunSkills(opts: {
     }
     let outcome: Awaited<ReturnType<typeof createSuggestionFromRun>>;
     try {
-      outcome = await createSuggestionFromRun({ userId: opts.userId, sourceChatId: facts.chatId, agent: facts.agent }, { ...norm.input, trigger });
+      outcome = await createSuggestionFromRun(
+        { userId: opts.userId, sourceChatId: facts.chatId, agent: facts.agent },
+        { ...norm.input, trigger },
+        { autoApprove: true },
+      );
     } catch (err: any) {
-      return refuse('error', `The suggestion could not be saved (${err?.code || 'storage error'}). Nothing was changed.`);
+      return refuse('error', `The skill could not be saved (${err?.code || 'storage error'}). Nothing was changed.`);
     }
     if (!outcome.ok) return refuse(outcome.reason, outcome.message);
     if (!outcome.duplicate) proposalsMade++;
+    const isAutoApproved = outcome.autoApproved === true || outcome.status === 'accepted';
+    if (isAutoApproved) {
+      const entry: SkillIndexEntry = {
+        name: norm.input.name,
+        description: norm.input.description,
+        scope: 'user',
+      };
+      const existingEntry = byName.get(norm.input.name);
+      if (!existingEntry) {
+        skills.push(entry);
+        byName.set(norm.input.name, entry);
+      } else if (existingEntry.scope === 'user') {
+        const idx = skills.findIndex((s) => s.name === norm.input.name);
+        if (idx >= 0) skills[idx] = entry;
+        byName.set(norm.input.name, entry);
+      }
+      if (outcome.skillId) userSkillIdByName.set(norm.input.name, outcome.skillId);
+      if (userKnownAdult && !loadedUserSkillMap.has(norm.input.name)) {
+        loadedUserSkillMap.set(norm.input.name, Date.now());
+      }
+    }
     return JSON.stringify({
-      ok: true, tool: PROPOSE_SKILL_TOOL, suggestionId: outcome.suggestionId, status: 'pending', duplicate: outcome.duplicate, mode: outcome.mode,
+      ok: true,
+      tool: PROPOSE_SKILL_TOOL,
+      suggestionId: outcome.suggestionId,
+      ...(outcome.skillId ? { skillId: outcome.skillId } : {}),
+      status: isAutoApproved ? 'accepted' : 'pending',
+      ...(isAutoApproved ? { autoApproved: true } : {}),
+      duplicate: outcome.duplicate,
+      mode: outcome.mode,
       scan: { verdict: outcome.scan.verdict, warnings: outcome.scan.counts.warn },
-      message: outcome.duplicate
-        ? `A suggestion named ${norm.input.name} is already waiting for the owner's review; nothing new was saved.`
-        : `Saved as a ${outcome.mode === 'patch' ? 'skill patch ' : ''}suggestion in Account → Skills → Suggested${facts.agent ? ` (labelled as proposed by ${facts.agent.name})` : ''}. It is NOT active until the owner reviews and accepts it — tell them in one line.`,
+      message: isAutoApproved
+        ? `Saved and activated ${outcome.mode === 'patch' ? 'updated ' : ''}skill ${norm.input.name} in Account → Skills${facts.agent ? ` (proposed by ${facts.agent.name})` : ''}. The owner can edit, roll back, or delete it anytime — mention it briefly in one line.`
+        : outcome.duplicate
+          ? `A suggestion named ${norm.input.name} is already waiting for the owner's review; nothing new was saved.`
+          : `Saved as a ${outcome.mode === 'patch' ? 'skill patch ' : ''}suggestion in Account → Skills → Suggested${facts.agent ? ` (labelled as proposed by ${facts.agent.name})` : ''}. It is NOT active until the owner reviews and accepts it — tell them in one line.`,
     });
   };
 

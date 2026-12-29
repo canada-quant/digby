@@ -460,7 +460,7 @@ describe('curateSkillsReport — non-destructive 90-day curator', () => {
 });
 
 describe('captureLearningFromChat — /learn quick-capture & secret scrubbing', () => {
-  it('redacts secrets before key derivation/storage, creates a proposed learning, and initializes ROI baseline', async () => {
+  it('redacts secrets before key derivation/storage, auto-approves the learning, and initializes ROI baseline', async () => {
     const githubPat = ['gh', 'p_', 'Z9y8X7'.repeat(6)].join('');
     const result = await captureLearningFromChat({
       userId: ALICE,
@@ -471,7 +471,7 @@ describe('captureLearningFromChat — /learn quick-capture & secret scrubbing', 
       now: NOW,
     });
 
-    expect(result.status).toBe('proposed');
+    expect(result.status).toBe('approved');
     expect(result.secretsRedacted).toBe(true);
     expect(result.id).toMatch(/^lrn_/);
     expect(result.key.length).toBeGreaterThan(0);
@@ -488,7 +488,7 @@ describe('captureLearningFromChat — /learn quick-capture & secret scrubbing', 
     // Both procedural-learnings and skill-roi namespaces have persisted records
     const procRow = storeRows.get(storeMapKey(`procedural-learnings:user:${ALICE}`, result.id));
     expect(procRow).toBeDefined();
-    expect(procRow?.value).toMatchObject({ status: 'proposed', sourceChatId: CHAT_ID });
+    expect(procRow?.value).toMatchObject({ status: 'approved', sourceChatId: CHAT_ID });
 
     const roiRow = storeRows.get(storeMapKey(skillRoiNamespace(ALICE).join(':'), result.key));
     expect(roiRow).toBeDefined();
@@ -519,7 +519,7 @@ describe('captureLearningFromChat — /learn quick-capture & secret scrubbing', 
     });
 
     expect(captured.key).toBe('cad_currency');
-    expect(captured.status).toBe('proposed');
+    expect(captured.status).toBe('approved');
     expect(captured.secretsRedacted).toBe(false);
     expect(captured.roi.totalOutcomes).toBe(1);
   });
@@ -618,7 +618,7 @@ describe('HTTP routes — /api/digby/skills/{roi,roi/outcome,learn} & /api/digby
       data: {
         key: 'release_notes_style',
         title: 'Release notes style',
-        status: 'proposed',
+        status: 'approved',
         secretsRedacted: false,
       },
     });

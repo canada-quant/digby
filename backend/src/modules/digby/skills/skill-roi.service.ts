@@ -33,6 +33,8 @@ import { redactInboundSecrets } from '../platform/secret-scan';
 import { scanSkill, type ScanVerdict } from './skill-scan';
 import { SkillScanError, blockedMessage, scanResultDto } from './skill-scan-records';
 import { deleteUserSkill } from './user-skills.service';
+import { foldLine, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md';
+import { createSuggestionFromRun } from './skill-suggestions.service';
 
 export const SKILL_ROI_NAMESPACE_PREFIX = 'skill-roi' as const;
 export const SKILL_ROI_STALE_DAYS = 90;
@@ -177,9 +179,11 @@ export interface CaptureLearningResult {
   title: string;
   instruction: string;
   triggerHint: string;
-  status: 'proposed';
+  status: 'approved' | 'proposed';
   secretsRedacted: boolean;
   deduplicated?: boolean;
+  suggestionId?: string;
+  skillId?: string;
   scan?: { verdict: ScanVerdict; warnings: number };
   roi: SkillRoiScore;
 }
@@ -829,7 +833,7 @@ export async function captureLearningFromChat(
     rule: cleanInstruction,
     source: 'user',
     sourceChatId: input.sourceChatId ?? null,
-    autoApprove: false,
+    autoApprove: true,
   });
 
   if (!saved.ok) {
@@ -877,15 +881,76 @@ export async function captureLearningFromChat(
 
   await storePut(namespace, roiKey, roiRecord as unknown as Record<string, unknown>);
 
+  // Best-effort mirror to a live UserSkill + accepted skill_suggestions audit row
+  // so /learn activates immediately with SHA-256 rollback anytime in Account → Skills.
+  let suggestionId: string | undefined;
+  let skillId: string | undefined;
+  const suggestionName = (roiKey || cleanTitle)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  const suggestionDelegate = (prisma as any)?.skillSuggestion;
+  const userSkillDelegate = (prisma as any)?.userSkill;
+  const scanDelegate = (prisma as any)?.skillScan;
+  if (
+    SKILL_NAME_RE.test(suggestionName) &&
+    typeof suggestionDelegate?.create === 'function' &&
+    typeof suggestionDelegate?.findFirst === 'function' &&
+    typeof suggestionDelegate?.count === 'function' &&
+    typeof scanDelegate?.create === 'function'
+  ) {
+    try {
+      const description = foldLine(cleanTrigger || cleanTitle).slice(0, SKILL_LIMITS.descriptionMax);
+      if (description) {
+        const canAutoApproveSkill = typeof userSkillDelegate?.create === 'function';
+        const outcome = await createSuggestionFromRun(
+          {
+            userId: input.userId,
+            sourceChatId: input.sourceChatId ?? null,
+            agent: null,
+          },
+          {
+            name: suggestionName,
+            description,
+            body: saved.learning.rule,
+            rationale: input.sourceChatId
+              ? 'Captured from chat via /learn.'
+              : 'Captured via Account → Skills → Teach.',
+            trigger: 'user_request',
+          },
+          { autoApprove: canAutoApproveSkill },
+        );
+        if (outcome.ok) {
+          suggestionId = outcome.suggestionId;
+          if (outcome.skillId) {
+            skillId = outcome.skillId;
+            await storePut(namespace, roiKey, {
+              ...roiRecord,
+              source: 'user_skill',
+              skillId: outcome.skillId,
+              updatedAt: nowIso,
+            } as unknown as Record<string, unknown>).catch(() => undefined);
+          }
+        }
+      }
+    } catch {
+      // Best-effort mirror: approved procedural learning + ROI baseline are already persisted.
+    }
+  }
+
   return {
     id: saved.learning.id,
     key: roiKey,
     title: cleanTitle,
     instruction: saved.learning.rule,
     triggerHint: saved.learning.trigger,
-    status: 'proposed',
+    status: saved.learning.status === 'approved' ? 'approved' : 'proposed',
     secretsRedacted,
     ...(saved.deduplicated ? { deduplicated: true } : {}),
+    ...(suggestionId ? { suggestionId } : {}),
+    ...(skillId ? { skillId } : {}),
     scan: { verdict: scan.verdict, warnings: scan.counts.warn },
     roi: computeSkillRoiScore(roiRecord, now),
   };

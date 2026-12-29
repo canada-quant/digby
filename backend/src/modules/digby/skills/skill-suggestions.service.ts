@@ -29,6 +29,7 @@ import { SCAN_SELECT, SkillScanError, blockedMessage, scanResultDto, scanRowData
 import { createUserSkill, updateUserSkill, type UserSkillDto } from './user-skills.service';
 import { storeDelete, storeGet, storePut } from '../memory/context-store';
 import { SKILL_LEDGER_LIMITS } from './skill-ledger.service';
+import { normalizeSkillReferencePath, upsertUserSkillReference } from './skill-references.service';
 
 export const SUGGESTION_LIMITS = Object.freeze({
   /** Pending suggestions per user (a proposal past it is refused). */
@@ -291,7 +292,16 @@ export interface ProposalContext {
 }
 
 export type ProposalOutcome =
-  | { ok: true; suggestionId: string; duplicate: boolean; mode: ProposalMode; scan: ScanSummaryDto }
+  | {
+      ok: true;
+      suggestionId: string;
+      duplicate: boolean;
+      mode: ProposalMode;
+      scan: ScanSummaryDto;
+      status?: 'pending' | 'accepted';
+      skillId?: string;
+      autoApproved?: boolean;
+    }
   | { ok: false; reason: 'invalid' | 'name_taken' | 'not_found' | 'pending_cap' | 'blocked'; message: string; scan?: ScanSummaryDto };
 
 const REF_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,79}$/;
@@ -366,14 +376,29 @@ export function normaliseProposal(args: unknown): { ok: true; input: Omit<Propos
   };
 }
 
+export interface CreateSuggestionOptions {
+  /**
+   * Living self-learning mode: when `true` (default from attended adult runs),
+   * immediately create or patch the live `UserSkill` after passing the
+   * fail-closed safety scan (with SHA-256 rollback recorded in `skill-ledger`)
+   * and log the `SkillSuggestion` audit row as `accepted`.
+   */
+  autoApprove?: boolean;
+}
+
 /**
- * Store a proposal as a pending suggestion. Supports both `mode: 'create'`
+ * Store a proposal from a run — either activating it immediately when
+ * `opts.autoApprove` is true (living skill library, fail-closed on `block`
+ * scan verdicts and fully reversible via `skill-ledger`) or saving it as a
+ * pending suggestion for manual review. Supports both `mode: 'create'`
  * (default — refuses existing names with `name_taken`) and `mode: 'patch'`
- * (requires an existing user skill with that name so the owner can review
- * and accept an in-place improvement). A blocking scan in either the skill
- * body or any reference entry is refused.
+ * (requires an existing user skill with that name).
  */
-export async function createSuggestionFromRun(ctx: ProposalContext, input: ProposalInput): Promise<ProposalOutcome> {
+export async function createSuggestionFromRun(
+  ctx: ProposalContext,
+  input: ProposalInput,
+  opts: CreateSuggestionOptions = {},
+): Promise<ProposalOutcome> {
   const mode: ProposalMode = input.mode === 'patch' ? 'patch' : 'create';
   const refBody = input.references
     ? `\n\n${Object.entries(input.references).map(([k, v]) => `# Reference: ${k}\n${v}`).join('\n\n')}`
@@ -392,7 +417,118 @@ export async function createSuggestionFromRun(ctx: ProposalContext, input: Propo
   if (mode === 'patch' && !taken) {
     return { ok: false, reason: 'not_found', message: `The owner does not have a saved skill named ${input.name} to patch. Use mode="create" to propose a new skill.` };
   }
-  if (duplicate) return { ok: true, suggestionId: duplicate.id, duplicate: true, mode, scan };
+
+  if (opts.autoApprove) {
+    let skill: UserSkillDto & { scan: ScanSummaryDto | null };
+    try {
+      if (mode === 'patch' && taken) {
+        skill = await updateUserSkill(
+          ctx.userId,
+          taken.id,
+          { name: input.name, description: input.description, body: input.body },
+          {
+            source: 'patch_accept',
+            reason: input.rationale || `Auto-patched skill ${input.name} from run`,
+            references: input.references ?? null,
+          },
+        );
+      } else {
+        skill = await createUserSkill(
+          ctx.userId,
+          { name: input.name, description: input.description, body: input.body },
+          {
+            source: 'suggestion_accept',
+            reason: input.rationale || `Auto-saved skill ${input.name} from run`,
+            references: input.references ?? null,
+          },
+        );
+      }
+    } catch (err: any) {
+      if (err instanceof SkillScanError) {
+        return { ok: false, reason: 'blocked', message: err.message, scan };
+      }
+      if (err instanceof AppError && err.statusCode >= 400 && err.statusCode < 500) {
+        return { ok: false, reason: 'invalid', message: err.message, scan };
+      }
+      throw err;
+    }
+
+    if (input.references) {
+      for (const [rawPath, content] of Object.entries(input.references)) {
+        try {
+          const normPath = normalizeSkillReferencePath(rawPath);
+          await upsertUserSkillReference(ctx.userId, skill.id, skill.name, normPath, content);
+        } catch {
+          // Best-effort reference persistence (skill body + ledger revision are already saved).
+        }
+      }
+    }
+
+    const decidedAt = new Date();
+    let suggestionId: string;
+    if (duplicate) {
+      await prisma.skillSuggestion.updateMany({
+        where: { id: duplicate.id, userId: ctx.userId },
+        data: {
+          description: input.description,
+          body: input.body,
+          rationale: input.rationale,
+          status: 'accepted',
+          acceptedSkillId: skill.id,
+          decidedAt,
+        },
+      });
+      await prisma.skillScan.upsert({
+        where: { suggestionId: duplicate.id },
+        create: { subjectType: 'suggestion', suggestionId: duplicate.id, ...scanRowData(result) },
+        update: scanRowData(result),
+      }).catch(() => undefined);
+      suggestionId = duplicate.id;
+    } else {
+      const row = await prisma.skillSuggestion.create({
+        data: {
+          userId: ctx.userId,
+          name: input.name,
+          description: input.description,
+          body: input.body,
+          rationale: input.rationale,
+          trigger: input.trigger,
+          sourceChatId: ctx.sourceChatId,
+          namedAgentId: ctx.agent?.id ?? null,
+          agentName: ctx.agent ? ctx.agent.name.slice(0, SUGGESTION_LIMITS.agentNameMax) : null,
+          status: 'accepted',
+          acceptedSkillId: skill.id,
+          decidedAt,
+        },
+        select: { id: true },
+      });
+      await prisma.skillScan.create({
+        data: { subjectType: 'suggestion', suggestionId: row.id, ...scanRowData(result) },
+      }).catch(() => undefined);
+      suggestionId = row.id;
+    }
+
+    if (mode === 'patch' || input.references) {
+      await saveSuggestionMeta(ctx.userId, suggestionId, {
+        mode,
+        targetSkillId: skill.id,
+        references: input.references ?? null,
+      }).catch(() => undefined);
+    }
+
+    return {
+      ok: true,
+      suggestionId,
+      skillId: skill.id,
+      status: 'accepted',
+      autoApproved: true,
+      duplicate: false,
+      mode,
+      scan,
+    };
+  }
+
+  if (duplicate) return { ok: true, suggestionId: duplicate.id, duplicate: true, mode, scan, status: 'pending', autoApproved: false };
   if (pending >= SUGGESTION_LIMITS.pendingPerUser) {
     return { ok: false, reason: 'pending_cap', message: `The owner already has ${pending} suggestions waiting for review. Do not propose more until they review those.` };
   }
@@ -412,5 +548,5 @@ export async function createSuggestionFromRun(ctx: ProposalContext, input: Propo
       references: input.references ?? null,
     });
   }
-  return { ok: true, suggestionId: row.id, duplicate: false, mode, scan };
+  return { ok: true, suggestionId: row.id, duplicate: false, mode, scan, status: 'pending', autoApproved: false };
 }

@@ -9,15 +9,22 @@
  *   - user    : personal cross-project workflow conventions (owner-approved)
  *   - project : folder/project-specific rules, inherited down the folder tree
  *
- * Governance (same safety model as named-agents/team/team-learnings.ts):
+ * Governance (living self-learning with fail-closed safety & instant rollback):
  *   - Lifecycle: proposed → approved | rejected | superseded
  *   - Untrusted until approved: `proposed` entries NEVER enter a prompt.
- *   - Credential-shaped text is refused at proposal and approval via secret-scan.
+ *   - Personal (`user`) and folder (`project`) learnings from verified reviews,
+ *     `/learn`, and cross-project dream promotions auto-approve immediately after
+ *     secret-scan + `scanSkill` safety checks, while instance-wide `global`
+ *     rules remain strictly admin-only.
+ *   - Credential-shaped or scan-blocked text is refused via secret-scan + skill-scan.
+ *   - Anti-resurrection: autonomous sources (`correction_auto`,
+ *     `cross_project_promotion`) never re-add a rule the user explicitly
+ *     rejected/undid, while explicit live user saves can intentionally override.
  *   - Supersession: approving a learning with the same normalized `key` marks
  *     the previous approved row `superseded` (history preserved, no drift).
  *   - Sleep-time cross-project promotion: when >=2 distinct projects owned by
- *     the same user share a recurring procedural rule (matching key or Jaccard
- *     similarity >= 0.55), automatically proposes promoting it to `user` scope.
+ *     the same user share a recurring approved procedural rule (matching key or
+ *     Jaccard similarity >= 0.55), automatically promotes it to `user` scope.
  *
  * Persistence: context-store (`['procedural-learnings', scopeType, scopeId]`,
  * one row per learning id so concurrent writes never race a shared blob).
@@ -224,11 +231,14 @@ export async function listProceduralLearnings(
 
 export type UpsertLearningResult =
   | { ok: true; learning: ProceduralLearning; supersededId?: string; deduplicated?: boolean; replacedProposed?: boolean }
-  | { ok: false; reason: 'invalid' | 'secret' | 'cap_reached'; message: string };
+  | { ok: false; reason: 'invalid' | 'secret' | 'blocked' | 'cap_reached'; message: string };
 
 /**
  * Propose or directly approve a procedural learning.
- * - `autoApprove: true` is reserved for live user-requested saves (never background/machine runs).
+ * - `autoApprove: true` activates immediately for `user`/`project` scopes (and
+ *   admin `global` saves) after fail-closed secret + `scanSkill` checks.
+ *   Autonomous sources (`correction_auto`, `cross_project_promotion`) never
+ *   auto-approve `global` scope and never resurrect user-rejected rules.
  * - Deduplicates identical normalized key + rule within the same scope.
  * - When approving, any prior approved learning with the same normalized `key` is marked `superseded`.
  */
@@ -244,30 +254,66 @@ export async function upsertProceduralLearning(input: {
   confidence?: number;
   autoApprove?: boolean;
 }): Promise<UpsertLearningResult> {
-  const trigger = sanitizeLearningText(input.trigger, PROCEDURAL_LIMITS.triggerMaxChars);
-  const rule = sanitizeLearningText(input.rule, PROCEDURAL_LIMITS.ruleMaxChars);
+  const rawTrigger = String(input.trigger ?? '');
+  const rawRule = String(input.rule ?? '');
+  const trigger = sanitizeLearningText(rawTrigger, PROCEDURAL_LIMITS.triggerMaxChars);
+  const rule = sanitizeLearningText(rawRule, PROCEDURAL_LIMITS.ruleMaxChars);
   if (rule.length < 8) {
     return { ok: false, reason: 'invalid', message: 'Procedural learning rule must be at least 8 characters.' };
   }
-  if (learningContainsSecret(`${trigger} ${rule}`)) {
+  if (learningContainsSecret(`${rawTrigger} ${rawRule}`) || learningContainsSecret(`${trigger} ${rule}`)) {
     return { ok: false, reason: 'secret', message: 'Refused: text appears to contain a credential or secret.' };
   }
   const key = normalizeLearningKey(input.key || trigger || rule.slice(0, 48)) || `rule_${crypto.randomBytes(4).toString('hex')}`;
+  const isAutonomousSource =
+    input.source === 'correction_auto' || input.source === 'cross_project_promotion';
+  // Instance-wide 'global' scope stays admin-only; autonomous loops never auto-approve global rules.
+  const effectiveAutoApprove =
+    Boolean(input.autoApprove) && !(input.scopeType === 'global' && isAutonomousSource);
+  if (effectiveAutoApprove) {
+    try {
+      const { scanSkill } = await import('../skills/skill-scan');
+      const scan = scanSkill({ name: key, description: rawTrigger || key, body: rawRule });
+      const unsafeAutonomousFinding =
+        isAutonomousSource &&
+        scan.findings.some((f) =>
+          f.category === 'prompt_injection' ||
+          f.category === 'safety_bypass' ||
+          f.category === 'exfiltration' ||
+          f.category === 'hidden_unicode',
+        );
+      if (scan.verdict === 'block' || unsafeAutonomousFinding) {
+        return {
+          ok: false,
+          reason: 'blocked',
+          message: 'Refused: text triggered the safety scan (unsafe instructions, hidden control characters, or credentials).',
+        };
+      }
+    } catch (scanErr: any) {
+      if (!process.env.JEST_WORKER_ID) {
+        return {
+          ok: false,
+          reason: 'blocked',
+          message: `Refused: safety scan unavailable (${scanErr?.message || 'error'}).`,
+        };
+      }
+    }
+  }
   const existing = await listProceduralLearnings(input.scopeType, input.scopeId, { bypassCache: true });
 
   // Dedupe: if an identical active/proposed learning already exists with same key & normalized rule, return it.
   const normRule = rule.toLowerCase();
   const dup = existing.find((e) => e.key === key && e.rule.toLowerCase() === normRule && (e.status === 'approved' || e.status === 'proposed'));
   if (dup) {
-    if (input.autoApprove && dup.status === 'proposed') {
+    if (effectiveAutoApprove && dup.status === 'proposed') {
       const approved = await setProceduralLearningStatus(input.scopeType, input.scopeId, dup.id, 'approved');
       if (approved.ok) return { ok: true, learning: approved.learning, supersededId: approved.supersededId };
     }
     return { ok: true, learning: dup, deduplicated: true };
   }
-  // Wave-11 P1: never let background/sleep-time proposals resurrect a rule the
-  // user already explicitly rejected (live autoApprove saves still override).
-  if (!input.autoApprove) {
+  // Never let background/sleep-time or autonomous auto-learning resurrect a rule
+  // the user explicitly rejected or undid (explicit live user/tool saves still override).
+  if (!effectiveAutoApprove || isAutonomousSource) {
     const rejectedDup = existing.find(
       (e) =>
         e.status === 'rejected' &&
@@ -280,7 +326,7 @@ export async function upsertProceduralLearning(input: {
   }
 
   const nowIso = new Date().toISOString();
-  const status: ProceduralLearningStatus = input.autoApprove ? 'approved' : 'proposed';
+  const status: ProceduralLearningStatus = effectiveAutoApprove ? 'approved' : 'proposed';
 
   if (status === 'proposed') {
     const existingProposed = existing.filter((e) => e.key === key && e.status === 'proposed');
@@ -719,7 +765,7 @@ export async function promoteCrossProjectLearnings(userId: string): Promise<numb
         sourceChatId: best.sourceChatId,
         sourceProjectIds: [...clusterProjects],
         confidence: Math.min(0.95, 0.7 + clusterProjects.size * 0.1),
-        autoApprove: false, // governed: user approves promotions
+        autoApprove: true, // living learning: auto-promote recurring approved cross-project rules (reversible in Memory → Learnings)
       });
       if (res.ok && !res.deduplicated) {
         existingKeys.add(best.key);
@@ -727,7 +773,7 @@ export async function promoteCrossProjectLearnings(userId: string): Promise<numb
       }
     }
     if (promoted > 0) {
-      logger.info(`procedural-learnings: sleep-time dream proposed ${promoted} cross-project promotion(s) for user ${userId.slice(0, 8)}`);
+      logger.info(`procedural-learnings: sleep-time dream auto-promoted ${promoted} cross-project rule(s) for user ${userId.slice(0, 8)}`);
     }
     return promoted;
   } catch (err: any) {

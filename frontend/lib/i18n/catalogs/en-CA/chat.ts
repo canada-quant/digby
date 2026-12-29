@@ -247,6 +247,8 @@ const chat = {
   selfImprovementReverted: 'Reverted',
   selfImprovementRevertedToast: 'Reverted skill change',
   selfImprovementRevertFailed: 'Could not revert that skill change. Try again.',
+  selfImprovementLearningRevertedToast: 'Removed learned rule',
+  selfImprovementLearningRevertFailed: 'Could not remove that learned rule. Try again.',
   selfImprovementManageSkills: 'Manage skills',
 
   // Structured clarifying Q&A card (ClarifyingQaCard)

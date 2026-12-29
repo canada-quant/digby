@@ -3139,31 +3139,11 @@ async function extractAllParallelNode(state: UpdateContextState) {
     );
   }
 
-  // Memory/Context Phase 2: automatic procedural learning proposal when a human
-  // gives a standing workflow correction ("from now on always...", "never ask...").
-  // Proposed entries NEVER enter prompts until approved; secret-scanned & fail-open.
-  if (!state.machineRun && !state.supervisorChat && state.userId && lastUserMsg) {
-    tasks.push(
-      import('../memory/procedural-learnings.service')
-        .then(async (m) => {
-          const cand = m.detectCorrectionProceduralCandidate(lastUserMsg);
-          if (!cand) return;
-          const useProject = !!state.projectId && !state.skipProjectState;
-          await m.upsertProceduralLearning({
-            scopeType: useProject ? 'project' : 'user',
-            scopeId: useProject ? state.projectId! : state.userId!,
-            key: cand.key,
-            trigger: cand.trigger,
-            rule: cand.rule,
-            source: 'correction_auto',
-            sourceChatId: state.chatId,
-            confidence: 0.78,
-            autoApprove: false,
-          });
-        })
-        .catch(() => undefined),
-    );
-  }
+  // Memory/Context Phase 2: standing workflow corrections are handled cleanly by
+  // the LLM post-turn self-improvement reviewer (`user_correction` trigger in
+  // background-review.service.ts / self-improvement-executor.service.ts), which
+  // synthesizes concise auto-approved rules with 1-click Undo instead of saving
+  // raw regex-matched prose fragments.
 
   // Memory/Context Phase 3: background bi-temporal entity-relationship extraction
   // into Postgres Knowledge Graph (digby_memory_entities / digby_memory_edges).

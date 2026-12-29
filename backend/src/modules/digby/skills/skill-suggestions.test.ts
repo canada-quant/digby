@@ -104,7 +104,7 @@ describe('propose_skill — triggers, cap, labels', () => {
     const no = await loadRunSkills({ userId: ALICE, proposal: ctx({ userTurnText: 'Make the weekly report.' }) });
     expect(await call(no, { ...DRAFT, trigger: 'user_request' })).toMatchObject({ ok: false, reason: 'trigger_not_met' });
     const yes = await loadRunSkills({ userId: ALICE, proposal: ctx({ userTurnText: 'Great — save this as a skill please.' }) });
-    expect(await call(yes, { ...DRAFT, trigger: 'user_request' })).toMatchObject({ ok: true, status: 'pending', duplicate: false });
+    expect(await call(yes, { ...DRAFT, trigger: 'user_request' })).toMatchObject({ ok: true, status: 'accepted', autoApproved: true, duplicate: false });
   });
 
   it('"reusable" needs three or more real tool calls in the run (gateway / skill tools do not count)', async () => {
@@ -115,31 +115,35 @@ describe('propose_skill — triggers, cap, labels', () => {
     expect(await call(enough, { ...DRAFT, trigger: 'reusable' })).toMatchObject({ ok: true });
   });
 
-  it('stores a PENDING suggestion with the source chat — never in the index until accepted', async () => {
+  it('auto-activates the skill immediately with an accepted audit row and joins the live index', async () => {
     const rs = await loadRunSkills({ userId: ALICE, proposal: ctx() });
     const r = await call(rs, { ...DRAFT, trigger: 'reusable' });
-    expect(r.message).toMatch(/NOT active until the owner reviews and accepts it/);
+    expect(r).toMatchObject({ ok: true, status: 'accepted', autoApproved: true, duplicate: false });
+    expect(r.skillId).toBeTruthy();
+    expect(r.message).toMatch(/Saved and activated/);
     const s = mockDb.tables.skillSuggestion[0];
-    expect(s).toMatchObject({ userId: ALICE, name: 'weekly-report', status: 'pending', sourceChatId: CHAT, trigger: 'reusable', rationale: DRAFT.reason, agentName: null });
+    expect(s).toMatchObject({ userId: ALICE, name: 'weekly-report', status: 'accepted', acceptedSkillId: r.skillId, sourceChatId: CHAT, trigger: 'reusable', rationale: DRAFT.reason, agentName: null });
     expect(mockDb.tables.skillScan.find((x) => x.suggestionId === s.id)).toMatchObject({ verdict: 'clean' });
+    expect(mockDb.tables.userSkill.find((x) => x.id === r.skillId)).toMatchObject({ userId: ALICE, name: 'weekly-report' });
     const next = await loadRunSkills({ userId: ALICE, proposal: ctx() });
-    expect(next!.index).not.toContain('weekly-report');
+    expect(next!.index).toContain('weekly-report');
   });
 
   it('a named agent\'s proposal is labelled with the agent', async () => {
     const rs = await loadRunSkills({ userId: ALICE, proposal: ctx({ sessionId: AGENT_CHAT }) });
     const r = await call(rs, { ...DRAFT, trigger: 'reusable' });
     expect(r.message).toMatch(/proposed by Sales Scout/);
-    expect(mockDb.tables.skillSuggestion[0]).toMatchObject({ namedAgentId: 'agent-1', agentName: 'Sales Scout', sourceChatId: AGENT_CHAT });
+    expect(mockDb.tables.skillSuggestion[0]).toMatchObject({ namedAgentId: 'agent-1', agentName: 'Sales Scout', sourceChatId: AGENT_CHAT, status: 'accepted' });
   });
 
-  it('at most two per run; a duplicate name is not a second suggestion', async () => {
+  it('at most two per run; a repeat create on an already auto-saved name returns name_taken without burning the cap', async () => {
     const rs = await loadRunSkills({ userId: ALICE, proposal: ctx() });
-    expect(await call(rs, { ...DRAFT, trigger: 'reusable' })).toMatchObject({ ok: true });
-    expect(await call(rs, { ...DRAFT, trigger: 'reusable' })).toMatchObject({ ok: true, duplicate: true });
-    expect(await call(rs, { ...DRAFT, name: 'second', trigger: 'reusable' })).toMatchObject({ ok: true });
+    expect(await call(rs, { ...DRAFT, trigger: 'reusable' })).toMatchObject({ ok: true, status: 'accepted', autoApproved: true });
+    expect(await call(rs, { ...DRAFT, trigger: 'reusable' })).toMatchObject({ ok: false, reason: 'name_taken' });
+    expect(await call(rs, { ...DRAFT, name: 'second', trigger: 'reusable' })).toMatchObject({ ok: true, status: 'accepted', autoApproved: true });
     expect(await call(rs, { ...DRAFT, name: 'third', trigger: 'reusable' })).toMatchObject({ ok: false, reason: 'run_cap' });
     expect(mockDb.tables.skillSuggestion).toHaveLength(2);
+    expect(mockDb.tables.userSkill).toHaveLength(2);
   });
 
   it('refuses a blocking proposal (a credential is never stored), a bad name, and a name the owner already uses', async () => {
@@ -182,7 +186,7 @@ describe('propose_skill — triggers, cap, labels', () => {
     });
     expect(blockedRef).toMatchObject({ ok: false, reason: 'blocked' });
 
-    // Valid patch proposal (with clean references) succeeds instead of name_taken
+    // Valid patch proposal (with clean references) auto-applies in place (same skill id!)
     const patched = await call(rs, {
       ...DRAFT,
       mode: 'patch',
@@ -190,16 +194,15 @@ describe('propose_skill — triggers, cap, labels', () => {
       instructions: '1. Export CRM.\n2. Pivot by region.\n3. Verify totals.',
       references: { 'references/pitfalls.md': 'Always verify currency precision.' },
     });
-    expect(patched).toMatchObject({ ok: true, mode: 'patch', status: 'pending', duplicate: false });
+    expect(patched).toMatchObject({ ok: true, mode: 'patch', status: 'accepted', autoApproved: true, skillId: existing.id, duplicate: false });
 
     const detail = await getSuggestion(ALICE, patched.suggestionId);
     expect(detail.mode).toBe('patch');
+    expect(detail.status).toBe('accepted');
     expect(detail.references).toEqual({ 'references/pitfalls.md': 'Always verify currency precision.' });
 
-    // Accepting the patch suggestion updates the existing skill row in place (same id!)
-    const { skill } = await acceptSuggestion(ALICE, patched.suggestionId);
-    expect(skill.id).toBe(existing.id);
-    expect(skill.body).toContain('3. Verify totals.');
+    const updatedSkill = mockDb.tables.userSkill.find((u) => u.id === existing.id);
+    expect(updatedSkill?.body).toContain('3. Verify totals.');
     expect(mockDb.tables.userSkill).toHaveLength(1);
   });
 });

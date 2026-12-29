@@ -85,6 +85,9 @@ export interface SelfImprovementActionReceipt {
   skillId?: string;
   referencePath?: string;
   revId?: string;
+  learningId?: string;
+  learningScopeType?: 'user' | 'project';
+  learningScopeId?: string;
   reason?: string;
 }
 
@@ -429,7 +432,7 @@ const REVIEW_SYSTEM_PROMPT = [
   '2. "memory": {"type":"memory","key":"<snake_case_key>","value":"<concise value>"}',
   '   — ONLY for standing cross-task environment/project facts (ports, conventions, paths). Never duplicate into skills or user_profile.',
   '3. "procedural_learning": {"type":"procedural_learning","rule":"<standing rule >= 8 chars>","trigger":"<when to apply>","scope":"user|project","reason":"<why>"}',
-  '   — For concise cross-task workflow/style/formatting rules NOT governed by an existing skill.',
+  '   — For concise cross-task workflow/style/formatting rules NOT governed by an existing skill. Rules activate immediately (and can be edited or undone anytime).',
   '4. "skill_create": {"type":"skill_create","name":"<lowercase-hyphen-slug>","description":"<one line>","body":"<markdown instructions>","reason":"<why>","references":{"references/<slug>.md":"<optional markdown>"}}',
   '   — ONLY when a genuinely reusable multi-step procedure emerged and no existing skill covers it.',
   '5. "skill_patch": {"type":"skill_patch","name":"<existing-preloaded-skill-name>","description":"<optional updated one-line description>","body":"<complete updated markdown body>","reason":"<why>"}',
@@ -902,18 +905,25 @@ export async function runSelfImprovementReview(
         if (op.type === 'procedural_learning') {
           if (memoryUpdates >= SELF_IMPROVEMENT_LIMITS.maxMemoryUpdatesPerPass) continue;
           const rule = op.rule.trim();
-          if (rule.length < 8 || containsSecret(`${op.trigger ?? ''} ${rule}`)) continue;
+          const triggerText = op.trigger?.trim() || 'workflow convention';
+          if (rule.length < 8 || containsSecret(`${triggerText} ${rule}`)) continue;
+          const procScan = scanSkill({
+            name: 'procedural-learning',
+            description: triggerText,
+            body: rule,
+          });
+          if (procScan.verdict === 'block') continue;
           const scopeType: ProceduralScopeType =
             op.scope === 'project' && input.projectId ? 'project' : 'user';
           const scopeId = scopeType === 'project' ? input.projectId! : userId;
           const res = await deps.upsertProceduralLearning({
             scopeType,
             scopeId,
-            trigger: op.trigger?.trim() || 'workflow convention',
+            trigger: triggerText,
             rule,
             source: 'correction_auto',
             sourceChatId: chatId,
-            autoApprove: false,
+            autoApprove: true,
           });
           if (res.ok && !res.deduplicated) {
             memoryUpdates += 1;
@@ -921,6 +931,9 @@ export async function runSelfImprovementReview(
             actions.push({
               kind: 'procedural_learning',
               label: formatSelfImprovementActionLabel({ kind: 'procedural_learning' }),
+              learningId: res.learning.id,
+              learningScopeType: scopeType,
+              learningScopeId: scopeId,
               ...(reason ? { reason } : {}),
             });
           }
