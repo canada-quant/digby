@@ -117,12 +117,23 @@ export async function gatherSessionCredentialEnv(
   return env;
 }
 
+const READ_ONLY_WORKER_NOTE =
+  '\n\n[READ-ONLY WORKER — NO PLATFORM CREDENTIAL IN THIS SHELL]'
+  + '\nThis run is a read-only worker, so its shell deliberately carries NO platform credential: no GitHub token and no credential-proxy capability'
+  + ' (a worker that cannot publish never holds a write-capable token). Consequences: the gh CLI is NOT authenticated here, and git over https://github.com'
+  + ' cannot authenticate — clone, fetch, pull and push of a private remote fail. Do NOT try to log in, ask for a token, or look for one elsewhere.'
+  + ' Read GitHub through the server-side read tools your role carries (when it has any) and check_ci;'
+  + ' when a task needs an authenticated GitHub call, a private fetch, or a publish, say so in your report instead of retrying — that step belongs to the orchestrator.';
+
 /**
  * The env-var NAMES available to a session's shell (values never included) —
  * injected into the system prompt so the agent knows which provider CLIs are
  * already authenticated (wrangler, aws, brev, …) instead of asking for keys.
+ * `readOnlyWorker`: the run is a read-only worker whose platform credentials
+ * were withheld — the note says so instead of leaving the worker to discover it.
  */
-export function credentialEnvNote(env: Record<string, string>): string {
+export function credentialEnvNote(env: Record<string, string>, opts?: { readOnlyWorker?: boolean }): string {
+  const readOnlyNote = opts?.readOnlyWorker ? READ_ONLY_WORKER_NOTE : '';
   const HIDDEN = new Set(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'DIGBY_USER_ID', 'MCP_DIGBY_URL']);
   // build 2026-10-08 ISO: the credential-proxy block is described on its own (never as "credentials").
   const PROXY_KEYS = new Set<string>(['GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1', 'GIT_TERMINAL_PROMPT', 'DIGBY_CREDENTIAL_PROXY', 'DIGBY_CREDENTIAL_PROXY_TOKEN', 'DIGBY_CREDENTIAL_PROXY_APIS', ...GH_KIT_ENV_KEYS]);
@@ -135,6 +146,6 @@ export function credentialEnvNote(env: Record<string, string>): string {
   const proxyNote = proxy
     ? `\n\n[CREDENTIAL PROXY]\nYour GitHub / Google / Slack / Asana access goes through Digby's credential proxy — no raw token is in your shell. Plain git over https://github.com (clone, fetch, pull, push) is ALREADY authenticated through it; for publishing prefer the git_push / open_pull_request / merge_pull_request tools. ${ghLine} For a REST call use curl -H "X-Digby-Cap: $DIGBY_CREDENTIAL_PROXY_TOKEN" "$DIGBY_CREDENTIAL_PROXY/api/<provider>/<path>" with <provider> one of: ${env.DIGBY_CREDENTIAL_PROXY_APIS || 'github'} (github → api.github.com/<path>; google → /api/google/<service>.googleapis.com/<path>; slack → slack.com/api/<method>; asana → app.asana.com/api/1.0/<path>). Never print $DIGBY_CREDENTIAL_PROXY_TOKEN.`
     : '';
-  if (!keys.length) return proxyNote;
-  return `\n\n[CONNECTED CREDENTIALS]\nThese environment variables are ALREADY SET in your shell for every command (values hidden; never echo them): ${keys.join(', ')}. Use the matching CLIs/APIs directly (e.g. wrangler for CLOUDFLARE_*, aws for AWS_*, gh/git for GITHUB_*) — never ask the user for keys that are listed here, and never print their values.${proxyNote}`;
+  if (!keys.length) return readOnlyNote + proxyNote;
+  return `\n\n[CONNECTED CREDENTIALS]\nThese environment variables are ALREADY SET in your shell for every command (values hidden; never echo them): ${keys.join(', ')}. Use the matching CLIs/APIs directly (e.g. wrangler for CLOUDFLARE_*, aws for AWS_*, gh/git for GITHUB_*) — never ask the user for keys that are listed here, and never print their values.${readOnlyNote}${proxyNote}`;
 }
