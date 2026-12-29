@@ -304,7 +304,7 @@ describe('fbd0fb6d — a lead seat HTTP 524 is a provider "not now", and the tur
   it('the rejection ALSO advances the bounded cooldown breaker — the containment that keeps the class from storming', () => {
     const src = read('modules/digby/coding/agent.ts');
     expect(src).toContain('tripped the cooldown breaker (${trip.strikes} rejections in');
-    expect(src).toContain('noteProviderRejection(provider.label)');
+    expect(src).toContain('noteProviderRejection(provider.label, Date.now(), { slow: slowClass })');
   });
 });
 
