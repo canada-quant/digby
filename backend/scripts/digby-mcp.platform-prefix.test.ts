@@ -4,7 +4,7 @@
  * Ensures:
  *  1. `mcp/digby/src/tools/platform.ts` targets `${CANONICAL_API_PREFIX}/platform`
  *     (`/api/digby/platform`) and never reverts to `/api/crossmodel/platform`.
- *  2. `registerDigbyTools` registers all 21 platform + chat-capability tools.
+ *  2. `registerDigbyTools` registers all 23 platform + chat-capability tools.
  *  3. `docs/DIGBY_MCP.md` and `frontend/content/help/digby-mcp.md` stay
  *     byte-identical and list every registered tool name.
  */
@@ -18,6 +18,8 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const CORE_PLATFORM_TOOLS = [
   'list_chats',
   'get_chat_status',
+  'get_chat_messages',
+  'get_run_receipts',
   'create_chat',
   'send_chat_message',
   'start_coding_session',
@@ -54,7 +56,7 @@ describe('digby-mcp platform prefix & tool catalog pins', () => {
     expect(platformSrc).not.toContain('/api/crossmodel');
   });
 
-  it('registers all 21 tools across digby.ts and chat-capabilities.ts without stale module refs', () => {
+  it('registers all 23 tools across digby.ts and chat-capabilities.ts without stale module refs', () => {
     const digbySrc = fs.readFileSync(
       path.join(REPO_ROOT, 'mcp/digby/src/tools/digby.ts'),
       'utf8',
@@ -74,20 +76,20 @@ describe('digby-mcp platform prefix & tool catalog pins', () => {
     ];
 
     expect(registered).toEqual([...ALL_EXPECTED_TOOLS]);
-    expect(registered).toHaveLength(21);
+    expect(registered).toHaveLength(23);
     expect(digbySrc).not.toContain('self-operation.ts');
     expect(resultSrc).not.toContain('self-operation.ts');
     expect(resultSrc).not.toContain('uuidOrPrefix');
   });
 
-  it('keeps docs/DIGBY_MCP.md and frontend/content/help/digby-mcp.md byte-identical and listing all 21 tools', () => {
+  it('keeps docs/DIGBY_MCP.md and frontend/content/help/digby-mcp.md byte-identical and listing all 23 tools', () => {
     const doc = fs.readFileSync(path.join(REPO_ROOT, 'docs/DIGBY_MCP.md'), 'utf8');
     const helpDoc = fs.readFileSync(
       path.join(REPO_ROOT, 'frontend/content/help/digby-mcp.md'),
       'utf8',
     );
     expect(helpDoc).toBe(doc);
-    expect(doc).toContain('21 tools');
+    expect(doc).toContain('23 tools');
     for (const tool of ALL_EXPECTED_TOOLS) {
       expect(doc).toContain(`\`${tool}\``);
     }

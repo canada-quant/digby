@@ -13,25 +13,24 @@
  *
  * Instructions are shown as React text — never rendered as HTML. Child
  * accounts never reach this tab (the account page bounces them, and the API
- * refuses them). Same shape as the Prompts tab (CHAT-9).
+ * refuses them).
  *
- * ENG-20: three sections — My skills (each with its scan badge; a save the
- * scan blocks shows the findings in the form, warnings save and are shown),
- * Suggested (skills Digby proposed, skills/SkillSuggestions.tsx) and Registry
- * (the signed instance registry, skills/SkillRegistryBrowser.tsx). Deep link:
- * ?tab=skills&section=suggested|registry.
+ * ENG-20: sections — My skills (each with its scan badge; a save the scan
+ * blocks shows the findings in the form, warnings save and are shown),
+ * Built-in (Digby's built-in skill library — browse, hide, "Make it mine"),
+ * Discover (Public Skills Hub & remote URL preview/import), Suggested (skills
+ * Digby proposed, skills/SkillSuggestions.tsx) and Registry (the signed
+ * instance registry, skills/SkillRegistryBrowser.tsx). Deep link:
+ * ?tab=skills&section=builtin|discover|suggested|registry.
  *
- * i18n: every string is in the `skills` catalog (en-CA and fr-CA). Each
- * section shows its own loading / error / empty state while the header and
- * the section tabs render at once, and closing a form or a delete confirm puts
- * focus back on the control that opened it.
+ * Styled with Frontier tokens (brand-* mapped in globals.css — no raw palette
+ * classes). Every string comes from the `skills` i18n catalog.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { FileText, FileUp, History, Loader2, Pencil, Plus, Puzzle, RotateCcw, Trash2 } from 'lucide-react';
+import { Archive, Check, ChevronDown, ChevronRight, FileText, FileUp, GitMerge, History, Loader2, Pencil, Pin, PinOff, Plus, Puzzle, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { Button } from '@/components/ui/button';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { useFormat, useT } from '@/lib/i18n/client';
 import { createTranslator, type Translator } from '@/lib/i18n/translate';
@@ -40,13 +39,22 @@ import {
   SKILL_NAME_RE,
   scanErrorOf,
   skillApiErrorMessage,
+  skillRoiApi,
   skillSuggestionsApi,
   skillsApi,
   utf8Bytes,
+  type CuratedSkillItem,
+  type LearnSkillInput,
+  type LearnSkillResult,
   type ScanSummary,
+  type SkillCurationReport,
+  type SkillCuratorDecision,
+  type SkillOverlapProposal,
   type SkillReferenceFile,
   type SkillRevisionRecord,
   type SkillRevisionSource,
+  type SkillRoiScore,
+  type SkillRoiTier,
   type UserSkill,
   type UserSkillInput,
   type UserSkillSummary,
@@ -55,6 +63,7 @@ import { ScanBadge, ScanFindings } from './skills/SkillScan';
 import { SkillSuggestions } from './skills/SkillSuggestions';
 import { SkillRegistryBrowser } from './skills/SkillRegistryBrowser';
 import { SkillLibraryBrowser } from './skills/SkillLibraryBrowser';
+import { SkillHubBrowser } from './skills/SkillHubBrowser';
 
 const INPUT =
   'w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-brand-ring ' +
@@ -63,8 +72,7 @@ const BTN_PRIMARY =
   'inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-xs text-brand-foreground disabled:opacity-40';
 const BTN_GHOST =
   'inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-40';
-const ICON_BTN =
-  'inline-flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40 sm:size-7';
+const ICON_BTN = 'rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground';
 const KB = Math.round(SKILL_LIMITS.bodyMaxBytes / 1024);
 
 /** Paths and front-matter keys are code, not copy: they read the same in every language. */
@@ -78,6 +86,7 @@ const code = (text: string) => <code className="font-mono">{text}</code>;
 type SkillsT = Translator<'skills'>;
 /** The en-CA source, for validateSkillDraft called outside React (the pure tests). */
 const SOURCE_T: SkillsT = createTranslator('skills');
+/** English keeps the exact grouping it always had ("2,000"); French goes through Intl. */
 const enNumber = (n: number) => n.toLocaleString('en-US');
 
 const httpStatus = (err: unknown) => (err as { response?: { status?: number } })?.response?.status;
@@ -126,7 +135,7 @@ export function SkillForm({ initial, takenNames, onSave, onCancel }: SkillFormPr
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const draft: UserSkillInput = { name: name.trim().toLowerCase(), description: description.trim(), body };
-    const errs = validateSkillDraft(draft, t, (n) => fmt.number(n));
+    const errs = validateSkillDraft(draft, t, (n) => (fmt.intl ? fmt.number(n) : enNumber(n)));
     if (!errs.name && takenNames.has(draft.name)) errs.name = t('nameTaken', { name: draft.name });
     setErrors(errs);
     setFormError(null);
@@ -158,7 +167,7 @@ export function SkillForm({ initial, takenNames, onSave, onCancel }: SkillFormPr
       data-skill-form={initial ? 'edit' : 'new'}
       onSubmit={submit}
       noValidate
-      className="min-w-0 space-y-3 rounded-xl border border-border p-3"
+      className="space-y-3 rounded-xl border border-border p-3"
       aria-label={initial ? t('editAria', { name: initial.name }) : t('newSkill')}
     >
       <div>
@@ -210,10 +219,10 @@ export function SkillForm({ initial, takenNames, onSave, onCancel }: SkillFormPr
           aria-describedby={`${ids}-body-help${errors.body ? ` ${ids}-body-error` : ''}`}
           className={cn(INPUT, 'resize-y font-mono text-[12.5px] leading-relaxed')}
         />
-        <p id={`${ids}-body-help`} className="mt-1 flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-[11.5px] text-muted-foreground">
-          <span className="min-w-0">{t('bodyHelp')}</span>
+        <p id={`${ids}-body-help`} className="mt-1 flex justify-between gap-3 text-[11.5px] text-muted-foreground">
+          <span>{t('bodyHelp')}</span>
           <span className="shrink-0 tabular-nums">
-            {t('bodySize', { used: fmt.number(bytes / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 }), max: KB })}
+            {t('bodySize', { used: fmt.intl ? fmt.number(bytes / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : (bytes / 1024).toFixed(1), max: KB })}
           </span>
         </p>
         {fieldError('body')}
@@ -223,9 +232,9 @@ export function SkillForm({ initial, takenNames, onSave, onCancel }: SkillFormPr
       <ScanFindings scan={blockedScan} title={t('scanBlockedTitle')} />
       {!blockedScan && initial?.scan && initial.scan.verdict !== 'clean' && <ScanFindings scan={initial.scan as ScanSummary} />}
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex items-center gap-2">
         <button type="submit" disabled={saving} className={BTN_PRIMARY}>
-          {saving && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+          {saving && <Loader2 className="size-3.5 animate-spin" />}
           {initial ? t('saveChanges') : t('saveSkill')}
         </button>
         <button type="button" onClick={onCancel} disabled={saving} className={BTN_GHOST}>{t('cancel')}</button>
@@ -273,7 +282,7 @@ export function SkillImportForm({ onImport, onCancel }: { onImport: (content: st
   const placeholder = `---\n${FM_NAME}: ${t('namePlaceholder')}\n${FM_DESCRIPTION}: ${t('importPlaceholderDescription')}\n---\n\n# ${t('importPlaceholderHeading')}\n…`;
 
   return (
-    <form data-skill-import onSubmit={submit} noValidate className="min-w-0 space-y-3 rounded-xl border border-border p-3" aria-label={t('importAria')}>
+    <form data-skill-import onSubmit={submit} noValidate className="space-y-3 rounded-xl border border-border p-3" aria-label={t('importAria')}>
       <div>
         <label htmlFor={`${ids}-content`} className="mb-1 block text-xs font-medium">{t('skillMdLabel')}</label>
         <textarea
@@ -294,10 +303,10 @@ export function SkillImportForm({ onImport, onCancel }: { onImport: (content: st
       <ScanFindings scan={blockedScan} title={t('scanBlockedTitle')} />
       <div className="flex flex-wrap items-center gap-2">
         <button type="submit" disabled={busy} className={BTN_PRIMARY}>
-          {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />} {t('importSubmit')}
+          {busy && <Loader2 className="size-3.5 animate-spin" />} {t('importSubmit')}
         </button>
         <button type="button" onClick={() => fileRef.current?.click()} disabled={busy} className={BTN_GHOST}>
-          <FileUp className="size-3.5" aria-hidden="true" /> {t('chooseFile')}
+          <FileUp className="size-3.5" /> {t('chooseFile')}
         </button>
         <input
           ref={fileRef}
@@ -313,19 +322,385 @@ export function SkillImportForm({ onImport, onCancel }: { onImport: (content: st
   );
 }
 
-type SkillsSection = 'mine' | 'builtin' | 'suggested' | 'registry';
-const SECTIONS: readonly SkillsSection[] = ['mine', 'builtin', 'suggested', 'registry'];
+const ROI_TIER_CLASSES: Record<SkillRoiTier, string> = {
+  high: 'border-success-border bg-success-soft text-success',
+  neutral: 'border-border bg-muted text-muted-foreground',
+  needs_review: 'border-border bg-muted text-warning',
+  stale: 'border-destructive/30 bg-destructive/10 text-destructive',
+};
+
+const ROI_TIER_KEYS: Record<SkillRoiTier, 'roiTier_high' | 'roiTier_neutral' | 'roiTier_needs_review' | 'roiTier_stale'> = {
+  high: 'roiTier_high',
+  neutral: 'roiTier_neutral',
+  needs_review: 'roiTier_needs_review',
+  stale: 'roiTier_stale',
+};
+
+/** Compact ROI score & tier pill rendered on skill rows and curator items. */
+export function RoiBadge({ roi }: { roi: SkillRoiScore }) {
+  const t = useT('skills');
+  const tierLabel = t(ROI_TIER_KEYS[roi.tier]);
+  return (
+    <span
+      data-roi-badge={roi.tier}
+      aria-label={t('roiBadgeAria', { score: roi.score, tier: tierLabel })}
+      className={cn(
+        'inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[10.5px] font-medium tabular-nums',
+        ROI_TIER_CLASSES[roi.tier],
+      )}
+    >
+      {t('roiBadge', { score: roi.score, tier: tierLabel })}
+    </span>
+  );
+}
+
+/** Quick-capture "Teach / Capture skill" form backed by POST /api/digby/skills/learn. */
+export function SkillLearnForm({
+  onLearn,
+  onCancel,
+}: {
+  onLearn: (input: LearnSkillInput) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const ids = useId();
+  const t = useT('skills');
+  const [title, setTitle] = useState('');
+  const [triggerHint, setTriggerHint] = useState('');
+  const [instruction, setInstruction] = useState('');
+  const [titleError, setTitleError] = useState<string | null>(null);
+  const [instructionError, setInstructionError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [blockedScan, setBlockedScan] = useState<ScanSummary | null>(null);
+  const [busy, setBusy] = useState(false);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const instructionRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => { titleRef.current?.focus(); }, []);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = title.trim();
+    const cleanInstruction = instruction.trim();
+    const cleanTrigger = triggerHint.trim();
+    const tErr = !cleanTitle ? t('teachTitleRequired') : null;
+    const iErr = cleanInstruction.length < 8 ? t('teachInstructionTooShort') : null;
+    setTitleError(tErr);
+    setInstructionError(iErr);
+    setFormError(null);
+    if (tErr) { titleRef.current?.focus(); return; }
+    if (iErr) { instructionRef.current?.focus(); return; }
+    setBusy(true);
+    setBlockedScan(null);
+    try {
+      await onLearn({
+        title: cleanTitle,
+        instruction: cleanInstruction,
+        ...(cleanTrigger ? { triggerHint: cleanTrigger } : {}),
+      });
+    } catch (err) {
+      const blocked = scanErrorOf(err);
+      if (blocked) setBlockedScan(blocked.scan);
+      setFormError(blocked ? blocked.message : skillApiErrorMessage(err, t('teachFailed')));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      data-skill-learn
+      onSubmit={submit}
+      noValidate
+      className="space-y-3 rounded-xl border border-border p-3"
+      aria-label={t('teachAria')}
+    >
+      <p className="text-[11.5px] text-muted-foreground">{t('teachHelp')}</p>
+      <div>
+        <label htmlFor={`${ids}-title`} className="mb-1 block text-xs font-medium">{t('teachFieldTitle')}</label>
+        <input
+          ref={titleRef}
+          id={`${ids}-title`}
+          value={title}
+          maxLength={120}
+          placeholder={t('teachTitlePlaceholder')}
+          onChange={(e) => setTitle(e.target.value)}
+          aria-invalid={!!titleError}
+          aria-describedby={titleError ? `${ids}-title-error` : undefined}
+          className={INPUT}
+        />
+        {titleError && <p id={`${ids}-title-error`} role="alert" className="mt-1 text-[11.5px] text-destructive">{titleError}</p>}
+      </div>
+      <div>
+        <label htmlFor={`${ids}-trigger`} className="mb-1 block text-xs font-medium">{t('teachFieldTrigger')}</label>
+        <input
+          id={`${ids}-trigger`}
+          value={triggerHint}
+          maxLength={120}
+          placeholder={t('teachTriggerPlaceholder')}
+          onChange={(e) => setTriggerHint(e.target.value)}
+          className={INPUT}
+        />
+      </div>
+      <div>
+        <label htmlFor={`${ids}-instruction`} className="mb-1 block text-xs font-medium">{t('teachFieldInstruction')}</label>
+        <textarea
+          ref={instructionRef}
+          id={`${ids}-instruction`}
+          value={instruction}
+          rows={4}
+          placeholder={t('teachInstructionPlaceholder')}
+          onChange={(e) => setInstruction(e.target.value)}
+          aria-invalid={!!instructionError}
+          aria-describedby={instructionError ? `${ids}-instruction-error` : undefined}
+          className={cn(INPUT, 'resize-y text-[12.5px] leading-relaxed')}
+        />
+        {instructionError && <p id={`${ids}-instruction-error`} role="alert" className="mt-1 text-[11.5px] text-destructive">{instructionError}</p>}
+      </div>
+      {formError && <p role="alert" className="text-[12px] text-destructive">{formError}</p>}
+      <ScanFindings scan={blockedScan} title={t('scanBlockedTitle')} />
+      <div className="flex items-center gap-2">
+        <button type="submit" disabled={busy} className={BTN_PRIMARY}>
+          {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+          {t('teachSubmit')}
+        </button>
+        <button type="button" onClick={onCancel} disabled={busy} className={BTN_GHOST}>{t('cancel')}</button>
+      </div>
+    </form>
+  );
+}
+
+/** Progressive-disclosure 90-Day Skill Curator card (collapsed by default). */
+export function SkillCuratorCard({
+  report,
+  loading,
+  error,
+  open,
+  busyKey,
+  onToggle,
+  onRetry,
+  onAction,
+  onMergeOverlap,
+  onDismissOverlap,
+}: {
+  report: SkillCurationReport | null;
+  loading: boolean;
+  error: boolean;
+  open: boolean;
+  busyKey: string | null;
+  onToggle: () => void;
+  onRetry: () => void;
+  onAction: (item: CuratedSkillItem, action: SkillCuratorDecision) => Promise<void>;
+  onMergeOverlap?: (pair: SkillOverlapProposal) => Promise<void>;
+  onDismissOverlap?: (pair: SkillOverlapProposal) => Promise<void>;
+}) {
+  const t = useT('skills');
+  const [confirmArchiveKey, setConfirmArchiveKey] = useState<string | null>(null);
+  const mergeProposals = report?.proposeMerge ?? [];
+  const actionableCount = (report?.proposeRetire.length ?? 0) + (report?.proposeEdit.length ?? 0) + mergeProposals.length;
+  const highRoiCount = report?.summary.highRoiCount ?? 0;
+
+  const renderGroup = (heading: string, items: CuratedSkillItem[], groupKey: string) => {
+    if (!items.length) return null;
+    return (
+      <div key={groupKey} className="space-y-1.5">
+        <h3 className="text-[11.5px] font-medium text-muted-foreground">{heading}</h3>
+        <ul className="space-y-1.5">
+          {items.map((item) => {
+            const busy = busyKey === item.skillKey;
+            const confirming = confirmArchiveKey === item.skillKey;
+            return (
+              <li
+                key={item.skillKey}
+                data-curator-row={item.skillKey}
+                className="min-w-0 rounded-lg border border-border bg-background/60 px-3 py-2"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 truncate text-xs font-medium text-foreground">{item.title}</span>
+                  <RoiBadge roi={item.roi} />
+                  {item.roi.totalOutcomes > 0 && (
+                    <span className="text-[11px] text-muted-foreground tabular-nums">
+                      {t('roiRunsCount', { count: item.roi.totalOutcomes })}
+                    </span>
+                  )}
+                  <span className="flex-1" />
+                  <button
+                    type="button"
+                    data-curator-keep={item.skillKey}
+                    aria-label={t('curatorKeepAria', { name: item.title })}
+                    disabled={busy}
+                    onClick={() => { setConfirmArchiveKey(null); void onAction(item, 'keep'); }}
+                    className={BTN_GHOST}
+                  >
+                    {busy ? <Loader2 className="size-3 animate-spin" aria-hidden="true" /> : <Check className="size-3" aria-hidden="true" />}
+                    {t('curatorKeep')}
+                  </button>
+                  <button
+                    type="button"
+                    data-curator-archive={item.skillKey}
+                    aria-label={t('curatorArchiveAria', { name: item.title })}
+                    aria-expanded={confirming}
+                    disabled={busy}
+                    onClick={() => setConfirmArchiveKey(confirming ? null : item.skillKey)}
+                    className={cn(BTN_GHOST, 'hover:border-destructive/40 hover:text-destructive')}
+                  >
+                    <Archive className="size-3" aria-hidden="true" />
+                    {t('curatorArchive')}
+                  </button>
+                </div>
+                <p className="mt-1 break-words text-[11.5px] text-muted-foreground">{item.recommendation}</p>
+                {confirming && (
+                  <div
+                    role="group"
+                    aria-label={t('curatorArchiveAria', { name: item.title })}
+                    className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-2.5 py-2 text-xs"
+                  >
+                    <span className="min-w-0 break-words">{t('curatorArchiveConfirmPrompt', { name: item.title })}</span>
+                    <span className="flex-1" />
+                    <button
+                      type="button"
+                      data-curator-archive-confirm={item.skillKey}
+                      disabled={busy}
+                      onClick={() => { setConfirmArchiveKey(null); void onAction(item, 'archive'); }}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-destructive px-2.5 py-1 text-xs text-destructive-foreground disabled:opacity-40"
+                    >
+                      {busy && <Loader2 className="size-3 animate-spin" aria-hidden="true" />}
+                      {t('curatorArchiveConfirmBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmArchiveKey(null)}
+                      className={BTN_GHOST}
+                    >
+                      {t('cancel')}
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  };
+
+  return (
+    <section data-skill-curator className="rounded-xl border border-border bg-muted/20">
+      <button
+        type="button"
+        data-curator-toggle
+        aria-expanded={open}
+        onClick={onToggle}
+        className="flex w-full flex-wrap items-center gap-2 px-3 py-2.5 text-left hover:bg-muted/40"
+      >
+        {open ? (
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        )}
+        <span className="text-xs font-semibold text-foreground">{t('curatorTitle')}</span>
+        <span className="text-[11.5px] text-muted-foreground">
+          {actionableCount > 0
+            ? t('curatorSummaryActionable', { count: actionableCount })
+            : t('curatorSummaryHealthy')}
+        </span>
+        {highRoiCount > 0 && (
+          <span className="ml-auto inline-flex items-center rounded-full border border-success-border bg-success-soft px-2 py-0.5 text-[10.5px] font-medium tabular-nums text-success">
+            {t('curatorSummaryHighRoi', { count: highRoiCount })}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div data-curator-panel className="space-y-3 border-t border-border px-3 py-3">
+          <p className="text-[11.5px] text-muted-foreground">{t('curatorIntro')}</p>
+          {loading && !report ? (
+            <div className="flex items-center justify-center py-4 text-muted-foreground" role="status" aria-label={t('curatorLoading')}>
+              <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+            </div>
+          ) : error && !report ? (
+            <LoadErrorState message={t('curatorLoadError')} onRetry={onRetry} retrying={loading} className="py-3" />
+          ) : actionableCount === 0 ? (
+            <p data-curator-empty className="text-xs text-muted-foreground">{t('curatorEmpty')}</p>
+          ) : (
+            <div className="space-y-3">
+              {mergeProposals.length > 0 && (
+                <div className="space-y-1.5">
+                  <h3 className="text-[11.5px] font-medium text-muted-foreground">{t('curatorMergeHeading')}</h3>
+                  <ul className="space-y-1.5">
+                    {mergeProposals.map((pair) => {
+                      const busy = busyKey === pair.pairKey;
+                      return (
+                        <li
+                          key={pair.pairKey}
+                          data-curator-merge-row={pair.pairKey}
+                          className="min-w-0 rounded-lg border border-border bg-background/60 px-3 py-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <code className="font-mono text-xs font-medium text-foreground">{pair.primaryName}</code>
+                            <span className="text-[11px] text-muted-foreground">+</span>
+                            <code className="font-mono text-xs font-medium text-foreground">{pair.secondaryName}</code>
+                            <span className="flex-1" />
+                            {onMergeOverlap && (
+                              <button
+                                type="button"
+                                data-curator-merge={pair.pairKey}
+                                aria-label={t('curatorMergeAria', { primary: pair.primaryName, secondary: pair.secondaryName })}
+                                disabled={busy}
+                                onClick={() => void onMergeOverlap(pair)}
+                                className={BTN_PRIMARY}
+                              >
+                                {busy ? <Loader2 className="size-3 animate-spin" aria-hidden="true" /> : <GitMerge className="size-3" aria-hidden="true" />}
+                                {t('curatorMergeBtn', { name: pair.primaryName })}
+                              </button>
+                            )}
+                            {onDismissOverlap && (
+                              <button
+                                type="button"
+                                data-curator-keep-both={pair.pairKey}
+                                aria-label={t('curatorKeepBothAria', { primary: pair.primaryName, secondary: pair.secondaryName })}
+                                disabled={busy}
+                                onClick={() => void onDismissOverlap(pair)}
+                                className={BTN_GHOST}
+                              >
+                                {t('curatorKeepBothBtn')}
+                              </button>
+                            )}
+                          </div>
+                          <p className="mt-1 break-words text-[11.5px] text-muted-foreground">{pair.reason}</p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+              {renderGroup(t('curatorRetireHeading'), report?.proposeRetire ?? [], 'retire')}
+              {renderGroup(t('curatorEditHeading'), report?.proposeEdit ?? [], 'edit')}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+type SkillsSection = 'mine' | 'builtin' | 'hub' | 'suggested' | 'registry';
+const SECTIONS: readonly SkillsSection[] = ['mine', 'builtin', 'hub', 'suggested', 'registry'];
 
 function initialSection(): SkillsSection {
   if (typeof window === 'undefined') return 'mine';
   const s = new URLSearchParams(window.location.search).get('section');
-  return s === 'builtin' || s === 'suggested' || s === 'registry' ? s : 'mine';
+  return s === 'builtin' || s === 'hub' || s === 'suggested' || s === 'registry' ? s : 'mine';
 }
 
-/** ENG-20 — the section switcher: My skills / Built-in / Suggested (with the pending count) / Registry. */
+/** ENG-20 + Skills Hub — My skills / Built-in / Discover / Suggested / Registry. */
 function SectionTabs({ section, onChange, pending }: { section: SkillsSection; onChange: (s: SkillsSection) => void; pending: number }) {
   const t = useT('skills');
-  const label: Record<SkillsSection, string> = { mine: t('sectionMine'), builtin: t('sectionBuiltin'), suggested: t('sectionSuggested'), registry: t('sectionRegistry') };
+  const label: Record<SkillsSection, string> = {
+    mine: t('sectionMine'),
+    builtin: t('sectionBuiltin'),
+    hub: t('sectionHub'),
+    suggested: t('sectionSuggested'),
+    registry: t('sectionRegistry'),
+  };
   return (
     <div role="tablist" aria-label={t('sectionsAria')} className="flex flex-wrap gap-1 border-b border-border">
       {SECTIONS.map((s) => (
@@ -353,8 +728,7 @@ function SectionTabs({ section, onChange, pending }: { section: SkillsSection; o
   );
 }
 
-/** Which control gets focus back when a form or a delete confirm closes. */
-type FocusTarget = 'new' | 'import' | `history:${string}` | `edit:${string}` | `delete:${string}`;
+type FocusTarget = 'new' | 'import' | 'teach' | `history:${string}` | `edit:${string}` | `delete:${string}`;
 
 function revSourceBadgeKey(source: SkillRevisionSource):
   | 'revSource_background_review'
@@ -574,12 +948,18 @@ export function SkillsTab() {
   const [limit, setLimit] = useState(50);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  /** 'new', 'import', a skill id being edited, or null. */
+  /** 'new', 'import', 'teach', a skill id being edited, or null. */
   const [editing, setEditing] = useState<string | null>(null);
   const [editingSkill, setEditingSkill] = useState<UserSkill | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [roiReport, setRoiReport] = useState<SkillCurationReport | null>(null);
+  const [curatorOpen, setCuratorOpen] = useState(false);
+  const [curatorLoading, setCuratorLoading] = useState(false);
+  const [curatorError, setCuratorError] = useState(false);
+  const [curatorBusyKey, setCuratorBusyKey] = useState<string | null>(null);
+  const [pinBusyId, setPinBusyId] = useState<string | null>(null);
   const [historyOpenId, setHistoryOpenId] = useState<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState(false);
@@ -587,11 +967,37 @@ export function SkillsTab() {
   const [historyReferences, setHistoryReferences] = useState<SkillReferenceFile[]>([]);
   const [selectedRefPath, setSelectedRefPath] = useState<string | null>(null);
   const [restoringRevId, setRestoringRevId] = useState<string | null>(null);
+  const [allRevisions, setAllRevisions] = useState<SkillRevisionRecord[]>([]);
+  const [restoringRemovedRevId, setRestoringRemovedRevId] = useState<string | null>(null);
   const historyReqRef = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const confirmCancelRef = useRef<HTMLButtonElement>(null);
   const focusAfterRender = useRef<FocusTarget | null>(null);
+
+  const loadRoi = useCallback(() => {
+    skillRoiApi.getRoi()
+      .then((r) => setRoiReport(r))
+      .catch(() => undefined);
+  }, []);
+
+  const loadAllRevisions = useCallback(() => {
+    if (typeof skillsApi.listAllRevisions !== 'function') return;
+    const req = skillsApi.listAllRevisions({ limit: 50 });
+    if (req && typeof req.then === 'function') {
+      req.then((r) => setAllRevisions(Array.isArray(r?.revisions) ? r.revisions : [])).catch(() => undefined);
+    }
+  }, []);
+
+  const loadCurator = useCallback(() => {
+    setCuratorLoading(true);
+    setCuratorError(false);
+    skillRoiApi.getCurator()
+      .then((r) => setRoiReport(r))
+      .catch(() => setCuratorError(true))
+      .finally(() => setCuratorLoading(false));
+    loadAllRevisions();
+  }, [loadAllRevisions]);
 
   const loadHistory = useCallback((skillId: string) => {
     const seq = ++historyReqRef.current;
@@ -643,6 +1049,7 @@ export function SkillsTab() {
       } catch {
         // best-effort list refresh
       }
+      loadRoi();
       loadHistory(s.id);
     } catch (err) {
       toast.error(skillApiErrorMessage(err, t('historyRestoreFailed')));
@@ -658,11 +1065,22 @@ export function SkillsTab() {
       .then((r) => { setSkills(r.skills); setLimit(r.limit); })
       .catch(() => setLoadError(true))
       .finally(() => setLoading(false));
+    loadRoi();
+    loadAllRevisions();
   };
   useEffect(() => { load(); }, []);
   // The Suggested badge: one light read at mount (a failure just hides the count).
   useEffect(() => { skillSuggestionsApi.list().then((r) => setPendingCount(r.pending.length)).catch(() => undefined); }, []);
   const onPendingCount = useCallback((n: number) => setPendingCount(n), []);
+
+  const roiByKey = useMemo(() => {
+    const map = new Map<string, CuratedSkillItem>();
+    for (const item of roiReport?.skills ?? []) {
+      map.set(item.skillKey, item);
+      if (item.skillId) map.set(item.skillId, item);
+    }
+    return map;
+  }, [roiReport]);
 
   // Focus order: a delete confirm takes focus on its safe choice (Cancel), like an alert dialog…
   useEffect(() => { if (confirmingDelete) confirmCancelRef.current?.focus(); }, [confirmingDelete]);
@@ -686,6 +1104,8 @@ export function SkillsTab() {
     } catch { /* deep link is a convenience */ }
   };
 
+  const pinnedSet = useMemo(() => new Set(roiReport?.pinnedNames ?? []), [roiReport]);
+  const ownedNames = useMemo(() => new Set((skills ?? []).map((s) => s.name)), [skills]);
   const list = skills ?? [];
   const atCap = list.length >= limit;
   const takenExcept = (id?: string) => new Set(list.filter((s) => s.id !== id).map((s) => s.name));
@@ -703,10 +1123,10 @@ export function SkillsTab() {
   const close = () => { setEditing(null); setEditingSkill(null); };
   /** Close the open form and put focus back on what opened it. */
   const closeForm = () => {
-    if (editing) returnFocusTo(editing === 'new' || editing === 'import' ? editing : `edit:${editing}`);
+    if (editing) returnFocusTo(editing === 'new' || editing === 'import' || editing === 'teach' ? editing : `edit:${editing}`);
     close();
   };
-  const openForm = (which: 'new' | 'import') => { close(); setEditing(which); setConfirmingDelete(null); };
+  const openForm = (which: 'new' | 'import' | 'teach') => { close(); setEditing(which); setConfirmingDelete(null); };
 
   const openEdit = async (s: UserSkillSummary) => {
     setConfirmingDelete(null);
@@ -729,6 +1149,7 @@ export function SkillsTab() {
     setSkills((cur) => sortByName(id ? (cur ?? []).map((s) => (s.id === id ? summary(saved) : s)) : [...(cur ?? []), summary(saved)]));
     closeForm();
     announceSaved(saved, id ? t('savedToast', { name: saved.name }) : t('addedToast', { name: saved.name }));
+    loadRoi();
   };
 
   const importSkill = async (content: string) => {
@@ -738,6 +1159,129 @@ export function SkillsTab() {
     announceSaved(saved, saved.ignoredKeys?.length
       ? t('importedIgnoredToast', { name: saved.name, keys: saved.ignoredKeys.join(', ') })
       : t('importedToast', { name: saved.name }));
+    loadRoi();
+  };
+
+  const learnSkill = async (input: LearnSkillInput) => {
+    const captured: LearnSkillResult = await skillRoiApi.learn(input);
+    closeForm();
+    toast.success(
+      captured.secretsRedacted
+        ? t('teachSavedRedactedToast', { title: captured.title })
+        : t('teachSavedToast', { title: captured.title }),
+    );
+    loadRoi();
+  };
+
+  const toggleCurator = () => {
+    const next = !curatorOpen;
+    setCuratorOpen(next);
+    if (next) loadCurator();
+  };
+
+  const handleRestoreRemovedSkill = async (rev: SkillRevisionRecord) => {
+    setRestoringRemovedRevId(rev.revId);
+    try {
+      const res = await skillsApi.rollbackRevision(rev.revId, 'restore_next');
+      const restored = res.skill;
+      if (restored) {
+        setSkills((cur) => sortByName([...(cur ?? []).filter((x) => x.id !== restored.id), summary(restored)]));
+      }
+      toast.success(t('removedBackupRestoredToast', { name: restored?.name ?? rev.skillName }));
+      loadRoi();
+      loadAllRevisions();
+    } catch (err) {
+      toast.error(skillApiErrorMessage(err, t('historyRestoreFailed')));
+    } finally {
+      setRestoringRemovedRevId(null);
+    }
+  };
+
+  const removedBackups = useMemo(() => {
+    const activeNames = new Set((skills ?? []).map((s) => s.name));
+    const seen = new Set<string>();
+    const out: SkillRevisionRecord[] = [];
+    for (const rev of allRevisions) {
+      if (!rev.skillName || activeNames.has(rev.skillName) || seen.has(rev.skillName)) continue;
+      seen.add(rev.skillName);
+      out.push(rev);
+    }
+    return out.slice(0, 10);
+  }, [allRevisions, skills]);
+
+  const handleCuratorAction = async (item: CuratedSkillItem, action: SkillCuratorDecision) => {
+    setCuratorBusyKey(item.skillKey);
+    try {
+      const res = await skillRoiApi.curatorAction(item.skillKey, action);
+      if (res.deletedSkillId) {
+        setSkills((cur) => (cur ?? []).filter((s) => s.id !== res.deletedSkillId));
+      }
+      toast.success(
+        action === 'keep'
+          ? t('curatorKeptToast', { name: item.title })
+          : t('curatorArchivedToast', { name: item.title }),
+      );
+      loadCurator();
+    } catch (err) {
+      toast.error(skillApiErrorMessage(err, t('curatorActionFailed')));
+    } finally {
+      setCuratorBusyKey(null);
+    }
+  };
+
+  const handleTogglePin = async (s: UserSkillSummary) => {
+    const nextPinned = !pinnedSet.has(s.name);
+    setPinBusyId(s.id);
+    try {
+      await skillsApi.setPinned(s.id, nextPinned);
+      const applyPin = (prev: SkillCurationReport | null): SkillCurationReport | null => {
+        if (!prev) return prev;
+        const set = new Set(prev.pinnedNames ?? []);
+        if (nextPinned) set.add(s.name);
+        else set.delete(s.name);
+        return { ...prev, pinnedNames: Array.from(set).sort() };
+      };
+      setRoiReport(applyPin);
+      toast.success(nextPinned ? t('pinnedToast', { name: s.name }) : t('unpinnedToast', { name: s.name }));
+      loadRoi();
+    } catch (err) {
+      toast.error(skillApiErrorMessage(err, t('pinFailed')));
+    } finally {
+      setPinBusyId(null);
+    }
+  };
+
+  const handleMergeOverlap = async (pair: SkillOverlapProposal) => {
+    setCuratorBusyKey(pair.pairKey);
+    try {
+      const res = await skillRoiApi.mergeOverlap(pair.primaryId, pair.secondaryId);
+      setSkills((cur) =>
+        sortByName(
+          (cur ?? [])
+            .filter((x) => x.id !== res.removedSkillId)
+            .map((x) => (x.id === res.mergedSkill.id ? summary(res.mergedSkill) : x)),
+        ),
+      );
+      toast.success(t('curatorMergedToast', { primary: pair.primaryName, secondary: pair.secondaryName }));
+      loadCurator();
+    } catch (err) {
+      toast.error(skillApiErrorMessage(err, t('curatorMergeFailed')));
+    } finally {
+      setCuratorBusyKey(null);
+    }
+  };
+
+  const handleDismissOverlap = async (pair: SkillOverlapProposal) => {
+    setCuratorBusyKey(pair.pairKey);
+    try {
+      await skillRoiApi.dismissOverlap(pair.primaryId, pair.secondaryId);
+      toast.success(t('curatorDismissedToast', { primary: pair.primaryName, secondary: pair.secondaryName }));
+      loadCurator();
+    } catch (err) {
+      toast.error(skillApiErrorMessage(err, t('curatorActionFailed')));
+    } finally {
+      setCuratorBusyKey(null);
+    }
   };
 
   const cancelDelete = (s: UserSkillSummary) => { setConfirmingDelete(null); returnFocusTo(`delete:${s.id}`); };
@@ -750,6 +1294,7 @@ export function SkillsTab() {
       setSkills((cur) => (cur ?? []).filter((x) => x.id !== s.id));
       toast.message(t('deletedToast', { name: s.name }));
       returnFocusTo('new');
+      loadRoi();
     } catch (err) {
       if (httpStatus(err) === 404) { setSkills((cur) => (cur ?? []).filter((x) => x.id !== s.id)); returnFocusTo('new'); }
       else { toast.error(skillApiErrorMessage(err, t('deleteFailed'))); returnFocusTo(`delete:${s.id}`); }
@@ -759,135 +1304,7 @@ export function SkillsTab() {
     }
   };
 
-  const formOpen = editing === 'new' || editing === 'import';
-
-  const minePanel = () => {
-    if (loading && !skills) {
-      return (
-        <div className="flex items-center justify-center py-12 text-muted-foreground" role="status" aria-label={t('mineLoading')}>
-          <Loader2 className="size-5 animate-spin" aria-hidden="true" />
-        </div>
-      );
-    }
-    if (loadError && !skills) return <LoadErrorState message={t('mineLoadError')} onRetry={load} retrying={loading} className="py-6" />;
-    return (
-      <>
-        <div className="flex flex-wrap items-center gap-3">
-          {!formOpen && (
-            <>
-              <button type="button" data-focus-target="new" onClick={() => openForm('new')} disabled={atCap} className={BTN_PRIMARY}>
-                <Plus className="size-3.5" aria-hidden="true" /> {t('newSkill')}
-              </button>
-              <button type="button" data-focus-target="import" onClick={() => openForm('import')} disabled={atCap} className={BTN_GHOST}>
-                <FileUp className="size-3.5" aria-hidden="true" /> {t('importSkillMd')}
-              </button>
-            </>
-          )}
-          <span className="text-[11.5px] text-muted-foreground tabular-nums">{t('skillCount', { count: list.length, limit })}</span>
-        </div>
-        {atCap && !formOpen && <p className="text-[11.5px] text-muted-foreground">{t('atCap', { limit })}</p>}
-
-        {editing === 'new' && <SkillForm takenNames={takenExcept()} onSave={(d) => save(d)} onCancel={closeForm} />}
-        {editing === 'import' && <SkillImportForm onImport={importSkill} onCancel={closeForm} />}
-
-        {list.length === 0 ? (
-          !formOpen && <p className="text-xs text-muted-foreground" data-skills-empty>{t('mineEmpty')}</p>
-        ) : (
-          <ul className="space-y-1.5" aria-label={t('mineListAria')}>
-            {list.map((s) => {
-              if (editing === s.id && editingSkill) {
-                return (
-                  <li key={s.id}>
-                    <SkillForm initial={editingSkill} takenNames={takenExcept(s.id)} onSave={(d) => save(d, s.id)} onCancel={closeForm} />
-                  </li>
-                );
-              }
-              return (
-                <li key={s.id} data-skill-row={s.name} className="min-w-0 rounded-lg border border-border px-3 py-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <code className="min-w-0 truncate font-mono text-xs font-medium">{s.name}</code>
-                    <ScanBadge scan={s.scan} />
-                    <span className="flex-1" />
-                    <button
-                      type="button"
-                      data-focus-target={`history:${s.id}`}
-                      data-skill-history-toggle={s.name}
-                      onClick={() => toggleHistory(s)}
-                      aria-label={t('historyAria', { name: s.name })}
-                      aria-expanded={historyOpenId === s.id}
-                      title={t('history')}
-                      className={cn(ICON_BTN, historyOpenId === s.id && 'bg-muted text-foreground')}
-                    >
-                      <History className="size-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      data-focus-target={`edit:${s.id}`}
-                      onClick={() => void openEdit(s)}
-                      disabled={opening === s.id}
-                      aria-label={t('editAria', { name: s.name })}
-                      title={t('edit')}
-                      className={ICON_BTN}
-                    >
-                      {opening === s.id ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Pencil className="size-3.5" aria-hidden="true" />}
-                    </button>
-                    <button
-                      type="button"
-                      data-focus-target={`delete:${s.id}`}
-                      onClick={() => setConfirmingDelete(s.id)}
-                      aria-label={t('deleteAria', { name: s.name })}
-                      aria-expanded={confirmingDelete === s.id}
-                      title={t('delete')}
-                      className={cn(ICON_BTN, 'hover:text-destructive')}
-                    >
-                      <Trash2 className="size-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                  <p className="mt-1 line-clamp-2 break-words text-[11.5px] text-muted-foreground">{s.description}</p>
-                  {historyOpenId === s.id && (
-                    <SkillHistoryPanel
-                      skillName={s.name}
-                      loading={historyLoading}
-                      error={historyError}
-                      revisions={historyRevisions}
-                      references={historyReferences}
-                      selectedRefPath={selectedRefPath}
-                      restoringRevId={restoringRevId}
-                      onSelectRef={setSelectedRefPath}
-                      onRetry={() => loadHistory(s.id)}
-                      onRestore={(rev) => void restoreRevision(s, rev)}
-                    />
-                  )}
-                  {confirmingDelete === s.id && (
-                    <div
-                      role="group"
-                      aria-label={t('confirmDeleteAria', { name: s.name })}
-                      onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); cancelDelete(s); } }}
-                      className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-2.5 py-2 text-xs"
-                    >
-                      <span className="min-w-0 break-words">{t('confirmDelete', { name: s.name })}</span>
-                      <span className="flex-1" />
-                      <Button
-                        type="button"
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => void remove(s)}
-                        disabled={deleting === s.id}
-                        className="h-7 px-2.5 text-xs font-normal"
-                      >
-                        {deleting === s.id && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />} {t('delete')}
-                      </Button>
-                      <button type="button" ref={confirmCancelRef} onClick={() => cancelDelete(s)} className={BTN_GHOST}>{t('cancel')}</button>
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </>
-    );
-  };
+  const formOpen = editing === 'new' || editing === 'import' || editing === 'teach';
 
   return (
     <div ref={rootRef} className="max-w-2xl min-w-0 space-y-6" data-skills-tab>
@@ -908,7 +1325,18 @@ export function SkillsTab() {
           <SkillLibraryBrowser onCustomized={(skill) => setSkills((cur) => sortByName([...(cur ?? []).filter((x) => x.id !== skill.id), summary(skill)]))} />
         </div>
       )}
-
+      {section === 'hub' && (
+        <div role="tabpanel" id="skills-panel-hub" aria-labelledby="skills-tab-hub">
+          <SkillHubBrowser
+            ownedNames={ownedNames}
+            atCap={atCap}
+            onInstalled={(skill) => {
+              setSkills((cur) => sortByName([...(cur ?? []).filter((x) => x.id !== skill.id), summary(skill)]));
+              loadRoi();
+            }}
+          />
+        </div>
+      )}
       {section === 'suggested' && (
         <div role="tabpanel" id="skills-panel-suggested" aria-labelledby="skills-tab-suggested">
           <SkillSuggestions onPendingCount={onPendingCount} onAccepted={(skill) => setSkills((cur) => sortByName([...(cur ?? []).filter((x) => x.id !== skill.id), summary(skill)]))} />
@@ -919,9 +1347,202 @@ export function SkillsTab() {
           <SkillRegistryBrowser />
         </div>
       )}
+
       {section === 'mine' && (
         <div role="tabpanel" id="skills-panel-mine" aria-labelledby="skills-tab-mine" aria-busy={loading && !skills} className="space-y-6">
-          {minePanel()}
+          {loading && !skills ? (
+            <div className="flex items-center justify-center py-12 text-muted-foreground" role="status" aria-label={t('mineLoading')}>
+              <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+            </div>
+          ) : loadError && !skills ? (
+            <LoadErrorState message={t('mineLoadError')} onRetry={load} retrying={loading} className="py-6" />
+          ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            {!formOpen && (
+              <>
+                <button type="button" data-focus-target="new" onClick={() => openForm('new')} disabled={atCap} className={BTN_PRIMARY}>
+                  <Plus className="size-3.5" aria-hidden="true" /> {t('newSkill')}
+                </button>
+                <button type="button" data-focus-target="import" onClick={() => openForm('import')} disabled={atCap} className={BTN_GHOST}>
+                  <FileUp className="size-3.5" aria-hidden="true" /> {t('importSkillMd')}
+                </button>
+                <button type="button" data-focus-target="teach" onClick={() => openForm('teach')} className={BTN_GHOST}>
+                  <Sparkles className="size-3.5" aria-hidden="true" /> {t('teachSkill')}
+                </button>
+              </>
+            )}
+            <span className="text-[11.5px] text-muted-foreground tabular-nums">{t('skillCount', { count: list.length, limit })}</span>
+          </div>
+          {atCap && !formOpen && (
+            <p className="text-[11.5px] text-muted-foreground">{t('atCap', { limit })}</p>
+          )}
+
+          {editing === 'new' && <SkillForm takenNames={takenExcept()} onSave={(d) => save(d)} onCancel={closeForm} />}
+          {editing === 'import' && <SkillImportForm onImport={importSkill} onCancel={closeForm} />}
+          {editing === 'teach' && <SkillLearnForm onLearn={learnSkill} onCancel={closeForm} />}
+
+          {list.length === 0 ? (
+            !formOpen && (
+              <p className="text-xs text-muted-foreground" data-skills-empty>{t('mineEmpty')}</p>
+            )
+          ) : (
+            <ul className="space-y-1.5" aria-label={t('mineListAria')}>
+              {list.map((s) => {
+                if (editing === s.id && editingSkill) {
+                  return (
+                    <li key={s.id}>
+                      <SkillForm initial={editingSkill} takenNames={takenExcept(s.id)} onSave={(d) => save(d, s.id)} onCancel={closeForm} />
+                    </li>
+                  );
+                }
+                const roiItem = roiByKey.get(s.id) ?? roiByKey.get(s.name.toLowerCase());
+                const isPinned = pinnedSet.has(s.name);
+                return (
+                  <li key={s.id} data-skill-row={s.name} className="min-w-0 rounded-lg border border-border px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="min-w-0 truncate font-mono text-xs font-medium">{s.name}</code>
+                      <ScanBadge scan={s.scan} />
+                      {isPinned && (
+                        <span
+                          data-skill-pinned={s.name}
+                          className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground"
+                        >
+                          <Pin className="size-2.5" aria-hidden="true" />
+                          {t('pinnedBadge')}
+                        </span>
+                      )}
+                      {roiItem && <RoiBadge roi={roiItem.roi} />}
+                      <span className="flex-1" />
+                      <button
+                        type="button"
+                        data-skill-pin={s.name}
+                        disabled={pinBusyId === s.id}
+                        onClick={() => void handleTogglePin(s)}
+                        aria-label={isPinned ? t('unpinAria', { name: s.name }) : t('pinAria', { name: s.name })}
+                        aria-pressed={isPinned}
+                        title={isPinned ? t('unpinSkill') : t('pinSkill')}
+                        className={cn(ICON_BTN, isPinned && 'bg-muted text-foreground')}
+                      >
+                        {pinBusyId === s.id ? (
+                          <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                        ) : isPinned ? (
+                          <PinOff className="size-3.5" aria-hidden="true" />
+                        ) : (
+                          <Pin className="size-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        data-focus-target={`history:${s.id}`}
+                        data-skill-history-toggle={s.name}
+                        onClick={() => toggleHistory(s)}
+                        aria-label={t('historyAria', { name: s.name })}
+                        aria-expanded={historyOpenId === s.id}
+                        title={t('history')}
+                        className={cn(ICON_BTN, historyOpenId === s.id && 'bg-muted text-foreground')}
+                      >
+                        <History className="size-3.5" aria-hidden="true" />
+                      </button>
+                      <button type="button" data-focus-target={`edit:${s.id}`} onClick={() => void openEdit(s)} disabled={opening === s.id} aria-label={t('editAria', { name: s.name })} title={t('edit')} className={ICON_BTN}>
+                        {opening === s.id ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <Pencil className="size-3.5" aria-hidden="true" />}
+                      </button>
+                      <button type="button" data-focus-target={`delete:${s.id}`} onClick={() => setConfirmingDelete(s.id)} aria-label={t('deleteAria', { name: s.name })} aria-expanded={confirmingDelete === s.id} title={t('delete')} className={cn(ICON_BTN, 'hover:text-destructive')}>
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <p className="mt-1 line-clamp-2 break-words text-[11.5px] text-muted-foreground">{s.description}</p>
+                    {historyOpenId === s.id && (
+                      <SkillHistoryPanel
+                        skillName={s.name}
+                        loading={historyLoading}
+                        error={historyError}
+                        revisions={historyRevisions}
+                        references={historyReferences}
+                        selectedRefPath={selectedRefPath}
+                        restoringRevId={restoringRevId}
+                        onSelectRef={setSelectedRefPath}
+                        onRetry={() => loadHistory(s.id)}
+                        onRestore={(rev) => void restoreRevision(s, rev)}
+                      />
+                    )}
+                    {confirmingDelete === s.id && (
+                      <div
+                        role="group"
+                        aria-label={t('confirmDeleteAria', { name: s.name })}
+                        onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); cancelDelete(s); } }}
+                        className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-muted/60 px-2.5 py-2 text-xs"
+                      >
+                        <span className="min-w-0 break-words">{t('confirmDelete', { name: s.name })}</span>
+                        <span className="flex-1" />
+                        <button
+                          type="button"
+                          onClick={() => void remove(s)}
+                          disabled={deleting === s.id}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-destructive px-2.5 py-1 text-xs text-destructive-foreground disabled:opacity-40"
+                        >
+                          {deleting === s.id && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />} {t('delete')}
+                        </button>
+                        <button type="button" ref={confirmCancelRef} onClick={() => cancelDelete(s)} className={BTN_GHOST}>{t('cancel')}</button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          <SkillCuratorCard
+            report={roiReport}
+            loading={curatorLoading}
+            error={curatorError}
+            open={curatorOpen}
+            busyKey={curatorBusyKey}
+            onToggle={toggleCurator}
+            onRetry={loadCurator}
+            onAction={handleCuratorAction}
+            onMergeOverlap={handleMergeOverlap}
+            onDismissOverlap={handleDismissOverlap}
+          />
+
+          {removedBackups.length > 0 && (
+            <section data-removed-skill-backups className="rounded-xl border border-border bg-muted/20 px-3 py-2.5 space-y-2">
+              <div>
+                <h3 className="text-xs font-semibold text-foreground">{t('removedBackupsHeading')}</h3>
+                <p className="text-[11.5px] text-muted-foreground">{t('removedBackupsHelp')}</p>
+              </div>
+              <ul className="space-y-1.5">
+                {removedBackups.map((rev) => {
+                  const busy = restoringRemovedRevId === rev.revId;
+                  return (
+                    <li
+                      key={rev.revId}
+                      data-removed-backup-row={rev.skillName}
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/60 px-3 py-2"
+                    >
+                      <code className="font-mono text-xs font-medium text-foreground">{rev.skillName}</code>
+                      {rev.reason && (
+                        <span className="min-w-0 truncate text-[11px] text-muted-foreground">{rev.reason}</span>
+                      )}
+                      <span className="flex-1" />
+                      <button
+                        type="button"
+                        data-restore-removed-skill={rev.skillName}
+                        disabled={busy}
+                        onClick={() => void handleRestoreRemovedSkill(rev)}
+                        className={BTN_GHOST}
+                      >
+                        {busy ? <Loader2 className="size-3 animate-spin" aria-hidden="true" /> : <RotateCcw className="size-3" aria-hidden="true" />}
+                        {busy ? t('historyRestoring') : t('removedBackupRestore')}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+          </>
+          )}
         </div>
       )}
     </div>

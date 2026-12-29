@@ -102,4 +102,22 @@ describe('Account → Developer wiring', () => {
     expect(checked).toEqual(['code:run']);
     expect(host.textContent).toContain('including the Digby CLI on your own checkout');
   });
+
+  it('renders RemoteMcpCard with this instance /mcp endpoint and prefills chats:read + chats:write', async () => {
+    api.listSessions.mockResolvedValue([]);
+    api.tokensList.mockResolvedValue([]);
+    await act(async () => { root.render(createElement(AgentTokensTab)); });
+    await flush();
+    const card = host.querySelector('[data-testid="remote-mcp-card"]');
+    expect(card).not.toBeNull();
+    expect(card!.textContent).toContain(`${window.location.origin}/mcp`);
+    const btn = [...card!.querySelectorAll('button')].find((b) => b.textContent?.includes('Create MCP bot token'))!;
+    await act(async () => { btn.click(); });
+    const name = host.querySelector('input[placeholder^="Token name"]') as HTMLInputElement;
+    expect(name.value).toBe('Remote MCP Bot');
+    const checked = [...host.querySelectorAll('input[type="checkbox"]')]
+      .filter((c) => (c as HTMLInputElement).checked)
+      .map((c) => c.closest('label')?.querySelector('.font-mono')?.textContent);
+    expect(checked).toEqual(['chats:read', 'chats:write']);
+  });
 });

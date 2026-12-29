@@ -507,6 +507,8 @@ describe('durable cron wiring (Phase 3)', () => {
     ['memory-archive-retention', 86400],
     // 2026-10-20 memory wave: the scheduled learnings-index dream (DB + utility model, daily).
     ['learnings-dream', 86400],
+    // Automatic non-destructive User-Skill Curator overlap & stale sweep (daily).
+    ['skill-curator', 86400],
     // MERGE-INTENT-AWAIT (2026-10-20): the 2-min merge-intent + condition-wake pass (kill switches read inside).
     ['merge-intents', 120],
     // ENG-17: continuous training-trajectory capture to the rolling LOCAL dataset (a no-op until the admin turns it on).
@@ -586,7 +588,7 @@ describe('durable cron wiring (Phase 3)', () => {
       expect(claimable).not.toContain(id);
     }
     // DB-only sweeps (the agent-run reaper included — it never touches disk) stay claimable on the cron-only box.
-    for (const id of ['agent-run-reaper', 'agent-events-retention', 'attention-watchdog', 'project-status', 'session-status', 'project-digest', 'premise-check', 'ticket-drain', 'strike-adjudication', 'memory-dream', 'branch-janitor', 'memory-embed-backfill']) {
+    for (const id of ['agent-run-reaper', 'agent-events-retention', 'attention-watchdog', 'project-status', 'session-status', 'project-digest', 'premise-check', 'ticket-drain', 'strike-adjudication', 'memory-dream', 'skill-curator', 'branch-janitor', 'memory-embed-backfill']) {
       expect(registered).toContain(id);
       expect(claimable).toContain(id);
     }
