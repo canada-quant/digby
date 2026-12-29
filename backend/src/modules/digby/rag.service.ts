@@ -433,7 +433,7 @@ export async function embedTexts(
    *  the keyword leg still answers (memory/unified-memory.service.ts). */
   opts?: {
     timeoutMs?: number;
-    /** Optional per-attempt HTTP timeout cap (default EMBED_ATTEMPT_TIMEOUT_MS = 8s).
+    /** Optional per-attempt HTTP timeout cap (default EMBED_ATTEMPT_TIMEOUT_MS = 12s).
      *  Query-time callers leave this unset to keep fast failure; background document
      *  ingestion may pass a slightly higher per-attempt ceiling (clamped to 30s) for
      *  slower multi-chunk batches. */
@@ -465,7 +465,9 @@ export async function embedTexts(
     };
   // `batchChars` on the CALL row (ticket d59499f4): the payload the call sent,
   // so a chunk/batch-sizing change is attributable against the payload mix.
-  const callChars = { batchChars: totalChars(texts), batchCount: Math.ceil(texts.length / EMBED_BATCH_SIZE) };
+  // `batchChars` on the CALL row (ticket d59499f4): the payload the call sent,
+  // so a chunk/batch-sizing change is attributable against the payload mix.
+  const callChars = { batchChars: totalChars(texts), batchCount: splitEmbedBatches(texts).length };
   const rollUp = (sink: RagAttempt[]) => ({ batchAttempts: sink.length, batchFailures: sink.filter(a => !a.ok).length, ...callChars });
   if (custom) {
     const customAttempts: RagAttempt[] = [];
@@ -500,7 +502,7 @@ export async function embedTexts(
     recordRagTransport('rag_embed_call', { spec, ok: a.ok, ms: a.ms, errorKind: a.errorKind, status: a.status, leg: a.leg, callId: a.callId, callIdEcho: a.callIdEcho, abort: a.abort },
       { op: 'embedTexts', lane: 'dashscope', batch: a.batch, unit: 'attempt', ...(a.chars !== undefined ? { chars: a.chars } : {}), ...(a.retried ? { retried: true } : {}), bucket, ...(a.gwless !== undefined ? { gwless: a.gwless } : {}) });
   };
-  const dsRoll = { batchChars: totalChars(texts), batchCount: Math.ceil(texts.length / EMBED_BATCH_SIZE) };
+  const dsRoll = { batchChars: totalChars(texts), batchCount: splitEmbedBatches(texts).length };
   try {
     const vecs = await embedTextsDashscope(texts, timeoutMs, onAttempt, attemptTimeoutMs);
     recordRagTransport('rag_embed_call', { spec, ok: true, ms: Date.now() - t0 }, { op: 'embedTexts', lane: 'dashscope', batchAttempts: dsAttempts.length, batchFailures: dsAttempts.filter(a => !a.ok).length, ...dsRoll });
@@ -544,10 +546,46 @@ export function totalChars(texts: string[]): number {
   return n;
 }
 
-/** Characters in a batch — the per-attempt payload size (ticket d59499f4).
- *  ONE definition: `batchCount` on the call row divides by it, so a retune of
- *  the batch size cannot make the count lie about the very lever it sizes. */
-const EMBED_BATCH_SIZE = 10;
+/** Rows per outbound embedding batch (ticket d59499f4; retuned 2026-12-29).
+ *  ONE definition: BOTH embed lanes split with `splitEmbedBatches`, and
+ *  `batchCount` on the call row is that splitter's own batch count, so a retune
+ *  of the batch shape cannot make the count lie about the very lever it sizes. */
+const EMBED_BATCH_SIZE = 5;
+
+/**
+ * Maximum cumulative characters per outbound HTTP embedding request
+ * (`splitEmbedBatches`). 2026-12-29 unified_memory_embed_failed runaway: the
+ * sovereign embed gateway queues for a node slot before embedding upstream, so
+ * one outbound batch of 20 × ~1.4 KB (28 KB) measured 16.22 s through the gate
+ * vs 10.34 s direct — past the 12 s EMBED_ATTEMPT_TIMEOUT_MS ceiling — and a
+ * 429 burst followed each timeout. Bounding EVERY outbound request at <= 5 rows
+ * AND <= 8,000 chars turns that 28 KB call into four ~7 KB requests that fit
+ * the attempt ceiling; a single oversized row (> 8,000 chars) still travels
+ * intact and ALONE in its own request (never dropped or truncated).
+ */
+export const EMBED_BATCH_MAX_CHARS = 8_000;
+
+export function splitEmbedBatches(
+  texts: string[],
+  maxItems: number = EMBED_BATCH_SIZE,
+  maxChars: number = EMBED_BATCH_MAX_CHARS,
+): string[][] {
+  const batches: string[][] = [];
+  let cur: string[] = [];
+  let curChars = 0;
+  for (const t of texts) {
+    const len = typeof t === 'string' ? t.length : 0;
+    if (cur.length > 0 && (cur.length >= maxItems || curChars + len > maxChars)) {
+      batches.push(cur);
+      cur = [];
+      curChars = 0;
+    }
+    cur.push(t);
+    curChars += len;
+  }
+  if (cur.length > 0) batches.push(cur);
+  return batches;
+}
 
 const EMBED_HTTP_TIMEOUT_MS = 30000;
 
@@ -561,10 +599,18 @@ const EMBED_HTTP_TIMEOUT_MS = 30000;
  * (1.37× the slowest observed success) converts each of those 30 s stalls into
  * an 8 s one and still leaves the fast path untouched.
  *
+ * 2026-12-29 (unified_memory_embed_failed runaway): the sovereign embed
+ * gateway queues a request for up to WAIT_SLOT_S = 6.0 s for a node slot and
+ * then allows its upstream call UPSTREAM_TIMEOUT_S = 5.5 s, so a request the
+ * gateway can still answer legitimately takes up to ~11.5 s. The 8 s cap
+ * aborted those attempts first (caller_timeout 79 rows at ms=8002 vs
+ * provider_error 35) and the retry re-queued them. 12 s covers the gateway
+ * budget while staying well under the 30 s call budget.
+ *
  * This is a CEILING, not a reserve: a caller with a smaller remaining budget
  * keeps its own smaller number.
  */
-export const EMBED_ATTEMPT_TIMEOUT_MS = 8_000;
+export const EMBED_ATTEMPT_TIMEOUT_MS = 12_000;
 
 /**
  * Bounded retry for a timed-out attempt — attempts only, never an unbounded
@@ -669,7 +715,7 @@ export async function embedTextsForSpec(
           { op: 'embedTextsForSpec', lane: 'pinned', batch: a.batch, unit: 'attempt', ...(a.chars !== undefined ? { chars: a.chars } : {}), ...(a.retried ? { retried: true } : {}), bucket });
       };
       // Payload sizes (ticket d59499f4) — same contract as the seat lanes.
-      const pinnedRoll = { batchChars: totalChars(texts), batchCount: Math.ceil(texts.length / EMBED_BATCH_SIZE) };
+      const pinnedRoll = { batchChars: totalChars(texts), batchCount: splitEmbedBatches(texts).length };
       const t0 = Date.now();
       try {
         const vecs = await embedTextsDashscope(texts, timeoutMs, rolled);
@@ -700,7 +746,7 @@ export async function embedTextsForSpec(
     recordRagTransport('rag_embed_call', { spec, ok: a.ok, ms: a.ms, errorKind: a.errorKind, status: a.status, leg: a.leg, callId: a.callId, callIdEcho: a.callIdEcho, abort: a.abort },
       { op: 'embedTextsForSpec', lane: 'pinned', batch: a.batch, unit: 'attempt', ...(a.chars !== undefined ? { chars: a.chars } : {}), ...(a.retried ? { retried: true } : {}), bucket });
   };
-  const customRoll = { batchChars: totalChars(texts), batchCount: Math.ceil(texts.length / EMBED_BATCH_SIZE) };
+  const customRoll = { batchChars: totalChars(texts), batchCount: splitEmbedBatches(texts).length };
   const t0 = Date.now();
   try {
     const vecs = await embedTextsCustom(target, texts, timeoutMs, rollCustom);
@@ -726,7 +772,6 @@ async function embedTextsCustom(
   onAttempt?: (a: EmbedAttemptNote) => void,
   attemptTimeoutMs: number = EMBED_ATTEMPT_TIMEOUT_MS,
 ): Promise<number[][]> {
-  const BATCH_SIZE = EMBED_BATCH_SIZE;
   const headers = providerAuthHeaders(target.apiKey, target.url, { 'Content-Type': 'application/json' });
   // Some servers reject the OpenAI `dimensions` param — retry once without it
   // and latch off for the remaining batches of this call. Remember that it
@@ -736,9 +781,10 @@ async function embedTextsCustom(
   let dimsRejected = false;
   const allEmbeddings: number[][] = [];
   const deadline = Date.now() + Math.max(1, timeoutMs);
-  const batches = Math.ceil(texts.length / BATCH_SIZE);
-  for (let i = 0, b = 0; i < texts.length; i += BATCH_SIZE, b++) {
-    const batch = texts.slice(i, i + BATCH_SIZE);
+  const chunked = splitEmbedBatches(texts);
+  const batches = chunked.length;
+  for (let b = 0; b < batches; b++) {
+    const batch = chunked[b];
     // Payload size of THIS attempt (ticket d59499f4) — the chunk/batch-sizing
     // lever is blind without it.
     const chars = totalChars(batch);
@@ -855,8 +901,10 @@ async function embedTextsCustom(
  * Embed texts using Qwen text-embedding-v4 via Alibaba DashScope.
  * Used by the open source pipeline. DashScope compatible-mode is OpenAI-compatible.
  * `dimensions: 1536` keeps the vectors compatible with the pgvector(1536) column.
- * NOTE: DashScope caps embedding inputs at 10 per request, so we batch in 10s
- * (vs 100 for OpenAI).
+ * NOTE: DashScope caps embedding inputs at 10 per request, but EVERY outbound
+ * embed request on this lane ALSO uses the shared bounded batch shape
+ * (`splitEmbedBatches`: <= 5 rows AND <= 8,000 chars) — one splitter, one
+ * bound, same as the custom lane (2026-12-29).
  */
 async function embedTextsDashscope(
   texts: string[],
@@ -865,13 +913,15 @@ async function embedTextsDashscope(
   onAttempt?: (a: EmbedAttemptNote) => void,
   attemptTimeoutMs: number = EMBED_ATTEMPT_TIMEOUT_MS,
 ): Promise<number[][]> {
-  const BATCH_SIZE = EMBED_BATCH_SIZE;
   const allEmbeddings: number[][] = [];
   const deadline = Date.now() + Math.max(1, timeoutMs);
-  const batches = Math.ceil(texts.length / BATCH_SIZE);
+  // SAME bounded batch shape as the custom lane — one splitter, one bound
+  // (<= EMBED_BATCH_SIZE rows AND <= EMBED_BATCH_MAX_CHARS chars per request).
+  const chunked = splitEmbedBatches(texts);
+  const batches = chunked.length;
 
-  for (let i = 0, b = 0; i < texts.length; i += BATCH_SIZE, b++) {
-    const batch = texts.slice(i, i + BATCH_SIZE);
+  for (let b = 0; b < batches; b++) {
+    const batch = chunked[b];
     // Payload size of THIS attempt (ticket d59499f4) — the chunk/batch-sizing
     // lever is blind without it.
     const chars = totalChars(batch);
