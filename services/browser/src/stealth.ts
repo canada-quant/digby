@@ -70,7 +70,7 @@ export const ENHANCED_STEALTH_INIT_SCRIPT = `(() => {
     if (origQuery) {
       window.navigator.permissions.query = (params) =>
         params && params.name === 'notifications'
-          ? Promise.resolve({ state: Notification.permission })
+          ? Promise.resolve({ state: typeof Notification !== 'undefined' ? Notification.permission : 'default' })
           : origQuery(params);
     }
   } catch {}
@@ -138,7 +138,9 @@ export function resolveStealthLaunch(opts: {
       browserFamily: 'firefox',
       executablePath: execPath,
       args: [],
-      initScript: BASE_STEALTH_INIT_SCRIPT,
+      // Camoufox handles anti-detect fingerprinting natively in Firefox —
+      // never inject Chromium's window.chrome / languages init script.
+      initScript: '',
       userAgent: CAMOUFOX_USER_AGENT,
     };
   }

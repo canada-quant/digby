@@ -32,6 +32,10 @@ const SCOPES: { id: AgentTokenScope; blurb: string }[] = [
   { id: 'folders:write',   blurb: 'Create, edit, move, and delete folders.' },
   { id: 'schedules:write', blurb: 'Create, list, and cancel scheduled chat runs.' },
   { id: 'code:run',        blurb: 'Start and run coding sessions, including the Digby CLI on your own checkout. Powerful — grant sparingly.' },
+  { id: 'account:read',    blurb: 'Read your account setup, memory, saved prompts, skills, approval rules, and connectors. Never a password or key.' },
+  { id: 'account:write',   blurb: 'Manage saved prompts, create or edit scan-checked user skills, and add approval rules that make Digby more careful (never looser).' },
+  { id: 'notes:read',      blurb: 'List and read your notes.' },
+  { id: 'notes:write',     blurb: 'Create, edit, and archive your notes (never delete).' },
 ];
 
 export function AgentTokensTab() {

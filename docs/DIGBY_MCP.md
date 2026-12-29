@@ -109,7 +109,7 @@ REST JSON.
 | `list_memory` | `GET /memory` (read-only) | `account:read` |
 | `list_saved_prompts` / `get_saved_prompt` | `GET /prompts`, `GET /prompts/:id` | `account:read` |
 | `create_saved_prompt` / `update_saved_prompt` / `delete_saved_prompt` | `POST /prompts`, `PATCH` / `DELETE /prompts/:id` | `account:write` |
-| `list_skills` / `get_skill` | `GET /skills`, `GET /skills/:id` (read-only) | `account:read` |
+| `list_skills` / `get_skill` | `GET /skills`, `GET /skills/:id` (read-only in MCP; REST `POST/PATCH /skills` accepts `account:write`, governed by `scanSkill`) | `account:read` |
 | `list_approval_rules` | `GET /approval-rules` | `account:read` |
 | `add_approval_rule` | `POST /approval-rules` (`ask` / `handoff` tighten-only) | `account:write` |
 | `list_connectors` | `GET /connectors` | `account:read` |

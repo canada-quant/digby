@@ -805,8 +805,8 @@ export class BrowserContextManager {
             tabIds: new Map(),
             tabSeq: 0,
           };
-          if (typeof context.addInitScript === 'function') {
-            await context.addInitScript(stealth.initScript || STEALTH_INIT_SCRIPT).catch(() => {});
+          if (typeof context.addInitScript === 'function' && stealth.initScript) {
+            await context.addInitScript(stealth.initScript).catch(() => {});
           }
           // Network-level SSRF guard on real Playwright contexts: stops
           // redirects/subresources from reaching AWS IMDS or internal hosts

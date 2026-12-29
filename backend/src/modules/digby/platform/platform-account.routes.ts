@@ -13,7 +13,8 @@
  * Scopes (middleware/agent-auth.ts AGENT_TOKEN_SCOPES):
  *   account:read   GET /account, /setup, /memory, /prompts[/:id], /skills[/:id],
  *                  /approval-rules, /connectors
- *   account:write  POST/PATCH/DELETE /prompts, POST /approval-rules (TIGHTEN ONLY)
+ *   account:write  POST/PATCH/DELETE /prompts, POST/PATCH /skills (scanSkill-
+ *                  governed, 50-skill cap), POST /approval-rules (TIGHTEN ONLY)
  *   notes:read     GET /notes, /notes/:id
  *   notes:write    POST /notes, PATCH /notes/:id (archive = PATCH {archived:true})
  *   chats:read     GET /chats/:id/export, /chats/:id/people
@@ -23,12 +24,14 @@
  * each): memory writes (a persistence primitive — the in-loop tools need a live
  * user turn, and an agent principal is never one), approval-rule update /
  * delete (an agent must never loosen its own guardrails — same rationale as
- * PUT /chats/:id/autonomy being JWT-only), skill writes (instructions that ride
- * every run — the governed route is propose_skill → the user accepts), note
- * delete (archive is the reversible path), shared-chat invites / role changes
- * (an access change for ANOTHER person — the consequential + never-autonomous
- * class), regenerate / edit (they re-run a HUMAN turn; a dgt_ token is always
- * agent origin), every credential / push key / saved-login secret.
+ * PUT /chats/:id/autonomy being JWT-only), skill delete / registry install /
+ * library hide (POST/PATCH /skills are allowed under account:write but remain
+ * governed by scanSkill secret/injection blocking, ownership, revision ledger,
+ * and the 50-skill cap), note delete (archive is the reversible path),
+ * shared-chat invites / role changes (an access change for ANOTHER person — the
+ * consequential + never-autonomous class), regenerate / edit (they re-run a
+ * HUMAN turn; a dgt_ token is always agent origin), every credential / push key
+ * / saved-login secret.
  *
  * CHILD ACCOUNTS are refused on every route (rejectChild) — the app routes
  * refuse them too, and a kid JWT must not reach these through /platform.
@@ -180,7 +183,7 @@ router.delete('/prompts/:id', rejectChild, requireScope('account:write'), valida
   res.json({ success: true });
 }));
 
-// ── Skills (account:read — writes are the governed propose_skill → accept path) ──
+// ── Skills (account:read; POST/PATCH under account:write, governed by scanSkill + 50-skill cap) ──
 
 // GET /skills — The caller's skills, the built-in library and the pending suggestion count (503 when skills are off)
 router.get('/skills', rejectChild, requireScope('account:read'), handle(async (req, res) => {

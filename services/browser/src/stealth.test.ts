@@ -27,6 +27,7 @@ describe('browser stealth / Camoufox launch resolver', () => {
     assert.deepEqual(res.args, [...ENHANCED_STEALTH_CHROMIUM_ARGS]);
     assert.match(res.initScript, /hardwareConcurrency/);
     assert.match(res.initScript, /navigator\.plugins/);
+    assert.match(res.initScript, /typeof Notification !== 'undefined'/);
   });
 
   it('selects Camoufox on Firefox when launcher and binary exist', () => {
@@ -39,6 +40,7 @@ describe('browser stealth / Camoufox launch resolver', () => {
     assert.equal(res.effective, 'camoufox');
     assert.equal(res.browserFamily, 'firefox');
     assert.equal(res.executablePath, '/usr/local/bin/camoufox');
+    assert.equal(res.initScript, '');
     assert.equal(res.userAgent, CAMOUFOX_USER_AGENT);
     assert.equal(res.fallbackReason, undefined);
   });

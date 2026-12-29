@@ -16,7 +16,8 @@
  * 403 { error: 'insufficient_scope', required }.
  *
  * Scope names: chats:read, chats:write, folders:read, folders:write,
- * schedules:write, code:run.
+ * schedules:write, code:run, account:read, account:write, notes:read,
+ * notes:write.
  */
 
 import { Response, NextFunction } from 'express';
@@ -40,7 +41,8 @@ export const AGENT_TOKEN_SCOPES = [
   // Self-operation (platform/platform-account.routes.ts):
   // account:read = account overview, instance setup, memory (read-only),
   // saved prompts, skills, approval rules, connector catalogue; account:write =
-  // saved-prompt edits + tighten-only approval rules.
+  // saved-prompt edits, scanSkill-governed user skill create/update, and
+  // tighten-only approval rules.
   'account:read',
   'account:write',
   // Notes workspace: read / create / edit / archive — never delete.

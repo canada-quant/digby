@@ -10,11 +10,13 @@
  * description names the scope the route requires, so a client that gets a 403
  * insufficient_scope knows what to re-mint (Account → Developer).
  *
- * What is deliberately NOT here mirrors what the platform deliberately does not
- * expose to an agent principal (docs/DIGBY_SELF_OPERATION_AUDIT.md): memory
- * writes, loosening / deleting an approval rule, skill writes, note delete,
- * shared-chat invites, regenerate / edit of a human turn, autonomy grants,
- * token management, and every secret (saved logins, push keys, credentials).
+ * What is deliberately NOT here mirrors what the platform keeps off this MCP
+ * surface (docs/DIGBY_SELF_OPERATION_AUDIT.md): memory writes, loosening /
+ * deleting an approval rule, skill writes (MCP keeps skills read-only; REST
+ * POST/PATCH /skills accepts account:write under scanSkill governance), note
+ * delete, shared-chat invites, regenerate / edit of a human turn, autonomy
+ * grants, token management, and every secret (saved logins, push keys,
+ * credentials).
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -75,7 +77,7 @@ export function registerSelfOperationTools(server: McpServer, authorization: str
 
   server.tool(
     'list_skills',
-    "The user's own skills, the built-in skill library and the count of skill suggestions awaiting their review. Read-only: a skill is created by accepting a suggestion in Digby (Account → Skills). Scope: account:read.",
+    "The user's own skills, the built-in skill library and the count of skill suggestions awaiting their review. Read-only in MCP (the platform REST API also exposes scanSkill-governed POST/PATCH /skills under account:write). Scope: account:read.",
     {},
     guard(async () => {
       const data = await get('/skills');
