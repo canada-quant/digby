@@ -403,7 +403,7 @@ describe('embeddings — one vector space per instance (rotation is a migration,
       data: { data: (Array.isArray(body?.input) ? body.input : [0]).map((_: any, index: number) => ({ index, embedding: new Array(1536).fill(0.01) })) },
     }));
 
-    // 12 inputs → three batches of 5 + 5 + 2 (the 5-row cap), 3 chars each = 36 chars total.
+    // 12 inputs → four batches of 3 (the 3-row cap), 3 chars each = 36 chars total.
     const texts = new Array(12).fill(PAYLOAD_SENTINEL);
     await rag.embedTexts(texts);
     await new Promise(r => setTimeout(r, 0));
@@ -412,11 +412,11 @@ describe('embeddings — one vector space per instance (rotation is a migration,
     const attemptRows = rows.filter(r => r.meta.unit === 'attempt');
     const rollup = rows.filter(r => r.meta.unit !== 'attempt');
 
-    expect(attemptRows).toHaveLength(3);
-    // Batch 1 = 5 × 3 chars, batch 2 = 5 × 3 chars, batch 3 = 2 × 3 chars — the ACTUAL payload sent.
-    expect(attemptRows.map(r => r.meta.chars)).toEqual([15, 15, 6]);
+    expect(attemptRows).toHaveLength(4);
+    // Every batch = 3 × 3 chars — the ACTUAL payload sent.
+    expect(attemptRows.map(r => r.meta.chars)).toEqual([9, 9, 9, 9]);
     expect(rollup).toHaveLength(1);
-    expect(rollup[0].meta).toMatchObject({ batchChars: 36, batchCount: 3 });
+    expect(rollup[0].meta).toMatchObject({ batchChars: 36, batchCount: 4 });
     // Never the payload itself — a size only.
     expect(JSON.stringify(rows)).not.toContain(PAYLOAD_SENTINEL);
   });
@@ -433,17 +433,17 @@ describe('embeddings — one vector space per instance (rotation is a migration,
       };
     });
 
-    // 10 × 3,500 chars = 35,000 chars -> 5 batches of 2 (7,000 each): the 8,000-char
-    // cap binds before the 5-row cap (3 × 3,500 = 10,500 > 8,000).
+    // 10 × 3,500 chars = 35,000 chars -> 10 batches of 1 (3,500 each): the 6,500-char
+    // cap binds before the 3-row cap (2 × 3,500 = 7,000 > 6,500).
     const big = Array.from({ length: 10 }, (_, i) => `chunk-${i}-` + 'x'.repeat(3492));
     const vecs = await rag.embedTexts(big);
     await new Promise(r => setTimeout(r, 0));
 
     expect(vecs).toHaveLength(10);
-    expect(sentSizes).toEqual([7_000, 7_000, 7_000, 7_000, 7_000]);
+    expect(sentSizes).toEqual([3_500, 3_500, 3_500, 3_500, 3_500, 3_500, 3_500, 3_500, 3_500, 3_500]);
     const rows = mockedMetric.mock.calls.map(c => c[0]).filter(r => r.kind === 'rag_embed_call');
     const rollup = rows.filter(r => r.meta.unit !== 'attempt');
-    expect(rollup[0].meta).toMatchObject({ batchChars: 35_000, batchCount: 5, batchAttempts: 5, batchFailures: 0 });
+    expect(rollup[0].meta).toMatchObject({ batchChars: 35_000, batchCount: 10, batchAttempts: 10, batchFailures: 0 });
   });
 
   // Ticket 945b0f69 — the FLAKE this suite used to hand main's CI. The
@@ -483,8 +483,8 @@ describe('embeddings — one vector space per instance (rotation is a migration,
 
       // The size-only contract is untouched by the correlator id.
       const attemptRows = rows.filter(r => r.meta.unit === 'attempt');
-      expect(attemptRows.map(r => r.meta.chars)).toEqual([15, 15, 6]);
-      expect(rows.filter(r => r.meta.unit !== 'attempt')[0].meta).toMatchObject({ batchChars: 36, batchCount: 3 });
+      expect(attemptRows.map(r => r.meta.chars)).toEqual([9, 9, 9, 9]);
+      expect(rows.filter(r => r.meta.unit !== 'attempt')[0].meta).toMatchObject({ batchChars: 36, batchCount: 4 });
       // …and the payload text itself is still nowhere in the row.
       expect(JSON.stringify(rows)).not.toContain(PAYLOAD_SENTINEL);
     } finally {
@@ -493,18 +493,21 @@ describe('embeddings — one vector space per instance (rotation is a migration,
   });
 });
 
-describe('embed batch shape — option (a): <= 5 rows AND <= 8,000 chars per outbound embedding request (2026-12-29)', () => {
+describe('embed batch shape — option (a): <= 3 rows AND <= 6,500 chars per outbound embedding request (2026-12-29)', () => {
   // 2026-12-29 unified_memory_embed_failed runaway (Fleet Supervisor decision):
   // the sovereign embed gateway queues for a slot and then
   // embeds upstream, so ONE outbound batch of 20 × ~1.4 KB (28 KB) measured
   // 16.22 s through the gate vs 10.34 s direct — past the 12 s
   // EMBED_ATTEMPT_TIMEOUT_MS ceiling — and a 429 burst followed every timeout.
   // The client batch shape is the controllable lever: cap each outbound HTTP
-  // request at 5 rows AND 8,000 chars, reusing splitEmbedBatches (no second
+  // request at 3 rows AND 6,500 chars, reusing splitEmbedBatches (no second
   // splitter) so order is preserved and a single oversized row stays intact
-  // (alone) instead of being dropped or truncated.
-  const EMBED_BATCH_ROW_CAP = 5;
-  const EMBED_BATCH_CHAR_CAP = 8_000;
+  // (alone) instead of being dropped or truncated. (2026-12-29 second retune:
+  // the gateway's own MICRO_BATCH_SIZE = 3 / MICRO_BATCH_MAX_CHARS = 6,500
+  // pass-through thresholds — a larger caller batch is re-split by the gateway
+  // into parallel slot consumers, so the caller caps mirror the gateway's.)
+  const EMBED_BATCH_ROW_CAP = 3;
+  const EMBED_BATCH_CHAR_CAP = 6_500;
 
   function captureBatches(opts?: { reverseItems?: boolean }) {
     const sent: string[][] = [];
@@ -524,7 +527,7 @@ describe('embed batch shape — option (a): <= 5 rows AND <= 8,000 chars per out
 
   const twentyRows = () => Array.from({ length: 20 }, (_, i) => `row-${String(i).padStart(2, '0')}-` + 'x'.repeat(1393));
 
-  test('20 × 1,400-char rows split into >= 4 outbound requests, each <= 5 rows AND <= 8,000 chars, order preserved and no row lost', async () => {
+  test('20 × 1,400-char rows split into >= 4 outbound requests, each <= 3 rows AND <= 6,500 chars, order preserved and no row lost', async () => {
     mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
     mockedResolve.mockImplementation(async () => ({ ...HUNG_TARGET, model: 'Qwen3-Embedding-8B' }));
     const sent = captureBatches({ reverseItems: true });
@@ -549,7 +552,7 @@ describe('embed batch shape — option (a): <= 5 rows AND <= 8,000 chars per out
     expect(rollup[0].meta).toMatchObject({ batchChars: 28_000, batchCount: sent.length, batchAttempts: sent.length, batchFailures: 0 });
   });
 
-  test('one oversized row (> 8,000 chars) stays intact and ALONE in its request — never dropped or truncated', async () => {
+  test('one oversized row (> 6,500 chars) stays intact and ALONE in its request — never dropped or truncated', async () => {
     mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
     mockedResolve.mockImplementation(async () => ({ ...HUNG_TARGET, model: 'Qwen3-Embedding-8B' }));
     const sent = captureBatches();
@@ -595,7 +598,7 @@ describe('embed batch shape — option (a): <= 5 rows AND <= 8,000 chars per out
 
     const out = await rag.embedTexts(rows);
 
-    const batches = 4; // 20 rows / 5 per request
+    const batches = 7; // 20 rows / 3 per request (ceil(20 / 3))
     expect(calls).toBe(batches + 1);     // one bounded retry on the first batch only
     expect(sent).toHaveLength(batches + 1);
     expect(sent[0]).toEqual(sent[1]);    // the retry re-sent the SAME bounded batch
@@ -614,7 +617,7 @@ describe('embed batch shape — option (a): <= 5 rows AND <= 8,000 chars per out
     expect(attempts[1].meta).toMatchObject({ ok: true, retried: true });
   });
 
-  test('the built-in DashScope lane uses the SAME splitter bound (<= 5 rows AND <= 8,000 chars per request)', async () => {
+  test('the built-in DashScope lane uses the SAME splitter bound (<= 3 rows AND <= 6,500 chars per request)', async () => {
     // No embeddings seat override -> the built-in DashScope lane.
     const sent = captureBatches();
     const rows = twentyRows();
