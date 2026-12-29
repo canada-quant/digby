@@ -248,6 +248,8 @@ const chat: NamespaceTranslation<typeof en> = {
   selfImprovementReverted: 'Annulé',
   selfImprovementRevertedToast: 'Modification de la compétence annulée',
   selfImprovementRevertFailed: 'Impossible d’annuler cette modification de compétence. Réessayez.',
+  selfImprovementLearningRevertedToast: 'Règle apprise retirée',
+  selfImprovementLearningRevertFailed: 'Impossible de retirer cette règle apprise. Réessayez.',
   selfImprovementManageSkills: 'Gérer les compétences',
 
   // Carte de questions de clarification structurées (ClarifyingQaCard)
