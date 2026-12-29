@@ -66,8 +66,8 @@ import { buildGuestAttachUrl, guestReconnectSessionId, onlineResyncDisabled, rec
 import { ESCALATION_REFUSAL_CODES, escalationRefusalFor } from '@/lib/depth-ux';
 import { mergeDeltaIntoParts } from '@/lib/reasoning-merge';
 import { trimTrailingTextParts, appendGuardMarkerParts, upsertTaskPartParts } from '@/lib/transcript-parts';
-import { TaskCardActionsContext, TaskResultSection, type TaskCardActions } from './TaskCard';
-import { TASK_EVENT_TYPE, applyTaskToMessages, findSessionResult, messagesHaveTask, mergeChildSessionIntoTask, parseTaskEvent, pendingTasksOf, tasksOfMessage } from '@/lib/task-card';
+import { TaskCard, TaskCardActionsContext, TaskResultSection, type TaskCardActions } from './TaskCard';
+import { TASK_EVENT_TYPE, applyTaskToMessages, findSessionResult, hoistedActiveTasksOf, isHoistedTaskOnlyParts, messagesHaveTask, mergeChildSessionIntoTask, parseTaskEvent, pendingTasksOf, tasksOfMessage } from '@/lib/task-card';
 import { imagePartFromFrame, videoPartFromFrame } from '@/lib/image-frame-part';
 // SEC-10 (2026-11-20): the module-level types, the transcript snapshot / stream-seq caches and the Overview
 // panel were split into sibling modules (pure moves): code-session-types.ts, code-session-snapshots.ts (module
@@ -88,7 +88,7 @@ export { OverviewPanel } from './CodeSessionOverviewPanel';
 const URGENT_PROGRESS_STAGES: ReadonlySet<string> = new Set(['zero-tool-gate', 'evidence-guard', 'leak', 'deadline', 'loop', 'resume', 'steer', 'event-log-degraded', 'truncated']);
 import { GmailDraftCard } from './gmail-draft-card';
 import {
-  AssistantParts, CodeTranscriptMarkdown,
+  AssistantParts, CodeTranscriptMarkdown, OmitTaskIdsContext,
   parseEmailDraft, extractEmailFromParts, extractGmailDraftFromParts, PlainEmailCard, PlainSourcesRow, PlainFollowUps, PlainModelCard, PlainMessageActions, UserMessageCopyButton, UserMessageVaultButton,
   UserMessageActions, UserMessageEditor,
 } from './code-transcript';
@@ -4740,6 +4740,15 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     ? live.parts.map(p => (p.type === 'text' ? { ...p, text: stripLiveTags(p.text || '') } : p))
     : live.parts;
   const liveCanvasStatus = plain && live.running ? describeLiveCanvasStream(live.parts) : null;
+  const visibleHistory = history.slice(Math.max(0, history.length - visibleCount));
+  // Active background tasks (`running` | `waiting_user`) carried by history
+  // rows hoist to the most recent bottom of the transcript so the user never
+  // has to scroll up past earlier replies to see what is running; once settled
+  // they return inline to their anchor message.
+  const { tasks: hoistedActiveTasks, taskIds: hoistedActiveTaskIds } = hoistedActiveTasksOf(
+    visibleHistory,
+    live.running ? liveRenderParts : undefined,
+  );
   // Composer run chrome (owner, prod 2026-09-27: a reload mid-answer reopened
   // the guest chat with the calm resume line AND the red Stop + "Digby is
   // replying — … Stop ends it." footer, although nothing was attached in that
@@ -4902,8 +4911,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 On run complete pendingSteerIds clears and the server-persisted
                 row takes its true chronological slot via reloadSession (echo ids
                 are `steer-*`/`tmp-*`, never colliding with server ids). */}
+            <OmitTaskIdsContext.Provider value={hoistedActiveTaskIds}>
             {(() => {
-              const slice = history.slice(Math.max(0, history.length - visibleCount));
+              const slice = visibleHistory;
               // Follow-up chips only under the LATEST answer (audit 2026-09-15,
               // the Claude/ChatGPT convention): stale suggestions under every
               // old turn read as clutter and invite replying to the past.
@@ -5013,6 +5023,17 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               if (sysKind) {
                 return <MachineWakeBlock key={m.id} kind={sysKind} origin={m.plainMeta?.origin} content={m.content} timeLabel={timeLabel ?? undefined} />;
               }
+              // When an assistant row's ONLY visible content is an active task
+              // currently hoisted to the bottom of the transcript (e.g. a bare
+              // whole-handoff stub), omit the empty row wrapper so no blank
+              // vertical gap sits above the hoisted task.
+              if (
+                m.role === 'assistant'
+                && isHoistedTaskOnlyParts(m.parts, hoistedActiveTaskIds)
+                && !m.plainMeta?.sources?.length
+                && !canvasesByAnswer?.get(m.id)?.length
+                && (!plain || (!extractEmailFromParts(m.parts || [], m.content).emailDraft && !extractGmailDraftFromParts(m.parts || [])))
+              ) return null;
               // Coding-session answer action row (ticket bd5b95b5): null ⇒ the bare stamp line.
               const codingRow = plain ? null : codingActionRowFor({ role: m.role, id: m.id, chatId, isKid, memberViewOnly });
               return (
@@ -5427,6 +5448,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 </MachineBundle>
               ) : item.kind === 'machineGroup' ? renderGroup(item) : renderHistoryRow(item.row));
             })()}
+            </OmitTaskIdsContext.Provider>
 
             {/* Live run */}
             {live.running && (
@@ -5504,6 +5526,18 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 {/* AGT-4: the private sign-in form / saved-login card a live browser run waits on. */}
                 <BrowserRunCards activity={browserActivity} />
                 {/* Sponsored slot REMOVED (todo 9a3e82af) — Digby is ad-free in-product. */}
+              </div>
+            )}
+
+            {/* Active background tasks (running / waiting_user) — rendered at
+                the most recent bottom of the transcript so ongoing research,
+                continuations, and sub-sessions stay visible where the user is
+                looking even as they read or keep chatting. */}
+            {hoistedActiveTasks.length > 0 && (
+              <div data-active-background-tasks className="w-full min-w-0 space-y-2">
+                {hoistedActiveTasks.map((t) => (
+                  <TaskCard key={t.taskId} task={t} />
+                ))}
               </div>
             )}
 

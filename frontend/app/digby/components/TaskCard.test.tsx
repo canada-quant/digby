@@ -9,6 +9,8 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { TaskCard, TaskCardActionsContext, TaskResultSection } from './TaskCard';
 import { AssistantParts } from './code-transcript';
 import {
@@ -150,5 +152,59 @@ describe('TaskResultSection — the sub-session Result block', () => {
     expect(filterRedundantHandoffParts([{ type: 'text', text: frWholeStub }, taskPart])).toEqual([taskPart]);
     expect(filterRedundantHandoffParts([{ type: 'text', text: frCutStub }, taskPart])).toEqual([taskPart]);
     expect(filterRedundantHandoffParts([{ type: 'text', text: frPartial }, taskPart])).toEqual([{ type: 'text', text: frPartial }, taskPart]);
+  });
+});
+
+describe('Subtle containerless TaskCard & bottom-hoisted active background tasks', () => {
+  it('renders without heavy outer box chrome or pill badge borders on running/done tasks', () => {
+    const runningHtml = withActions(payload({ kind: 'continuation', status: 'running', title: 'Researching in depth', childChatId: 'child-r' }));
+    expect(runningHtml).not.toContain('rounded-lg border');
+    expect(runningHtml).not.toContain('bg-muted/20');
+    expect(runningHtml).not.toContain('bg-muted/30');
+    expect(runningHtml).not.toContain('rounded-full border');
+    expect(runningHtml).toContain('dg-shimmer');
+    expect(runningHtml).toContain('dg-pulse');
+
+    const doneHtml = withActions(payload({ kind: 'continuation', status: 'done', title: 'Researching in depth', resultMessageId: 'msg-9', childChatId: 'child-r' }));
+    expect(doneHtml).not.toContain('rounded-lg border');
+    expect(doneHtml).not.toContain('bg-muted/20');
+    expect(doneHtml).not.toContain('rounded-full border');
+    expect(doneHtml).not.toContain('dg-pulse');
+  });
+
+  it('AssistantParts omits hoisted active taskIds inline while preserving prose and non-hoisted settled tasks', () => {
+    const running = payload({ taskId: 'active-1', kind: 'continuation', status: 'running' });
+    const settled = payload({ taskId: 'done-1', kind: 'continuation', status: 'done' });
+    const parts: MessagePart[] = [
+      { type: 'text', text: 'Quick take answer.' },
+      { type: 'task', task: running },
+      { type: 'task', task: settled },
+    ];
+    const html = renderToStaticMarkup(createElement(AssistantParts, { parts, omitTaskIds: new Set(['active-1']) }));
+    expect(html).toContain('Quick take answer.');
+    expect(html).not.toContain('data-task-id="active-1"');
+    expect(html).toContain('data-task-id="done-1"');
+
+    // A bare handoff-stub + hoisted-task message produces empty markup when omitted inline
+    const stubOnly = renderToStaticMarkup(createElement(AssistantParts, {
+      parts: [
+        { type: 'text', text: "This is taking a bit longer to look up, so I'm finishing it in the background and the full answer will be posted here as soon as it's ready." },
+        { type: 'task', task: running },
+      ],
+      omitTaskIds: new Set(['active-1']),
+    }));
+    expect(stubOnly).toBe('');
+  });
+
+  it('CodeSessionView hoists active background tasks to the bottom of the transcript', () => {
+    const view = readFileSync(fileURLToPath(new URL('./CodeSessionView.tsx', import.meta.url)), 'utf8');
+    expect(view).toContain('hoistedActiveTasksOf(');
+    expect(view).toContain('<OmitTaskIdsContext.Provider value={hoistedActiveTaskIds}>');
+    expect(view).toContain('data-active-background-tasks');
+    // Bottom active-task slot renders AFTER the live run block (at the most recent bottom)
+    const liveIdx = view.indexOf('{live.running && (');
+    const activeIdx = view.indexOf('data-active-background-tasks');
+    expect(liveIdx).toBeGreaterThan(-1);
+    expect(activeIdx).toBeGreaterThan(liveIdx);
   });
 });
