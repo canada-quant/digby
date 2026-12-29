@@ -9,9 +9,9 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  applyTaskToMessages, findSessionResult, formatBytes, formatDurationShort, formatSpend, isTaskPart,
-  mergeChildSessionIntoTask, messagesHaveTask, parseTaskEvent, pendingTasksOf, reduceTaskState, taskOfPart,
-  tasksOfMessage, type TaskEventPayload,
+  applyTaskToMessages, findSessionResult, formatBytes, formatDurationShort, formatSpend, hoistedActiveTasksOf,
+  isHoistedTaskOnlyParts, isTaskPart, mergeChildSessionIntoTask, messagesHaveTask, parseTaskEvent, pendingTasksOf,
+  reduceTaskState, taskOfPart, tasksOfMessage, type TaskEventPayload,
 } from './task-card';
 import { upsertTaskPartParts } from './transcript-parts';
 import { makeLegacyNormalizer, mapPlainMessages } from '@/app/digby/plain-session';
@@ -194,5 +194,52 @@ describe('copy helpers', () => {
     expect(formatBytes(348 * 1024)).toBe('348 KB');
     expect(formatBytes(1.2 * 1024 * 1024)).toBe('1.2 MB');
     expect(formatBytes(undefined)).toBe('');
+  });
+});
+
+describe('background task placement — hoisted to bottom while active, after prose on swapped complete', () => {
+  it('hoistedActiveTasksOf collects running/waiting tasks chronologically, skips settled tasks and live-stream duplicates', () => {
+    const tDone = payload({ taskId: 'done-1', status: 'done' });
+    const tOld = payload({ taskId: 'run-1', status: 'running', kind: 'continuation', title: 'Researching in depth' });
+    const tWait = payload({ taskId: 'wait-1', status: 'waiting_user', title: 'Need input' });
+    const tLive = payload({ taskId: 'live-1', status: 'running', title: 'Just spawned' });
+    const history = [
+      { parts: [text('Older'), taskPart(tDone)] },
+      { parts: [text('Quick take'), taskPart(tOld)] },
+      { parts: [text('Follow-up'), taskPart(tWait), taskPart(tLive)] },
+    ];
+    const { tasks, taskIds } = hoistedActiveTasksOf(history, [taskPart(tLive)]);
+    expect(tasks.map(t => t.taskId)).toEqual(['run-1', 'wait-1']);
+    expect([...taskIds]).toEqual(['run-1', 'wait-1']);
+  });
+
+  it('isHoistedTaskOnlyParts is true only for bare handoff-stub + hoisted-task rows, false when real prose or tool calls exist', () => {
+    const running = payload({ taskId: 'rc-1', kind: 'continuation', status: 'running' });
+    const hoisted = new Set(['rc-1']);
+    const stub: MessagePart = {
+      type: 'text',
+      text: "This is taking a bit longer to look up, so I'm finishing it in the background and the full answer will be posted here as soon as it's ready. Feel free to keep chatting in the meantime.",
+    };
+    expect(isHoistedTaskOnlyParts([stub, taskPart(running)], hoisted)).toBe(true);
+    expect(isHoistedTaskOnlyParts([taskPart(running)], hoisted)).toBe(true);
+    expect(isHoistedTaskOnlyParts([text('Short answer: yes.'), taskPart(running)], hoisted)).toBe(false);
+    expect(isHoistedTaskOnlyParts([{ type: 'tool_call', name: 'search_memory', args: {} } as any, taskPart(running)], hoisted)).toBe(false);
+    expect(isHoistedTaskOnlyParts([taskPart(running)], new Set(['other']))).toBe(false);
+  });
+
+  it('a swapped complete event (appended handoff line) keeps task parts AFTER the final answer text, never pinned above it', () => {
+    const n = makeLegacyNormalizer();
+    n('agent-activity', { kind: 'tool', name: 'search_memory', detail: 'qwen embed' });
+    n('agent-activity', { kind: 'tool_done', name: 'search_memory', size: 120 });
+    n('chunk', { content: 'Quick take: yes, there are newer Apache/MIT options.' });
+    n('task', payload({ taskId: 'rc-99', kind: 'continuation', status: 'running', title: 'Researching in depth' }));
+    const done = n('complete', {
+      finalText: "Quick take: yes, there are newer Apache/MIT options.\n\nI'm digging deeper into this in the background and will post the full findings here once they're ready.",
+    });
+    const types = ((done?.data.parts as MessagePart[]) || []).map(p => p.type);
+    const textIdx = types.indexOf('text');
+    const taskIdx = types.indexOf('task');
+    expect(textIdx).toBeGreaterThan(-1);
+    expect(taskIdx).toBeGreaterThan(textIdx);
   });
 });
