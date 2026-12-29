@@ -2,13 +2,14 @@
  * ENG-20 — skills Digby PROPOSES from its own runs (propose_skill), and the
  * owner's review of them (Account → Skills → Suggested).
  *
- * A PROPOSAL IS NEVER LIVE. It lands here as a pending draft with the chat it
- * came from (a link), the named agent that proposed it (if any) and its scan
- * result. Only `acceptSuggestion` turns it into a user skill — through
- * createUserSkill, so the save-time scan, the 50-skill cap and the name rules
- * apply exactly as to a skill the owner typed — and only then does it join the
- * agent's index. Reject keeps the row (status rejected) so the same proposal
- * is not made again silently.
+ * Attended adult runs auto-approve clean proposals directly into the owner's
+ * live skill library (`opts.autoApprove: true`, with fail-closed safety scans
+ * and SHA-256 revision rollback in `skill-ledger`), recording an `accepted`
+ * audit row here. Unattended or manual-review proposals (`opts.autoApprove`
+ * false/omitted) remain `pending` drafts until `acceptSuggestion` turns them
+ * into a user skill — through createUserSkill, so the save-time scan, the
+ * 50-skill cap and the name rules apply identically. Reject keeps the row
+ * (status rejected) so the same proposal is not made again silently.
  *
  * WHO CAN PROPOSE (enforced by the caller, skills/run-skills.ts, before this
  * runs): an attended run of an adult account — never an unattended run
@@ -24,7 +25,7 @@
 import prisma from '../../../config/database';
 import { AppError } from '../../../middleware/app-error';
 import { foldLine, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md';
-import { scanSkill } from './skill-scan';
+import { hasUnsafeAutoApproveFinding, scanSkill, UNSAFE_AUTO_APPROVE_CATEGORIES } from './skill-scan';
 import { SCAN_SELECT, SkillScanError, blockedMessage, scanResultDto, scanRowData, scanRowDto, type ScanSummaryDto } from './skill-scan-records';
 import { createUserSkill, updateUserSkill, type UserSkillDto } from './user-skills.service';
 import { storeDelete, storeGet, storePut } from '../memory/context-store';
@@ -406,6 +407,16 @@ export async function createSuggestionFromRun(
   const result = scanSkill({ name: input.name, description: input.description, body: `${input.body}${refBody}` });
   const scan = scanResultDto(result);
   if (result.verdict === 'block') return { ok: false, reason: 'blocked', message: blockedMessage(result, mode === 'patch' ? 'The proposed skill patch' : 'The proposed skill'), scan };
+  if (opts.autoApprove && hasUnsafeAutoApproveFinding(result)) {
+    const firstUnsafe = result.findings.find((f) => UNSAFE_AUTO_APPROVE_CATEGORIES.has(f.category));
+    const what = mode === 'patch' ? 'The proposed skill patch' : 'The proposed skill';
+    return {
+      ok: false,
+      reason: 'blocked',
+      message: `${what} was not saved: the safety scan flagged an unsafe instruction (${firstUnsafe?.message ?? 'unsafe pattern'}).`,
+      scan,
+    };
+  }
   const [taken, duplicate, pending] = await Promise.all([
     prisma.userSkill.findFirst({ where: { userId: ctx.userId, name: input.name }, select: { id: true } }),
     prisma.skillSuggestion.findFirst({ where: { userId: ctx.userId, name: input.name, status: 'pending' }, select: { id: true } }),

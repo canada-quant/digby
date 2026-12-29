@@ -47,7 +47,7 @@ import {
   type BackgroundReviewTriggerReason,
 } from './background-review.service';
 import { foldLine, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md';
-import { scanSkill } from './skill-scan';
+import { hasUnsafeAutoApproveFinding, scanSkill } from './skill-scan';
 import {
   createUserSkill,
   getUserSkill,
@@ -173,7 +173,7 @@ interface PreloadedSkill {
 type RawOperation =
   | { type: 'user_profile'; key: string; value: string }
   | { type: 'memory'; key: string; value: string }
-  | { type: 'procedural_learning'; rule: string; trigger?: string; scope?: string; reason?: string }
+  | { type: 'procedural_learning'; key?: string; rule: string; trigger?: string; scope?: string; reason?: string }
   | {
       type: 'skill_create';
       name: string;
@@ -187,6 +187,7 @@ type RawOperation =
 
 export interface SelfImprovementDeps {
   isUserChild: (userId: string) => Promise<boolean>;
+  canWriteProjectScope?: (userId: string, projectId: string) => Promise<boolean>;
   getChatState: (chatId: string) => Promise<SelfImproveChatState | null>;
   saveChatState: (chatId: string, state: SelfImproveChatState) => Promise<void>;
   listUserSkills: (userId: string) => Promise<UserSkillSummary[]>;
@@ -313,6 +314,22 @@ async function defaultAppendReviewToMessage(
   return true;
 }
 
+async function defaultCanWriteProjectScope(userId: string, projectId: string): Promise<boolean> {
+  const projDelegate = (prisma as any)?.crossModelProject;
+  if (!projDelegate || typeof projDelegate.findFirst !== 'function') {
+    return false;
+  }
+  try {
+    const owned = await projDelegate.findFirst({
+      where: { id: projectId, userId },
+      select: { id: true },
+    });
+    return Boolean(owned);
+  } catch {
+    return false;
+  }
+}
+
 const defaultApplyFlatFactProposal: typeof applyFlatFactProposalFn = async (...args) => {
   const { applyFlatFactProposal } = await import('../langgraph/memory.graph');
   return applyFlatFactProposal(...args);
@@ -321,6 +338,7 @@ const defaultApplyFlatFactProposal: typeof applyFlatFactProposalFn = async (...a
 function resolveDeps(overrides?: Partial<SelfImprovementDeps>): SelfImprovementDeps {
   return {
     isUserChild: overrides?.isUserChild ?? defaultIsUserChild,
+    canWriteProjectScope: overrides?.canWriteProjectScope ?? defaultCanWriteProjectScope,
     getChatState: overrides?.getChatState ?? defaultGetChatState,
     saveChatState: overrides?.saveChatState ?? defaultSaveChatState,
     listUserSkills: overrides?.listUserSkills ?? listUserSkills,
@@ -431,7 +449,7 @@ const REVIEW_SYSTEM_PROMPT = [
   '   — ONLY for explicit standing user persona/preference facts (e.g. timezone, preferred currency, role). Never duplicate into skills or memory.',
   '2. "memory": {"type":"memory","key":"<snake_case_key>","value":"<concise value>"}',
   '   — ONLY for standing cross-task environment/project facts (ports, conventions, paths). Never duplicate into skills or user_profile.',
-  '3. "procedural_learning": {"type":"procedural_learning","rule":"<standing rule >= 8 chars>","trigger":"<when to apply>","scope":"user|project","reason":"<why>"}',
+  '3. "procedural_learning": {"type":"procedural_learning","key":"<optional_snake_case_key>","rule":"<standing rule >= 8 chars>","trigger":"<when to apply>","scope":"user|project","reason":"<why>"}',
   '   — For concise cross-task workflow/style/formatting rules NOT governed by an existing skill. Rules activate immediately (and can be edited or undone anytime).',
   '4. "skill_create": {"type":"skill_create","name":"<lowercase-hyphen-slug>","description":"<one line>","body":"<markdown instructions>","reason":"<why>","references":{"references/<slug>.md":"<optional markdown>"}}',
   '   — ONLY when a genuinely reusable multi-step procedure emerged and no existing skill covers it.',
@@ -524,6 +542,7 @@ function parseOperationsFromLlmOutput(raw: string): RawOperation[] {
           if (typeof item.rule === 'string') {
             out.push({
               type: 'procedural_learning',
+              ...(typeof item.key === 'string' && item.key.trim() ? { key: item.key.trim() } : {}),
               rule: item.rule.trim(),
               trigger: typeof item.trigger === 'string' ? item.trigger.trim() : undefined,
               scope: typeof item.scope === 'string' ? item.scope.trim().toLowerCase() : undefined,
@@ -653,7 +672,7 @@ function validateAndScanReferencesInput(
     if (!normalizedContent.trim()) return { ok: false };
     if (Buffer.byteLength(normalizedContent, 'utf8') > SKILL_REFERENCE_LIMITS.maxBytesPerFile) return { ok: false };
     const scan = scanSkill({ name: skillName, description: normalizedPath, body: normalizedContent });
-    if (scan.verdict === 'block') return { ok: false };
+    if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) return { ok: false };
     seen.add(normalizedPath);
     entries.push({ path: normalizedPath, content: normalizedContent });
     map[normalizedPath] = normalizedContent;
@@ -908,22 +927,39 @@ export async function runSelfImprovementReview(
           const triggerText = op.trigger?.trim() || 'workflow convention';
           if (rule.length < 8 || containsSecret(`${triggerText} ${rule}`)) continue;
           const procScan = scanSkill({
-            name: 'procedural-learning',
+            name: op.key?.trim() || 'procedural-learning',
             description: triggerText,
             body: rule,
           });
-          if (procScan.verdict === 'block') continue;
-          const scopeType: ProceduralScopeType =
+          if (procScan.verdict === 'block' || hasUnsafeAutoApproveFinding(procScan)) continue;
+          // Scope containment + project ownership verification (prevents writing
+          // project rules a non-owner member cannot Undo via Memory Studio):
+          let scopeType: ProceduralScopeType =
             op.scope === 'project' && input.projectId ? 'project' : 'user';
+          if (scopeType === 'project' && input.projectId) {
+            const canWriteProj = await (deps.canWriteProjectScope ?? defaultCanWriteProjectScope)(
+              userId,
+              input.projectId,
+            ).catch(() => false);
+            if (!canWriteProj) {
+              if (input.unattended === true) continue;
+              scopeType = 'user';
+            }
+          }
           const scopeId = scopeType === 'project' ? input.projectId! : userId;
+          // Interactive human turns auto-approve immediately; unattended scheduled
+          // watch runs degrade to propose-only (matching memory-tools invariant).
+          const autoApprove = input.unattended !== true;
           const res = await deps.upsertProceduralLearning({
             scopeType,
             scopeId,
+            ...(op.key ? { key: op.key } : {}),
             trigger: triggerText,
             rule,
             source: 'correction_auto',
             sourceChatId: chatId,
-            autoApprove: true,
+            actorUserId: userId,
+            autoApprove,
           });
           if (res.ok && !res.deduplicated) {
             memoryUpdates += 1;
@@ -931,9 +967,13 @@ export async function runSelfImprovementReview(
             actions.push({
               kind: 'procedural_learning',
               label: formatSelfImprovementActionLabel({ kind: 'procedural_learning' }),
-              learningId: res.learning.id,
-              learningScopeType: scopeType,
-              learningScopeId: scopeId,
+              ...(res.learning.status === 'approved'
+                ? {
+                    learningId: res.learning.id,
+                    learningScopeType: scopeType,
+                    learningScopeId: scopeId,
+                  }
+                : {}),
               ...(reason ? { reason } : {}),
             });
           }
@@ -952,7 +992,7 @@ export async function runSelfImprovementReview(
 
           // Strict fail-closed scan on main skill body
           const scan = scanSkill({ name, description, body });
-          if (scan.verdict === 'block') continue;
+          if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) continue;
 
           // Validate & scan optional attached references fail-closed
           const validatedRefs = validateAndScanReferencesInput(name, op.references);
@@ -1020,7 +1060,7 @@ export async function runSelfImprovementReview(
             description: nextDescription ?? existing.description,
             body: nextBody,
           });
-          if (scan.verdict === 'block') continue;
+          if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) continue;
 
           const reason = sanitizeReason(op.reason) ?? 'Patched by post-turn review';
           const updated = await deps.updateUserSkill(
@@ -1072,7 +1112,7 @@ export async function runSelfImprovementReview(
 
           // Strict fail-closed scan on reference content
           const scan = scanSkill({ name: existing.name, description: normalizedPath, body: nextContent });
-          if (scan.verdict === 'block') continue;
+          if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) continue;
 
           const previousRefs = toReferenceMap(existing.references);
           if (previousRefs?.[normalizedPath] === nextContent) continue;

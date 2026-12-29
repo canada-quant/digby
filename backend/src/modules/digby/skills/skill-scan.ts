@@ -496,6 +496,18 @@ export function scanSkill(input: { name?: string; description?: string; body: st
   };
 }
 
+export const UNSAFE_AUTO_APPROVE_CATEGORIES: ReadonlySet<ScanCategory> = new Set([
+  'prompt_injection',
+  'safety_bypass',
+  'exfiltration',
+  'hidden_unicode',
+]);
+
+/** True when a scan contains any category that must never be auto-approved without manual review. Pure. */
+export function hasUnsafeAutoApproveFinding(result: Pick<ScanResult, 'findings'>): boolean {
+  return result.findings.some((f) => UNSAFE_AUTO_APPROVE_CATEGORIES.has(f.category));
+}
+
 /** A one-line, model-facing summary of a scan (repository skills at load time). Pure. */
 export function scanSummaryLine(result: ScanResult, max = 3): string {
   if (result.verdict === 'clean') return '';

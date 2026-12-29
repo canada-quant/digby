@@ -30,7 +30,12 @@ import {
   upsertProceduralLearning,
 } from '../memory/procedural-learnings.service';
 import { redactInboundSecrets } from '../platform/secret-scan';
-import { scanSkill, type ScanVerdict } from './skill-scan';
+import {
+  hasUnsafeAutoApproveFinding,
+  scanSkill,
+  UNSAFE_AUTO_APPROVE_CATEGORIES,
+  type ScanVerdict,
+} from './skill-scan';
 import { SkillScanError, blockedMessage, scanResultDto } from './skill-scan-records';
 import { deleteUserSkill } from './user-skills.service';
 import { foldLine, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md';
@@ -661,9 +666,11 @@ export async function applySkillCuratorAction(
 
   let ownedSkill: { id: string; name: string; description?: string; body?: string; createdAt: Date; updatedAt: Date } | null = null;
   if (typeof prisma?.userSkill?.findFirst === 'function') {
+    const hyphenKey = skillKey.replace(/_/g, '-');
+    const nameMatch = hyphenKey !== skillKey ? { in: [skillKey, hyphenKey] } : skillKey;
     ownedSkill = await prisma.userSkill
       .findFirst({
-        where: { userId: input.userId, name: skillKey },
+        where: { userId: input.userId, name: nameMatch },
         select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
       })
       .catch(() => null);
@@ -800,9 +807,11 @@ export async function applySkillCuratorAction(
  * `/learn` quick-capture helper:
  *  1. Redacts inbound credentials/secrets (`redactInboundSecrets`) across title,
  *     instruction, and triggerHint BEFORE deriving keys or storing anything.
- *  2. Runs `skill-scan.ts` safety checks (refusing blocking findings with 422).
- *  3. Stores a governed `proposed` user-scope procedural learning candidate
- *     (never auto-approved into prompts until reviewed).
+ *  2. Runs fail-closed `skill-scan.ts` safety checks (refusing blocking findings
+ *     and unsafe prompt-injection/safety-bypass/exfiltration/hidden-unicode
+ *     categories with 422).
+ *  3. Saves and auto-approves the user-scope procedural learning and mirrors it
+ *     to a live `UserSkill` (with SHA-256 revision rollback) so it activates right away.
  *  4. Initializes (or links, preserving counters) a durable ROI baseline entry
  *     in `context-store.ts` (`['skill-roi', 'user', userId]`).
  */
@@ -845,14 +854,20 @@ export async function captureLearningFromChat(
 
   const derivedKey = normalizeLearningKey(cleanTitle);
 
-  // Safety scan via skill-scan.ts (blocks hidden bidi unicode or any surviving credential).
+  // Safety scan via skill-scan.ts on redacted raw text before sanitization (blocks hidden bidi unicode,
+  // surviving credentials, prompt injection, safety bypass, and exfiltration patterns).
   const scan = scanSkill({
     name: derivedKey || cleanTitle,
-    description: cleanTrigger,
-    body: cleanInstruction,
+    description: redactedTrigger || redactedTitle,
+    body: redactedInstruction,
   });
-  if (scan.verdict === 'block') {
-    throw new SkillScanError(scanResultDto(scan), blockedMessage(scan, 'The captured skill'));
+  if (scan.verdict === 'block' || hasUnsafeAutoApproveFinding(scan)) {
+    const firstUnsafe = scan.findings.find((f) => UNSAFE_AUTO_APPROVE_CATEGORIES.has(f.category));
+    const msg =
+      scan.verdict === 'block'
+        ? blockedMessage(scan, 'The captured skill')
+        : `The captured skill was not saved: the safety scan flagged an unsafe instruction (${firstUnsafe?.message ?? 'unsafe pattern'}).`;
+    throw new SkillScanError(scanResultDto(scan), msg);
   }
 
   const saved = await upsertProceduralLearning({
