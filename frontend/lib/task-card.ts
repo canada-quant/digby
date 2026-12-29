@@ -187,6 +187,60 @@ export function pendingTasksOf(messages: ReadonlyArray<{ parts?: MessagePart[] }
 }
 
 /**
+ * Active tasks (`running` | `waiting_user`) carried by rendered history rows
+ * that hoist to the most recent bottom of the transcript so the user never has
+ * to scroll up past earlier replies to follow live background work. Any taskId
+ * already rendered inside the live run stream (`liveParts`) is excluded so
+ * every task renders ONCE. Returned in chronological (oldest → newest) order
+ * so the most recently started background task sits closest to the composer.
+ * Pure.
+ */
+export function hoistedActiveTasksOf(
+  history: ReadonlyArray<{ parts?: MessagePart[] }>,
+  liveParts?: ReadonlyArray<MessagePart>,
+): { tasks: TaskEventPayload[]; taskIds: ReadonlySet<string> } {
+  const inLive = new Set<string>();
+  if (Array.isArray(liveParts)) {
+    for (const t of tasksOfMessage(liveParts as MessagePart[])) inLive.add(t.taskId);
+  }
+  const byId = new Map<string, TaskEventPayload>();
+  for (const row of history) {
+    for (const t of tasksOfMessage(row.parts)) {
+      if (!taskPending(t) || inLive.has(t.taskId)) continue;
+      byId.set(t.taskId, t);
+    }
+  }
+  return { tasks: Array.from(byId.values()), taskIds: new Set(byId.keys()) };
+}
+
+/**
+ * True when a message's ONLY visible parts are active tasks currently hoisted
+ * to the bottom of the transcript (plus any dropped handoff-stub text). Lets
+ * the transcript skip an empty row wrapper so no phantom vertical gap appears
+ * above the hoisted bottom task. Pure.
+ */
+export function isHoistedTaskOnlyParts(
+  parts: ReadonlyArray<MessagePart> | undefined,
+  hoistedTaskIds: ReadonlySet<string>,
+): boolean {
+  if (!Array.isArray(parts) || !parts.length || hoistedTaskIds.size === 0) return false;
+  const filtered = filterRedundantHandoffParts(parts);
+  let sawHoistedTask = false;
+  for (const p of filtered) {
+    if (!p) continue;
+    if (isTaskPart(p)) {
+      if (!hoistedTaskIds.has(p.task.taskId)) return false;
+      sawHoistedTask = true;
+      continue;
+    }
+    if (p.type === 'reasoning') continue;
+    if (p.type === 'text' && !(p.text || '').trim()) continue;
+    return false;
+  }
+  return sawHoistedTask;
+}
+
+/**
  * The sub-session view's RESULT section source: the newest assistant row's
  * task card that is settled (done / failed) — or, absent a card, a settled
  * task the row's metadata carries (`metadata.task`, the hand-off branch's

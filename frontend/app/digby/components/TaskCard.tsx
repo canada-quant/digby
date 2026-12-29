@@ -1,34 +1,31 @@
 'use client';
 
 /**
- * TaskCard — the ONE live card for a task's lifecycle in the chat it was
- * asked in (cohesive chat, 2026-09-28; contract lib/task-card.ts, backend
+ * TaskCard — the ONE live status surface for a task's lifecycle in the chat it
+ * was asked in (cohesive chat, 2026-09-28; contract lib/task-card.ts, backend
  * twin chat-agent/task-events.ts). It replaces prose like "Deck build is
  * staged and waiting on your one click" with harness facts only:
  *
- *   title · kind badge (Continuing / Sub-session / Scheduled) · status pill
- *   (Working / Done / Failed / Waiting for you) · steps done/total · receipts
- *   ok/total · spend · started + elapsed (a live clock while running) · the
- *   harness ETA text when present · on done the artifacts (files with
- *   download links, PRs, canvases) + "Open result" (jumps to the result
- *   message) · on waiting_user the question the harness relayed + "Reply
- *   below" (focuses the composer).
+ *   status glyph · title · kind · status · clock (+ steps / receipts / spend /
+ *   ETA in full debug mode) · deliverables (files, PRs, canvases) · lightweight
+ *   inline actions.
  *
- * Rendered as a transcript PART (AssistantParts) so the live stream, the
- * reloaded row and the guest-resume path all show the same card. Actions come
- * from TaskCardActionsContext (the session view provides them); with no
- * provider the card is inert but complete (SSR / tests).
+ * Styled as a clean, containerless inline trace (no heavy bordered card chrome
+ * or noisy pill badges) so background work reads naturally alongside Digby's
+ * ThinkingBlock and minimal activity lines. Active (`running` / `waiting_user`)
+ * tasks hoist to the most recent bottom of the transcript in CodeSessionView
+ * and settle back inline once done or failed.
  *
  * TaskResultSection is the sub-session view's "Result" block: the same
- * artifacts + links at the top of a finished session instead of only a dry
- * status line.
+ * artifacts + links at the top of a finished session, matching the same quiet
+ * hairline aesthetic.
  */
 
 import { createContext, useContext, useEffect, useState } from 'react';
 import { useMinimalView } from '@/lib/view-mode';
 import {
-  ArrowDownToLine, Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, FileText,
-  GitPullRequest, HelpCircle, LayoutTemplate, Loader2, MessageSquare, Repeat, Workflow,
+  ArrowDownToLine, ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, ExternalLink, FileText,
+  GitPullRequest, HelpCircle, LayoutTemplate, MessageSquare,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
@@ -61,28 +58,38 @@ function ElapsedSince({ since }: { since: string }) {
   return <>{formatDurationShort(now - start)}</>;
 }
 
-function KindBadge({ kind }: { kind: TaskEventPayload['kind'] }) {
-  const Icon = kind === 'session' ? Workflow : kind === 'schedule' ? Repeat : MessageSquare;
+function StatusGlyph({ status }: { status: TaskEventPayload['status'] }) {
+  if (status === 'running') {
+    return (
+      <span className="flex size-3.5 shrink-0 items-center justify-center" aria-hidden>
+        <span className="dg-pulse size-1.5 rounded-full bg-ink-2" />
+      </span>
+    );
+  }
+  if (status === 'done') return <Check className="size-3.5 shrink-0 text-ok" aria-hidden />;
+  if (status === 'failed') return <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden />;
+  return <HelpCircle className="size-3.5 shrink-0 text-warn-ink" aria-hidden />;
+}
+
+function KindLabel({ kind }: { kind: TaskEventPayload['kind'] }) {
   return (
-    <span data-task-kind={kind} className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/30 px-2 h-5 text-[10px] font-medium text-muted-foreground select-none">
-      <Icon className="size-2.5" />
+    <span data-task-kind={kind} className="text-[11.5px] text-ink-3 select-none">
       {TASK_KIND_LABEL[kind]}
     </span>
   );
 }
 
-function StatusPill({ status }: { status: TaskEventPayload['status'] }) {
-  const base = 'inline-flex items-center gap-1 rounded-full border px-2 h-5 text-[10px] font-medium select-none';
+function StatusLabel({ status }: { status: TaskEventPayload['status'] }) {
   if (status === 'running') {
-    return <span data-task-status="running" className={cn(base, 'border-line bg-hover text-ink-2')}><Loader2 className="size-2.5 animate-spin" />{TASK_STATUS_LABEL.running}</span>;
+    return <span data-task-status="running" className="text-[11.5px] text-ink-3 select-none">{TASK_STATUS_LABEL.running}</span>;
   }
   if (status === 'done') {
-    return <span data-task-status="done" className={cn(base, 'border-success-border bg-success-soft text-success-strong')}><Check className="size-2.5" />{TASK_STATUS_LABEL.done}</span>;
+    return <span data-task-status="done" className="text-[11.5px] text-ok select-none">{TASK_STATUS_LABEL.done}</span>;
   }
   if (status === 'failed') {
-    return <span data-task-status="failed" className={cn(base, 'border-destructive/50 bg-destructive/10 text-destructive')}><CircleAlert className="size-2.5" />{TASK_STATUS_LABEL.failed}</span>;
+    return <span data-task-status="failed" className="text-[11.5px] text-destructive select-none">{TASK_STATUS_LABEL.failed}</span>;
   }
-  return <span data-task-status="waiting_user" className={cn(base, 'border-warn/70 bg-warn/10 text-warn-ink dark:border-warn/60')}><HelpCircle className="size-2.5" />{TASK_STATUS_LABEL.waiting_user}</span>;
+  return <span data-task-status="waiting_user" className="text-[11.5px] font-medium text-warn-ink select-none">{TASK_STATUS_LABEL.waiting_user}</span>;
 }
 
 function ArtifactIcon({ kind }: { kind: TaskArtifact['kind'] }) {
@@ -102,11 +109,11 @@ export function TaskArtifactList({ artifacts, className }: { artifacts: TaskArti
           <>
             <ArtifactIcon kind={a.kind} />
             <span className="truncate min-w-0">{a.name}</span>
-            {size && <span className="shrink-0 text-[10px] text-muted-foreground/80 tabular-nums">{size}</span>}
+            {size && <span className="shrink-0 text-[10.5px] text-ink-3/80 tabular-nums">{size}</span>}
           </>
         );
         if (!a.url) {
-          return <li key={`${a.kind}:${a.name}:${i}`} className="flex items-center gap-1.5 text-xs text-foreground/80 min-w-0">{label}</li>;
+          return <li key={`${a.kind}:${a.name}:${i}`} className="flex items-center gap-1.5 text-xs text-ink-2 min-w-0">{label}</li>;
         }
         const external = a.kind === 'pr' || /^https?:\/\//i.test(a.url);
         return (
@@ -138,7 +145,8 @@ export function TaskCard({ task }: TaskCardProps) {
   const minimal = useMinimalView();
   const running = task.status === 'running';
   const waiting = task.status === 'waiting_user';
-  const settled = task.status === 'done' || task.status === 'failed';
+  const failed = task.status === 'failed';
+  const settled = task.status === 'done' || failed;
   const spend = formatSpend(task.spendUsd);
   const started = Date.parse(task.startedAt);
   const updated = Date.parse(task.updatedAt);
@@ -146,76 +154,127 @@ export function TaskCard({ task }: TaskCardProps) {
   const startedLabel = Number.isFinite(started) ? new Date(started).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
   const showArtifacts = task.artifacts.length > 0;
 
+  const hasDebugFacts = !minimal && (
+    task.steps.total > 0 || task.receipts.total > 0 || !!spend || (!!task.etaText && !settled)
+  );
+  const hasChildLink = Boolean(task.childChatId && typeof actions.openChat === 'function');
+  const hasHeaderLinks = Boolean(task.resultMessageId || hasChildLink);
+  const hasBody = hasDebugFacts || Boolean(task.note) || showArtifacts || waiting;
+  const accentBar = waiting || failed;
+
   return (
     <div
       data-task-card={task.status}
       data-task-id={task.taskId}
       className={cn(
-        'my-2 rounded-lg border p-3 text-xs',
-        waiting ? 'border-warn/60 bg-warn/10 dark:bg-warn/8' : task.status === 'failed' ? 'border-destructive/40 bg-destructive/6 dark:bg-destructive/8' : 'border-border/70 bg-muted/20',
+        'my-1.5 py-0.5 font-sans text-[12.5px] leading-5 [contain:layout_style]',
+        waiting && 'border-l-2 border-warn/70 pl-3',
+        failed && 'border-l-2 border-destructive/60 pl-3',
       )}
     >
-      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-        <span className="font-medium text-foreground truncate min-w-0 flex-1 basis-40" title={task.title}>{task.title}</span>
-        <KindBadge kind={task.kind} />
-        <StatusPill status={task.status} />
-      </div>
-
-      {/* Harness facts row — every number here is the server's, never the model's. */}
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground tabular-nums">
-        {!minimal && task.steps.total > 0 && <span data-task-steps>Steps {task.steps.done}/{task.steps.total}</span>}
-        {!minimal && task.receipts.total > 0 && <span data-task-receipts>Receipts {task.receipts.ok}/{task.receipts.total}</span>}
-        {!minimal && spend && <span data-task-spend>{spend}</span>}
+      {/* Compact single-line header — subtle status glyph, title, muted metadata, and ghost inline actions. */}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+        <StatusGlyph status={task.status} />
+        <span
+          className={cn(
+            'truncate min-w-0 text-[13px] font-medium leading-5',
+            running ? 'dg-shimmer' : 'text-ink-2',
+          )}
+          title={task.title}
+        >
+          {task.title}
+        </span>
+        <span className="text-ink-3/50 select-none" aria-hidden>·</span>
+        <KindLabel kind={task.kind} />
+        <span className="text-ink-3/50 select-none" aria-hidden>·</span>
+        <StatusLabel status={task.status} />
         {startedLabel && (
-          <span data-task-clock>
-            Started {startedLabel}
-            {running && <> · <ElapsedSince since={task.startedAt} /></>}
-            {took && <> · took {took}</>}
-          </span>
+          <>
+            <span className="text-ink-3/50 select-none" aria-hidden>·</span>
+            <span data-task-clock className="inline-flex items-center gap-1 text-[11.5px] text-ink-3 tabular-nums select-none">
+              <span>Started {startedLabel}</span>
+              {running && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span className="inline-block min-w-[3.2ch]"><ElapsedSince since={task.startedAt} /></span>
+                </>
+              )}
+              {took && (
+                <>
+                  <span aria-hidden>·</span>
+                  <span>took {took}</span>
+                </>
+              )}
+            </span>
+          </>
         )}
-        {!minimal && task.etaText && !settled && <span data-task-eta className="text-foreground/80">{task.etaText}</span>}
+        {hasHeaderLinks && (
+          <div className="ml-auto flex flex-wrap items-center gap-2 pl-2">
+            {task.resultMessageId && (
+              <button
+                type="button"
+                data-task-action="open-result"
+                onClick={() => { if (task.resultMessageId) actions.openResult?.(task.resultMessageId); }}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] font-medium text-ink-2 hover:bg-hover/70 hover:text-ink transition-colors cursor-pointer"
+              >
+                <ChevronDown className="size-3 shrink-0" />
+                {OPEN_RESULT_LABEL}
+              </button>
+            )}
+            {hasChildLink && (
+              <button
+                type="button"
+                data-task-action="open-session"
+                onClick={() => { if (task.childChatId) actions.openChat?.(task.childChatId); }}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11.5px] text-ink-3 hover:bg-hover/70 hover:text-ink transition-colors cursor-pointer"
+              >
+                {OPEN_SESSION_LABEL}
+                <ArrowUpRight className="size-3 shrink-0 opacity-75" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* A note the harness attached — for waiting_user it is the question itself. */}
-      {task.note && (
-        <div data-task-note className={cn('mt-2 whitespace-pre-wrap break-words leading-relaxed', waiting ? 'text-foreground' : 'text-muted-foreground')}>
-          {task.note}
-        </div>
-      )}
+      {/* Subtle hairline trace branch — aligns directly beneath the status glyph (zero outer box). */}
+      {hasBody && (
+        <div className={cn('mt-1 space-y-1', !accentBar && 'ml-[6.5px] border-l border-line/70 pl-3.5')}>
+          {/* Full-view harness telemetry — every number here is the server's, never the model's. */}
+          {hasDebugFacts && (
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-ink-3 tabular-nums">
+              {task.steps.total > 0 && <span data-task-steps>Steps {task.steps.done}/{task.steps.total}</span>}
+              {task.receipts.total > 0 && <span data-task-receipts>Receipts {task.receipts.ok}/{task.receipts.total}</span>}
+              {spend && <span data-task-spend>{spend}</span>}
+              {task.etaText && !settled && <span data-task-eta className="text-ink-2">{task.etaText}</span>}
+            </div>
+          )}
 
-      {showArtifacts && <TaskArtifactList artifacts={task.artifacts} className="mt-2" />}
+          {/* A note the harness attached — for waiting_user it is the question itself. */}
+          {task.note && (
+            <div
+              data-task-note
+              className={cn(
+                'whitespace-pre-wrap break-words leading-snug',
+                running ? 'text-[12.5px] text-ink-3' : waiting ? 'text-[12.5px] text-ink' : failed ? 'text-[12.5px] text-destructive/90' : 'text-[12px] text-ink-3',
+              )}
+            >
+              {task.note}
+            </div>
+          )}
 
-      {(waiting || task.resultMessageId || task.childChatId) && (
-        <div className="mt-2 flex flex-wrap gap-1.5">
+          {showArtifacts && <TaskArtifactList artifacts={task.artifacts} className="pt-0.5" />}
+
           {waiting && (
-            <button
-              type="button"
-              data-task-action="reply"
-              onClick={() => actions.focusComposer?.()}
-              className="inline-flex items-center gap-1 rounded-md bg-send px-2.5 py-1 text-[11px] font-medium text-send-ink hover:bg-send/90 transition-colors"
-            >
-              <MessageSquare className="size-3" /> {REPLY_BELOW_LABEL}
-            </button>
-          )}
-          {task.resultMessageId && (
-            <button
-              type="button"
-              data-task-action="open-result"
-              onClick={() => { if (task.resultMessageId) actions.openResult?.(task.resultMessageId); }}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-muted transition-colors"
-            >
-              <ChevronDown className="size-3" /> {OPEN_RESULT_LABEL}
-            </button>
-          )}
-          {task.childChatId && actions.openChat && (
-            <button
-              type="button"
-              data-task-action="open-session"
-              onClick={() => { if (task.childChatId) actions.openChat?.(task.childChatId); }}
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 text-[11px] text-muted-foreground hover:bg-muted transition-colors"
-            >
-              <Workflow className="size-3" /> {OPEN_SESSION_LABEL}
-            </button>
+            <div className="pt-1">
+              <button
+                type="button"
+                data-task-action="reply"
+                onClick={() => actions.focusComposer?.()}
+                className="inline-flex items-center gap-1 rounded-full bg-send px-3 py-1 text-[11.5px] font-medium text-send-ink hover:bg-send/90 transition-colors cursor-pointer"
+              >
+                <MessageSquare className="size-3" /> {REPLY_BELOW_LABEL}
+              </button>
+            </div>
           )}
         </div>
       )}
