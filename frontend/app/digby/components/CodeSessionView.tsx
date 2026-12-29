@@ -114,7 +114,8 @@ import SchedulesSection from './SchedulesSection';
 import { ResizeHandle } from '@/components/ui/custom/resize-handle';
 import { useResizable } from '@/lib/use-resizable';
 import { usePolling } from '@/lib/use-polling';
-import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN } from './ChatComposer';
+import ChatComposer, { COMPOSER_TOOL_BTN } from './ChatComposer';
+import ComposerAttachMenu from './ComposerAttachMenu';
 import GhostComposerToggle from './GhostComposerToggle';
 import ChatModelPicker from './ChatModelPicker';
 // CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
@@ -170,7 +171,7 @@ import { useMinimalView, isMinimalHidden, minimalNoteLabel, groupMinimalNotes } 
 import { MinimalNoteLine } from './MinimalNoteLine';
 
 import {
-  Plus, Loader2, FolderGit2, FolderUp, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, CalendarClock,
+  Loader2, FolderGit2, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, CalendarClock,
   FileText, Mic, MicOff, Brain, Globe, LayoutDashboard, Network,
 } from 'lucide-react';
 
@@ -5871,20 +5872,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   callers (optionalAuthenticate → ownerUserId null) and the
                   chatless /stream send carries uploadId params, so nothing
                   about the posture was backend-enforced. */}
-              <button type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className={COMPOSER_ATTACH_BTN}
-                title={plain ? tComposer('addFiles') : tComposer('addFilesCoding')}
-                aria-label={tComposer('attachFiles')}>
-                <Plus className="size-[17px]" strokeWidth={1.75} />
-              </button>
-              <button type="button"
-                onClick={() => folderInputRef.current?.click()}
-                className={COMPOSER_TOOL_BTN}
-                title={tComposer('addFolder')}
-                aria-label={tComposer('attachFolder')}>
-                <FolderUp className="size-[16px]" strokeWidth={1.75} />
-              </button>
+              {/* ONE attach control opening the shared menu (Upload files ·
+                  Upload folder) — no separate folder icon in the toolbar;
+                  drag-and-drop folders/ZIP still work. */}
+              <ComposerAttachMenu
+                onPickFiles={() => fileInputRef.current?.click()}
+                onPickFolder={() => folderInputRef.current?.click()}
+                filesTitle={plain ? tComposer('addFiles') : tComposer('addFilesCoding')}
+              />
               {/* Ghost mode (2026-10-22) — the ONE ghost toggle beside the
                   composer (integ/ghost-composer: #1897's signed-in toggle and
                   the feat/ghost-composer-toggle branch merged into this one
