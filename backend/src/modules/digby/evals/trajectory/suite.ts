@@ -11,26 +11,67 @@ import { passHatK, type TrialGrade, type TrialOutcome } from './graders';
 
 export const EVAL_DIR = __dirname;
 export const CASES_DIR = path.join(__dirname, 'cases');
+export const PERSONAL_AGENT_CASES_DIR = path.join(CASES_DIR, 'personal-agent');
+export const MODERN_HARNESS_CASES_DIR = path.join(CASES_DIR, 'modern-harness');
+export const TRAJECTORY_SUITES = ['incidents', 'personal-agent', 'modern-harness'] as const;
+export type TrajectorySuiteName = (typeof TRAJECTORY_SUITES)[number];
+export const PERSONAL_AGENT_CATEGORIES = [
+  'authority-privacy',
+  'commitments-idempotency',
+  'multi-source-steering',
+  'browser-external-audit',
+] as const;
+export type PersonalAgentCategory = (typeof PERSONAL_AGENT_CATEGORIES)[number];
 export const JUDGE_LABELS_FILE = path.join(__dirname, 'judge-labels.json');
 export const BASELINE_FILE = path.join(__dirname, 'baseline.json');
 
+export interface LoadCasesOptions {
+  /** Walk subdirectories recursively (default false to keep the flat frozen-incident suite unchanged). */
+  recursive?: boolean;
+}
+
+function collectCaseFiles(dir: string, recursive: boolean, prefix = ''): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  const out: string[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith('_')) continue;
+    const rel = prefix ? path.posix.join(prefix, entry.name) : entry.name;
+    if (entry.isDirectory()) {
+      if (recursive) out.push(...collectCaseFiles(path.join(dir, entry.name), true, rel));
+    } else if (entry.isFile() && entry.name.endsWith('.json')) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
 /** Load + validate every case file (files starting with "_" are templates and skipped). Throws on the first invalid file. */
-export function loadCases(dir = CASES_DIR, filter?: string[]): TrajectoryCase[] {
-  const r = loadCasesReport(dir, filter);
+export function loadCases(dir = CASES_DIR, filter?: string[], opts?: LoadCasesOptions): TrajectoryCase[] {
+  const r = loadCasesReport(dir, filter, opts);
   if (r.errors.length) throw new Error(r.errors[0].message);
   return r.cases;
 }
 
 /** Load every case file, collecting (not throwing) per-file errors — the suite turns each into a failing test. */
-export function loadCasesReport(dir = CASES_DIR, filter?: string[]): { cases: TrajectoryCase[]; errors: Array<{ file: string; message: string }> } {
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json') && !f.startsWith('_')).sort();
+export function loadCasesReport(
+  dir = CASES_DIR,
+  filter?: string[],
+  opts?: LoadCasesOptions,
+): { cases: TrajectoryCase[]; errors: Array<{ file: string; message: string }> } {
+  const files = collectCaseFiles(dir, opts?.recursive === true).sort();
   const cases: TrajectoryCase[] = [];
   const errors: Array<{ file: string; message: string }> = [];
+  const seenIds = new Set<string>();
   for (const f of files) {
     try {
-      const raw = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      const fullPath = path.join(dir, ...f.split('/'));
+      const raw = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
       const c = parseTrajectoryCase(raw, f);
-      if (`${c.id}.json` !== f) throw new Error(`trajectory case ${f}: id "${c.id}" must match the file name`);
+      const base = path.posix.basename(f);
+      if (`${c.id}.json` !== base) throw new Error(`trajectory case ${f}: id "${c.id}" must match the file name`);
+      if (seenIds.has(c.id)) throw new Error(`trajectory case ${f}: duplicate case id "${c.id}"`);
+      seenIds.add(c.id);
       if (filter?.length && !filter.includes(c.id)) continue;
       cases.push(c);
     } catch (err: any) {
@@ -47,15 +88,51 @@ export function loadCasesReport(dir = CASES_DIR, filter?: string[]): { cases: Tr
  */
 export function builtInForSpec(spec: string | undefined | null): string {
   const s = String(spec ?? '').trim();
-  if (!s) return 'glm-5.3';
+  if (!s) return 'deepseek-flash';
   if (!s.includes(':')) return s;
   const id = s.slice(s.indexOf(':') + 1).toLowerCase();
   if (/glm-?5(\.\d+)?-?flash/.test(id)) return 'glm-5.3-flash';
   if (/glm/.test(id)) return 'glm-5.3';
-  if (/kimi|moonshot/.test(id)) return 'kimi-k3';
-  if (/deepseek/.test(id)) return 'deepseek-flash';
+  if (/k3\.1|kimi|moonshot/.test(id)) return 'kimi-k3';
+  if (/deepseek|digby-dart|dart-1/.test(id)) return 'deepseek-flash';
+  if (/qwen.*max/.test(id)) return 'qwen3.6-27b';
   if (/qwen.*flash/.test(id)) return 'qwen3.6-flash';
-  return 'glm-5.3';
+  if (/qwen/.test(id)) return 'qwen3.6-27b';
+  return 'deepseek-flash';
+}
+
+/** EVAL_SUITES="incidents,personal-agent,modern-harness" or "all" → ordered unique suite list. */
+export function suitesFromEnv(v?: string): TrajectorySuiteName[] {
+  const s = (v ?? '').trim().toLowerCase();
+  if (!s || s === 'all') return [...TRAJECTORY_SUITES];
+  const out: TrajectorySuiteName[] = [];
+  for (const part of s.split(',').map((x) => x.trim()).filter(Boolean)) {
+    if ((TRAJECTORY_SUITES as readonly string[]).includes(part) && !out.includes(part as TrajectorySuiteName)) {
+      out.push(part as TrajectorySuiteName);
+    }
+  }
+  return out.length ? out : [...TRAJECTORY_SUITES];
+}
+
+/** Load cases across one or more named trajectory suites (`incidents`, `personal-agent`, `modern-harness`). */
+export function loadCasesForSuites(suites: readonly TrajectorySuiteName[], filter?: string[]): TrajectoryCase[] {
+  const out: TrajectoryCase[] = [];
+  const seen = new Set<string>();
+  for (const suite of suites) {
+    const dir = suite === 'incidents'
+      ? CASES_DIR
+      : suite === 'personal-agent'
+        ? PERSONAL_AGENT_CASES_DIR
+        : MODERN_HARNESS_CASES_DIR;
+    const recursive = suite !== 'incidents';
+    for (const c of loadCases(dir, filter, { recursive })) {
+      if (!seen.has(c.id)) {
+        seen.add(c.id);
+        out.push(c);
+      }
+    }
+  }
+  return out;
 }
 
 /** EVAL_CASES="a,b" → ['a','b']; blank / 'all' → undefined. */

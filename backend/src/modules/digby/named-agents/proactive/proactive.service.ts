@@ -272,6 +272,9 @@ export async function actOnFinding(viewer: NamedAgentViewer, agentId: string, fi
   }
   const { count } = await prisma.namedAgentFinding.updateMany({ where: { id: findingId, agentId, ownerId }, data });
   if (count === 0) throw new AppError(404, 'Finding not found');
+  void import('../../memory/commitments-cache')
+    .then((m) => m.invalidateCommitmentsCacheForUser?.(ownerId))
+    .catch(() => {});
   const updated = await prisma.namedAgentFinding.findFirst({ where: { id: findingId, agentId, ownerId }, select: FINDING_SELECT });
   return toDto(updated);
 }

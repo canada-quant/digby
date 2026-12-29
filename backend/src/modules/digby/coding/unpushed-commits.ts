@@ -24,6 +24,7 @@
  */
 
 import { execFile } from 'child_process';
+import { harnessGitEnv, withNoExternalDiff } from './harness-git';
 import { storeGet, storePut } from '../memory/context-store';
 import { parseClaimsBlock, refNamesSha, type ParsedClaimsBlock } from './claims-block';
 
@@ -96,7 +97,8 @@ const GIT_TIMEOUT_MS = 15_000;
 function git(cwd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
     try {
-      execFile('git', ['-C', cwd, ...args], { timeout: GIT_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout) => resolve(err ? null : String(stdout ?? '')));
+      // Security hardening (harness-git.ts): minimal env, hooks / fsmonitor / external diff off.
+      execFile('git', withNoExternalDiff(['-C', cwd, ...args]), { env: harnessGitEnv({ home: process.env.HOME, safeDirectory: true, cwd }), timeout: GIT_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout) => resolve(err ? null : String(stdout ?? '')));
     } catch { resolve(null); }
   });
 }

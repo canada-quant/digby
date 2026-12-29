@@ -39,6 +39,7 @@ import { isMaxCompletionTokensRejection } from './frontier-providers';
 import { truncateMatryoshka } from './matryoshka';
 import { externalProviderEnvKey, sovereignStrictMode, sovereignStrictRefusalMessage } from '../platform/sovereign-strict';
 import { runToolSchemasIfLoaded } from '../coding/run-tools-registry';
+import { providerAuthHeaders, redactProviderKeys } from '../coding/provider-key-pool';
 import { frontierSeatsAllowed, frontierSeatsRefuse } from './provider-class';
 import { sovereignRoleDefault } from './sovereign-plan';
 import { webSearchStatus } from '../platform/instance-setup';
@@ -483,14 +484,42 @@ export async function getModelRoleFallbacks(): Promise<RoleFallbacks> {
 }
 
 /**
+ * Pure: the resolved custom fallback for a seat from already-read fallbacks.
+ * When `fallbacks[key]` is unset, walks `ROLE_BY_KEY[cur].inheritsFrom`
+ * (depth-bounded, cycle-safe) within the same streaming/non-streaming call
+ * shape so inheriting seats (`project_supervisor` -> `supervisor`,
+ * `coding_reviewer` -> `double_checker`, `grounding` -> `computer_vision`)
+ * inherit their parent seat's custom fallback automatically, while streaming
+ * `chat_quick` does NOT inherit `coding_helper`'s non-streaming fallback
+ * (preserving `quickHandoff` to `chat_orchestrator`).
+ */
+export function roleFallbackModel(key: ModelRoleKey, fallbacks: RoleFallbacks): string {
+  const visited = new Set<ModelRoleKey>();
+  let cur: ModelRoleKey | undefined = key;
+  const keyNonStreaming = NON_STREAMING_ROLES.has(key);
+  const keyNonStreamingTool = NON_STREAMING_TOOL_ROLES.has(key);
+  while (cur && !visited.has(cur) && visited.size < 8) {
+    visited.add(cur);
+    if (!FALLBACKABLE_ROLES.has(cur)) return '';
+    const own = fallbacks[cur];
+    if (own) return own;
+    const next: ModelRoleKey | undefined = ROLE_BY_KEY[cur]?.inheritsFrom;
+    if (!next || NON_STREAMING_ROLES.has(next) !== keyNonStreaming || NON_STREAMING_TOOL_ROLES.has(next) !== keyNonStreamingTool) break;
+    cur = next;
+  }
+  return '';
+}
+
+/**
  * The admin's CUSTOM fallback for a seat — the model that serves when the
  * seat's model fails — or '' when none is set (Digby's built-in fallback
- * behaviour applies). Legacy keys accepted; a non-fallbackable seat is ''.
+ * behaviour applies). Follows `inheritsFrom` when the seat's own fallback is
+ * unset. Legacy keys accepted; a non-fallbackable seat is ''.
  */
 export async function resolveRoleFallback(key: ModelRoleKey | string): Promise<string> {
   const k = normalizeRoleKey(key);
   if (!k || !FALLBACKABLE_ROLES.has(k)) return '';
-  return (await getModelRoleFallbacks())[k] || '';
+  return roleFallbackModel(k, await getModelRoleFallbacks());
 }
 
 /**
@@ -1687,9 +1716,7 @@ export function scrubError(err: any, apiKey?: string | null, timeoutMs: number =
   const redact = (s: string): string => {
     let out = s.replace(/Bearer\s+[^\s"'\\)]+/gi, 'Bearer •••');
     if (apiKey) {
-      out = out.split(apiKey).join('•••');
-      const escaped = JSON.stringify(apiKey).slice(1, -1);
-      if (escaped !== apiKey) out = out.split(escaped).join('•••');
+      out = redactProviderKeys(out, apiKey);
     }
     return out;
   };
@@ -1734,7 +1761,7 @@ export function scrubError(err: any, apiKey?: string | null, timeoutMs: number =
 /** Bearer + JSON headers for the OpenAI-compatible probes. Exported for
  *  endpoint-verifier.ts (its streaming parse probe sends the same headers). */
 export function authHeaders(apiKey?: string | null): Record<string, string> {
-  return { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), 'Content-Type': 'application/json' };
+  return providerAuthHeaders(apiKey, 'model-roles', { 'Content-Type': 'application/json' });
 }
 
 /** Resolve a NON-CHAT override spec to { url suffix target, key } or the built-in mirror.
@@ -1932,7 +1959,7 @@ async function probeAsr(spec: string): Promise<ModelRoleTestResult> {
     form.append('model', model);
     form.append('response_format', 'text');
     const resp = await axios.post(url, form, {
-      headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), ...form.getHeaders() },
+      headers: providerAuthHeaders(key, url, form.getHeaders()),
       timeout: roleTestTimeoutMs(spec),
       maxContentLength: 10 * 1024 * 1024,
       maxBodyLength: 10 * 1024 * 1024,

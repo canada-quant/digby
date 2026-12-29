@@ -9,7 +9,7 @@
 
 import http from 'http';
 import { AddressInfo } from 'net';
-import { connectMcp, probeMcpServer, McpClientError, SseParser } from './mcp-client';
+import { connectMcp, guardedHttpRequest, probeMcpServer, McpClientError, SseParser } from './mcp-client';
 
 type Handler = (req: http.IncomingMessage, res: http.ServerResponse, body: string) => void;
 
@@ -317,6 +317,32 @@ describe('honest errors', () => {
     const e = new McpClientError('timeout', 'x');
     expect(e).toBeInstanceOf(Error);
     expect(e.kind).toBe('timeout');
+  });
+
+  it('guardedHttpRequest sends raw text body without JSON quoting and honors explicit contentType', async () => {
+    const received: Array<{ raw: string; contentType: string }> = [];
+    const fx = await startServer((req, res, raw) => {
+      received.push({ raw, contentType: String(req.headers['content-type'] ?? '') });
+      res.writeHead(200, { 'content-type': 'text/plain' }).end(`echo:${raw}`);
+    });
+    try {
+      const plain = await guardedHttpRequest(`${fx.url}/plain`, {
+        method: 'POST',
+        body: 'hello world',
+        timeoutMs: 3_000,
+      });
+      expect(plain).toMatchObject({ status: 200, text: 'echo:hello world' });
+      expect(received[0]).toEqual({ raw: 'hello world', contentType: 'text/plain; charset=utf-8' });
+
+      const form = await guardedHttpRequest(`${fx.url}/form`, {
+        method: 'POST',
+        body: 'name=world&mode=fast',
+        contentType: 'application/x-www-form-urlencoded',
+        timeoutMs: 3_000,
+      });
+      expect(form).toMatchObject({ status: 200, text: 'echo:name=world&mode=fast' });
+      expect(received[1]).toEqual({ raw: 'name=world&mode=fast', contentType: 'application/x-www-form-urlencoded' });
+    } finally { await fx.close(); }
   });
 });
 

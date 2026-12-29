@@ -849,8 +849,16 @@ export async function openNamedAgentThread(viewer: NamedAgentViewer, id: string)
 export interface NamedAgentScheduleInput {
   prompt: string;
   kind: 'once' | 'recurring';
-  /** For 'recurring': the cadence; for 'once': the delay from now. */
-  intervalMinutes: number;
+  /** For 'recurring': the cadence; for 'once': the delay from now. Optional when cronExpr is supplied. */
+  intervalMinutes?: number;
+  /** Optional 5-field cron expression for recurring schedules (e.g. "0 8 * * *"). */
+  cronExpr?: string | null;
+  /** Optional IANA timezone for cronExpr (e.g. "America/Vancouver"). */
+  timezone?: string | null;
+  /** Optional short label for the schedule. */
+  name?: string | null;
+  /** Optional max runs cap. */
+  maxRuns?: number;
 }
 
 export async function addNamedAgentSchedule(viewer: NamedAgentViewer, id: string, input: NamedAgentScheduleInput) {
@@ -861,7 +869,25 @@ export async function addNamedAgentSchedule(viewer: NamedAgentViewer, id: string
   if (enabled >= NAMED_AGENT_LIMITS.schedulesMax) {
     throw new AppError(400, `An agent can have up to ${NAMED_AGENT_LIMITS.schedulesMax} active schedules. Remove one to add another.`);
   }
-  const schedule = await ops.createAgentSchedule({ ownerId: row.ownerId, chatId, prompt: input.prompt, kind: input.kind, intervalSec: Math.round(input.intervalMinutes * 60) });
+  const cronExpr = typeof input.cronExpr === 'string' && input.cronExpr.trim() ? input.cronExpr.trim() : null;
+  const intervalSec =
+    typeof input.intervalMinutes === 'number' && Number.isFinite(input.intervalMinutes) && input.intervalMinutes > 0
+      ? Math.round(input.intervalMinutes * 60)
+      : undefined;
+  if (!cronExpr && intervalSec === undefined) {
+    throw new AppError(400, 'Provide intervalMinutes > 0 or a valid cronExpr.');
+  }
+  const schedule = await ops.createAgentSchedule({
+    ownerId: row.ownerId,
+    chatId,
+    prompt: input.prompt,
+    kind: input.kind,
+    ...(intervalSec !== undefined ? { intervalSec } : {}),
+    ...(cronExpr ? { cronExpr } : {}),
+    ...(input.timezone ? { timezone: input.timezone } : {}),
+    ...(input.name ? { name: input.name } : {}),
+    ...(typeof input.maxRuns === 'number' ? { maxRuns: input.maxRuns } : {}),
+  });
   await ops.auditNamedAgent(row.ownerId, 'agent.schedule_added', { agentId: id, scheduleId: schedule.id, kind: input.kind, ...byActor(scope, row) });
   return schedule;
 }

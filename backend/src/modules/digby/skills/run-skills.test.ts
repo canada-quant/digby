@@ -217,4 +217,53 @@ describe('loadRunSkills', () => {
     expect(await rs.execute('load_skill', { name: 'deploy' })).toMatch(/no longer in \.digby\/skills\/deploy/);
     expect(await rs.execute('other_tool', {})).toBe('Unknown skill tool other_tool.');
   });
+
+  it('credits loadedUserSkills when a repo skill shadows a saved user skill (and ignores repo-only skills)', async () => {
+    await write('.digby/skills/release-notes/SKILL.md', '---\nname: release-notes\ndescription: Repo release notes\n---\n1. Repo steps.\n');
+    await write('.digby/skills/repo-only/SKILL.md', '---\nname: repo-only\ndescription: Only in repo\n---\n1. Repo-only steps.\n');
+    mockFindUnique.mockResolvedValue(userRow([
+      { id: 'usk-1', name: 'release-notes', description: 'User version of release notes.' },
+    ]));
+
+    const rs = (await loadRunSkills({ userId: ALICE, worktree: wt }))!;
+    expect(rs.shadowed).toEqual(['release-notes']);
+
+    await rs.execute('load_skill', { name: 'repo-only' });
+    expect(rs.loadedUserSkills()).toEqual([]);
+
+    await rs.execute('load_skill', { name: 'release-notes' });
+    const loaded = rs.loadedUserSkills();
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0].name).toBe('release-notes');
+  });
+
+  it('preserves initialLoadedUserSkills and seedLoadedUserSkills across mid-run hot-reloads without overwriting timestamps', async () => {
+    mockFindUnique.mockResolvedValue(userRow([
+      { id: 'usk-1', name: 'release-notes', description: 'Write release notes.' },
+      { id: 'usk-2', name: 'invoice-cad', description: 'Format invoices in CAD.' },
+    ]));
+    mockFindFirst.mockResolvedValue({
+      id: 'usk-2',
+      name: 'invoice-cad',
+      description: 'Format invoices in CAD.',
+      body: 'Always format in CAD.',
+    });
+
+    const seededAt = 1_700_000_000_000;
+    const rs = (await loadRunSkills({
+      userId: ALICE,
+      initialLoadedUserSkills: [{ name: 'release-notes', firstLoadedAt: seededAt }],
+    }))!;
+    expect(rs.loadedUserSkills()).toEqual([{ name: 'release-notes', firstLoadedAt: seededAt }]);
+
+    rs.seedLoadedUserSkills?.([
+      { name: 'release-notes', firstLoadedAt: seededAt + 9999 },
+      { name: 'standup', firstLoadedAt: seededAt + 500 },
+    ]);
+    await rs.execute('load_skill', { name: 'invoice-cad' });
+    const loaded = rs.loadedUserSkills();
+    expect(loaded.find((s) => s.name === 'release-notes')?.firstLoadedAt).toBe(seededAt);
+    expect(loaded.find((s) => s.name === 'standup')?.firstLoadedAt).toBe(seededAt + 500);
+    expect(loaded.some((s) => s.name === 'invoice-cad')).toBe(true);
+  });
 });

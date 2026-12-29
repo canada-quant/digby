@@ -284,9 +284,9 @@ describe('CodeSessionView — pill + chip → escalationOf send', () => {
   });
 
   it("live.check is cleared at every run start / full-replay attach / complete reset — the previous turn's pill never renders under the next answer (review MEDIUM #3)", () => {
-    // the four attach-to-active-run spreads (queued drain / initial load / resync / the GUEST resync —
-    // stream drops 2026-10-20: it reattaches a guest through /session/:id/stream and clears the same state)
-    expect((VIEW.match(/setLive\(l => \(\{ \.\.\.l, parts: \[\], workers: undefined, running: true, check: undefined, steps: undefined \}\)\)/g) || []).length).toBe(4);
+    // the seven attach-to-active-run spreads (queued drain / initial load / resync / guest resync /
+    // unexpected queued attach / unexpected question_answered attach / queuePlainBehindLive onStartedImmediately)
+    expect((VIEW.match(/setLive\(l => \(\{ \.\.\.l, parts: \[\], workers: undefined, running: true, check: undefined, steps: undefined \}\)\)/g) || []).length).toBe(7);
     // the three complete resets (attach-complete reload + the plain complete swap + the audit 2026-10-06 T8-7
     // partsOmitted REST reload)
     // (Digby Frontier: the thinking steps clear with the status.)

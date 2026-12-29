@@ -48,17 +48,58 @@ import { randomUUID } from 'crypto';
 import type { CodingPlan } from '../coding/plan.service';
 import { CONTINUATION_AUTHORITY_BOUNDARY_LINE } from './continuation-write-guard';
 import { looksClearlyEnglish } from './reply-language';
+import type { UiLocale } from '../ui-locale';
 export { CONTINUATION_AUTHORITY_BOUNDARY_LINE };
 
 export const CONTINUATION_LINE = 'Still working on this — I will post the result here.';
+export const CONTINUATION_LINE_FR = 'Je continue de travailler dessus en arrière-plan — je publierai le résultat ici.';
+
+export function localizedContinuationLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_LINE_FR : CONTINUATION_LINE;
+}
 export const CONTINUATION_CAP_LINE = 'I have used the automatic continuation budget for this ask — this is where it stands; send a message and I will pick it up from here.';
+export const CONTINUATION_CAP_LINE_FR = "J'ai utilisé le budget de poursuite automatique pour cette demande — voici où elle en est ; envoyez un message et je reprendrai à partir d'ici.";
+export function localizedContinuationCapLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_CAP_LINE_FR : CONTINUATION_CAP_LINE;
+}
 export const CONTINUATION_FAILED_LINE = 'The background continuation of this task failed before it could finish — send a message and I will pick it up from here.';
+export const CONTINUATION_FAILED_LINE_FR = "La poursuite en arrière-plan de cette tâche a échoué avant de pouvoir se terminer — envoyez un message et je reprendrai à partir d'ici.";
+export function localizedContinuationFailedLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_FAILED_LINE_FR : CONTINUATION_FAILED_LINE;
+}
 /** A round the user STOPPED (review fix 6): never "finished", never a push. */
 export const CONTINUATION_STOPPED_LINE = 'Stopped before it finished — send a message to resume.';
+export const CONTINUATION_STOPPED_LINE_FR = 'Arrêté avant la fin — envoyez un message pour reprendre.';
+export function localizedContinuationStoppedLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_STOPPED_LINE_FR : CONTINUATION_STOPPED_LINE;
+}
 /** A round dropped because the user sent a newer message (review fix 5): their turn owns the ask now. */
 export const CONTINUATION_SUPERSEDED_LINE = 'Your newer message took over — reply if you still want this finished.';
+export const CONTINUATION_SUPERSEDED_LINE_FR = 'Votre nouveau message a pris le relais — répondez si vous souhaitez toujours terminer ceci.';
+export function localizedContinuationSupersededLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_SUPERSEDED_LINE_FR : CONTINUATION_SUPERSEDED_LINE;
+}
 export const CONTINUATION_RESULT_KIND = 'continuation_result';
 export const CONTINUATION_TASK_TITLE = 'Finishing your task';
+export const CONTINUATION_TASK_TITLE_FR = 'Finalisation de votre tâche';
+export function localizedContinuationTaskTitle(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_TASK_TITLE_FR : CONTINUATION_TASK_TITLE;
+}
+export function localizedContinuationBudgetCardNote(maxRounds: number, locale?: UiLocale | null): string {
+  return locale === 'fr-CA'
+    ? `Budget de poursuite (${maxRounds} tours) atteint — le résultat obtenu jusqu'ici est publié.`
+    : `Continuation budget (${maxRounds} rounds) used — the result so far is posted.`;
+}
+export function localizedContinuationWaitingNote(kind: 'confirmation' | 'answer', locale?: UiLocale | null): string {
+  if (locale === 'fr-CA') {
+    return kind === 'confirmation'
+      ? 'Votre confirmation est requise pour continuer.'
+      : 'Votre réponse est requise pour continuer.';
+  }
+  return kind === 'confirmation'
+    ? 'Needs your confirmation to continue.'
+    : 'Needs your answer to continue.';
+}
 export const CONTINUATION_MAX_ROUNDS_DEFAULT = 3;
 export const CONTINUATION_PROMPT_PREFIX = '[HARNESS CONTINUATION';
 /**
@@ -120,21 +161,42 @@ export function continuationItemsUserClean(items: string): boolean {
 // arm, the round's finalize, the thrown-round path and the recovery paths all write the same title for a task. ──
 /** The card title of a background research run (reason 'research_handoff'). */
 export const RESEARCH_TASK_TITLE = 'Researching in depth';
+export const RESEARCH_TASK_TITLE_FR = 'Recherche approfondie';
 export const RESEARCH_RUNNING_NOTE = 'Running in the background — the findings will be posted in this chat.';
+export const RESEARCH_RUNNING_NOTE_FR = 'En cours en arrière-plan — les résultats seront publiés dans cette discussion.';
 export const RESEARCH_DONE_NOTE = 'Research finished — the findings are posted below.';
+export const RESEARCH_DONE_NOTE_FR = 'Recherche terminée — les résultats sont publiés ci-dessous.';
 export const RESEARCH_FAILED_LINE = 'The background research run failed before it could finish — send a message and I will pick it up from here.';
+export const RESEARCH_FAILED_LINE_FR = "La recherche en arrière-plan a échoué avant de pouvoir se terminer — envoyez un message et je reprendrai à partir d'ici.";
 export const BACKGROUND_RUNNING_NOTE = 'Working on the rest in the background — the result will be posted in this chat.';
+export const BACKGROUND_RUNNING_NOTE_FR = 'Traitement du reste en arrière-plan — le résultat sera publié dans cette discussion.';
 export const BACKGROUND_DONE_NOTE = 'Finished — the result is posted below.';
+export const BACKGROUND_DONE_NOTE_FR = 'Terminé — le résultat est publié ci-dessous.';
 
 export interface ContinuationCardCopy { title: string; running: string; done: string; failed: string }
 
 /** The card copy of one background task, read from its stash alone (a stash-less recovery reads as a plain continuation). Pure. */
-export function continuationCardCopy(stash: { reason?: string; round?: number; maxRounds?: number } | null | undefined): ContinuationCardCopy {
+export function continuationCardCopy(
+  stash: { reason?: string; round?: number; maxRounds?: number; locale?: UiLocale } | null | undefined,
+  locale?: UiLocale | null,
+): ContinuationCardCopy {
+  const loc = locale ?? stash?.locale ?? 'en-CA';
   if (stash?.reason === 'research_handoff') {
+    if (loc === 'fr-CA') {
+      return { title: RESEARCH_TASK_TITLE_FR, running: RESEARCH_RUNNING_NOTE_FR, done: RESEARCH_DONE_NOTE_FR, failed: RESEARCH_FAILED_LINE_FR };
+    }
     return { title: RESEARCH_TASK_TITLE, running: RESEARCH_RUNNING_NOTE, done: RESEARCH_DONE_NOTE, failed: RESEARCH_FAILED_LINE };
   }
   const round = Math.max(1, Math.floor(Number(stash?.round) || 1));
   const max = Math.max(round, Math.floor(Number(stash?.maxRounds) || round));
+  if (loc === 'fr-CA') {
+    return {
+      title: CONTINUATION_TASK_TITLE_FR,
+      running: round > 1 ? `Toujours en cours en arrière-plan (tour ${round} sur ${max}) — le résultat sera publié dans cette discussion.` : BACKGROUND_RUNNING_NOTE_FR,
+      done: BACKGROUND_DONE_NOTE_FR,
+      failed: CONTINUATION_FAILED_LINE_FR,
+    };
+  }
   return {
     title: CONTINUATION_TASK_TITLE,
     running: round > 1 ? `Still working in the background (round ${round} of ${max}) — the result will be posted in this chat.` : BACKGROUND_RUNNING_NOTE,
@@ -154,7 +216,9 @@ export type ContinuationReason =
   /** 2026-11-23 (foreground-budget.ts): a research turn answered with a quick take; this ONE round is the council, in the background. */
   | 'research_handoff'
   /** A handed-off background tool call finished AFTER the run that started it had ended and its late [BACKGROUND TOOL RESULT] row landed unanswered (late-tool-result-wake.ts). ONE bounded round delivers the user-facing answer. */
-  | 'late_tool_result';
+  | 'late_tool_result'
+  /** A plain human turn closed with an undenied "running now / the result posts here" promise while ZERO background work actually started this turn — the armed round makes the promised work real (or replaces the promise with an honest line). */
+  | 'unbacked_running_promise';
 export type WaitingReason = 'clarifying_question' | 'credentials' | 'ambiguous_target';
 
 export type RunEndVerdict =
@@ -289,6 +353,160 @@ const firstMatch = (cues: RegExp[], text: string): string | null => {
   return null;
 };
 
+// ── Unbacked running-work promise guard ──────────────────────────────────────
+const PROMISE_DEFERRED_RESULT_CUES: RegExp[] = [
+  /\b(?:the\s+)?results?\s+posts?\s+here\b/i,
+  /\b(?:the\s+)?(?:results?|findings|answer|report|output)\s+(?:will|'ll|is going to|are going to|gets? to)\s+(?:be\s+)?(?:posted|shared|reported|delivered|sent)\s+(?:here|back|in this chat)\b/i,
+  /\bi(?:'ll| will)\s+(?:post|share|report|send)\s+(?:the\s+|its\s+|my\s+|that\s+|this\s+)?(?:results?|findings|answer|outcome|output|it|that|this)\s+(?:here|back|in this chat)\b/i,
+  /\b(?:will|'ll)\s+post\s+(?:the\s+)?(?:results?|findings|answer)\s+here\b/i,
+];
+
+const PROMISE_ACTIVE_WORK_VERBS = 'running|pulling|fetching|auditing|checking|searching|scanning|reading|digging|drafting|building|compiling|verifying|investigating|reviewing|processing|gathering|working on|working through|going through|looking into';
+const PROMISE_ACTIVE_WORK_CUES: RegExp[] = [
+  new RegExp(`\\bi(?:'m| am)\\s+(?:now\\s+|currently\\s+|already\\s+)?(?:${PROMISE_ACTIVE_WORK_VERBS})\\b[^.?!\\n]{0,200}\\b(?:now|right now|in the background|as we speak|at the moment|currently|as i write)\\b`, 'i'),
+  new RegExp(`\\b(?:now|right now|currently|in the background|as we speak)\\b[^.?!\\n]{0,40}\\bi(?:'m| am)\\s+(?:${PROMISE_ACTIVE_WORK_VERBS})\\b`, 'i'),
+  /\bi(?:'m| am) on it\b/i,
+  /\bworking on (?:it|this|that)\b[^.?!\n]{0,40}\b(?:in the background|now|right now)\b/i,
+];
+
+const PROMISE_AUTONOMOUS_PROCEED_CUES: RegExp[] = [
+  /\botherwise i(?:'ll| will)\b/i,
+  /\bi(?:'ll| will)\s+go\s+(?:find|look|check|get|dig|pull|search|grab|fetch|track|hunt)\b/i,
+  /\bi(?:'ll| will)\s+(?:go ahead and\s+)?(?:look into|investigate|check|find|fetch|pull|run|do)\s+(?:it|that|this)\b/i,
+  /\bi(?:'ll| will) get (?:right )?on it\b/i,
+  /\bi(?:'ll| will)\s+(?:proceed|handle it|take care of it)\b/i,
+];
+
+const PROMISE_NEGATED_CUES: RegExp[] = [
+  /\b(nothing|none)\b[^.?!\n]{0,40}\b(?:is|are|was|were)\s+(?:actually\s+)?(?:running|started|underway|in (?:the )?background|in progress|happening)\b/i,
+  /\b(?:i\s+)?(?:have\s+not|haven't|has not|hasn't|am not|i'm not|i am not|did not|didn't|do not|don't|will not|won't|cannot|can't|not)\b[^.?!\n]{0,24}\b(?:running|started|starting|working on|posting|post|proceeding|continue|continuing)\b/i,
+  /\b(?:is|are|was|were)\s+not\s+(?:running|started|underway|in (?:the )?background)\b/i,
+];
+
+const HARNESS_PROMISE_MARKERS: RegExp[] = [
+  /\bstill working on this\b/i,
+  /\bhit its chat time limit\b/i,
+  /\bdigging deeper into this in the background\b/i,
+  /\bfinishing it in the background\b/i,
+  /\bcontinuing in the background\b/i,
+  /\bthe full answer will be posted here\b/i,
+  /\bje\s+continue\s+de\s+travailler\s+dessus\s+en\s+arri[èe]re-plan\b/i,
+  /\ba\s+atteint\s+sa\s+limite\s+de\s+temps\s+en\s+direct\b/i,
+  /\bcette\s+r[ée]ponse\s+a\s+atteint\s+sa\s+limite\s+de\s+temps\s+en\s+direct\b/i,
+  /\bcet\s+aper[çc]u\s+rapide\s+a\s+atteint\s+sa\s+limite\s+de\s+temps\s+en\s+direct\b/i,
+  /\bla\s+recherche\s+prend\s+un\s+peu\s+plus\s+de\s+temps\s+que\s+pr[ée]vu\b/i,
+  /\bje\s+fais\s+une\s+recherche\s+plus\s+approfondie\s+en\s+arri[èe]re-plan\b/i,
+  /\bla\s+r[ée]ponse\s+compl[èe]te\s+sera\s+publi[ée]e\s+ici\b/i,
+  /\bses\s+r[ée]sultats\s+seront\s+publi[ée]s\s+ici\b/i,
+];
+
+export type RunningPromiseKind = 'active_execution' | 'deferred_result' | 'autonomous_proceed';
+export interface RunningPromise { kind: RunningPromiseKind; matched: string; autoProceed: boolean }
+
+function stripHarnessPromiseTail(closing: string): string {
+  let out = closing;
+  for (const re of HARNESS_PROMISE_MARKERS) {
+    const m = re.exec(out);
+    if (m && typeof m.index === 'number') out = out.slice(0, m.index).trim();
+  }
+  return out;
+}
+
+function runningPromiseInClosing(closing: string): RunningPromise | null {
+  const clean = stripHarnessPromiseTail(closing);
+  if (!clean) return null;
+  let first: { kind: RunningPromiseKind; matched: string } | null = null;
+  let autoProceed = false;
+  for (const raw of splitSentences(clean)) {
+    const s = raw.trim();
+    if (!s) continue;
+    if (PROMISE_NEGATED_CUES.some((re) => re.test(s))) continue;
+    if (PROMISE_AUTONOMOUS_PROCEED_CUES.some((re) => re.test(s))) autoProceed = true;
+    if (first) continue;
+    const deferred = firstMatch(PROMISE_DEFERRED_RESULT_CUES, s);
+    if (deferred) { first = { kind: 'deferred_result', matched: deferred }; continue; }
+    const active = firstMatch(PROMISE_ACTIVE_WORK_CUES, s);
+    if (active) { first = { kind: 'active_execution', matched: active }; continue; }
+    const proceed = firstMatch(PROMISE_AUTONOMOUS_PROCEED_CUES, s);
+    if (proceed) first = { kind: 'autonomous_proceed', matched: proceed };
+  }
+  return first ? { ...first, autoProceed } : null;
+}
+
+/**
+ * Unbacked running-work promise verdict for a turn where ZERO background work
+ * actually started. Pure.
+ */
+export function unbackedRunningPromise(finalText: string): RunningPromise | null {
+  const closing = closingText(finalText);
+  if (!closing) return null;
+  const promise = runningPromiseInClosing(closing);
+  if (!promise) return null;
+  const cred = firstMatch(CREDENTIAL_CUES, closing);
+  if (cred && (/\?/.test(closing) || /\b(need|needs|provide|share|send|enter|give|paste|supply)\b/i.test(closing))) return null;
+  if (!promise.autoProceed && firstMatch(AMBIGUOUS_TARGET_CUES, closing)) return null;
+  if (firstMatch(CONFIRMATION_CUES, closing)) return null;
+  if (!promise.autoProceed && firstMatch(CLARIFY_CUES, closing)) return null;
+  return promise;
+}
+
+const BACKGROUND_START_TOOL_NAMES = new Set(['start_coding_session', 'schedule_message', 'schedule_self', 'generate_video', 'dispatch_platform_task', 'start_background_process']);
+const BACKGROUND_DELEGATE_TOOL_NAMES = new Set(['delegate', 'delegate_parallel']);
+const BACKGROUND_RESULT_MARKERS: RegExp[] = [/\[BACKGROUND WORKER STARTED\b/, /continues in the background \(id [^)]+\)/i, /\[BACKGROUND TOOL RESULT\b/];
+
+function parseArgsObject(args: unknown): Record<string, unknown> {
+  if (args && typeof args === 'object') return args as Record<string, unknown>;
+  if (typeof args === 'string' && args.trim().startsWith('{')) {
+    try { const o = JSON.parse(args); return o && typeof o === 'object' ? o : {}; } catch { return {}; }
+  }
+  return {};
+}
+
+function backgroundDelegateStarted(args: Record<string, unknown>): boolean {
+  if (args.background === true || args.background === 'true') return true;
+  if (Array.isArray(args.tasks)) {
+    return (args.tasks as unknown[]).some((t) => t && typeof t === 'object'
+      && ((t as Record<string, unknown>).background === true || (t as Record<string, unknown>).background === 'true'));
+  }
+  return false;
+}
+
+function resultSaysBackgroundStarted(result: unknown): boolean {
+  const raw = typeof result === 'string' ? result : '';
+  return !!raw && BACKGROUND_RESULT_MARKERS.some((re) => re.test(raw));
+}
+
+/** True when `parts` proves real background work started during this turn. Pure. */
+export function backgroundWorkStartedInParts(parts: unknown): boolean {
+  if (!Array.isArray(parts)) return false;
+  for (const p of parts as Array<Record<string, unknown>>) {
+    if (!p) continue;
+    if (p.type === 'tool_result' && p.background === true) return true;
+    const name = typeof p.name === 'string' ? p.name : '';
+    if (name && BACKGROUND_DELEGATE_TOOL_NAMES.has(name)) {
+      if (p.type === 'tool_call' && backgroundDelegateStarted(parseArgsObject(p.args))) return true;
+      if (p.type === 'tool_result' && resultSaysBackgroundStarted(p.result)) return true;
+      continue;
+    }
+    if (name && (p.type === 'tool_call' || p.type === 'tool_result') && BACKGROUND_START_TOOL_NAMES.has(name)) {
+      if (p.type === 'tool_result') {
+        const raw = typeof p.result === 'string' ? p.result.trimStart() : '';
+        if (raw.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.ok === false) continue;
+          } catch { /* conservative: started */ }
+        }
+      }
+      return true;
+    }
+    if (p.type === 'tool_result' && resultSaysBackgroundStarted(p.result)) return true;
+  }
+  return false;
+}
+
+export const UNBACKED_PROMISE_FALLBACK_LINE = 'I did not actually start that work in this turn — nothing is running in the background. Send a message and I will take it from here.';
+
 export interface RunEndInput {
   /** The final answer text (post-parse, pre-persist). */
   finalText: string;
@@ -298,6 +516,8 @@ export interface RunEndInput {
   unfinishedSteps?: number;
   /** The plan was written THIS run (plan.updatedAt ≥ run start) — a stale plan from an earlier turn never counts. */
   planTouchedThisRun?: boolean;
+  /** Explicit `false` enables the unbacked running-promise check; omitted stays conservative. */
+  backgroundWorkStarted?: boolean;
 }
 
 /**
@@ -313,13 +533,14 @@ export function classifyRunEnd(input: RunEndInput): RunEndVerdict {
   const closing = closingText(input.finalText);
   const unfinished = Math.max(0, Math.floor(Number(input.unfinishedSteps) || 0));
   const planOpen = unfinished > 0 && input.planTouchedThisRun === true;
+  const promise = input.backgroundWorkStarted === false ? unbackedRunningPromise(input.finalText) : null;
   if (closing) {
     const cred = firstMatch(CREDENTIAL_CUES, closing);
     if (cred && (/\?/.test(closing) || /\b(need|needs|provide|share|send|enter|give|paste|supply)\b/i.test(closing))) {
       return { kind: 'waiting_user', reason: 'credentials', matched: cred };
     }
     const ambiguous = firstMatch(AMBIGUOUS_TARGET_CUES, closing);
-    if (ambiguous) return { kind: 'waiting_user', reason: 'ambiguous_target', matched: ambiguous };
+    if (ambiguous && promise?.autoProceed !== true) return { kind: 'waiting_user', reason: 'ambiguous_target', matched: ambiguous };
     const confirmation = firstMatch(CONFIRMATION_CUES, closing);
     if (confirmation) return { kind: 'continue', reason: 'confirmation_handback', matched: confirmation };
     const offer = firstMatch(OFFER_CUES, closing);
@@ -339,12 +560,14 @@ export function classifyRunEnd(input: RunEndInput): RunEndVerdict {
   if (planOpen) return { kind: 'continue', reason: 'unfinished_plan' };
   if (closing) {
     const clarify = firstMatch(CLARIFY_CUES, closing);
-    if (clarify) return { kind: 'waiting_user', reason: 'clarifying_question', matched: clarify };
+    if (clarify && promise?.autoProceed !== true) return { kind: 'waiting_user', reason: 'clarifying_question', matched: clarify };
+    if (promise) return { kind: 'continue', reason: 'unbacked_running_promise', matched: promise.matched };
   }
   return { kind: 'done' };
 }
 
 const HANDBACK_CUES = [...CONFIRMATION_CUES, ...OFFER_CUES];
+const PROMISE_CUES = [...PROMISE_DEFERRED_RESULT_CUES, ...PROMISE_ACTIVE_WORK_CUES, ...PROMISE_AUTONOMOUS_PROCEED_CUES];
 
 /**
  * (b) The deterministic rewrite: drop every sentence of the LAST paragraph
@@ -360,7 +583,10 @@ export function rewriteClosingText(finalText: string, line: string = CONTINUATIO
   const lastIdx = paragraphs.length - 1;
   const last = paragraphs[lastIdx].trim();
   if (last === line) return trimmed; // idempotent — already rewritten
-  const kept = splitSentences(last).filter((s) => !HANDBACK_CUES.some((re) => re.test(s)));
+  const kept = splitSentences(last).filter((s) =>
+    !HANDBACK_CUES.some((re) => re.test(s))
+    && (HARNESS_PROMISE_MARKERS.some((re) => re.test(s))
+      || !(PROMISE_CUES.some((re) => re.test(s)) && !PROMISE_NEGATED_CUES.some((re) => re.test(s)))));
   let rebuilt = kept.join(' ').trim();
   if (rebuilt && /\?\s*$/.test(rebuilt)) rebuilt = '';
   const head = paragraphs.slice(0, lastIdx).join('\n\n').trim();
@@ -377,6 +603,7 @@ const reasonText: Record<ContinuationReason, string> = {
   answer_first_split: 'the harness answered the owner first at the answer deadline and moved the remaining work to this follow-through',
   research_handoff: 'the user got a quick take and this run is the full research',
   late_tool_result: 'a background tool call finished after the run that started it had ended and its result is in this chat',
+  unbacked_running_promise: 'your closing text told the user the work was already running and that the result would be posted here, but nothing was actually started — no background task, sub-session or schedule exists. The work is NOT done: carry it out now with tools this run (or say plainly what you could not finish) and deliver the result here',
 };
 
 /** The full question a research round carries (the stash keeps the ≤ 600-char head for marker recovery). */
@@ -392,7 +619,7 @@ export interface ContinuationPromptInput {
   previousAnswer: string;
   plan?: CodingPlan | null;
   /** The stash the round runs under — its fields ride the marker so a lost Redis stash is recoverable from the row (review fix 4). */
-  stash?: Pick<ContinuationRun, 'taskId' | 'ofMessageId' | 'reason' | 'startedAt' | 'askMessageId' | 'answerFirst'>;
+  stash?: Pick<ContinuationRun, 'taskId' | 'ofMessageId' | 'reason' | 'startedAt' | 'askMessageId' | 'answerFirst' | 'locale'>;
   /** build 2026-10-08 A1: a harness note appended to the prompt (the answer-first follow-through brief). */
   extraNote?: string;
   /** 2026-11-23: the whole question of a research round (reason 'research_handoff') — up to RESEARCH_QUESTION_MAX_CHARS. */
@@ -449,7 +676,7 @@ export function continuationPrompt(input: ContinuationPromptInput): string {
   // is best-effort, and a row whose stash is lost must still drain as a
   // CONTINUATION (never as a machine wake) and settle its card.
   const stashFields = input.stash
-    ? ` task=${input.stash.taskId} of=${input.stash.ofMessageId} reason=${input.stash.reason} since=${input.stash.startedAt}${input.stash.askMessageId ? ` ask=${input.stash.askMessageId}` : ''}${input.stash.answerFirst ? ` af=${Math.max(0, Math.floor(Number(input.stash.answerFirst.resumes) || 0))}` : ''}`
+    ? ` task=${input.stash.taskId} of=${input.stash.ofMessageId} reason=${input.stash.reason} since=${input.stash.startedAt}${input.stash.askMessageId ? ` ask=${input.stash.askMessageId}` : ''}${input.stash.answerFirst ? ` af=${Math.max(0, Math.floor(Number(input.stash.answerFirst.resumes) || 0))}` : ''}${input.stash.locale === 'fr-CA' ? ' loc=fr-CA' : ''}`
     : '';
   if (input.reason === 'late_tool_result') {
     return [
@@ -496,13 +723,15 @@ export function continuationPrompt(input: ContinuationPromptInput): string {
   ].filter(Boolean).join('\n\n');
 }
 
-const CONTINUATION_REASONS: ReadonlySet<string> = new Set<ContinuationReason>(['offer_to_continue', 'confirmation_handback', 'deadline_unfinished_plan', 'deadline_mid_task', 'unfinished_plan', 'answer_first_split', 'research_handoff']);
+const CONTINUATION_REASONS: ReadonlySet<string> = new Set<ContinuationReason>(['offer_to_continue', 'confirmation_handback', 'deadline_unfinished_plan', 'deadline_mid_task', 'unfinished_plan', 'answer_first_split', 'research_handoff', 'unbacked_running_promise']);
 
 export interface ParsedContinuationMarker {
   round: number; max: number;
   taskId?: string; ofMessageId?: string; reason?: ContinuationReason; startedAt?: string; askMessageId?: string;
   /** build 2026-10-08 A1: the answer-first resume count (` af=<n>`) — present ⇒ a supervisor follow-through round. */
   answerFirstResumes?: number;
+  /** Effective turn reply locale (`loc=fr-CA`), preserved across Redis stash loss. */
+  locale?: UiLocale;
 }
 
 /** Round marker parse — the cap holds on the marker even when the stash is lost; the stash fields (when the marker carries them) come back too. */
@@ -512,13 +741,14 @@ export function parseContinuationRound(prompt: string): ParsedContinuationMarker
   const out: ParsedContinuationMarker = { round: Number(m[1]), max: Number(m[2]) };
   const fields = m[3] || '';
   const field = (k: string): string | undefined => { const f = new RegExp(`\\b${k}=(\\S+)`).exec(fields); return f ? f[1] : undefined; };
-  const taskId = field('task'); const of = field('of'); const reason = field('reason'); const since = field('since'); const ask = field('ask'); const af = field('af');
+  const taskId = field('task'); const of = field('of'); const reason = field('reason'); const since = field('since'); const ask = field('ask'); const af = field('af'); const loc = field('loc');
   if (taskId) out.taskId = taskId;
   if (of) out.ofMessageId = of;
   if (reason && CONTINUATION_REASONS.has(reason)) out.reason = reason as ContinuationReason;
   if (since && Number.isFinite(new Date(since).getTime())) out.startedAt = since;
   if (ask) out.askMessageId = ask;
   if (af != null && /^\d+$/.test(af)) out.answerFirstResumes = Number(af);
+  if (loc === 'fr-CA' || loc === 'en-CA') out.locale = loc;
   return out;
 }
 
@@ -539,6 +769,7 @@ export function recoverContinuationFromPrompt(prompt: string, fallback: { starte
     startedAt: m.startedAt ?? fallback.startedAt.toISOString(),
     askText: safeHeadSlice(askMatch?.[1] ?? '', 600),
     ...(m.answerFirstResumes != null ? { answerFirst: { resumes: m.answerFirstResumes } } : {}),
+    ...(m.locale ? { locale: m.locale } : {}),
   };
 }
 
@@ -591,6 +822,8 @@ export interface ContinuationRun {
   startedAt: string;
   /** The original ask (≤ 600 chars) — re-threaded each round so the prompt never depends on history depth. */
   askText: string;
+  /** Effective turn reply locale ('en-CA' | 'fr-CA') for localized task-card and closing lines. */
+  locale?: UiLocale;
   /**
    * build 2026-10-08 A1 (owner-answer-first.ts): set on a SUPERVISOR follow-through — the owner turn was answered at
    * the soft deadline and this task carries the rest. `resumes` = re-queues after an owner message preempted a round
@@ -668,6 +901,8 @@ export interface ArmContinuationInput {
   taskId?: string;
   /** 2026-11-24 (research-rearm.ts): round 1's start when the task already exists — a run started again keeps its card's clock. */
   startedAt?: string;
+  /** Effective turn reply locale for round 1 (later rounds inherit prev.locale). */
+  locale?: UiLocale;
 }
 
 export interface ArmContinuationDeps {
@@ -693,6 +928,7 @@ export async function armTurnContinuation(input: ArmContinuationInput, deps: Arm
   const round = input.prev ? input.prev.round + 1 : 1;
   if (round > maxRounds) return null;
   const now = (deps.now ?? (() => new Date()))();
+  const locale = input.locale ?? input.prev?.locale;
   const stash: ContinuationRun = {
     taskId: input.prev?.taskId ?? input.taskId ?? randomUUID(),
     round,
@@ -702,6 +938,7 @@ export async function armTurnContinuation(input: ArmContinuationInput, deps: Arm
     ...(input.prev?.askMessageId ?? input.askMessageId ? { askMessageId: input.prev?.askMessageId ?? input.askMessageId } : {}),
     startedAt: input.prev?.startedAt ?? (input.startedAt && Number.isFinite(new Date(input.startedAt).getTime()) ? input.startedAt : now.toISOString()),
     askText: safeHeadSlice(input.prev?.askText ?? input.askText ?? '', 600),
+    ...(locale ? { locale } : {}),
     // The caller's answerFirst wins (a later round passes the merged done list); else the previous round's.
     ...((input.answerFirst ?? input.prev?.answerFirst) ? { answerFirst: (input.answerFirst ?? input.prev?.answerFirst)! } : {}),
   };

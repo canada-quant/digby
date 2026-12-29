@@ -12,7 +12,7 @@
  * 24/25/26 have NO prebuild, so npm falls to node-gyp, and 11.x's C++ uses
  * V8 APIs Node 26 removed (v8::Object::GetPrototype → GetPrototypeV2,
  * v8::Context::GetIsolate, v8::PropertyCallbackInfo::This — upstream PR
- * WiseLibs/better-sqlite3#1469), so the compile dies mid-CXX. The bootstrap
+ * WiseLibs/better-sqlite3upstream), so the compile dies mid-CXX. The bootstrap
  * itself makes this likely on a fresh Mac: `brew install node` installs
  * current Node = 26.
  *
@@ -97,8 +97,8 @@ test('a9a74086: the served bootstrap installer (frontend/public) carries the sam
 });
 
 test('a9a74086: the bump is stamped — tree current (installer-duality release line)', () => {
-  assert.equal(pkg.version, '0.9.25');
-  assert.match(read('src/config.ts'), /AGENT_VERSION = '0\.9\.25'/);
+  assert.equal(pkg.version, '0.9.47');
+  assert.match(read('src/config.ts'), /AGENT_VERSION = '0\.9\.47'/);
   assert.match(read('src/config.ts'), /a9a74086/);
   assert.match(read('src/config.ts'), /8bcd1c4a/);
 });

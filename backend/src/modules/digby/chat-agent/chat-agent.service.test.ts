@@ -376,6 +376,11 @@ jest.mock('../platform/loop-metrics.service', () => ({
     SPAWN_TURN_END: 'spawn_turn_end', // hand-off polish 2026-09-28 (audit CT-2)
     ACTION_CLASS_ANNOTATED: 'action_class_annotated', // BRIEFING-UNVERIFIED-FILTER 2026-10-20
     SUPERVISOR_HARNESS_RECEIPTS: 'supervisor_harness_receipts', // HARNESS-RECEIPTS-AND-CLAIMS 2026-10-20
+    PLAIN_TOOL_FAILURE: 'plain_tool_failure',
+    SCHEDULE_DELIVERY_OUTCOME: 'schedule_delivery_outcome',
+    QUICK_LANE_DEAD_END: 'quick_lane_dead_end',
+    CHAT_INTENT_MISS: 'chat_intent_miss',
+    UX_TTFT: 'ux_ttft',
   },
 }));
 
@@ -3965,7 +3970,7 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
     try { await body(); } finally { codingModelMod.resolveRoleModelForRun = real; }
   };
 
-  it('an OVERRIDE seat that returns nothing AFTER tool work is finished on the built-in kimi-k3 with the tool evidence in the notice (seat fallback)', async () => {
+  it('an OVERRIDE seat that returns nothing AFTER tool work is finished on the open-weight built-in fallback chain (deepseek-flash first) with the tool evidence in the notice (seat fallback)', async () => {
     await withSeatOverride('glm-5.3', async () => {
       (runCodingAgent as jest.Mock)
         .mockResolvedValueOnce({ finalText: '', parts: [
@@ -3979,15 +3984,17 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
       const first = (runCodingAgent as jest.Mock).mock.calls[0][0];
       const second = (runCodingAgent as jest.Mock).mock.calls[1][0];
       expect(first.model).toBe('glm-5.3');
-      expect(second.model).toBe('kimi-k3');
+      expect(second.model).toBe('deepseek-flash');
       expect(second.userMessage).toContain('SEAT FALLBACK');
       expect(second.userMessage).toContain('glm-5.3');
       expect(second.userMessage).toContain('CALL list_chats');
       expect(second.userMessage).toContain('do NOT repeat side-effecting actions');
       expect(persistedAssistant().content).toContain('Recovered final note.');
       // The answer card follows the model that actually finished the turn.
-      expect(kimiCard()?.modelUsed).toBe('kimi-k3');
-      expect(kimiCard()?.error).toBeUndefined();
+      const models = persistedAssistant()?.metadata?.models ?? {};
+      const leadCard = Object.values(models).find((m: any) => (m as any).modelUsed === 'deepseek-flash') as any;
+      expect(leadCard?.modelUsed).toBe('deepseek-flash');
+      expect(leadCard?.error).toBeUndefined();
     });
   });
 
@@ -4016,7 +4023,7 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
   // the request shape (tool calling not enabled on the server) — the agent
   // loop gives up fast with modelErrorKind 'capability' and an apology final;
   // the turn is finished on the built-in seat instead of going dark.
-  it('an OVERRIDE seat that REJECTS the request shape (400, capability) is finished on the built-in kimi-k3; the apology is never delivered', async () => {
+  it('an OVERRIDE seat that REJECTS the request shape (400, capability) is finished on the open-weight built-in fallback chain (deepseek-flash first); the apology is never delivered', async () => {
     await withSeatOverride('deepseek-v4.1-flash', async () => {
       (runCodingAgent as jest.Mock)
         .mockResolvedValueOnce({
@@ -4029,13 +4036,15 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
       await waitFor(() => !isRunActive(key!));
       expect(agentCalls()).toBe(2);
       const second = (runCodingAgent as jest.Mock).mock.calls[1][0];
-      expect(second.model).toBe('kimi-k3');
+      expect(second.model).toBe('deepseek-flash');
       expect(second.userMessage).toContain('SEAT FALLBACK');
       expect(second.userMessage).toContain('REJECTED the request shape');
       expect(second.userMessage).toContain('get_chat_status');
       expect(persistedAssistant().content).toContain('nothing moved since 13:30Z');
       expect(persistedAssistant().content).not.toContain("couldn't get an answer");
-      expect(kimiCard()?.modelUsed).toBe('kimi-k3');
+      const models = persistedAssistant()?.metadata?.models ?? {};
+      const leadCard = Object.values(models).find((m: any) => (m as any).modelUsed === 'deepseek-flash') as any;
+      expect(leadCard?.modelUsed).toBe('deepseek-flash');
     });
   });
 
@@ -4079,7 +4088,9 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
       const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-seat-fb-b', sessionId: null });
       await waitFor(() => !isRunActive(key!));
       expect(agentCalls()).toBe(2); // seat run + one fallback, never a loop
-      expect(kimiCard()?.error).toContain('returned no output');
+      const models = persistedAssistant()?.metadata?.models ?? {};
+      const leadCard = Object.values(models).find((m: any) => (m as any).modelUsed === 'deepseek-flash') as any;
+      expect(leadCard?.error).toContain('returned no output');
     });
   });
 
@@ -8682,5 +8693,238 @@ describe('ghost mode privacy hardening (review B1–B6)', () => {
     expect(models.length).toBeGreaterThan(0);
     expect(models.every((m: string) => m === 'homelab:abliterated-llama-70b')).toBe(true);
     expect(models).not.toContain('kimi-k3');
+  });
+});
+
+describe('M5 hub wiring: intent steering KV-split, metadata.toolSummary, sparse plain_tool_failure & project-supervisor title pin', () => {
+  beforeEach(() => {
+    (runCodingAgent as jest.Mock).mockClear();
+    mockPrisma.crossModelMessage.create.mockClear();
+    mockRecordLoopMetric.mockClear();
+    setGhostDesignationForTests(null);
+    clearGhostEndpointCache();
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({
+      title: 'A proper existing title',
+      isSupervisor: false,
+      isProjectSupervisor: false,
+      ghostMode: false,
+      userId: 'u1',
+      projectId: null,
+    }));
+  });
+
+  it('intentSteering injects [TURN INTENT] strictly into turnContext (never doctrineOverride) and stays empty on trivial acks', async () => {
+    (runCodingAgent as jest.Mock).mockResolvedValueOnce({ finalText: 'Here is a draft.', parts: [] });
+    const k1 = await startDetachedChatRun({
+      ...BASE,
+      mode: 'single_thinking',
+      message: 'Design a poster for our weekend community market',
+      userId: 'u1',
+      chatId: 'chat-m5-intent-1',
+      sessionId: null,
+    });
+    await waitFor(() => !isRunActive(k1!));
+    const call1 = (runCodingAgent as jest.Mock).mock.calls.at(-1)?.[0];
+    expect(String(call1?.turnContext ?? '')).toContain('[TURN INTENT]');
+    expect(String(call1?.doctrineOverride ?? '')).not.toContain('[TURN INTENT]');
+
+    (runCodingAgent as jest.Mock).mockResolvedValueOnce({ finalText: 'You are welcome!', parts: [] });
+    const k2 = await startDetachedChatRun({
+      ...BASE,
+      mode: 'single_thinking',
+      message: 'thanks!',
+      userId: 'u1',
+      chatId: 'chat-m5-intent-2',
+      sessionId: null,
+    });
+    await waitFor(() => !isRunActive(k2!));
+    const call2 = (runCodingAgent as jest.Mock).mock.calls.at(-1)?.[0];
+    expect(String(call2?.turnContext ?? '')).not.toContain('[TURN INTENT]');
+  });
+
+  it('persists metadata.toolSummary when tools ran and emits plain_tool_failure ONLY when failed > 0', async () => {
+    (runCodingAgent as jest.Mock).mockResolvedValueOnce({
+      finalText: 'Checked live results.',
+      parts: [
+        { type: 'tool_call', name: 'search_engine', args: { query: 'weather' } },
+        { type: 'tool_result', name: 'search_engine', ok: true, result: 'Sunny 18C', durationMs: 120 },
+      ],
+    });
+    const kOk = await startDetachedChatRun({
+      ...BASE,
+      mode: 'single_thinking',
+      message: 'Check the weather in Victoria',
+      userId: 'u1',
+      chatId: 'chat-m5-tool-ok',
+      sessionId: null,
+    });
+    await waitFor(() => !isRunActive(kOk!));
+    const okRow = mockPrisma.crossModelMessage.create.mock.calls
+      .map((c: any[]) => c[0]?.data)
+      .find((d: any) => d?.chatId === 'chat-m5-tool-ok' && d?.role === 'assistant');
+    expect(okRow?.metadata?.toolSummary).toMatchObject({ total: 1, failed: 0 });
+    expect(mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'plain_tool_failure')).toHaveLength(0);
+
+    mockRecordLoopMetric.mockClear();
+    (runCodingAgent as jest.Mock).mockResolvedValueOnce({
+      finalText: 'Could not reach search.',
+      parts: [
+        { type: 'tool_call', name: 'web_pipe', args: { query: 'transit' } },
+        { type: 'tool_result', name: 'web_pipe', ok: false, errorClass: 'timeout', result: 'HTTP 504 timeout', durationMs: 9000 },
+      ],
+    });
+    const kFail = await startDetachedChatRun({
+      ...BASE,
+      mode: 'single_thinking',
+      message: 'Check transit schedule',
+      userId: 'u1',
+      chatId: 'chat-m5-tool-fail',
+      sessionId: null,
+    });
+    await waitFor(() => !isRunActive(kFail!));
+    const failRow = mockPrisma.crossModelMessage.create.mock.calls
+      .map((c: any[]) => c[0]?.data)
+      .find((d: any) => d?.chatId === 'chat-m5-tool-fail' && d?.role === 'assistant');
+    expect(failRow?.metadata?.toolSummary).toMatchObject({
+      total: 1,
+      failed: 1,
+      byTool: { web_pipe: { n: 1, fail: 1, errorClass: 'timeout' } },
+    });
+    const failMetrics = mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'plain_tool_failure');
+    expect(failMetrics).toHaveLength(1);
+    expect(failMetrics[0][0].meta).toMatchObject({
+      totalCalls: 1,
+      failedCalls: 1,
+      failedTools: [{ tool: 'web_pipe', errorClass: 'timeout' }],
+    });
+  });
+
+  it('Project Supervisor chats (isProjectSupervisor: true) never have their title overwritten by stale-title repair', async () => {
+    const prevFind = mockPrisma.crossModelChat.findUnique.getMockImplementation();
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({
+      title: 'New Conversation',
+      isSupervisor: false,
+      isProjectSupervisor: true,
+      userId: 'u1',
+      projectId: 'proj-1',
+    }));
+    mockPrisma.crossModelChat.updateMany.mockClear();
+    (runCodingAgent as jest.Mock).mockResolvedValueOnce({ finalText: 'Project supervisor status update.', parts: [] });
+    try {
+      const k = await startDetachedChatRun({
+        ...BASE,
+        mode: 'single_thinking',
+        message: 'Status check',
+        userId: 'u1',
+        chatId: 'chat-m5-projsup-title',
+        sessionId: null,
+      });
+      await waitFor(() => !isRunActive(k!));
+      await new Promise((r) => setTimeout(r, 40));
+      const titleWrites = mockPrisma.crossModelChat.updateMany.mock.calls.filter((c: any[]) => c[0]?.data?.title);
+      expect(titleWrites).toHaveLength(0);
+    } finally {
+      mockPrisma.crossModelChat.findUnique.mockImplementation(prevFind ?? (async () => ({ title: 'A proper existing title' })));
+    }
+  });
+
+  it('emits SCHEDULE_DELIVERY_OUTCOME for scheduled plain-chat runs when deliveryDropped or stepsExhausted is set', async () => {
+    mockRecordLoopMetric.mockClear();
+    (runCodingAgent as jest.Mock).mockResolvedValueOnce({
+      finalText: 'Could not send digest in time.',
+      parts: [],
+      stepsExhausted: true,
+      deliveryDropped: true,
+      deliveryReserveUsed: true,
+    });
+    const k1 = await startDetachedChatRun({
+      ...BASE,
+      mode: 'single_thinking',
+      message: 'Morning digest — send to Telegram',
+      userId: 'u1',
+      chatId: 'chat-m5-sched-drop',
+      sessionId: null,
+      messageOrigin: 'schedule',
+      firedByScheduleId: 'sched-digest-1',
+    });
+    await waitFor(() => !isRunActive(k1!));
+    const dropRows = mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'schedule_delivery_outcome');
+    expect(dropRows).toHaveLength(1);
+    expect(dropRows[0][0].meta).toMatchObject({
+      scheduleId: 'sched-digest-1',
+      outcome: 'delivery_dropped',
+      deliveryDropped: true,
+      deliveryReserveUsed: true,
+      stepsExhausted: true,
+    });
+
+    mockRecordLoopMetric.mockClear();
+    (runCodingAgent as jest.Mock).mockResolvedValueOnce({
+      finalText: 'Wrapped up at step cap.',
+      parts: [],
+      stepsExhausted: true,
+    });
+    const k2 = await startDetachedChatRun({
+      ...BASE,
+      mode: 'single_thinking',
+      message: 'Periodic report check',
+      userId: 'u1',
+      chatId: 'chat-m5-sched-cap',
+      sessionId: null,
+      messageOrigin: 'schedule',
+      firedByScheduleId: 'sched-digest-2',
+    });
+    await waitFor(() => !isRunActive(k2!));
+    const capRows = mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'schedule_delivery_outcome');
+    expect(capRows).toHaveLength(1);
+    expect(capRows[0][0].meta).toMatchObject({
+      scheduleId: 'sched-digest-2',
+      outcome: 'tool_round_exhausted',
+      stepsExhausted: true,
+      deliveryDropped: false,
+    });
+  });
+
+  it('Ghost runs suppress plain_tool_failure and chat_intent_miss telemetry and stamp ghost:true on ux_ttft', async () => {
+    const prevFind = mockPrisma.crossModelChat.findUnique.getMockImplementation();
+    setGhostDesignationForTests('homelab:abliterated-llama-70b');
+    clearGhostEndpointCache();
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({
+      title: 'Private Ghost Chat',
+      isSupervisor: false,
+      isProjectSupervisor: false,
+      ghostMode: true,
+      userId: 'u1',
+      projectId: null,
+    }));
+    mockRecordLoopMetric.mockClear();
+    (runCodingAgent as jest.Mock).mockResolvedValueOnce({
+      finalText: 'Tool failed on ghost turn.',
+      parts: [
+        { type: 'tool_call', name: 'web_pipe', args: { query: 'private' } },
+        { type: 'tool_result', name: 'web_pipe', ok: false, errorClass: 'timeout', result: 'timeout', durationMs: 4000 },
+      ],
+    });
+    try {
+      const k = await startDetachedChatRun({
+        ...BASE,
+        mode: 'single_thinking',
+        message: 'No, I meant something else entirely',
+        userId: 'u1',
+        chatId: 'chat-m5-ghost-telemetry',
+        sessionId: null,
+      });
+      await waitFor(() => !isRunActive(k!));
+      expect(mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'plain_tool_failure')).toHaveLength(0);
+      expect(mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'chat_intent_miss')).toHaveLength(0);
+      expect(mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'quick_lane_dead_end')).toHaveLength(0);
+      const ttftRows = mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'ux_ttft');
+      expect(ttftRows.length).toBeGreaterThanOrEqual(1);
+      expect(ttftRows[ttftRows.length - 1][0].meta).toMatchObject({ ghost: true });
+    } finally {
+      setGhostDesignationForTests(null);
+      clearGhostEndpointCache();
+      mockPrisma.crossModelChat.findUnique.mockImplementation(prevFind ?? (async () => ({ title: 'A proper existing title' })));
+    }
   });
 });

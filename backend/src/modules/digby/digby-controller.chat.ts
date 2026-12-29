@@ -21,6 +21,7 @@ import redisClient from '../../config/redis';
 import {
   CreateChatInput, ListChatsQuery, ListChatChangesQuery, GetChatParams, GetChatQuery,
   CHAT_TRANSCRIPT_PAGE_DEFAULT, UpdateChatInput, UpdateChatParams, DeleteChatParams,
+  MarkChatReadParams, MarkChatReadInput,
 } from './digby.validation';
 import prisma from '../../config/database';
 import { isSupportedUiLocale, SUPPORTED_UI_LOCALES } from './ui-locale';
@@ -468,7 +469,8 @@ export class CrossModelChatHandlers {
       const userId = req.user!.id;
       const { page, limit, archived } = req.query as unknown as ListChatsQuery;
 
-      // ?archived=true = the Archived browse view; default excludes archived rows.
+      // ?archived=true = the Archived browse view; default excludes archived rows
+      // and stale 0-message orphaned plain chats (filtered inside platformService.listChats).
       const result = await platformService.listChats({ userId, page, limit, ...(archived ? { archived: true } : {}) });
 
       res.json({
@@ -672,7 +674,11 @@ export class CrossModelChatHandlers {
       });
       // P5-B: the FE branches on the coding CAPABILITY (CodeSessionView vs
       // chat view) — expose it on the DTO (single chat → direct lookup).
-      const { getChatCapability } = await import('./coding/coding-data.service');
+      // Cross-client read cursor loads in parallel (fail-open: never blocks open).
+      const [{ getChatCapability }, readCursor] = await Promise.all([
+        import('./coding/coding-data.service'),
+        import('./chat-read-cursor.service').then((m) => m.getChatReadCursor(userId, id)).catch(() => null),
+      ]);
       const cap = await getChatCapability(chat).catch(() => null);
 
       // Minimal view (2026-10-16, view/minimal-view.ts): machinery never leaves the server for this viewer.
@@ -705,6 +711,7 @@ export class CrossModelChatHandlers {
           assistant,
           codeCapable: cap?.codeCapable ?? false,
           hasWorkspaceState: cap?.hasWorkspaceState ?? false,
+          readCursor,
           ...(settingsPolicy !== undefined && settingsPolicy !== null ? { settingsPolicy } : {}),
         },
       });
@@ -815,6 +822,28 @@ export class CrossModelChatHandlers {
       });
     } catch (error) {
       next(error);
+    }
+  }
+
+  /**
+   * PUT /chats/:id/read — record monotonic per-user last-read cursor
+   * (lastReadMessageId / lastReadAt) so web, desktop, and mobile clients
+   * resume at the last unread message with "Jump to latest".
+   */
+  async markChatRead(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.params as MarkChatReadParams;
+      const body = req.body as MarkChatReadInput;
+      const { access, exists } = await digbyService.getChatAccess(id, userId);
+      if (!exists || access === 'none') {
+        return res.status(404).json({ error: 'Chat not found' });
+      }
+      const { updateChatReadCursor } = await import('./chat-read-cursor.service');
+      const readCursor = await updateChatReadCursor(userId, id, body);
+      return res.json({ success: true, data: { readCursor } });
+    } catch (error) {
+      return next(error);
     }
   }
 

@@ -67,6 +67,8 @@ export const BENCH_LANE_MIN_N = 5;
 export const BENCH_KIND_MIN_N = 8;
 /** 2026-10-20: pseudo-answers at the (spec, lane | all) quality the kind mean is shrunk toward. */
 export const KIND_PRIOR_N = 8;
+/** Maximum age of an offline benchmark scorecard bucket before its quality score expires (30 days). */
+export const BENCH_SCORECARD_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const CACHE_MS = 10 * 60_000;
 
 export interface BenchLaneStats {
@@ -79,6 +81,24 @@ export interface BenchLaneStats {
   qualityN: number;
   /** Mean web tool calls per measured bench answer (model-bench-scorecard.ts; absent on buckets before 2026-10-06). */
   webToolsMean?: number | null;
+  /** ISO timestamp when this bucket was measured (ModelBenchLaneStats.at). */
+  at?: string;
+}
+
+/**
+ * True when a bench scorecard bucket's quality score is still within `maxAgeMs`
+ * of `nowMs`. Omitted/empty `at` (legacy synthetic fixtures) is treated as fresh;
+ * unparseable non-empty timestamps fail closed as stale. Pure.
+ */
+export function isBenchEntryFresh(
+  at: string | undefined,
+  nowMs: number = Date.now(),
+  maxAgeMs: number = BENCH_SCORECARD_MAX_AGE_MS,
+): boolean {
+  if (at === undefined || at === '') return true;
+  const ts = Date.parse(at);
+  if (!Number.isFinite(ts)) return false;
+  return nowMs - ts <= maxAgeMs;
 }
 /** 2026-10-20: a (spec, kind) bucket — the lane shape plus where its ranks were measured (model-bench-scorecard.ts). */
 export interface BenchKindStats extends BenchLaneStats {
@@ -128,13 +148,16 @@ export interface MergeOptions {
   laneToolRate?: number | null;
   /** 2026-10-20: the turn's job type — QUALITY keys on its bench bucket when that is deep enough (see the header). */
   kind?: TaskKind | null;
+  /** Reference epoch ms for bench scorecard freshness checks (default: Date.now()). */
+  nowMs?: number;
 }
 
-/** A kind bucket deep enough to key quality on, or null. Pure. */
-function usableKindBucket(bench: BenchScorecard | null, spec: string, kind: TaskKind | null | undefined): BenchKindStats | null {
+/** A kind bucket deep enough and fresh enough to key quality on, or null. Pure. */
+function usableKindBucket(bench: BenchScorecard | null, spec: string, kind: TaskKind | null | undefined, nowMs: number): BenchKindStats | null {
   if (!kind) return null;
   const k = bench?.models?.[spec]?.kinds?.[kind] ?? null;
   if (!k || typeof k.quality !== 'number' || !Number.isFinite(k.quality)) return null;
+  if (!isBenchEntryFresh(k.at, nowMs)) return null;
   return (Number(k.qualityN) || 0) >= BENCH_KIND_MIN_N ? k : null;
 }
 
@@ -195,14 +218,17 @@ export function mergeEvidence(spec: string, lane: PickLane, bench: BenchScorecar
   const ttftP50Ms = prodWins ? p!.ttftP50Ms : (benchP50 ?? p?.ttftP50Ms ?? null);
   const ttftP90Ms = prodWins ? p!.ttftP90Ms : (benchP90 ?? p?.ttftP90Ms ?? null);
   const failRate = b?.failRate ?? (p && p.n > 0 ? p.noAnswer / p.n : null);
-  // 2026-10-20: QUALITY from the turn's kind bucket when it is deep enough, shrunk toward the lane / overall quality;
-  // n, latency and failRate above are untouched (the (spec, lane) rules stand).
-  const kb = usableKindBucket(bench, spec, opts.kind);
-  const baseQuality = b?.quality ?? null;
+  const nowMs = opts.nowMs ?? Date.now();
+  // 2026-10-20: QUALITY from the turn's kind bucket when it is deep enough and fresh, shrunk toward the lane / overall
+  // quality; expired (>30d) bench quality drops to null while live prod latency stays intact.
+  const kb = usableKindBucket(bench, spec, opts.kind, nowMs);
+  const baseQualityFresh = !!b && isBenchEntryFresh(b.at, nowMs);
+  const baseQuality = baseQualityFresh ? (b?.quality ?? null) : null;
+  const baseQualityN = baseQualityFresh ? (b?.qualityN ?? 0) : 0;
   const quality = kb ? Number(shrinkKindQuality(kb.quality!, kb.qualityN, baseQuality).toFixed(3)) : baseQuality;
   const qualityKey: 'kind' | 'lane' | 'all' = kb ? 'kind' : (b && b === allBucket ? 'all' : 'lane');
   const parts = [
-    b ? `bench n${b.n}${adjust ? ` (tool-adjusted, k ${opts.laneToolRate})` : ''}` : '',
+    b ? `bench n${b.n}${adjust ? ` (tool-adjusted, k ${opts.laneToolRate})` : ''}${!baseQualityFresh && b.quality !== null ? ' (stale quality)' : ''}` : '',
     p ? `prod n${p.n}${prodWins ? ' (latency)' : ''}` : '',
     kb ? `kind ${opts.kind} n${kb.qualityN} q ${kb.quality!.toFixed(2)}${baseQuality !== null ? ` → ${quality!.toFixed(2)} (shrunk toward ${baseQuality.toFixed(2)})` : ''}` : '',
   ].filter(Boolean);
@@ -210,7 +236,7 @@ export function mergeEvidence(spec: string, lane: PickLane, bench: BenchScorecar
     n: (b?.n ?? 0) + (p?.n ?? 0),
     ttftP50Ms, ttftP90Ms, failRate,
     quality,
-    qualityN: kb ? kb.qualityN : (b?.qualityN ?? 0),
+    qualityN: kb ? kb.qualityN : baseQualityN,
     qualityKey,
     // The bench run the kind quality was ranked in — rank-based quality compares only within one run's field.
     ...(kb && typeof kb.runId === 'string' && kb.runId ? { qualityRunId: kb.runId } : {}),

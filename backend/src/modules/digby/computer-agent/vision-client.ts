@@ -308,11 +308,9 @@ async function seatChainChat(role: string, copy: SeatChainCopy, opts: SeatChainO
 //
 // UNSET (no admin override) a grounding call runs on the COMPUTER-USE VISION
 // seat's chain — literally the providers the planner uses — so an instance
-// that never touches the new seat keeps the same model. Under
-// MODEL_PROFILE=sovereign that is the self-hosted vision model; an explicit
-// grounding override must itself be a self-hosted endpoint there (the
-// endpoint registry refuses hosted model APIs and the egress guard blocks them
-// at request time — the rule every seat follows).
+// that never touches the new seat keeps the same model. (Public 2bc1ee4 /
+// #111; frontier models never sit here — the seat takes the open vision
+// built-ins or a registered [vision] endpoint model, like every seat.)
 
 export const GROUNDING_ROLE = 'grounding';
 /** Grounding is one short call per targeted action — a tighter hop budget. */

@@ -177,7 +177,10 @@ export function sessionMutexSql(): Prisma.Sql {
          AND r2."leaseExpiresAt" > now())`;
 }
 
-export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: boolean }): Promise<ClaimedRun | null> {
+export async function claimNextRun(
+  workerId: string,
+  opts?: { interactiveOnly?: boolean; clientWorkspaceOnly?: boolean },
+): Promise<ClaimedRun | null> {
   // Run queue wait (todo 89df978b, observe-only): captured by the transaction
   // below into this holder — the metric fires AFTER the transaction commits
   // (never inside it: a telemetry write must not ride the claim's FOR UPDATE
@@ -202,6 +205,10 @@ export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: 
     const interactiveFilter = opts?.interactiveOnly
       ? Prisma.sql`AND (input->>'origin' = 'user' OR input->>'origin' IS NULL OR input IS NULL OR ${ownerDispatchRow})`
       : Prisma.empty;
+    // Digby Lite local-coding mode: claim ONLY client-workspace (`digby code --local` / `digby acp`) runs.
+    const clientWorkspaceFilter = opts?.clientWorkspaceOnly
+      ? Prisma.sql`AND input->'clientWorkspace' IS NOT NULL AND input->>'clientWorkspace' <> 'null' AND input->>'clientWorkspace' <> ''`
+      : Prisma.empty;
     const ownerDispatchRank = Prisma.sql`WHEN ${ownerDispatchRow} THEN 0 `;
     // Claimable predicate + durable session mutex: shared fragments (see
     // claimableRowsSql / sessionMutexSql above) so the claim-stall guard reads
@@ -210,6 +217,7 @@ export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: 
       SELECT * FROM "agent_runs"
       WHERE ${claimableRowsSql()}
       ${interactiveFilter}
+      ${clientWorkspaceFilter}
       ${sessionMutexSql()}
       ORDER BY (CASE ${ownerDispatchRank}WHEN input->>'origin' IN ('schedule','hook','agent','webhook') THEN 1 ELSE 0 END), "createdAt"
       LIMIT 1
@@ -321,8 +329,10 @@ export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: 
   return claimedRun;
 }
 
-/** Lock-contention requeue NOT-BEFORE backoff (rides leaseExpiresAt — see claimNextRun). */
-export const REQUEUE_BACKOFF_MS = 15_000;
+/** Lock-contention requeue NOT-BEFORE backoff floor (rides leaseExpiresAt — see claimNextRun). */
+export const REQUEUE_BACKOFF_MS = 4_000;
+/** Bounded jitter added on top of REQUEUE_BACKOFF_MS so contending workers stagger re-claims. */
+export const REQUEUE_BACKOFF_JITTER_MS = 1_500;
 
 /**
  * Put a claimed row back to 'queued' (lock-held race: another worker holds the
@@ -331,8 +341,9 @@ export const REQUEUE_BACKOFF_MS = 15_000;
  * H1: lock contention is NOT an attempt — compensate the claim-time increment
  * (attempts - 1) so a row queued behind a long-running run of the same session
  * never fails 'attempts exhausted' without executing. leaseExpiresAt becomes a
- * NOT-BEFORE (now + 15 s): the claim query's queued branch skips the row until
- * then, so it can't spin claim→lock-fail→requeue every claim tick. Any
+ * NOT-BEFORE (now + 4 s + jitter): the claim query's queued branch skips the row until
+ * then, so it can't spin claim→lock-fail→requeue every claim tick while avoiding a
+ * 15 s dead stall on short lock-release races. Any
  * checkpoint on the row is kept (an adopted/owned checkpoint stays valid).
  *
  * The decrement is UNCONDITIONAL by design (d64f6f08 transfer semantics): when
@@ -342,7 +353,8 @@ export const REQUEUE_BACKOFF_MS = 15_000;
  * claim. Each claim reaches at most one refund site, so it never over-refunds.
  */
 export async function requeueRun(runId: string): Promise<void> {
-  await requeueRunWithBackoff(runId, REQUEUE_BACKOFF_MS, undefined);
+  const jitter = Math.floor(Math.random() * REQUEUE_BACKOFF_JITTER_MS);
+  await requeueRunWithBackoff(runId, REQUEUE_BACKOFF_MS + jitter, undefined);
 }
 
 /**

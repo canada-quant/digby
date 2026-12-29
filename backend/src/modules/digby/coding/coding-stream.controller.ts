@@ -54,6 +54,51 @@ import { getWorktreeTree, getWorktreeFile, getWorktreeRaw } from './worktree-fil
 import { withholdFromClient } from './reasoning-wire';
 import { resolveViewModeForRequest, type ViewMode } from '../view/view-mode';
 import { minimalEvent } from '../view/minimal-view';
+import { formatAskUserBatchAnswers, type AskUserQuestionItem } from './ask-user-options';
+import { persistQuestionAnswerRow } from '../question-answer-transcript';
+
+function parseStructuredCodingAnswers(raw: unknown): Record<string, string | string[]> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Record<string, string | string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = String(k ?? '').trim().slice(0, 64);
+    if (!key) continue;
+    if (Array.isArray(v)) {
+      const cleaned = v.map((item) => String(item ?? '').trim()).filter(Boolean).slice(0, 12);
+      if (cleaned.length) out[key] = cleaned;
+    } else if (v != null) {
+      const str = String(v).trim();
+      if (str) out[key] = str.slice(0, 2000);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+async function resolveCodingQuestionPayload(
+  targetSessionId: string,
+  questionId: string,
+  rawAnswer: string,
+  structuredAnswers: Record<string, string | string[]> | null,
+): Promise<{ answer: string; askedQuestion: string; pendingQuestions?: AskUserQuestionItem[] }> {
+  let askedQuestion = '';
+  let pendingQuestions: AskUserQuestionItem[] | undefined;
+  try {
+    const { readConfirmPendingForChats } = await import('../confirm-pending');
+    const entry = (await readConfirmPendingForChats([targetSessionId])).get(targetSessionId);
+    if (entry?.kind === 'question' && entry.id === questionId) {
+      askedQuestion = entry.question;
+      pendingQuestions = entry.questions;
+    }
+  } catch { /* best-effort */ }
+  const answer = structuredAnswers
+    ? (Array.isArray(pendingQuestions) && pendingQuestions.length > 0
+        ? formatAskUserBatchAnswers(pendingQuestions, structuredAnswers)
+        : Object.entries(structuredAnswers)
+            .map(([k, v]) => `- ${k}: ${Array.isArray(v) ? v.join(', ') : v}`)
+            .join('\n'))
+    : rawAnswer;
+  return { answer, askedQuestion, pendingQuestions };
+}
 
 /** The one busy message every start path rejects with (the 409 contract). */
 const BUSY_MESSAGE = 'A run is already in progress for this session. Wait for it to finish (or Stop it) before sending another message.';
@@ -194,7 +239,7 @@ class CodingStreamController {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
-    return setInterval(() => { if (!res.writableEnded) res.write(': hb\n\n'); }, 20_000);
+    return setInterval(() => { if (!res.writableEnded) { try { res.write('event: heartbeat\ndata: {}\n\n'); } catch { /* client gone */ } } }, 20_000);
   }
 
   /**
@@ -737,6 +782,7 @@ class CodingStreamController {
     const cursorTrusted = requested.runId !== null && requested.runId === run.id;
     let cursor = requested.runId !== null && !cursorTrusted ? -1 : requested.seq;
     let firstPoll = true;
+    let sawAnyRow = false;
     let polling = false;
     let ended = false;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -775,6 +821,7 @@ class CodingStreamController {
           writer.writeRow(row);
           cursor = row.seq;
           arrived++;
+          sawAnyRow = true;
           if (row.type === 'complete' || row.type === 'error') sawTerminal = true;
         }
         writer.flush();
@@ -787,9 +834,11 @@ class CodingStreamController {
           res.write(`data: ${JSON.stringify({ type: 'replay_end', data: { throughSeq: cursor } })}\n\n`);
         }
         // The worker appends the terminal event BEFORE finalizeAgentRun flips
-        // the row, so a terminal row with nothing new means the log's terminal
-        // event was already streamed above (or lost with its writer) — end
-        // honestly either way. A reconnecting client's replay serves the rest.
+        // the row, so a terminal row with nothing new means either the terminal
+        // event was already streamed OR it landed in the tiny window between our
+        // getAgentEventsAfter read above and the status read below. Run ONE
+        // final sweep + flush before ending so final text/complete/error events
+        // are never dropped (Wave 9B Server P1 #9).
         if (!arrived) {
           const row = await prisma.agentRun.findUnique({ where: { id: run.id }, select: { status: true } }).catch(() => null);
           // 'interrupted' stays OPEN: a deploy-bounced run is re-claimed within
@@ -797,7 +846,24 @@ class CodingStreamController {
           // tail poller picks them up on this connection (2026-08-28 replay-loop
           // fix). A run the reaper eventually fails flips to 'failed' and ends
           // the stream honestly here.
-          if (row && row.status !== 'queued' && row.status !== 'running' && row.status !== 'interrupted') end();
+          if (row && row.status !== 'queued' && row.status !== 'running' && row.status !== 'interrupted') {
+            const sweepAfter = !cursorTrusted && !sawAnyRow ? -1 : cursor;
+            const finalRows = await getAgentEventsAfter(run.id, sweepAfter)
+              .catch(() => [] as Array<{ seq: number; type: string; payload: any }>);
+            if (finalRows.length && !ended && !res.writableEnded) {
+              const finalWriter = createFrameWriter((chunk) => res.write(chunk), run.id, viewMode);
+              for (const finalRow of finalRows) {
+                if (ended || res.writableEnded) break;
+                if (finalRow.type === 'init' && !cursorTrusted) cursor = -1;
+                if (cursor >= 0 && finalRow.seq <= cursor) continue;
+                finalWriter.writeRow(finalRow);
+                cursor = finalRow.seq;
+                sawAnyRow = true;
+              }
+              finalWriter.flush();
+            }
+            end();
+          }
         }
       } finally {
         polling = false;
@@ -925,7 +991,15 @@ class CodingStreamController {
     // and close the flagged owner-question rows for the same decision. No
     // content heuristics: any text while a card is live answers it; the parked
     // agent gets the full text and can re-ask if it was off-topic.
-    if (text.trim()) {
+    // Message-as-answer (ticket 356d21bb, Gap C + Wave 9B Class 2.1): a run
+    // PARKED in awaitAnswer never reaches the steer drain's step boundary — an
+    // inbound HUMAN message while a question card is live IS the answer. Strictly
+    // gate on human origin so schedule/hook/agent/webhook steers NEVER hijack a
+    // parked human ask_user card. When the human also attached images/files,
+    // persist them on the transcript row AND push an attachment-carrier steer so
+    // the resumed step receives all images/files.
+    const isHumanSteer = !opts?.origin || opts.origin === 'user';
+    if (isHumanSteer && text.trim()) {
       const { resolveParkedQuestionWithOwnerText } = await import('../message-as-answer');
       // The helper scopes owner-question resolution by owner — the session's
       // chat row carries it (coding sessions live on crossModelChat rows, P5-B).
@@ -937,23 +1011,48 @@ class CodingStreamController {
         chatId: sessionId,
         userId: chatUserId,
         text,
-      }).catch(() => ({ resolved: false }));
+      }).catch((): import('../message-as-answer').MessageAsAnswerResult => ({ resolved: false }));
       if (answered.resolved) {
-        // Persist the owner's text as a user row (transcript honesty — same
-        // shape as the steer persistence below) and report DELIVERED: the
-        // message reached the run as the card's answer, so no steer push.
-        await appendCodingMessage({
+        const hasAttachments = images.length > 0 || (opts?.files?.length ?? 0) > 0;
+        const answerMessageId = hasAttachments ? randomUUID() : undefined;
+        if (hasAttachments) {
+          const summaryParts: string[] = [];
+          if (images.length) summaryParts.push(`${images.length} image(s)`);
+          if (opts?.files?.length) summaryParts.push(`${opts.files.length} file(s)`);
+          await pushSteerMessage(sessionId, {
+            text: `[Attachments sent with answer to question: ${summaryParts.join(' and ')}]`,
+            images,
+            ...(opts?.files?.length ? { files: opts.files } : {}),
+            messageIds: [answerMessageId!],
+            ...(opts?.origin ? { origin: opts.origin } : {}),
+          });
+        }
+        const answerMsgPayload = {
           chatId: sessionId,
-          role: 'user',
+          role: 'user' as const,
           content: text.trim(),
-          parts: [{ type: 'text', text: text.trim() }] as unknown as object[],
-          ...(opts?.origin ? {
-            metadata: {
+          parts: [
+            { type: 'text', text: text.trim() },
+            ...images.map(i => ({ type: 'image', mediaType: i.mediaType, data: i.data, name: i.name })),
+          ] as unknown as object[],
+          metadata: {
+            ...(opts?.origin ? {
               origin: opts.origin,
               ...(opts.originSourceChatId ? { sourceChatId: opts.originSourceChatId } : {}),
-            },
-          } : {}),
-        }).catch(() => {});
+            } : {}),
+            ...(opts?.files?.length
+              ? { attachments: opts.files.map(f => ({ filename: f.name || 'file', type: f.mediaType })) }
+              : {}),
+            kind: 'question_answer',
+            questionId: answered.questionId ?? '',
+            question: String(answered.question ?? '').slice(0, 400),
+          },
+        };
+        if (answerMessageId) {
+          await appendCodingMessage(answerMsgPayload, answerMessageId).catch(() => {});
+        } else {
+          await appendCodingMessage(answerMsgPayload).catch(() => {});
+        }
         return { steered: true, reason: 'answered_question' };
       }
     }
@@ -1014,6 +1113,21 @@ class CodingStreamController {
         },
       } : {}),
     }, steerMessageId).catch(() => {});
+    // Wave 9B Class 2.3 (finalize TOCTOU guard): if the run finalized between
+    // our pre-push active check and pushSteerMessage, its finalize-time
+    // stranded-steer recovery already ran before our entry hit Redis. Re-check
+    // liveness now and immediately trigger recovery if no active/interrupted
+    // run remains so the steer is never marooned.
+    const stillActive = (await getActiveRunForSession(sessionId).catch(() => active))
+      ?? (await prisma.agentRun.findFirst({
+        where: { sessionId, status: 'interrupted' },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, status: true },
+      }).catch(() => null));
+    if (!stillActive) {
+      const { recoverStrandedSteers } = await import('./steer-recovery');
+      await recoverStrandedSteers(sessionId, 'steer-race').catch(() => false);
+    }
     return { steered: true };
   }
 
@@ -1138,10 +1252,10 @@ class CodingStreamController {
         // A live run re-claimed the row while the stop was applied — it owns the
         // cooperative path now, so fall through and leave it the cancel key.
       }
-      // The worker's 2 s cancel poll takes the key and flips its local
-      // cooperative flag; the run finalizes 'cancelled'. A still-queued run is
-      // cancelled right after its claim — the key outlives the wait (EX 600).
-      await requestRunCancel(id);
+      // The worker's 2 s cancel poll takes the run-scoped cancel key and flips
+      // its local cooperative flag; the run finalizes 'cancelled'. Scoping to
+      // active.id prevents a stale Stop from self-killing the next run (Wave 9B).
+      await requestRunCancel(id, { runId: active.id });
       return res.json({ success: true, data: { stopping: true, ...(cancelledContinuations ? { cancelledContinuations } : {}) } });
     }
     // No active run. Unstick a stuck row ONLY if it's genuinely orphaned — no
@@ -1400,35 +1514,55 @@ class CodingStreamController {
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
     const { questionId } = req.params;
-    const answer = typeof req.body?.answer === 'string' ? req.body.answer : '';
-    if (!answer.trim()) return res.status(400).json({ error: 'answer is required' });
+    const rawAnswer = typeof req.body?.answer === 'string' ? req.body.answer : '';
+    const structuredAnswers = parseStructuredCodingAnswers(req.body?.answers);
+    if (!rawAnswer.trim() && !structuredAnswers) return res.status(400).json({ error: 'answer is required' });
     const sessionId = await getQuestionPendingSession(questionId);
     if (!sessionId) {
-      // Phase 4 durable fallback: the pending key is gone (worker restart,
-      // deploy, or an expired wait) — consult the durable record before
-      // declaring the id unknown.
       const rec = await loadDurablePending('question', questionId);
       if (!rec) return res.json({ success: false });
       const ownedRec = await getSessionForUser(rec.sessionId, userId, 'owner');
       if (!ownedRec) return res.status(403).json({ error: 'Not your question to answer' });
-      // Already answered (an earlier click, possibly pre-restart): idempotent.
       if (rec.status === 'answered') return res.json({ success: true });
-      if (rec.status !== 'pending') return res.json({ success: false }); // expired — same as unknown
-      await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000));
-      // If a restarted run re-asked this exact question, the fingerprint points
-      // at the NEW live wait — deliver there; else the mailbox entry no-ops
-      // (and the recorded answer replays on the next re-ask).
+      if (rec.status !== 'pending') return res.json({ success: false });
+      const resolved = await resolveCodingQuestionPayload(rec.sessionId, questionId, rawAnswer, structuredAnswers);
+      if (!resolved.answer.trim()) return res.status(400).json({ error: 'answer is required' });
+      await markDurableResolved('question', questionId, 'answered', resolved.answer.slice(0, 8000));
       const currentId = rec.fingerprint ? await currentIdForFingerprint('question', rec.sessionId, rec.fingerprint) : null;
-      await publishQuestionResolution(rec.sessionId, currentId ?? questionId, answer.slice(0, 8000));
-      await autoResolveFlaggedOwnerDecision(rec.sessionId, userId, currentId ?? questionId, answer.slice(0, 8000));
+      await publishQuestionResolution(rec.sessionId, currentId ?? questionId, resolved.answer.slice(0, 8000));
+      await autoResolveFlaggedOwnerDecision(rec.sessionId, userId, currentId ?? questionId, resolved.answer.slice(0, 8000));
+      if (structuredAnswers) {
+        await persistQuestionAnswerRow({
+          chatId: rec.sessionId,
+          userId,
+          questionId,
+          question: resolved.askedQuestion,
+          answer: resolved.answer,
+          answers: structuredAnswers,
+          questions: resolved.pendingQuestions,
+          origin: 'chat-card',
+        }).catch(() => {});
+      }
       return res.json({ success: true });
     }
-    // Ownership: only the user who owns the question's session may answer it
-    // (question ids are semi-guessable; every other endpoint scopes by userId).
     const owned = await getSessionForUser(sessionId, userId, 'owner');
     if (!owned) return res.status(403).json({ error: 'Not your question to answer' });
-    await publishQuestionResolution(sessionId, questionId, answer.slice(0, 8000));
-    await autoResolveFlaggedOwnerDecision(sessionId, userId, questionId, answer.slice(0, 8000));
+    const resolved = await resolveCodingQuestionPayload(sessionId, questionId, rawAnswer, structuredAnswers);
+    if (!resolved.answer.trim()) return res.status(400).json({ error: 'answer is required' });
+    await publishQuestionResolution(sessionId, questionId, resolved.answer.slice(0, 8000));
+    await autoResolveFlaggedOwnerDecision(sessionId, userId, questionId, resolved.answer.slice(0, 8000));
+    if (structuredAnswers) {
+      await persistQuestionAnswerRow({
+        chatId: sessionId,
+        userId,
+        questionId,
+        question: resolved.askedQuestion,
+        answer: resolved.answer,
+        answers: structuredAnswers,
+        questions: resolved.pendingQuestions,
+        origin: 'chat-card',
+      }).catch(() => {});
+    }
     res.json({ success: true });
   }
 

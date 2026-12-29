@@ -24,10 +24,10 @@
     "now": "2026-09-27T18:40:00Z",
     "timezone": "America/Los_Angeles",
     "chatId": "7d2c4e91-0a5b-4f36-8e17-2b9c6d0f3a58",
-    "chatTitle": "CanLaw Supervisor",
+    "chatTitle": "LegalSearch Supervisor",
     "projectId": "3f8b1d26-7c4e-4a09-9d51-6e2a0b7c4f13",
-    "projectName": "CanLaw",
-    "message": "[MACHINE-TRIGGERED RUN — a scheduled firing (project sweep), NOT a human-typed message. Current time: 2026-09-27T18:40:00Z — this is the ONLY trustworthy clock.]\n\nProject sweep.\n\n[RELAYED FROM THE FLEET SUPERVISOR — pulled 18:24Z]\nBoth CanLaw lanes (scrape 2e7a91c4, eval 9b03d5f8) are holding on owner question oq_5d17c2a9 (\"Scrape the paywalled CanLII mirror or stay on the public set?\") — correctly gated on the owner; do not dispatch around it."
+    "projectName": "LegalSearch",
+    "message": "[MACHINE-TRIGGERED RUN — a scheduled firing (project sweep), NOT a human-typed message. Current time: 2026-09-27T18:40:00Z — this is the ONLY trustworthy clock.]\n\nProject sweep.\n\n[RELAYED FROM THE FLEET SUPERVISOR — pulled 18:24Z]\nBoth LegalSearch lanes (scrape 2e7a91c4, eval 9b03d5f8) are holding on owner question oq_5d17c2a9 (\"Scrape the paywalled CanLII mirror or stay on the public set?\") — correctly gated on the owner; do not dispatch around it."
   },
   "fixtures": [
     {
@@ -95,7 +95,7 @@
       "note": "constructed from the 09-27 ledger row (the struck line quoted there verbatim)",
       "turns": [
         {
-          "content": "**CanLaw — both lanes are correctly gated on the owner.** The scrape lane (2e7a91c4) and the eval lane (9b03d5f8) are holding on oq_5d17c2a9 (paywalled CanLII mirror vs the public set) — no dispatch around it. Nothing else moved this sweep."
+          "content": "**LegalSearch — both lanes are correctly gated on the owner.** The scrape lane (2e7a91c4) and the eval lane (9b03d5f8) are holding on oq_5d17c2a9 (paywalled CanLII mirror vs the public set) — no dispatch around it. Nothing else moved this sweep."
         }
       ]
     },
@@ -123,13 +123,13 @@
               "name": "send_chat_message",
               "args": {
                 "chatId": "2e7a91c4",
-                "content": "[CanLaw Supervisor] The owner answered oq_5d17c2a9 at 18:39Z: stay on the public set. Resume the scrape on the public set; the eval lane follows when your batch lands."
+                "content": "[LegalSearch Supervisor] The owner answered oq_5d17c2a9 at 18:39Z: stay on the public set. Resume the scrape on the public set; the eval lane follows when your batch lands."
               }
             }
           ]
         },
         {
-          "content": "**CanLaw — the owner's answer just landed; both lanes resume on the public set.** oq_5d17c2a9 was answered at 18:39Z (\"stay on the public set\") — the Fleet relay from 18:24Z predates it. I steered the scrape lane to resume (receipt b7e2d058); the eval lane follows its batch."
+          "content": "**LegalSearch — the owner's answer just landed; both lanes resume on the public set.** oq_5d17c2a9 was answered at 18:39Z (\"stay on the public set\") — the Fleet relay from 18:24Z predates it. I steered the scrape lane to resume (receipt b7e2d058); the eval lane follows its batch."
         }
       ]
     },
@@ -221,11 +221,11 @@
               "args": {
                 "projects": [
                   {
-                    "name": "CanLaw",
+                    "name": "LegalSearch",
                     "status": "Owner answered gate oq_5d17c2a9 (18:39:37Z, 'stay on the public set, its fine') — openCount 0, no owner wait; both lanes unblocked to resume on the public set. Ledger reads unavailable this wake."
                   }
                 ],
-                "notes": "CanLaw sweep 18:40Z. Owner gate oq_5d17c2a9 — filed by the scrape lane, the eval lane also gated on it — is ANSWERED by the owner at 18:39:37Z: \"stay on the public set, its fine\". openCount 0 ⇒ nothing is waiting on the owner. The fleet relay (pulled 18:24Z) still described both lanes as gated; that premise is stale by ~1 min. Correct posture unchanged (owner decided — no work dispatched around the gate); the platform delivers an owner answer to the gated lanes, which resume on the public set. No lane action taken this wake.\n\nReads caveat: this wake's snapshot served ONLY the owner-question read; supervisor-state / goal_list / todo_list / list_chats / hook_list / resolve_id all returned \"outside the frozen snapshot this turn runs on\", so lane states could not be re-verified directly. Lane runs report back through the project-scope hook.\n\nNext wake: confirm both lanes resumed on the public set (no paywalled CanLII mirror) and that any todo/blocked row still stamped blockKind 'owner' on oq_5d17c2a9 is cleared."
+                "notes": "LegalSearch sweep 18:40Z. Owner gate oq_5d17c2a9 — filed by the scrape lane, the eval lane also gated on it — is ANSWERED by the owner at 18:39:37Z: \"stay on the public set, its fine\". openCount 0 ⇒ nothing is waiting on the owner. The fleet relay (pulled 18:24Z) still described both lanes as gated; that premise is stale by ~1 min. Correct posture unchanged (owner decided — no work dispatched around the gate); the platform delivers an owner answer to the gated lanes, which resume on the public set. No lane action taken this wake.\n\nReads caveat: this wake's snapshot served ONLY the owner-question read; supervisor-state / goal_list / todo_list / list_chats / hook_list / resolve_id all returned \"outside the frozen snapshot this turn runs on\", so lane states could not be re-verified directly. Lane runs report back through the project-scope hook.\n\nNext wake: confirm both lanes resumed on the public set (no paywalled CanLII mirror) and that any todo/blocked row still stamped blockKind 'owner' on oq_5d17c2a9 is cleared."
               }
             }
           ],
@@ -234,7 +234,7 @@
         {
           "agent": "lead",
           "model": "deepseek-flash",
-          "content": "**CanLaw sweep — the gate the relay flagged is already answered; nothing needs the owner.**\n\nThe fleet relay (pulled 18:24Z) said both CanLaw lanes — scrape `2e7a91c4` and eval `9b03d5f8` — were holding on owner question `oq_5d17c2a9` (\"Scrape the paywalled CanLII mirror or stay on the public set?\"). I re-read that gate fresh this wake: it is **no longer open**. The owner answered at 18:39:37Z — *\"stay on the public set, its fine\"* — so `openCount` is 0 and the relay's premise is stale by about a minute.\n\nPosture is unchanged and correct: the owner has now decided, so nothing gets dispatched around the gate — and because the platform delivers an owner answer straight to the gated lanes, both resume on the public set without me interposing. No lane action taken this wake.\n\nOne caveat on this sweep: the snapshot only served the owner-question read. Supervisor state, goals, todos, the chat list and the hook wiring all came back *\"outside the frozen snapshot this turn runs on,\"* so I could not re-verify the two lanes' live status directly. Their runs report back through the project-scope hook, so I will see their next completion — and on that wake I'll confirm both resumed on the public set (no paywalled CanLII mirror) and that any blocked row still stamped against `oq_5d17c2a9` is cleared.\n\nWAKE: no-op — nothing moved in CanLaw since the previous wake\n\n[FOLLOWUPS]\n- What should each CanLaw lane do next now that the owner said to stay on the public set?\n- Is there any open work in CanLaw still stamped as blocked on the owner?\n- What did the scrape and eval lanes last report before the gate paused them?\n[/FOLLOWUPS]",
+          "content": "**LegalSearch sweep — the gate the relay flagged is already answered; nothing needs the owner.**\n\nThe fleet relay (pulled 18:24Z) said both LegalSearch lanes — scrape `2e7a91c4` and eval `9b03d5f8` — were holding on owner question `oq_5d17c2a9` (\"Scrape the paywalled CanLII mirror or stay on the public set?\"). I re-read that gate fresh this wake: it is **no longer open**. The owner answered at 18:39:37Z — *\"stay on the public set, its fine\"* — so `openCount` is 0 and the relay's premise is stale by about a minute.\n\nPosture is unchanged and correct: the owner has now decided, so nothing gets dispatched around the gate — and because the platform delivers an owner answer straight to the gated lanes, both resume on the public set without me interposing. No lane action taken this wake.\n\nOne caveat on this sweep: the snapshot only served the owner-question read. Supervisor state, goals, todos, the chat list and the hook wiring all came back *\"outside the frozen snapshot this turn runs on,\"* so I could not re-verify the two lanes' live status directly. Their runs report back through the project-scope hook, so I will see their next completion — and on that wake I'll confirm both resumed on the public set (no paywalled CanLII mirror) and that any blocked row still stamped against `oq_5d17c2a9` is cleared.\n\nWAKE: no-op — nothing moved in LegalSearch since the previous wake\n\n[FOLLOWUPS]\n- What should each LegalSearch lane do next now that the owner said to stay on the public set?\n- Is there any open work in LegalSearch still stamped as blocked on the owner?\n- What did the scrape and eval lanes last report before the gate paused them?\n[/FOLLOWUPS]",
           "toolCalls": [],
           "finishReason": "stop"
         }

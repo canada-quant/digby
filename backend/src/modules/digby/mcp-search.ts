@@ -36,7 +36,7 @@ import { isRedditScrapeUrl } from './reddit-direct';
 import { extractPdfText } from './pdf-extract';
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here without
 // touching any partial-factory mock contract on this module (module-mock rule).
-import { serpProviderErrorDetail, SerpProviderErrorBodyError, type SerpCallOpts } from './serp-provider-guard';
+import { serpProviderErrorDetail, serpCarriesOrganic, SerpProviderErrorBodyError, type SerpCallOpts } from './serp-provider-guard';
 import { unwrapSerpJsonText, isSerpRedirectWrapper, unwrapSerpRedirect } from './serp-redirects';
 import { isProdInstance } from './platform/instance-targets';
 import { annotateIndirectPromptInjection } from './untrusted-text-guard';
@@ -115,17 +115,15 @@ let _healthCheckInFlight = false;
  * Non-blocking: called before the first tool call attempt.
  */
 async function ensureGatewayHealthy(): Promise<boolean> {
-  // If we already know it's healthy (no prior failure), skip the probe
-  if (!_gatewayUnhealthy && _lastHealthProbeAt === 0) {
-    // First call ever — do a quick probe to establish baseline
-    _lastHealthProbeAt = Date.now();
-  } else if (!_gatewayUnhealthy) {
-    // Gateway was healthy last time we checked — trust it
+  // Skip blocking /health round-trips while the gateway is healthy (including
+  // cold start) so the first gateway call pays zero extra RTT; only probe
+  // /health after a failure marks the gateway unhealthy.
+  if (!_gatewayUnhealthy) {
     return true;
   }
 
   // Gateway was unhealthy — check if enough time has passed to re-probe
-  if (_gatewayUnhealthy && Date.now() - _lastHealthProbeAt < HEALTH_PROBE_INTERVAL) {
+  if (Date.now() - _lastHealthProbeAt < HEALTH_PROBE_INTERVAL) {
     logger.warn(`Digby Web Search: gateway unhealthy — skipping tool call (next probe in ${Math.ceil((HEALTH_PROBE_INTERVAL - (Date.now() - _lastHealthProbeAt)) / 1000)}s)`, { source: 'web-search' });
     return false;
   }
@@ -324,7 +322,7 @@ export const WEB_HEDGE_DEFAULT_MS = 12_000;
  * one tool. WEB_HEDGE_MS still overrides BOTH triggers; WEB_HEDGE_DISABLED=1
  * still disables the hedge entirely.
  */
-export const WEB_HEDGE_SCRAPE_DEFAULT_MS = 6_000;
+export const WEB_HEDGE_SCRAPE_DEFAULT_MS = 3_500;
 export function webHedgeMs(toolName: string): number {
   if (!HEDGED_TOOLS.has(toolName)) return 0;
   const v = String(process.env.WEB_HEDGE_DISABLED ?? '').trim().toLowerCase();
@@ -367,13 +365,68 @@ export function webHedgeMs(toolName: string): number {
  * Kill switch: WEB_HEDGE_WALL_MS=0 restores the unbounded race byte-for-byte.
  */
 export const WEB_HEDGE_WALL_DEFAULT_MS = 18_000;
+/** Interactive single-page scrape wall (12 s): pairs with web_pipe's 9 s straggler cut so slow pages never hold up an answer for 18–30 s. */
+export const WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS = 12_000;
+/** Hard wall for multi-URL scrape_batch calls (30 s) so a degraded direct+gateway batch never hangs unbounded. */
+export const WEB_SCRAPE_BATCH_WALL_DEFAULT_MS = 30_000;
 export function webHedgeWallMs(toolName: string): number {
   if (!HEDGED_TOOLS.has(toolName)) return 0;
   const v = String(process.env.WEB_HEDGE_DISABLED ?? '').trim().toLowerCase();
   if (v === '1' || v === 'true' || v === 'on') return 0;
   const n = Number(process.env.WEB_HEDGE_WALL_MS);
   if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  if (toolName === 'scrape_as_markdown') return WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS;
   return WEB_HEDGE_WALL_DEFAULT_MS;
+}
+/** Bounded wall timeout for `scrape_batch` (respects `WEB_HEDGE_DISABLED=1` and `WEB_HEDGE_WALL_MS`). */
+export function webScrapeBatchWallMs(): number {
+  const v = String(process.env.WEB_HEDGE_DISABLED ?? '').trim().toLowerCase();
+  if (v === '1' || v === 'true' || v === 'on') return 0;
+  const n = Number(process.env.WEB_HEDGE_WALL_MS);
+  if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  return WEB_SCRAPE_BATCH_WALL_DEFAULT_MS;
+}
+
+/**
+ * Direct-tier SERP validation: an unanchored non-JSON body with zero http(s)://
+ * URLs (plain text notice, HTML shell, or whitespace) carries no usable search
+ * links. Treat it as a direct-tier miss so hedged gateway failover fires
+ * immediately instead of propagating a linkless text body into web_pipe's
+ * retry path. Anchored provider-error bodies still flow to the chokepoint.
+ */
+const GATEWAY_UNUSABLE_SERP_NOTICE_RE =
+  /^\s*(?:<!doctype\s+html|<html\b|\[brightdata\])|\b(?:temporarily\s+unable\s+to\s+complete|service\s+(?:is\s+)?(?:temporarily\s+)?unavailable|bad\s+gateway|gateway\s+timeout|access\s+denied|too\s+many\s+requests|rate[\s-]*limit(?:ed|ing)?|request\s+failed|search\s+failed|could\s+not\s+complete|error\s+fetching|captcha|blocked\s+by)\b/i;
+
+/**
+ * Precise gateway-tier SERP notice classifier: rejects empty strings, HTML
+ * error shells, broken JSON, and linkless provider error/throttle notices while
+ * preserving valid plain-text organic SERP summaries returned by MCP gateways.
+ */
+export function isUnusableGatewaySerpNotice(text: string): boolean {
+  if (!isUnusableDirectSerpText(text)) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return true;
+  if (/^\s*1\.\s+\S/m.test(trimmed) || /\borganic\s+results\b/i.test(trimmed)) return false;
+  return GATEWAY_UNUSABLE_SERP_NOTICE_RE.test(trimmed);
+}
+
+export function isUnusableDirectSerpText(text: string): boolean {
+  if (typeof text !== 'string') return true;
+  if (serpProviderErrorDetail(text)) return false;
+  if (serpCarriesOrganic(text)) return false;
+  if (/https?:\/\//i.test(text)) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      JSON.parse(trimmed);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
 }
 type DirectOutcome = { kind: 'ok'; value: string } | { kind: 'empty' } | { kind: 'deterministic'; err?: any } | { kind: 'error'; err: any };
 
@@ -804,7 +857,7 @@ export async function callMcpTool(toolName: string, args: Record<string, any>, t
       pdfFetchFailed = true;
       // not actually a PDF, or fetch/extraction failed — try the normal scrape
     }
-    const result = await routeMcpTool(toolName, args, timeoutMsOverride);
+    const result = await routeMcpTool(toolName, args, timeoutMsOverride, opts);
     // PDF detected from the response body (no .pdf extension) — re-fetch the
     // real bytes and extract; the utf8-mangled scrape body is unrecoverable.
     if (typeof result === 'string' && looksLikePdfBody(result)) {
@@ -934,25 +987,57 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
   // skip the gateway for that: the same BrightData backend would return empty
   // too, burning ~30s per attempt and flooding warns (issue #85).
   if (DIRECT_FAILOVER_TOOLS.has(toolName) && directBrightDataAvailable()) {
+    const callerSignal = opts?.signal;
+    if (callerSignal?.aborted) return null;
+    const directAbort = new AbortController();
+    const gwAbort = new AbortController();
+    let resolveCallerAbort: (() => void) | undefined;
+    const callerAbortedP = new Promise<void>((res) => { resolveCallerAbort = res; });
+    const onCallerAbort = () => {
+      directAbort.abort();
+      gwAbort.abort();
+      resolveCallerAbort?.();
+    };
+    if (callerSignal) {
+      if (callerSignal.aborted) {
+        onCallerAbort();
+        return null;
+      }
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+    try {
     const t0 = Date.now();
     // PE-06: the miss class the direct tier reports for a null answer (telemetry only).
     let directMiss: DirectMissInfo | undefined;
     // tryDirectBrightData's contract: resolves a string (ok) or null (transient
     // failure → gateway next); rejects ONLY with DirectEmptyBodyError.
-    const directP: Promise<DirectOutcome> = tryDirectBrightData(toolName, args, timeoutMsOverride, { onMiss: (m) => { directMiss = m; } })
-      .then((v): DirectOutcome => (v ? { kind: 'ok', value: v } : { kind: 'empty' }))
+    const directP: Promise<DirectOutcome> = tryDirectBrightData(toolName, args, timeoutMsOverride, {
+      onMiss: (m) => { directMiss = m; },
+      signal: directAbort.signal,
+    })
+      .then((v): DirectOutcome => {
+        if (!v) return { kind: 'empty' };
+        if (toolName === 'search_engine' && isUnusableDirectSerpText(v)) {
+          directMiss = { ...(directMiss ?? {}), class: 'unusable_serp_text' };
+          return { kind: 'empty' };
+        }
+        return { kind: 'ok', value: v };
+      })
       .catch((err: any): DirectOutcome => (err instanceof DirectEmptyBodyError ? { kind: 'deterministic', err } : { kind: 'error', err }));
     // The adaptive window is fed when the DIRECT call settles — whoever wins the
     // race — so a gateway-first answer never masks a direct hit or miss.
+    // Intentional caller aborts never poison the direct miss rate window.
     void directP.then((d) => {
+      if (directAbort.signal.aborted) return;
       if (d.kind === 'ok') noteDirectOutcome(toolName, false);
       else if (d.kind === 'empty') noteDirectOutcome(toolName, true);
     }).catch(() => {});
     const plan = adaptiveHedgePlan(toolName, webHedgeMs(toolName), sharedDirectWindow(toolName));
     const hedgeMs = plan.hedgeMs;
     const planMeta = { hedgeMs, adaptive: plan.adaptive, directMissRate: Number(plan.missRate.toFixed(3)), directWindow: plan.n, ...(plan.windowSource ? { windowSource: plan.windowSource } : {}) };
+    const gwOpts: SerpCallOpts = opts ? { ...opts, signal: gwAbort.signal } : { signal: gwAbort.signal };
     let gatewayP: Promise<any> | null = null;
-    const gateway = () => gatewayP ?? (gatewayP = gatewayTier(toolName, args, timeoutMsOverride, opts));
+    const gateway = () => gatewayP ?? (gatewayP = gatewayTier(toolName, args, timeoutMsOverride, gwOpts));
     // Review r2-B1: THE READER OWNS REDDIT. The gateway tier is the OLD path
     // (BrightData MCP, data_format:'markdown') — measured to answer reddit
     // with the 123-char shell this PR's reader replaces. Racing it against
@@ -973,8 +1058,11 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
     // and the hedged race below are bounded by the same budget from t0.
     const wallMs = redditOwned
       ? Math.max(webHedgeWallMs(toolName), 45_000)
-      : webHedgeWallMs(toolName);
+      : toolName === 'scrape_batch'
+        ? webScrapeBatchWallMs()
+        : webHedgeWallMs(toolName);
     const finish = async (direct: DirectOutcome, hedged: boolean): Promise<any> => {
+      if (callerSignal?.aborted) return null;
       const directMs = Date.now() - t0;
       if (direct.kind === 'ok') {
         recordWebFetchPath(toolName, { winner: 'direct', hedged, directOutcome: 'ok', directMs, ...planMeta }, directMs);
@@ -995,44 +1083,24 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       }
       if (direct.kind === 'error') throw direct.err; // contract: only DirectEmptyBodyError escapes tryDirectBrightData
       const directClass = directMiss?.class ?? 'unknown';
-      // A miss while the hedged gateway is already running is the designed path
-      // (the user is not waiting on it) — info; the sequential miss still costs
-      // the user the gateway round trip — warn.
-      // TAXONOMY (family 281d04c2, 2026-11-09): the sequential miss is a DEGRADED
-      // EXTERNAL DEPENDENCY announcing its own designed tier failover — the
-      // direct BrightData tier returned an empty/organic-less body (issue #85) and
-      // the gateway tier answers the call, so the request is SERVED. Three prior
-      // lanes (ec219eaf/8d10c799, c3bc6ee2, cb0a7e52) adjudicated this class a
-      // non-defect and pinned the contract, but left the emit site untagged at
-      // `warn` — which is precisely why the hourly sweep kept re-filing it: a pin
-      // on the semantics never stopped the sweep (the same gap lane 3556c8a4
-      // closed for agent.ts / decision-gate.ts). logExternal keeps the warn row
-      // VISIBLE and tags it logClass:'external' so isNonFaultLogRow() excludes it
-      // from ticketing. Detection is not blunted: every miss still records its
-      // directClass on the web_fetch_path loop_metric below, and the gateway's own
-      // exhausted/SSE-timeout alarms stay untagged (log-signal-websearch-warns).
-      // Message text is UNCHANGED (fingerprint + existing greps keep matching).
       const missLine = `Digby Web Search: DIRECT ${toolName} returned nothing after ${directMs} ms (${directClass}) — ${hedged ? 'the hedged gateway call is already running' : 'trying the gateway'}`;
       if (hedged) logger.info(missLine); else logExternal(missLine, { source: 'web-search', tool: toolName });
-      // SEQUENTIAL FAST-MISS (ticket c58d3cdd, 2026-11-10): the direct tier
-      // answered nothing BEFORE the hedge trigger fired, so no wall was armed —
-      // and this awaited `gateway()` unbounded. Production proves that is the
-      // DOMINANT >20 s class, not the hedged race: rows at 62_475 ms and
-      // 56_703 ms, both `hedged:false, winner:"gateway", directMs:~7_200` on
-      // search_engine. The gateway budget waited on here is 90 s × 4 attempts
-      // for search (this file's :1144 / :994 — NOT the 30 s × 2 the old comment
-      // claimed), so it can never settle inside the bar. Bound it by the SAME
-      // wall; on expiry return the degraded (null) contract the hedged race
-      // already returns for its own wall.
+      // Sequential fallback inherits the same wall (ticket c58d3cdd): previously
+      // the wall applied only when a hedge was armed — and this awaited `gateway()`
+      // unbounded.
       if (wallMs > 0) {
         const remaining = Math.max(0, wallMs - (Date.now() - t0));
+        let seqTimer: NodeJS.Timeout | undefined;
         const gw = await Promise.race([
           redditGateway().then((v) => ({ src: 'gateway' as const, v })),
           new Promise<{ src: 'wall' }>((res) => {
-            const t = setTimeout(() => res({ src: 'wall' as const }), remaining);
-            t.unref?.();
+            seqTimer = setTimeout(() => res({ src: 'wall' as const }), remaining);
+            seqTimer.unref?.();
           }),
+          callerAbortedP.then(() => ({ src: 'aborted' as const })),
         ]);
+        if (seqTimer) clearTimeout(seqTimer);
+        if (gw.src === 'aborted' || callerSignal?.aborted) return null;
         if (gw.src === 'wall') {
           const waitedMs = Date.now() - t0;
           recordWebFetchPath(toolName, { winner: 'none', hedged, directOutcome: 'wall_timeout', directMs: waitedMs, wallMs, directClass, ...planMeta }, waitedMs);
@@ -1046,29 +1114,39 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
         return gw.v;
       }
       return redditGateway().then((v) => {
+        if (callerSignal?.aborted) return null;
         recordWebFetchPath(toolName, { winner: v ? 'gateway' : 'none', hedged, directOutcome: 'empty', directMs, directClass, directStatus: directMiss?.status, ...ladderMeta(directMiss), ...planMeta }, Date.now() - t0);
         return v;
       });
     };
     if (hedgeMs > 0 || plan.adaptive) {
       const HEDGE = '__hedge__';
+      const ABORTED = '__aborted__';
       // Adaptive trigger 0 = start the gateway at once (an already-settled direct
       // answer still wins the race — Promise.race honours iteration order).
+      let hedgeTimer: NodeJS.Timeout | undefined;
       const trigger = hedgeMs > 0
-        ? new Promise<typeof HEDGE>((res) => setTimeout(() => res(HEDGE), hedgeMs).unref?.())
+        ? new Promise<typeof HEDGE>((res) => {
+            hedgeTimer = setTimeout(() => res(HEDGE), hedgeMs);
+            hedgeTimer.unref?.();
+          })
         : Promise.resolve(HEDGE);
-      const first = await Promise.race([directP, trigger]);
+      const first = await Promise.race([directP, trigger, callerAbortedP.then(() => ABORTED)]);
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      if (first === ABORTED || callerSignal?.aborted) return null;
       if (first !== HEDGE) return finish(first as DirectOutcome, false);
       // Direct is slow — race it against the gateway; first useful answer wins.
       // The WALL bounds the CALL (not either leg): see webHedgeWallMs above.
       type HedgedWinner =
         | { src: 'direct'; d: DirectOutcome }
         | { src: 'gateway'; v: any }
-        | { src: 'wall' };
+        | { src: 'wall' }
+        | { src: 'aborted' };
       let wallTimer: NodeJS.Timeout | undefined;
       const racers: Array<Promise<HedgedWinner>> = [
         directP.then((d): HedgedWinner => ({ src: 'direct', d })),
         redditGateway().then((v): HedgedWinner => ({ src: 'gateway', v })),
+        callerAbortedP.then((): HedgedWinner => ({ src: 'aborted' })),
       ];
       if (wallMs > 0) {
         const remaining = Math.max(0, wallMs - (Date.now() - t0));
@@ -1079,6 +1157,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       }
       const winner = await Promise.race(racers);
       if (wallTimer) clearTimeout(wallTimer);
+      if (winner.src === 'aborted' || callerSignal?.aborted) return null;
       if (winner.src === 'wall') {
         const waitedMs = Date.now() - t0;
         recordWebFetchPath(toolName, { winner: 'none', hedged: true, directOutcome: 'wall_timeout', directMs: waitedMs, wallMs, ...planMeta }, waitedMs);
@@ -1096,6 +1175,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
         // PE-06: one late row when the direct call settles, so a pending win
         // still tells us whether direct would have hit and, if not, why.
         void directP.then((d) => {
+          if (directAbort.signal.aborted) return;
           if (d.kind !== 'ok' && d.kind !== 'empty') return;
           recordWebFetchPath(toolName, {
             winner: 'gateway', hedged: true, directOutcome: 'pending', phase: 'direct_settled',
@@ -1111,13 +1191,17 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       // unbounded is exactly the 60-90 s tail this wall exists to remove.
       if (wallMs > 0) {
         const remaining = Math.max(0, wallMs - (Date.now() - t0));
+        let lateTimer: NodeJS.Timeout | undefined;
         const late = await Promise.race([
           directP.then((d) => ({ src: 'direct' as const, d })),
           new Promise<{ src: 'wall' }>((res) => {
-            const t = setTimeout(() => res({ src: 'wall' as const }), remaining);
-            t.unref?.();
+            lateTimer = setTimeout(() => res({ src: 'wall' as const }), remaining);
+            lateTimer.unref?.();
           }),
+          callerAbortedP.then(() => ({ src: 'aborted' as const })),
         ]);
+        if (lateTimer) clearTimeout(lateTimer);
+        if (late.src === 'aborted' || callerSignal?.aborted) return null;
         if (late.src === 'wall') {
           const waitedMs = Date.now() - t0;
           recordWebFetchPath(toolName, { winner: 'none', hedged: true, directOutcome: 'wall_timeout', directMs: waitedMs, wallMs, ...planMeta }, waitedMs);
@@ -1129,9 +1213,74 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
         }
         return finish(late.d, true);
       }
-      return finish(await directP, true);
+      const finalDirect = await Promise.race([
+        directP.then((d) => ({ src: 'direct' as const, d })),
+        callerAbortedP.then(() => ({ src: 'aborted' as const })),
+      ]);
+      if (finalDirect.src === 'aborted' || callerSignal?.aborted) return null;
+      return finish(finalDirect.d, true);
     }
-    return finish(await directP, false);
+    if (wallMs > 0) {
+      const batchWallMs = wallMs;
+      const batchRemaining = Math.max(0, batchWallMs - (Date.now() - t0));
+      let directWallTimer: NodeJS.Timeout | undefined;
+      const directRace = await Promise.race([
+        directP.then((d) => ({ src: 'direct' as const, d })),
+        new Promise<{ src: 'wall' }>((res) => {
+          directWallTimer = setTimeout(() => res({ src: 'wall' as const }), batchRemaining);
+          directWallTimer.unref?.();
+        }),
+        callerAbortedP.then(() => ({ src: 'aborted' as const })),
+      ]);
+      if (directWallTimer) clearTimeout(directWallTimer);
+      if (directRace.src === 'aborted' || callerSignal?.aborted) return null;
+      if (directRace.src === 'wall') {
+        const waitedMs = Date.now() - t0;
+        recordWebFetchPath(toolName, { winner: 'none', hedged: false, directOutcome: 'batch_wall_timeout', directMs: waitedMs, wallMs: batchWallMs, ...planMeta }, waitedMs);
+        logger.warn(
+          `Digby Web Search: ${toolName} hit the ${batchWallMs} ms wall — returning the degraded (null) contract`,
+          { source: 'web-search', tool: toolName },
+        );
+        return null;
+      }
+      return finish(directRace.d, false);
+    }
+    const unhedged = await Promise.race([
+      directP.then((d) => ({ src: 'direct' as const, d })),
+      callerAbortedP.then(() => ({ src: 'aborted' as const })),
+    ]);
+    if (unhedged.src === 'aborted' || callerSignal?.aborted) return null;
+    return finish(unhedged.d, false);
+    } finally {
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    }
+  }
+
+  if (toolName === 'scrape_batch') {
+    const batchWallMs = webScrapeBatchWallMs();
+    if (batchWallMs > 0) {
+      const batchAbort = new AbortController();
+      const onCallerAbort = () => batchAbort.abort();
+      opts?.signal?.addEventListener('abort', onCallerAbort, { once: true });
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const res = await Promise.race([
+          gatewayTier(toolName, args, timeoutMsOverride, { ...opts, signal: batchAbort.signal }).then((v) => ({ src: 'gw' as const, v })),
+          new Promise<{ src: 'wall' }>((resolve) => {
+            timer = setTimeout(() => resolve({ src: 'wall' }), batchWallMs);
+            timer.unref?.();
+          }),
+        ]);
+        if (res.src === 'wall') {
+          batchAbort.abort();
+          return null;
+        }
+        return res.v;
+      } finally {
+        if (timer) clearTimeout(timer);
+        opts?.signal?.removeEventListener('abort', onCallerAbort);
+      }
+    }
   }
 
   return gatewayTier(toolName, args, timeoutMsOverride, opts);
@@ -1139,6 +1288,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
 
 /** The MCP-gateway tier: health probe, per-tool circuit breaker, bounded retries. null when unavailable or exhausted. */
 async function gatewayTier(toolName: string, args: Record<string, any>, timeoutMsOverride?: number, opts?: SerpCallOpts): Promise<any> {
+  if (opts?.signal?.aborted) return null;
   if (!MCP_DIGBY_TOKEN || !MCP_DIGBY_URL) {
     // Once per process (the direct tier's own idiom, brightdata-direct.ts
     // directBrightDataAvailable): an unconfigured self-host used to warn on
@@ -1204,6 +1354,7 @@ async function gatewayTier(toolName: string, args: Record<string, any>, timeoutM
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    if (opts?.signal?.aborted) return null;
     try {
       const result = await callMcpToolOnce(toolName, args, timeoutMsOverride, opts);
       // SERP provider-error guard at the GATEWAY tier (ticket ca805a61): the
@@ -1262,6 +1413,12 @@ async function gatewayTier(toolName: string, args: Record<string, any>, timeoutM
           }
           throw new SerpProviderErrorBodyError(providerError);
         }
+        if (isUnusableGatewaySerpNotice(result)) {
+          logger.info(
+            `Digby Web Search: search_engine gateway returned linkless error/HTML notice (${result.trim().length} chars) — failing fast instead of returning unusable body`,
+          );
+          return null;
+        }
       }
       // Record success to close/reset the circuit
       recordCircuitSuccess(toolName);
@@ -1277,6 +1434,7 @@ async function gatewayTier(toolName: string, args: Record<string, any>, timeoutM
       }
       return result;
     } catch (err: any) {
+      if (opts?.signal?.aborted || err?.code === 'ERR_CANCELED') return null;
       lastError = err;
       if (attempt < maxRetries) {
         // Exponential backoff: 2s → 4s → 8s — gives gateway enough time to restart.
@@ -1315,6 +1473,13 @@ async function gatewayTier(toolName: string, args: Record<string, any>, timeoutM
 
   // All gateway retries exhausted (direct was already tried first).
   recordCircuitFailure(toolName);
+  {
+    const errCode = String((lastError as any)?.code || '').toUpperCase();
+    if (errCode === 'ECONNREFUSED' || errCode === 'ENOTFOUND' || errCode === 'EAI_AGAIN') {
+      _gatewayUnhealthy = true;
+      _lastHealthProbeAt = Date.now();
+    }
+  }
   if (resumeWaitCount > 0) {
     // A resume that still ended in exhaustion is REAL evidence (the ladder ran,
     // the ban outlived the budget) — record it so `outcome` separates the two.
@@ -1361,6 +1526,7 @@ async function callMcpToolOnce(toolName: string, args: Record<string, any>, time
     ? await mcpSessions.headers(sessionKey, { url: gatewayUrl, token: MCP_DIGBY_TOKEN || '' })
     : {};
 
+  if (opts?.signal?.aborted) return null;
   const response = await axios.post(
     gatewayUrl,
     {
@@ -1375,6 +1541,7 @@ async function callMcpToolOnce(toolName: string, args: Record<string, any>, time
         ...sessionHeaders,
       },
       timeout: timeoutMs,
+      ...(opts?.signal ? { signal: opts.signal } : {}),
       responseType: 'stream',
       // Each attempt must own its own error class: a session-expiry 404 has to
       // be distinguishable so the NEXT attempt re-initializes instead of
@@ -1403,7 +1570,13 @@ async function callMcpToolOnce(toolName: string, args: Record<string, any>, time
       const retry = await axios.post(
         gatewayUrl,
         { jsonrpc: '2.0', method: 'tools/call', params: { name: toolName, arguments: args }, id: requestId },
-        { headers: { ...baseGatewayHeaders(), ...retryHeaders }, timeout: timeoutMs, responseType: 'stream', validateStatus: () => true },
+        {
+          headers: { ...baseGatewayHeaders(), ...retryHeaders },
+          timeout: timeoutMs,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+          responseType: 'stream',
+          validateStatus: () => true,
+        },
       );
       return parseToolCallResponse(retry, toolName, requestId, timeoutMs);
     }

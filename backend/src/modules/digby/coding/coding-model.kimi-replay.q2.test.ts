@@ -49,16 +49,33 @@ beforeEach(() => {
 afterAll(() => { delete process.env.KIMI_REASONING_REPLAY_FAMILY_DISABLED; delete process.env.GLM_MINIMAX_REASONING_REPLAY_DISABLED; });
 
 describe('replaysReasoning — Kimi K3 by family', () => {
-  it('the built-in kimi-k3 replays (unchanged); the GATEWAY Kimi seat now replays too', () => {
+  it('the built-in kimi-k3 replays (unchanged); the GATEWAY Kimi seat and Moonshot k3.1-pro replay too', () => {
     expect(replaysReasoning(BUILTIN_KIMI)).toBe(true);
     expect(replaysReasoning(GATEWAY_KIMI)).toBe(true);
+    expect(replaysReasoning({ url: 'https://api.kimi.com/coding/v1/chat/completions', model: 'k3.1-pro', label: 'moonshot-plan (custom endpoint)' })).toBe(true);
+    expect(replaysReasoning({ url: 'https://api.kimi.com/coding/v1/chat/completions', model: 'k3.1-pro-highspeed', label: 'moonshot-plan (custom endpoint)' })).toBe(true);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'k30' })).toBe(false);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'mk3.1' })).toBe(false);
   });
   it('other gateway families and built-ins do not', () => {
     expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'api-optimize-moonshot-kimi-for-coding' })).toBe(false);
     // a built-in-looking provider (not a custom endpoint) with a gateway id never matches by family
     expect(replaysReasoning({ ...GATEWAY_KIMI, label: 'Moonshot direct' })).toBe(false);
-    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'api-deepseek-v4' })).toBe(false);
-    expect(replaysReasoning({ url: 'https://api.deepseek.com/x', model: 'deepseek-flash', label: 'DeepSeek direct' })).toBe(false);
+    // pre-V4 DeepSeek stays off
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'deepseek-chat' })).toBe(false);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'deepseek-v3' })).toBe(false);
+  });
+
+  it('DeepSeek V4+ families replay reasoning_content across tool steps (built-in deepseek-flash + V4.1 1214 custom endpoints) and honour the latch', () => {
+    const DS_BUILTIN = { url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-flash', label: 'DeepSeek direct' };
+    const DS_1214 = { url: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions', model: 'deepseek-v4.1-flash-1214', label: 'dashscope-plan (custom endpoint)' };
+    expect(replaysReasoning(DS_BUILTIN)).toBe(true);
+    expect(replaysReasoning(DS_1214)).toBe(true);
+    expect(replaysReasoning({ ...GATEWAY_KIMI, model: 'api-deepseek-v4' })).toBe(true);
+    expect(replaysReasoning({ ...DS_1214, label: 'DeepSeek direct' })).toBe(false);
+    latchReasoningReplayOff(DS_1214);
+    expect(replaysReasoning(DS_1214)).toBe(false);
+    expect(replaysReasoning(DS_BUILTIN)).toBe(true);
   });
 
   // Port of public 8622cee (#76): GLM + MiniMax join the replay set — the vendor

@@ -107,10 +107,13 @@ test('parseBitlockerOn: distinguishes "no BitLocker" from "BitLocker without a P
   assert.equal(parseBitlockerOn('nonsense'), null);
 });
 
-test('parseCredentialGuard: SecurityServicesRunning list (2 = Credential Guard), msinfo32 text, LsaCfgFlags', () => {
-  assert.equal(parseCredentialGuard('2'), true);
+test('parseCredentialGuard: SecurityServicesRunning list (1 = Credential Guard, 2 = HVCI/memory integrity — ticket 564d0494), msinfo32 text, LsaCfgFlags', () => {
+  // Microsoft's documented Win32_DeviceGuard service enum: 1 = Credential
+  // Guard, 2 = HVCI / memory integrity. The original assertions here had the
+  // two swapped (ticket 564d0494) and pinned the inverted parser.
+  assert.equal(parseCredentialGuard('1'), true);
   assert.equal(parseCredentialGuard('1,2'), true);
-  assert.equal(parseCredentialGuard('1'), false, 'HVCI alone is not Credential Guard');
+  assert.equal(parseCredentialGuard('2'), false, 'HVCI / memory integrity alone is not Credential Guard');
   assert.equal(parseCredentialGuard(''), null);
   assert.equal(parseCredentialGuard('Credential Guard:  Running'), true);
   assert.equal(parseCredentialGuard('Credential Guard:  Not Running'), false);
@@ -358,17 +361,34 @@ test('applyWinPreset REFUSES without elevation (writes nothing)', async () => {
   assert.equal(io.calls.length, 1, 'only the elevation probe ran');
 });
 
-test('applyWinPreset REFUSES on Credential Guard and on a Hello-only policy', async () => {
+test('applyWinPreset REFUSES on Credential Guard (service 1) — and sails PAST memory integrity (service 2, ticket 564d0494)', async () => {
   const cgIo = fakeIo((cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.startsWith('whoami')) return { stdout: 'High Mandatory Level', code: 0 };
     if (line.startsWith('manage-bde -protectors')) return { stdout: 'TPM Only', code: 0 };
-    if (line.includes('DeviceGuard')) return { stdout: '2', code: 0 };
+    if (line.includes('DeviceGuard')) return { stdout: '1', code: 0 };
     return { stdout: '', code: 0 };
   });
   await assert.rejects(
     () => applyWinPreset(cgIo, { user: 'paul', password: 'hunter2' }),
     (e) => e instanceof UnattendedRefusal && e.blocker === 'credguard',
+  );
+
+  // The reported box (ticket 564d0494): memory integrity ON, Credential Guard
+  // OFF — SecurityServicesRunning={2}. The gate must let it through to the
+  // LSA write instead of refusing with 'credguard'.
+  const hvciIo = fakeIo((cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.startsWith('whoami')) return { stdout: 'High Mandatory Level', code: 0 };
+    if (line.startsWith('manage-bde -protectors')) return { stdout: 'TPM Only', code: 0 };
+    if (line.includes('DeviceGuard')) return { stdout: '2', code: 0 };
+    if (line.includes('LsaStorePrivateData')) return { stdout: 'LSA_OK', code: 0 };
+    return { stdout: '', code: 0 };
+  });
+  const hvci = await applyWinPreset(hvciIo, { user: 'paul', password: 'hunter2' });
+  assert.ok(
+    hvci.applied.some((a) => a.includes('LSA secret')),
+    'an HVCI-on / Credential-Guard-off box must get past the credguard gate and reach the LSA secret write',
   );
 
   const helloIo = fakeIo((cmd, args) => {

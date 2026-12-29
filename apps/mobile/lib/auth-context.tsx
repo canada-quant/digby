@@ -18,8 +18,33 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import { DigbyApiClient, fetchAgents, fetchAuth, fetchDigbyChats, fetchInbox, fetchPush } from '@digby/api';
-import type { User } from '@digby/api';
+import {
+  DigbyApiClient,
+  fetchAgents,
+  fetchAmbientWatch,
+  fetchAuth,
+  fetchBrowserRunCards,
+  fetchCrossModelChats,
+  fetchEntityRefs,
+  fetchFeedback,
+  fetchGoogle,
+  fetchHome,
+  fetchImessage,
+  fetchInbox,
+  fetchJobs,
+  fetchMemory,
+  fetchNotes,
+  fetchPreferences,
+  fetchProjects,
+  fetchPrompts,
+  fetchPush,
+  fetchTemplates,
+  fetchVoice,
+  fetchWorkspace,
+  homePanelsApi,
+  taskBoardApi,
+} from '@digby/api';
+import type { AppleSignInCredentials, User, UserPreferences } from '@digby/api';
 import { clearRefreshToken, currentServerUrl, getClient, loadServerUrl, onSessionExpired, REFRESH_TOKEN_KEY, setServerUrl } from './session';
 import { unregisterPushToken, usePushRegistration } from './push';
 import { clearWidgets, refreshWidgets } from './widget-sync';
@@ -30,15 +55,38 @@ export interface AuthState {
   api: DigbyApiClient;
   auth: ReturnType<typeof fetchAuth>;
   /** /api/digby/chats — the surface the SSE stream targets. */
-  crossChats: ReturnType<typeof fetchDigbyChats>;
+  crossChats: ReturnType<typeof fetchCrossModelChats>;
+  projects: ReturnType<typeof fetchProjects>;
+  notes: ReturnType<typeof fetchNotes>;
+  templates: ReturnType<typeof fetchTemplates>;
+  preferences: ReturnType<typeof fetchPreferences>;
+  memory: ReturnType<typeof fetchMemory>;
+  prompts: ReturnType<typeof fetchPrompts>;
+  home: ReturnType<typeof fetchHome>;
+  taskBoard: ReturnType<typeof taskBoardApi>;
+  ambientWatch: ReturnType<typeof fetchAmbientWatch>;
+  homePanels: ReturnType<typeof homePanelsApi>;
+  voice: ReturnType<typeof fetchVoice>;
+  workspace: ReturnType<typeof fetchWorkspace>;
   agents: ReturnType<typeof fetchAgents>;
   inbox: ReturnType<typeof fetchInbox>;
+  jobs: ReturnType<typeof fetchJobs>;
   push: ReturnType<typeof fetchPush>;
+  google: ReturnType<typeof fetchGoogle>;
+  imessage: ReturnType<typeof fetchImessage>;
+  feedback: ReturnType<typeof fetchFeedback>;
+  browserRun: ReturnType<typeof fetchBrowserRunCards>;
+  entityRefs: ReturnType<typeof fetchEntityRefs>;
+  /** Server-stored preferences (displayName, followUpSuggestionsEnabled, etc.). */
+  userPrefs: UserPreferences;
+  refreshUserPrefs: () => Promise<void>;
   /** null = still restoring; undefined = signed out; User = signed in. */
   user: User | null | undefined;
   /** The server this app talks to (https://digby.ai or a self-hosted origin). */
   serverUrl: string;
   signIn: (email: string, password: string) => Promise<void>;
+  signUp: (email: string, password: string) => Promise<void>;
+  signInWithApple: (credentials: AppleSignInCredentials) => Promise<void>;
   signOut: () => Promise<void>;
   /** Sign out, then point the app at another (validated) server; null = the default. */
   changeServer: (url: string | null) => Promise<void>;
@@ -50,12 +98,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [serverUrl, setServerUrlState] = useState<string>(currentServerUrl());
   const [client, setClient] = useState<DigbyApiClient>(() => getClient());
   const [user, setUser] = useState<User | null | undefined>(null);
+  const [userPrefs, setUserPrefs] = useState<UserPreferences>({});
 
   const auth = useMemo(() => fetchAuth(client), [client]);
-  const crossChats = useMemo(() => fetchDigbyChats(client), [client]);
+  const crossChats = useMemo(() => fetchCrossModelChats(client), [client]);
+  const projects = useMemo(() => fetchProjects(client), [client]);
+  const notes = useMemo(() => fetchNotes(client), [client]);
+  const templates = useMemo(() => fetchTemplates(client), [client]);
+  const preferences = useMemo(() => fetchPreferences(client), [client]);
+  const memory = useMemo(() => fetchMemory(client), [client]);
+  const prompts = useMemo(() => fetchPrompts(client), [client]);
+  const home = useMemo(() => fetchHome(client), [client]);
+  const taskBoard = useMemo(() => taskBoardApi(client), [client]);
+  const ambientWatch = useMemo(() => fetchAmbientWatch(client), [client]);
+  const homePanels = useMemo(() => homePanelsApi(client), [client]);
+  const voice = useMemo(() => fetchVoice(client), [client]);
+  const workspace = useMemo(() => fetchWorkspace(client), [client]);
   const agents = useMemo(() => fetchAgents(client), [client]);
   const inbox = useMemo(() => fetchInbox(client), [client]);
+  const jobs = useMemo(() => fetchJobs(client), [client]);
   const push = useMemo(() => fetchPush(client), [client]);
+  const google = useMemo(() => fetchGoogle(client), [client]);
+  const imessage = useMemo(() => fetchImessage(client), [client]);
+  const feedback = useMemo(() => fetchFeedback(client), [client]);
+  const browserRun = useMemo(() => fetchBrowserRunCards(client), [client]);
+  const entityRefs = useMemo(() => fetchEntityRefs(client), [client]);
+
+  const refreshUserPrefs = useCallback(async () => {
+    try {
+      const next = await preferences.get();
+      setUserPrefs(next);
+    } catch {
+      // best-effort
+    }
+  }, [preferences]);
 
   // A definitive session expiry (refresh failed) anywhere — UI or background.
   useEffect(
@@ -92,12 +168,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Signed in: background widget refresh + an immediate snapshot.
+  // Signed in: background widget refresh + an immediate snapshot + user preferences.
   useEffect(() => {
-    if (!user) return;
+    if (!user) {
+      setUserPrefs({});
+      return;
+    }
     void registerBackgroundWork();
     void refreshWidgets(client);
-  }, [user, client]);
+    void refreshUserPrefs();
+  }, [user, client, refreshUserPrefs]);
 
   const signIn = useCallback(
     async (email: string, password: string) => {
@@ -105,6 +185,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // LoginResponse.refreshToken carries the Set-Cookie refresh token when the
       // transport exposed headers (expo/fetch does); later rotations go through
       // the client's onRefreshToken hook (lib/session.ts).
+      if (res.refreshToken) await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, res.refreshToken);
+      client.setAccessToken(res.accessToken);
+      setUser(res.user);
+    },
+    [auth, client]
+  );
+
+  const signUp = useCallback(
+    async (email: string, password: string) => {
+      const res = await auth.register({ email, password, acceptedTerms: true });
+      if (res.refreshToken) await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, res.refreshToken);
+      client.setAccessToken(res.accessToken);
+      setUser(res.user);
+    },
+    [auth, client]
+  );
+
+  const signInWithApple = useCallback(
+    async (credentials: AppleSignInCredentials) => {
+      const res = await auth.appleSignIn(credentials);
       if (res.refreshToken) await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, res.refreshToken);
       client.setAccessToken(res.accessToken);
       setUser(res.user);
@@ -134,8 +234,76 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const value = useMemo<AuthState>(
-    () => ({ api: client, auth, crossChats, agents, inbox, push, user, serverUrl, signIn, signOut, changeServer }),
-    [client, auth, crossChats, agents, inbox, push, user, serverUrl, signIn, signOut, changeServer]
+    () => ({
+      api: client,
+      auth,
+      crossChats,
+      projects,
+      notes,
+      templates,
+      preferences,
+      memory,
+      prompts,
+      home,
+      taskBoard,
+      ambientWatch,
+      homePanels,
+      voice,
+      workspace,
+      agents,
+      inbox,
+      jobs,
+      push,
+      google,
+      imessage,
+      feedback,
+      browserRun,
+      entityRefs,
+      userPrefs,
+      refreshUserPrefs,
+      user,
+      serverUrl,
+      signIn,
+      signUp,
+      signInWithApple,
+      signOut,
+      changeServer,
+    }),
+    [
+      client,
+      auth,
+      crossChats,
+      projects,
+      notes,
+      templates,
+      preferences,
+      memory,
+      prompts,
+      home,
+      taskBoard,
+      ambientWatch,
+      homePanels,
+      voice,
+      workspace,
+      agents,
+      inbox,
+      jobs,
+      push,
+      google,
+      imessage,
+      feedback,
+      browserRun,
+      entityRefs,
+      userPrefs,
+      refreshUserPrefs,
+      user,
+      serverUrl,
+      signIn,
+      signUp,
+      signInWithApple,
+      signOut,
+      changeServer,
+    ]
   );
 
   // M1: register the device's Expo Push token once signed in (silent; the ask

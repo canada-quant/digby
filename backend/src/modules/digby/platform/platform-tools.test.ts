@@ -329,6 +329,8 @@ const EXPECTED_TOOLS = [
   'create_share_link', 'telegram_connect_link',
   // email AS Digby (ticket 54f237bf) — email/digby-email.service.ts
   'send_email_as_digby',
+  // autonomous MCP configuration, non-MCP custom tools & account settings
+  'list_mcp_servers', 'manage_mcp_server', 'list_custom_tools', 'manage_custom_tool', 'manage_account_settings',
   // watched resources + training artifacts (remediation P7 S1b) —
   // platform/resource-tools.ts; behavior coverage lives in resource-tools.test.ts
   'register_watched_resource', 'observe_resource', 'register_artifact', 'verify_durable', 'release_watched_resource',
@@ -365,6 +367,13 @@ const EXPECTED_TOOLS = [
   // Memory Phases 2 & 3 (platform/memory-tools.ts) — episodic past-chat recall, governed
   // procedural learnings, temporal knowledge graph, and hierarchical document outline navigation
   'recall_past_chats', 'list_learnings', 'manage_learning', 'query_knowledge_graph', 'get_document_outline',
+  // Authorized local folders (platform/local-files-tools.ts)
+  'local_list_files', 'local_read_file', 'local_search_files', 'local_write_file',
+  // Chat capabilities (platform/chat-capability-tools.ts)
+  'get_chat_capabilities', 'set_chat_capability',
+  // In-chat integration Connect card (platform/connect-card.ts)
+  'present_connect_card',
+  'list_agents', 'manage_agent',
 ];
 
 function makeCtx(overrides: Partial<ToolContext> = {}, approvals: Array<'allow' | 'always' | 'deny'> = []) {
@@ -451,7 +460,7 @@ describe('schema registration', () => {
     for (const t of [
       'list_chats', 'get_chat_status', 'get_chat_messages', 'list_schedules', 'schedule_get', 'list_feedback', 'get_feedback', 'get_platform_network_info', 'get_fleet_telemetry',
       // account tools reads (2026-09-08) — list_feeds retired with feeds (43c24152)
-      'get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents',
+      'get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents', 'list_mcp_servers', 'list_custom_tools',
       'recall_past_chats', 'list_learnings', 'query_knowledge_graph', 'get_document_outline',
     ]) expect(MUTATING_TOOLS.has(t)).toBe(false);
   });

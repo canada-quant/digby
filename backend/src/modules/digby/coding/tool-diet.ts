@@ -386,14 +386,16 @@ export const QUICK_LANE_TOOL_NAMES: readonly string[] = [
 export const STANDARD_LANE_TOOL_NAMES: readonly string[] = [
   // web
   'search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe', 'fetch_image',
-  // memory + knowledge
+  // memory + knowledge + Tier-0 TOC pull tools
   'search_memory', 'list_memory', 'remember_fact', 'forget_fact', 'add_knowledge_note',
+  'recall_past_chats', 'query_knowledge_graph', 'get_document_outline', 'list_learnings',
   // files, uploads, documents, canvases, media, python
   'list_files', 'read_document', 'create_document', 'update_document',
   'list_chat_uploads', 'read_chat_upload',
   'list_canvases', 'create_canvas', 'get_canvas', 'update_canvas', 'patch_canvas',
   'generate_image', 'run_python',
-  // chat history + light account reads + coding handoff
+  // clarifying Q&A + delegation + chat history + light account reads + coding handoff
+  'ask_user', 'delegate',
   'list_chats', 'search_chats', 'get_chat_messages', 'get_chat_instructions',
   'get_account_overview', 'list_projects', 'list_schedules', 'list_pending_confirmations',
   'start_coding_session', 'topology_check',
@@ -403,9 +405,10 @@ export const STANDARD_LANE_TOOL_NAMES: readonly string[] = [
 export const STANDARD_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
   [/\b(?:goals?|objectives?|milestones?|todos?|to-?do|tasks?)\b/i, ['goal_list', 'goal_get', 'goal_create', 'goal_update', 'todo_list', 'todo_get', 'todo_create', 'todo_update']],
   [/\b(?:workspace|worktree|branch|clone|sandbox|container)\b/i, ['configure_workspace', 'read_session_file', 'list_session_files', 'search_code_semantic']],
-  [/\b(?:autonomy|permission|confirm(?:ation)?|approve)\b/i, ['get_chat_autonomy', 'set_chat_autonomy', 'list_pending_confirmations']],
+  [/\b(?:autonomy|permission|confirm(?:ation)?|approve)\b/i, ['get_chat_autonomy', 'set_chat_autonomy', 'list_pending_confirmations', 'approve_request', 'answer_chat_question']],
+  [/\b(?:stop|cancel|abort|halt|kill)\b[^\n]{0,25}\b(?:run|session|lane|agent|job)\b|\banswer (?:the |that |their )?(?:(?:pending |open )?(?:chat )?)?question\b/i, ['stop_run', 'answer_chat_question']],
   [/\b(?:pause|resume|cancel|update|edit)\b[^\n]{0,30}\b(?:schedule|reminder|cron)\b|\b(?:schedule|reminder|cron)\b[^\n]{0,30}\b(?:pause|resume|cancel|update|edit)\b/i, ['schedule_message', 'update_schedule', 'pause_schedule', 'resume_schedule', 'cancel_schedule']],
-  [/\b(?:share|sharing|public link|collaborat)\b/i, ['share_chat', 'unshare_chat', 'list_shared_chats']],
+  [/\b(?:share|sharing|public link|collaborat)\b/i, ['create_share_link', 'revoke_share_link', 'share_canvas', 'revoke_canvas_share', 'share_project', 'add_project_member', 'remove_project_member', 'set_chat_capability']],
 ];
 
 /** Checked lane extras: the user's own uploads (contracts, statements, records — what a second opinion checks). */
@@ -431,11 +434,17 @@ export const QUICK_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]
   // CHAT-15: "my notes", "add it to the note", "write this down" need the note tools (present only for signed-in adults).
   [/\b(?:notes?|notebook|jot|write (?:this|that|it) down)\b/i, ['list_notes', 'read_note', 'create_note', 'edit_note']],
   [/\b(?:browse|browser|log ?in|sign ?in|click|website)\b/i, ['browser_task']],
+  [/\b(?:my mac|my screen|in chrome|in safari|desktop app|on screen|on my (?:mac|computer|windows))\b/i, ['computer_task']],
+  [/\b(?:capture|print|save) (?:this |the )?(?:page|url|site|webpage) (?:as |to )?pdf\b/i, ['capture_page_pdf']],
+  [/\b(?:spend|spent|cost|billing|credits?|allowance)\b/i, ['get_spend']],
+  [/\bdrive watch(?:es)?\b|\bwatch (?:my |our )?(?:google )?drive\b/i, ['subscribe_drive_watch', 'unsubscribe_drive_watch', 'list_drive_watches']],
+  [/\b(?:waiting on me|open commitments?|procedural learnings?|knowledge graph)\b/i, ['list_waiting_items', 'resolve_waiting_item', 'manage_learning', 'record_knowledge_fact', 'expire_knowledge_fact']],
   [/\b(?:remind(?:er)?|schedule|every (?:day|morning|evening|night|week|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|tomorrow at|in \d+ (?:min(?:ute)?s?|hours?))\b/i, ['schedule_message', 'list_schedules', 'update_schedule', 'cancel_schedule']],
   [/\b(?:repo|repository|coding session|pull request|deploy|build (?:me )?(?:an? )?(?:app|site|website|tool))\b/i, ['start_coding_session']],
   [/\b(?:bug|feedback|feature request|broken|not working)\b/i, ['file_feedback', 'get_feedback']],
   [/\b(?:chats?|conversations?|sessions?)\b/i, ['list_chats', 'search_chats', 'get_chat_messages', 'get_chat_status']],
   [/\b(?:delegate|in parallel|sub-?agents?)\b/i, ['delegate', 'delegate_parallel', 'delegate_status']],
+  [/\b(?:skills?|skill\.md|runbooks?|playbooks?|procedures?|sop)\b/i, ['load_skill', 'read_skill_file', 'propose_skill']],
 ];
 
 /** A text that asks for the web keeps the web tools whatever needs_live_web says. */

@@ -607,5 +607,7 @@ describe('RFC 7644 / 7643 shapes', () => {
     const body = (await res.json()) as Record<string, any>;
     expect(body.patch.supported).toBe(true);
     expect(body.filter.supported).toBe(true);
+    expect(body.documentationUri).toMatch(/\/help\/self-host$/);
+    expect(body.documentationUri).not.toContain('/docs/scim');
   });
 });

@@ -76,6 +76,13 @@ export type GhostToggleTarget =
  * posture (ghostToggleTarget). Not kill-switched: the side-panel switch
  * predates the composer toggle.
  */
+/** Canonical check: true for either Fleet Supervisor or Project Supervisor chats. */
+export function isAnySupervisorChat(
+  row: { isSupervisor?: boolean | null; isProjectSupervisor?: boolean | null } | null | undefined,
+): boolean {
+  return Boolean(row?.isSupervisor || row?.isProjectSupervisor);
+}
+
 export function ghostEligibleChatId(i: GhostToggleInput): string | null {
   if (!i.viewerId || i.isKid || !i.chatId || !i.plain) return null; // coding sessions: their agent is the satellite's model
   const row = i.row;

@@ -200,23 +200,40 @@ export function isPrivateAddress(ip: string): boolean {
  *  transient, unknown, or no code at all — is a REFUSAL. */
 const NONEXISTENT_CODES = new Set(['ENOTFOUND', 'ENODATA']);
 
+/** Bounded wall-clock cap on pre-flight DNS resolution so a hung resolver
+ *  never stalls plain-HTTP or guarded fetches. */
+export const SAFE_FETCH_DNS_TIMEOUT_MS = 1_500;
+
 /** How a resolved-address refusal should be classified. `non-public` is
  *  ATTACKER evidence (a name that points inside the network);
  *  `resolver-unavailable` is OPERATIONAL evidence (DNS is sick) and must never
  *  be recorded as an SSRF attempt. */
 export type ResolveRefusalKind = 'non-public' | 'resolver-unavailable';
 
-/** Name-shape check, then resolve the host and judge EVERY answer. Returns the
- *  refusal (with its kind) or null when the target may be fetched. Not pure
- *  (DNS). */
-export async function safeFetchResolveVerdict(raw: string): Promise<{ reason: string; kind: ResolveRefusalKind } | null> {
+/** Name-shape check, then resolve the host (bounded by `timeoutMs`, default
+ *  1,500 ms) and judge EVERY answer. Returns the refusal (with its kind) or
+ *  null when the target may be fetched. Not pure (DNS). */
+export async function safeFetchResolveVerdict(
+  raw: string,
+  timeoutMs: number = SAFE_FETCH_DNS_TIMEOUT_MS,
+): Promise<{ reason: string; kind: ResolveRefusalKind } | null> {
   const shape = safeFetchBlockedReason(raw);
   if (shape) return { reason: shape, kind: 'non-public' };
   let host: string;
   try { host = new URL(String(raw ?? '').trim()).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return { reason: 'not a valid absolute URL', kind: 'non-public' }; }
   let answers: Array<{ address: string }>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    answers = await dns.promises.lookup(host, { all: true });
+    const lookupPromise = dns.promises.lookup(host, { all: true });
+    // Prevent a late rejection after timeout from surfacing as unhandledRejection.
+    lookupPromise.catch(() => undefined);
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(Object.assign(new Error(`DNS lookup timed out after ${timeoutMs}ms`), { code: 'ETIMEOUT' }));
+      }, Math.max(1, timeoutMs));
+      (timer as { unref?: () => void })?.unref?.();
+    });
+    answers = await Promise.race([lookupPromise, timeoutPromise]);
   } catch (err: any) {
     const code = String(err?.code || '');
     if (NONEXISTENT_CODES.has(code)) return null; // the name does not exist — unreachable, not a refusal
@@ -224,6 +241,8 @@ export async function safeFetchResolveVerdict(raw: string): Promise<{ reason: st
       reason: `could not resolve ${host} (${code || 'no resolver code'}) — refusing rather than fetching an unverified host`,
       kind: 'resolver-unavailable',
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   if (!Array.isArray(answers) || !answers.length) {
     return { reason: `could not resolve ${host} (no addresses) — refusing rather than fetching an unverified host`, kind: 'resolver-unavailable' };
@@ -237,8 +256,11 @@ export async function safeFetchResolveVerdict(raw: string): Promise<{ reason: st
 }
 
 /** Reason-only form of `safeFetchResolveVerdict` (null = may be fetched). */
-export async function safeFetchResolveBlockedReason(raw: string): Promise<string | null> {
-  const verdict = await safeFetchResolveVerdict(raw);
+export async function safeFetchResolveBlockedReason(
+  raw: string,
+  timeoutMs: number = SAFE_FETCH_DNS_TIMEOUT_MS,
+): Promise<string | null> {
+  const verdict = await safeFetchResolveVerdict(raw, timeoutMs);
   return verdict ? verdict.reason : null;
 }
 
@@ -279,8 +301,18 @@ export function guardedLookup(hostname: string, options: any, callback: any): vo
   });
 }
 
-export const guardedHttpAgent = new http.Agent({ lookup: guardedLookup as any });
-export const guardedHttpsAgent = new https.Agent({ lookup: guardedLookup as any });
+export const guardedHttpAgent = new http.Agent({
+  lookup: guardedLookup as any,
+  keepAlive: true,
+  maxSockets: 16,
+  maxTotalSockets: 128,
+});
+export const guardedHttpsAgent = new https.Agent({
+  lookup: guardedLookup as any,
+  keepAlive: true,
+  maxSockets: 16,
+  maxTotalSockets: 128,
+});
 
 /** The rejected target of a guarded fetch, with a human-readable reason the
  *  caller can put straight into its own log line or tool result. The message

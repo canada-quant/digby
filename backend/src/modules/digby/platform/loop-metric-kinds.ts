@@ -817,6 +817,13 @@ export const LOOP_METRIC_KINDS = {
    *  extending the drain and dying at teardown (2026-09-18 deploy-replay tax):
    *  meta = { origin } */
   MACHINE_START_DEFERRED_RETIRING: 'machine_start_deferred_retiring',
+  /** the queue drain's startDetachedChatRun was REFUSED by a durable gate
+   *  (spend_cap / org_quota / email_unverified / agent_paused / supervisor_off
+   *  …) — one row per refused drain attempt so a stalled queued row (e.g. a
+   *  continuation round) leaves a queryable reason instead of only an
+   *  in-memory stamp + a logger.info line (ticket e9790727): meta = { chatId,
+   *  reason, pendingId, source, origin, continuation?, taskId?, round? } */
+  MACHINE_START_REFUSED: 'machine_start_refused',
   /** the product watch (fleet/product-watch.service.ts) raised a [PRODUCT ALERT]
    *  wake to the admin's Fleet Supervisor — a measured product regression from
    *  telemetry (e.g. user-turn answers without follow-up chips): meta { kind, mode, n, zero } */
@@ -1939,6 +1946,22 @@ export const LOOP_METRIC_KINDS = {
    *  rolling-hour count. Max 3 calls per rolling hour, 30 s apart; needs
    *  --expose-gc in NODE_OPTIONS and is gated by PRODUCT_WATCH_DISABLED=1. */
   HEAP_PRESSURE_RELIEF: 'heap_pressure_relief',
+  /** Sparse anomaly telemetry: emitted when a plain-chat turn has >= 1 failed
+   *  tool call — meta { lane, guest, model, totalCalls, failedCalls, failedTools }
+   *  (capped at 6 tools, zero user prose). */
+  PLAIN_TOOL_FAILURE: 'plain_tool_failure',
+  /** Sparse anomaly telemetry: emitted on scheduled run finalize or fire refusal
+   *  when delivery drops, exhausts tool rounds, fails provider, or pauses —
+   *  meta { scheduleId, outcome, reason, deliveryReserveUsed }. */
+  SCHEDULE_DELIVERY_OUTCOME: 'schedule_delivery_outcome',
+  /** Sparse anomaly telemetry: emitted when Quick lane triggers mid-turn
+   *  escalation or delivers an unescalatable shrug — meta { model, reason,
+   *  escalated, webToolCalls, webCapRefused }. */
+  QUICK_LANE_DEAD_END: 'quick_lane_dead_end',
+  /** Sparse anomaly telemetry: emitted when a turn triggers next-turn user
+   *  repair, follow-up chip miss, or clarifying Q&A expiry/skip —
+   *  meta { lane, posture, signal, followUpCount }. */
+  CHAT_INTENT_MISS: 'chat_intent_miss',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

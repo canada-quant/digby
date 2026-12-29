@@ -80,16 +80,17 @@ describe('f2bcfdd4 B. NO REPORT — computer_task runs BLOCKING, never handed of
 
   it('planAsyncToolCall reports not_in_class, so the loop can never park it behind an att_ stub', async () => {
     const mod = await import('../platform/async-tool-calls');
-    // Even in `apply` mode — the strictest setting — the call is never handed
-    // off. Pre-fix this returned eligible:true and the lane held only the
-    // "started — still running after 60s" stub when the run ended.
+    // Even with the retired switch's production value `apply` inlined (RSW-1
+    // tranche 9a) — the strictest setting — the call is never handed off. Pre-fix
+    // this returned eligible:true and the lane held only the "started — still
+    // running after 60s" stub when the run ended.
     const plan = mod.planAsyncToolCall({
       tool: 'computer_task',
       args: { task: 'read the open console output' },
-      env: { ASYNC_TOOL_CALLS_DISABLED: 'apply' },
     });
     expect(plan.eligible).toBe(false);
     expect(plan.reason).toBe('not_in_class');
+    expect(plan.applied).toBe(false);
   });
 });
 

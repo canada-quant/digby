@@ -66,7 +66,76 @@ export function partitionQueuedEchoes<T extends { id: string }>(
  *
  * Pure + total; output sorted by createdAt then id (the previous merge order).
  */
-export interface EchoRow { id: string; role?: string; content?: string; createdAt?: string }
+export interface EchoAttachment {
+  filename?: string;
+  type?: string;
+  uploadId?: string;
+  fileId?: string;
+  mimeType?: string;
+  localPreview?: string;
+}
+
+export interface EchoRow {
+  id: string;
+  role?: string;
+  content?: string;
+  createdAt?: string;
+  plainMeta?: { attachments?: EchoAttachment[] };
+}
+
+function uploadIdsOf(row: EchoRow): Set<string> {
+  const out = new Set<string>();
+  const atts = row.plainMeta?.attachments;
+  if (!Array.isArray(atts)) return out;
+  for (const a of atts) {
+    if (typeof a?.uploadId === 'string' && a.uploadId) out.add(a.uploadId);
+  }
+  return out;
+}
+
+function shareUploadId(a: EchoRow, b: EchoRow): boolean {
+  const sa = uploadIdsOf(a);
+  if (!sa.size) return false;
+  const sb = uploadIdsOf(b);
+  for (const id of sa) if (sb.has(id)) return true;
+  return false;
+}
+
+/**
+ * Carry client-only `localPreview` blob URLs from a superseded optimistic echo
+ * (or prior same-id row) onto its matched server row so `AuthedFileImage` can
+ * keep painting the blob thumbnail continuously while the durable `fileId`
+ * fetches (zero loading-box flash on persist / reload — Wave 9C Bug 5.3).
+ * Pure: returns `serverRow` by reference when nothing needs to be carried.
+ */
+function carryLocalPreviews<T extends EchoRow>(echo: T, serverRow: T): T {
+  const echoAtts = echo.plainMeta?.attachments;
+  if (!Array.isArray(echoAtts) || !echoAtts.length) return serverRow;
+  const echoWithPreview = echoAtts.filter((a) => typeof a?.localPreview === 'string' && a.localPreview.length > 0);
+  if (!echoWithPreview.length) return serverRow;
+  const srvAtts = serverRow.plainMeta?.attachments;
+  if (!Array.isArray(srvAtts) || !srvAtts.length) {
+    return {
+      ...serverRow,
+      plainMeta: { ...(serverRow.plainMeta ?? {}), attachments: echoAtts },
+    };
+  }
+  let changed = false;
+  const merged = srvAtts.map((sa, idx) => {
+    if (sa.localPreview) return sa;
+    const match = (sa.uploadId ? echoWithPreview.find((ea) => ea.uploadId === sa.uploadId) : undefined)
+      ?? echoWithPreview.find((ea) => ea.filename && ea.filename === sa.filename)
+      ?? (echoAtts[idx]?.localPreview ? echoAtts[idx] : undefined);
+    if (!match?.localPreview) return sa;
+    changed = true;
+    return { ...sa, localPreview: match.localPreview };
+  });
+  if (!changed) return serverRow;
+  return {
+    ...serverRow,
+    plainMeta: { ...(serverRow.plainMeta ?? {}), attachments: merged },
+  };
+}
 
 export function reconcileQueuedEchoes<T extends EchoRow>(
   prev: T[],
@@ -90,14 +159,35 @@ export function reconcileQueuedEchoes<T extends EchoRow>(
     // from the fresh page has been drained (persisted as a real row in the
     // page) — keeping it would render a duplicate beside that real row.
     if (opts.dropPrevAbsent?.(m.id) && !byId.has(m.id)) continue;
-    if (!opts.isLocalEcho(m.id)) { if (!byId.has(m.id)) byId.set(m.id, m); continue; }
+    if (!opts.isLocalEcho(m.id)) {
+      // `byId` was seeded from `page` above, so `freshPageRow` is the fresh
+      // server row while `m` is the prior `prev` row that may still hold a
+      // client-only `localPreview` blob URL.
+      const freshPageRow = byId.get(m.id);
+      if (!freshPageRow) {
+        byId.set(m.id, m);
+      } else {
+        const enriched = carryLocalPreviews(m, freshPageRow);
+        if (enriched !== freshPageRow) byId.set(m.id, enriched);
+      }
+      continue;
+    }
     if (!pendingIds.has(m.id)) continue; // stale local echo — the server copy is the record
     const t0 = ms(m.createdAt);
     const twin = page.find((p) => !claimed.has(p.id) && !opts.isLocalEcho(p.id) && (p.role ?? 'user') === 'user'
-      && norm(p.content) === norm(m.content) && norm(m.content) !== ''
+      && (
+        shareUploadId(m, p)
+        || (norm(p.content) === norm(m.content) && norm(m.content) !== '')
+      )
       && (!Number.isFinite(t0) || !Number.isFinite(ms(p.createdAt))
         || (ms(p.createdAt) >= t0 - beforeMs && ms(p.createdAt) <= t0 + afterMs)));
-    if (twin) { claimed.add(twin.id); idMap.set(m.id, twin.id); continue; }
+    if (twin) {
+      claimed.add(twin.id);
+      idMap.set(m.id, twin.id);
+      const enriched = carryLocalPreviews(m, twin);
+      if (enriched !== twin) byId.set(twin.id, enriched);
+      continue;
+    }
     byId.set(m.id, m); // persist not landed yet — keep the bubble
   }
   const messages = Array.from(byId.values()).sort((a, b) => {
@@ -116,6 +206,28 @@ export function reconcileQueuedEchoes<T extends EchoRow>(
  */
 export function isPlainQueueEchoId(id: string | null | undefined): boolean {
   return typeof id === 'string' && /^tmp-\d+$/.test(id);
+}
+
+/**
+ * Identify acked plain queue echoes (`tmp-*` ids whose server pending row id
+ * was recorded in `echoToPending`) that became orphans after the chat went
+ * idle with an empty server queue (`!running && pendingCount === 0`) — e.g.
+ * the user cancelled the queued item from another tab or device (Wave 9C Bug 3.3).
+ * Pure: inputs are never mutated.
+ */
+export function findOrphanedAckedEchoIds<T extends { id: string }>(
+  messages: readonly T[],
+  echoToPending: ReadonlyMap<string, string>,
+  opts: { running: boolean; pendingCount: number },
+): Set<string> {
+  const orphans = new Set<string>();
+  if (opts.running || opts.pendingCount > 0 || echoToPending.size === 0) return orphans;
+  for (const m of messages) {
+    if (isPlainQueueEchoId(m.id) && echoToPending.has(m.id)) {
+      orphans.add(m.id);
+    }
+  }
+  return orphans;
 }
 
 /**
@@ -174,28 +286,45 @@ export function reconcilePendingEchoes<T extends EchoRow>(
     echoToPending?: ReadonlyMap<string, string>;
     windowMs?: number;
   },
-): { messages: T[]; idMap: Map<string, string> } {
+): { messages: T[]; idMap: Map<string, string>; pendingRows: T[] } {
   const isQueueEcho = opts?.isQueueEcho ?? isPlainQueueEchoId;
   const windowMs = opts?.windowMs ?? 2 * 60_000;
   const norm = (s: unknown) => String(s ?? '').trim();
   const ms = (s: unknown) => { const t = new Date(String(s ?? '')).getTime(); return Number.isFinite(t) ? t : NaN; };
-  const byId = new Set(pendingRows.map((p) => p.id));
+  const byId = new Map<string, T>(pendingRows.map((p) => [p.id, p]));
   const idMap = new Map<string, string>();
   const claimed = new Set<string>();
   const out: T[] = [];
   for (const m of messages) {
     if (!isQueueEcho(m.id)) { out.push(m); continue; }
-    // 1. The exact pairing the send recorded — no guessing, no clock.
+    // 1. The exact pairing the send recorded — normalize `pending-` prefix so
+    //    raw DB pendingIds stored in plainEchoToPendingRef match `pending-<id>`
+    //    rows from GET /chats/:id (no guessing, no clock).
     const known = opts?.echoToPending?.get(m.id);
-    if (known && byId.has(known) && !claimed.has(known)) {
-      claimed.add(known); idMap.set(m.id, known); continue;
+    const resolvedKnown = known
+      ? (byId.has(known)
+          ? known
+          : (!known.startsWith('pending-') && byId.has(`pending-${known}`)
+              ? `pending-${known}`
+              : (known.startsWith('pending-') && byId.has(known.slice(8))
+                  ? known.slice(8)
+                  : null)))
+      : null;
+    if (resolvedKnown && !claimed.has(resolvedKnown)) {
+      claimed.add(resolvedKnown);
+      idMap.set(m.id, resolvedKnown);
+      const target = byId.get(resolvedKnown);
+      if (target) byId.set(resolvedKnown, carryLocalPreviews(m, target));
+      continue;
     }
-    // 2. Fallback: same role + identical non-empty text, close in time.
+    // 2. Fallback: same role + uploadId intersection OR identical non-empty
+    //    text close in time.
     const t0 = ms(m.createdAt);
     const twin = pendingRows.find((p) => {
       if (claimed.has(p.id)) return false;
       if (isQueueEcho(p.id)) return false;
       if ((p.role ?? 'user') !== 'user' || (m.role ?? 'user') !== 'user') return false;
+      if (shareUploadId(m, p)) return true;
       if (norm(p.content) !== norm(m.content) || norm(m.content) === '') return false;
       const t1 = ms(p.createdAt);
       // An unparseable timestamp cannot be placed in time — refuse the match
@@ -203,8 +332,15 @@ export function reconcilePendingEchoes<T extends EchoRow>(
       if (!Number.isFinite(t0) || !Number.isFinite(t1)) return false;
       return Math.abs(t1 - t0) <= windowMs;
     });
-    if (twin) { claimed.add(twin.id); idMap.set(m.id, twin.id); continue; } // server row renders instead
+    if (twin) {
+      claimed.add(twin.id);
+      idMap.set(m.id, twin.id);
+      const current = byId.get(twin.id) ?? twin;
+      byId.set(twin.id, carryLocalPreviews(m, current));
+      continue; // server row renders instead
+    }
     out.push(m);
   }
-  return { messages: out, idMap };
+  const mergedPending = pendingRows.map((p) => byId.get(p.id) ?? p);
+  return { messages: out, idMap, pendingRows: mergedPending };
 }

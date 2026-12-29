@@ -270,3 +270,45 @@ describe('task-aware pick — modelPickKind shadow / act / off', () => {
     expect(p.modelPick!.kindPick).toMatchObject({ spec: 'seat', changed: false, keyed: false });
   });
 });
+
+describe('seat-authority & 30-day freshness TTL in decideTurnPlan', () => {
+  beforeEach(() => {
+    mockDecide.mockReset();
+    mockDecide.mockResolvedValue({ id: 'd-seat', mode: 'act', backend: 'jev', ms: 80, calibrated: true, answers: standardAnswers });
+  });
+
+  it('unmeasured explicit seat (provider:DeepSeek-V4.1-Flash-1214) is NEVER hijacked by deepseek-flash', async () => {
+    const seatSpec = 'provider:DeepSeek-V4.1-Flash-1214';
+    const cat = [card(seatSpec, 'deepseek'), card('deepseek-flash', 'deepseek')];
+    const pools = { ...POOLS, lead: { role: 'lead', models: [seatSpec], source: 'seats', dropped: [] } };
+    const snap: EvidenceSnapshot = {
+      at: Date.now(),
+      v2: true,
+      prod: { [seatSpec]: { standard: { n: 50, ttftP50Ms: 9_000, ttftP90Ms: 22_000, noAnswer: 0 } } },
+      bench: {
+        models: {
+          'deepseek-flash': { lanes: { standard: { n: 20, ttftP50Ms: 7_000, ttftP90Ms: 14_000, failRate: 0, quality: 4.5, qualityN: 20, at: new Date().toISOString() } } },
+        },
+      },
+    };
+    const p = await decideTurnPlan(input, ctx, { pools: async () => pools as any, catalog: async () => cat as any, canary: async () => false, evidence: async () => snap, pickMode: async () => 'act' });
+    expect(p.modelPick).toMatchObject({ spec: seatSpec, changed: false, act: false, seat: seatSpec });
+  });
+
+  it('expired (>30d) scorecard entry cannot hijack a freshly measured seat', async () => {
+    const staleAt = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString();
+    const freshAt = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const snap: EvidenceSnapshot = {
+      at: Date.now(),
+      prod: null,
+      bench: {
+        models: {
+          seat: { lanes: { all: { n: 12, ttftP50Ms: 150_000, ttftP90Ms: null, failRate: 0, quality: 4.0, qualityN: 12, at: freshAt } } },
+          fast: { lanes: { all: { n: 12, ttftP50Ms: 10_000, ttftP90Ms: null, failRate: 0, quality: 4.9, qualityN: 12, at: staleAt } } },
+        },
+      },
+    };
+    const p = await decideTurnPlan(input, ctx, { pools: async () => POOLS as any, catalog: async () => CATALOG as any, canary: async () => false, evidence: async () => snap, pickMode: async () => 'act' });
+    expect(p.modelPick).toMatchObject({ spec: 'seat', changed: false, act: false });
+  });
+});

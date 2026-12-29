@@ -56,12 +56,13 @@ import type { MemItem } from '../memory/unified-memory.service';
 
 // Deterministic relevance gate — decides which stored facts are actually
 // injected into a given query's context (see memory-relevance.ts).
-import { filterFactsByRelevance, filterPreferenceClausesByRelevance, isTextRelevantToMessage } from '../memory-relevance';
+import { filterFactsByRelevance, filterPreferenceClausesByRelevance, isMemoryRecallQuery, isTextRelevantToMessage } from '../memory-relevance';
 import { detectTopicShift } from '../chat-agent/adaptive-context';
 
 // Semantic memory layer (2026-07-10) + 2026 regex-free neural turn-context gate:
 // single-prefill Decision Gate + batched cross-encoder verification (keyword fallback only when offline/keyless).
-import { selectRelevantFacts, syncUserFactRows, FactSelection } from '../memory/user-facts.service';
+import { buildUserFactsEmbedQueryText, selectRelevantFacts, syncUserFactRows, FactSelection } from '../memory/user-facts.service';
+import { embedQueryCoalesced, embeddingsBackendConfigured } from '../rag.service';
 import {
   buildPriorExchangeSnippet,
   classifyTurnMemorySignals,
@@ -1671,6 +1672,8 @@ interface GetContextState {
   historyBeforeDate?: Date;
   /** A plain user-space chat — the shared project state is not loaded (see GetContextInput.skipProjectState). */
   skipProjectState?: boolean;
+  /** Ghost chat: bypass shared L2 embedding cache reads and writes. */
+  ghostMode?: boolean;
 
   // Accumulated state
   conversationHistory: Array<{ role: 'user' | 'assistant'; content: string; createdAt?: Date | string }>;
@@ -1687,6 +1690,7 @@ interface GetContextState {
   userMemoryBlock: string;
   projectStateBlock: string;
   topicShifted?: boolean;
+  historyLoadError?: boolean;
 }
 
 /**
@@ -1743,10 +1747,11 @@ async function loadConversationNode(state: GetContextState) {
       fullHistory: context.fullHistory || conversationHistory,
       // wasCompressed removed in v2
       chatThreadState: threadState,
+      historyLoadError: false,
     };
   } catch (err: any) {
     logger.error(`Memory: loadConversationNode failed for chat=${state.chatId}: ${err?.message || err}`);
-    return { conversationHistory: [], fullHistory: [], chatThreadState: null };
+    return { conversationHistory: [], fullHistory: [], chatThreadState: null, historyLoadError: true };
   }
 }
 
@@ -1765,17 +1770,82 @@ async function loadProjectStateNode(state: GetContextState) {
   return { projectContextState: projectState };
 }
 
+/** Bounded ceiling for optional neural/semantic enrichment on interactive turns
+ *  (ticket 86e91b5e): matches `INTERACTIVE_RECALL_CEILING_MS` in chat-context so
+ *  slow DashScope embeddings/rerank or decision-gate calls never stall interactive
+ *  TTFT or trigger a 5 s `getEnrichedContext` abort that drops loaded history.
+ *  Machine wakes (`state.deepHistory`) keep their full budget. */
+const INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS = 1_800;
+
+async function raceWithBoundedCeiling<T>(p: Promise<T>, budgetMs: number, fallback: T): Promise<{ value: T; timedOut: boolean }> {
+  if (budgetMs <= 0) return { value: fallback, timedOut: true };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p.then((value) => ({ value, timedOut: false })),
+      new Promise<{ value: T; timedOut: boolean }>((resolve) => {
+        timer = setTimeout(() => resolve({ value: fallback, timedOut: true }), budgetMs);
+        (timer as { unref?: () => void })?.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 // Node: format everything into context blocks for model queries.
 // Also scrubs conversation history against rejected keywords so the synthesizer
 // doesn't see banned topics in prior assistant responses and reference them again.
 async function buildContextBlocksNode(state: GetContextState) {
+  const interactive = !state.deepHistory;
+  const semanticT0 = Date.now();
+  const remainingInteractiveMs = () => Math.max(0, INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS - (Date.now() - semanticT0));
+
   // 2026 Regex-Free Neural Turn Classifier (single-prefill Decision Gate ~60–150 ms,
   // cross-encoder fallback for topic shift, deterministic fallback only when offline/keyless).
   const hasHistory = !state.deepHistory && (state.conversationHistory?.length ?? 0) > 0;
   const priorExchange = hasHistory ? buildPriorExchangeSnippet(state.conversationHistory) : '';
-  const neuralSignals = state.userId && !state.deepHistory
-    ? await classifyTurnMemorySignals({ currentMessage: state.userMessage, priorExchange }).catch(() => null)
+
+  // Ticket 86e91b5e: speculatively prefetch the query embedding CONCURRENTLY with
+  // `classifyTurnMemorySignals` when semantic fact recall is eligible, reusing
+  // the in-flight promise when `!topicShifted` (or when `userMessage` is
+  // self-contained), saving an entire DashScope HTTP RTT (~300–800 ms).
+  const speculativeRecentUserMessages = (state.conversationHistory || [])
+    .filter((m) => m.role === 'user')
+    .slice(-2)
+    .map((m) => m.content);
+  const embedQueryBuilder = typeof buildUserFactsEmbedQueryText === 'function' ? buildUserFactsEmbedQueryText : null;
+  const speculativeEmbedText = embedQueryBuilder ? embedQueryBuilder(state.userMessage, speculativeRecentUserMessages) : '';
+  const canSpeculateEmbed = Boolean(
+    state.userId
+    && !state.deepHistory
+    && speculativeEmbedText
+    && Object.keys(state.userFacts || {}).length > 0
+    && !isMemoryRecallQuery(state.userMessage)
+    && typeof embedQueryCoalesced === 'function',
+  );
+  const speculativeEmbedPromise: Promise<number[] | null> | null = canSpeculateEmbed
+    ? (async () => {
+        try {
+          if (typeof embeddingsBackendConfigured === 'function' && !(await embeddingsBackendConfigured())) return null;
+          return await embedQueryCoalesced(speculativeEmbedText, 'dashscope', {
+            bucket: 'query',
+            ghostMode: state.ghostMode === true,
+          });
+        } catch {
+          return null;
+        }
+      })()
     : null;
+  if (speculativeEmbedPromise) speculativeEmbedPromise.catch(() => undefined);
+
+  const classifyPromise = state.userId && !state.deepHistory
+    ? classifyTurnMemorySignals({ currentMessage: state.userMessage, priorExchange }).catch(() => null)
+    : Promise.resolve(null);
+  const neuralRes = interactive
+    ? await raceWithBoundedCeiling(classifyPromise, remainingInteractiveMs(), null)
+    : { value: await classifyPromise, timedOut: false };
+  const neuralSignals = neuralRes.value;
 
   // Topic-Shift Boundary Isolation: neural verdict first; deterministic fallback only when offline/keyless.
   const topicShifted = !hasHistory
@@ -1825,25 +1895,76 @@ async function buildContextBlocksNode(state: GetContextState) {
     }
   }
 
-  // Run semantic fact + batched contextState cross-encoder gating IN PARALLEL with episodic recall.
-  const [factSelection, episodicBlock] = await Promise.all([
-    state.userId
+  const deterministicFactFallback = (): FactSelection => ({
+    ...filterFactsByRelevance(state.userFacts, state.userMessage, recentUserMessages),
+    semantic: false,
+  });
+
+  // Run semantic fact + batched contextState cross-encoder gating IN PARALLEL with episodic recall,
+  // bounded INDEPENDENTLY on interactive turns so an episodic timeout never discards a completed
+  // `selectRelevantFacts` result (and vice versa), while preserving full conversation history and
+  // memory isolation.
+  const precomputedEmbedding = speculativeEmbedPromise && embedQueryBuilder && (!topicShifted || embedQueryBuilder(state.userMessage, recentUserMessages) === speculativeEmbedText)
+    ? { text: speculativeEmbedText, promise: speculativeEmbedPromise }
+    : null;
+
+  let factSelection: FactSelection;
+  let episodicBlock: string;
+  if (interactive) {
+    const budgetLeft = remainingInteractiveMs();
+    if (budgetLeft <= 0) {
+      factSelection = deterministicFactFallback();
+      episodicBlock = '';
+      logger.debug(`Memory: interactive semantic enrichment hit ${INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS}ms ceiling during classification — deterministic keyword fallback used`);
+    } else {
+      const factsPromise: Promise<FactSelection> = state.userId
+        ? selectRelevantFacts(state.userId, state.userFacts, state.userMessage, recentUserMessages, {
+            neuralSignals,
+            extraContextItems,
+            ghostMode: state.ghostMode === true,
+            ...(precomputedEmbedding ? { precomputedEmbedding } : {}),
+          }).catch(() => deterministicFactFallback())
+        : Promise.resolve<FactSelection>(deterministicFactFallback());
+      const episodicPromise: Promise<string> = state.userId
+        ? buildEpisodicBlock(state.userId, state.userMessage, state.chatId, {
+            ...(typeof neuralSignals?.referencesPastChat === 'boolean'
+              ? { neuralReferencesPast: neuralSignals.referencesPastChat }
+              : {}),
+            ghostMode: state.ghostMode === true,
+          }).catch(() => '')
+        : Promise.resolve('');
+      const [factRes, episodicRes] = await Promise.all([
+        raceWithBoundedCeiling(factsPromise, budgetLeft, deterministicFactFallback()),
+        raceWithBoundedCeiling(episodicPromise, budgetLeft, ''),
+      ]);
+      factSelection = factRes.value;
+      episodicBlock = episodicRes.value;
+      if (factRes.timedOut || episodicRes.timedOut) {
+        logger.debug(
+          `Memory: interactive semantic enrichment exceeded ${INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS}ms ceiling ` +
+          `(factsTimedOut=${factRes.timedOut}, episodicTimedOut=${episodicRes.timedOut}) — preserving completed legs (history preserved)`,
+        );
+      }
+    }
+  } else {
+    const factsPromise: Promise<FactSelection> = state.userId
       ? selectRelevantFacts(state.userId, state.userFacts, state.userMessage, recentUserMessages, {
           neuralSignals,
           extraContextItems,
-        })
-      : Promise.resolve<FactSelection>({
-          ...filterFactsByRelevance(state.userFacts, state.userMessage, recentUserMessages),
-          semantic: false,
-        }),
-    state.userId
+          ghostMode: state.ghostMode === true,
+          ...(precomputedEmbedding ? { precomputedEmbedding } : {}),
+        }).catch(() => deterministicFactFallback())
+      : Promise.resolve<FactSelection>(deterministicFactFallback());
+    const episodicPromise: Promise<string> = state.userId
       ? buildEpisodicBlock(state.userId, state.userMessage, state.chatId, {
           ...(typeof neuralSignals?.referencesPastChat === 'boolean'
             ? { neuralReferencesPast: neuralSignals.referencesPastChat }
             : {}),
-        })
-      : Promise.resolve(''),
-  ]);
+          ghostMode: state.ghostMode === true,
+        }).catch(() => '')
+      : Promise.resolve('');
+    [factSelection, episodicBlock] = await Promise.all([factsPromise, episodicPromise]);
+  }
 
   let userMemoryBlock = formatUserMemoryBlock(
     factSelection,
@@ -1889,8 +2010,8 @@ async function buildContextBlocksNode(state: GetContextState) {
   return { userMemoryBlock, projectStateBlock, conversationHistory, fullHistory, topicShifted };
 }
 
-// Run the get-context pipeline: sequential steps, spread-merged partials
-async function runGetContextPipeline(input: GetContextInput): Promise<GetContextState> {
+// Run the get-context pipeline: load independent DB reads concurrently, then build blocks
+async function runGetContextPipeline(input: GetContextInput & { ghostMode?: boolean }): Promise<GetContextState> {
   let state: GetContextState = {
     userId: input.userId,
     chatId: input.chatId,
@@ -1900,6 +2021,7 @@ async function runGetContextPipeline(input: GetContextInput): Promise<GetContext
     excludeMessageId: input.excludeMessageId,
     historyBeforeDate: input.historyBeforeDate,
     skipProjectState: input.skipProjectState === true,
+    ghostMode: input.ghostMode === true,
     conversationHistory: [],
     fullHistory: [],
     userFacts: {},
@@ -1910,9 +2032,12 @@ async function runGetContextPipeline(input: GetContextInput): Promise<GetContext
     userMemoryBlock: '',
     projectStateBlock: '',
   };
-  state = { ...state, ...(await loadConversationNode(state)) };
-  state = { ...state, ...(await loadUserStateNode(state)) };
-  state = { ...state, ...(await loadProjectStateNode(state)) };
+  const [convRes, userRes, projRes] = await Promise.all([
+    loadConversationNode(state),
+    loadUserStateNode(state),
+    loadProjectStateNode(state),
+  ]);
+  state = { ...state, ...convRes, ...userRes, ...projRes };
   state = { ...state, ...(await buildContextBlocksNode(state)) };
   return state;
 }
@@ -3016,31 +3141,11 @@ async function extractAllParallelNode(state: UpdateContextState) {
     );
   }
 
-  // Memory/Context Phase 2: automatic procedural learning proposal when a human
-  // gives a standing workflow correction ("from now on always...", "never ask...").
-  // Proposed entries NEVER enter prompts until approved; secret-scanned & fail-open.
-  if (!state.machineRun && !state.supervisorChat && state.userId && lastUserMsg) {
-    tasks.push(
-      import('../memory/procedural-learnings.service')
-        .then(async (m) => {
-          const cand = m.detectCorrectionProceduralCandidate(lastUserMsg);
-          if (!cand) return;
-          const useProject = !!state.projectId && !state.skipProjectState;
-          await m.upsertProceduralLearning({
-            scopeType: useProject ? 'project' : 'user',
-            scopeId: useProject ? state.projectId! : state.userId!,
-            key: cand.key,
-            trigger: cand.trigger,
-            rule: cand.rule,
-            source: 'correction_auto',
-            sourceChatId: state.chatId,
-            confidence: 0.78,
-            autoApprove: false,
-          });
-        })
-        .catch(() => undefined),
-    );
-  }
+  // Memory/Context Phase 2: standing workflow corrections are handled cleanly by
+  // the LLM post-turn self-improvement reviewer (`user_correction` trigger in
+  // background-review.service.ts / self-improvement-executor.service.ts), which
+  // synthesizes concise auto-approved rules with 1-click Undo instead of saving
+  // raw regex-matched prose fragments.
 
   // Memory/Context Phase 3: background bi-temporal entity-relationship extraction
   // into Postgres Knowledge Graph (digby_memory_entities / digby_memory_edges).
@@ -3242,7 +3347,7 @@ Return ONLY valid JSON (never write tombstones or audit notes reciting preferenc
  * Loads conversation history (trimmed for long chats), user memory, project state,
  * and conversation thread state. Returns formatted context blocks for system prompts.
  */
-export async function getEnrichedContext(input: GetContextInput): Promise<EnrichedContext> {
+export async function getEnrichedContext(input: GetContextInput & { ghostMode?: boolean }): Promise<EnrichedContext> {
   try {
     const result = await runGetContextPipeline(input);
 
@@ -3253,6 +3358,7 @@ export async function getEnrichedContext(input: GetContextInput): Promise<Enrich
       userMemoryBlock: result.userMemoryBlock || '',
       projectStateBlock: result.projectStateBlock || '',
       topicShifted: result.topicShifted === true,
+      historyLoadError: result.historyLoadError === true,
     };
   } catch (err) {
     logger.error('Memory: getEnrichedContext failed, falling back to basic context:', err);
@@ -3266,9 +3372,10 @@ export async function getEnrichedContext(input: GetContextInput): Promise<Enrich
         // wasCompressed removed in v2 (compression eliminated)
         userMemoryBlock: userBlock,
         projectStateBlock: '',
+        historyLoadError: false,
       };
     }
-    return { conversationHistory: [], fullHistory: [], userMemoryBlock: '', projectStateBlock: '' };
+    return { conversationHistory: [], fullHistory: [], userMemoryBlock: '', projectStateBlock: '', historyLoadError: true };
   }
 }
 

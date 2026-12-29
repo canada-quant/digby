@@ -227,4 +227,33 @@ describe('finish_reason=length recovery: truncated tool calls, KMP prose continu
     expect(shouldDisableThinkingOnRetry(3, 65_536, 131_072)).toBe(true);
     expect(shouldDisableThinkingOnRetry(0, 131_072, 131_072)).toBe(false);
   });
+
+  it('chat tool-round wind-down & delivery-only tool filter protect 6..8-step plain & scheduled chats', () => {
+    const tr = jest.requireActual('./turn-recovery') as typeof import('./turn-recovery');
+    expect(tr.STEP_BUDGET_WRAPUP_MIN_BUDGET).toBe(10);
+    expect(tr.CHAT_FINAL_ROUND_MIN_BUDGET).toBe(4);
+    expect(tr.shouldEmitChatFinalToolRoundNotice({ profileKind: 'chat', step: 4, stepBudget: 8, lastStep: false, deadlineHit: false, hasTools: true }))
+      .toEqual({ emit: false, remainingToolSteps: 3, isFinalToolRound: false });
+    expect(tr.shouldEmitChatFinalToolRoundNotice({ profileKind: 'chat', step: 5, stepBudget: 8, lastStep: false, deadlineHit: false, hasTools: true }))
+      .toEqual({ emit: true, remainingToolSteps: 2, isFinalToolRound: false });
+    expect(tr.shouldEmitChatFinalToolRoundNotice({ profileKind: 'chat', step: 6, stepBudget: 8, lastStep: false, deadlineHit: false, hasTools: true, emittedAtRemaining: 2 }))
+      .toEqual({ emit: true, remainingToolSteps: 1, isFinalToolRound: true });
+    expect(tr.shouldEmitChatFinalToolRoundNotice({ profileKind: 'coding', step: 6, stepBudget: 8, lastStep: false, deadlineHit: false, hasTools: true }))
+      .toEqual({ emit: false, remainingToolSteps: 0, isFinalToolRound: false });
+    expect(tr.buildChatFinalToolRoundNotice(1)).toMatch(/FINAL tool-calling round/i);
+    expect(tr.buildChatFinalToolRoundNotice(2)).toMatch(/Only 2 tool-calling rounds remain/i);
+
+    const schemas = [
+      'search_engine', 'web_pipe', 'scrape_as_markdown', 'gmail_search', 'slack_list_channels', 'read_file',
+      'get_post_details', 'read_reply', 'list_send_history', 'search_post_comments', 'fetch_reply_thread',
+      'slack_get_reply_thread', 'x_get_post_metrics', 'describe_post_history', 'query_send_metrics',
+      'send_telegram', 'notify_user', 'gmail_send_email', 'gmail_create_draft', 'slack_post_message',
+      'create_canvas', 'update_document', 'write_file', 'ask_user',
+    ].map((name) => ({ function: { name } }));
+    const deliveryNames = tr.filterDeliveryOnlyTools(schemas).map((t) => t.function.name);
+    expect(deliveryNames).toEqual([
+      'send_telegram', 'notify_user', 'gmail_send_email', 'gmail_create_draft', 'slack_post_message',
+      'create_canvas', 'update_document', 'write_file', 'ask_user',
+    ]);
+  });
 });

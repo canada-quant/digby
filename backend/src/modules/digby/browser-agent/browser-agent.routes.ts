@@ -24,13 +24,28 @@ import {
   askEveryTimeHandler,
   cancelCredentialsHandler,
   deleteSavedLoginHandler,
+  desktopSidebarResultHandler,
+  desktopSidebarStatusHandler,
+  desktopSidebarStreamHandler,
   getTakeoverHandler,
   handBackHandler,
   listSavedLoginsHandler,
+  registerLiveActivityHandler,
   requestTakeoverHandler,
+  sessionFrameHandler,
+  sessionInputHandler,
+  sessionNavigateHandler,
+  sessionOpenHandler,
+  sessionResetHandler,
+  sessionStatusHandler,
+  sessionStreamHandler,
+  setRoutingPreferenceHandler,
+  setUnattendedHandler,
   submitCredentialsHandler,
   takeoverFrameHandler,
   takeoverInputHandler,
+  takeoverNavigateHandler,
+  takeoverStreamHandler,
 } from './browser-agent.controller';
 
 const savedLoginId = z.object({ params: z.object({ id: uuidString('Invalid saved login ID') }) });
@@ -52,6 +67,9 @@ router.delete('/browser-agent/saved-logins/:id', rejectChild, validate(savedLogi
 // POST /browser-agent/saved-logins/:id/ask-every-time — Revoke "Always for this site" for a saved login
 router.post('/browser-agent/saved-logins/:id/ask-every-time', rejectChild, validate(savedLoginId), askEveryTimeHandler);
 
+// POST /browser-agent/saved-logins/:id/unattended — Allow (or stop allowing) a saved login on unattended runs
+router.post('/browser-agent/saved-logins/:id/unattended', rejectChild, validate(savedLoginId), setUnattendedHandler);
+
 // POST /browser-agent/saved-login-confirmations/:id — Answer a saved-login reuse card (once | always | deny)
 router.post('/browser-agent/saved-login-confirmations/:id', rejectChild, validate(confirmationId), answerSavedLoginConfirmationHandler);
 
@@ -70,10 +88,46 @@ router.post('/browser-agent/runs/:runId/takeover', rejectChild, validate(runIdPa
 // POST /browser-agent/runs/:runId/takeover/input — Forward one mouse, keyboard or scroll event (active takeover only)
 router.post('/browser-agent/runs/:runId/takeover/input', rejectChild, validate(runIdParams), takeoverInputHandler);
 
+// POST /browser-agent/runs/:runId/takeover/navigate — Navigate (goto / back / forward / reload / switch_tab / close_tab) during active takeover
+router.post('/browser-agent/runs/:runId/takeover/navigate', rejectChild, validate(runIdParams), takeoverNavigateHandler);
+
 // GET /browser-agent/runs/:runId/takeover/frame — A fresh frame of the taken-over page (active takeover only)
 router.get('/browser-agent/runs/:runId/takeover/frame', rejectChild, validate(runIdParams), takeoverFrameHandler);
 
+// GET /browser-agent/runs/:runId/takeover/stream — Real-time SSE JPEG screencast during active takeover
+router.get('/browser-agent/runs/:runId/takeover/stream', rejectChild, validate(runIdParams), takeoverStreamHandler);
+
 // POST /browser-agent/runs/:runId/takeover/hand-back — Hand the browser back to the agent
 router.post('/browser-agent/runs/:runId/takeover/hand-back', rejectChild, validate(runIdParams), handBackHandler);
+
+// POST /browser-agent/runs/:runId/live-activity — Register an iOS ActivityKit push token for Dynamic Island updates
+router.post('/browser-agent/runs/:runId/live-activity', rejectChild, validate(runIdParams), registerLiveActivityHandler);
+
+// ── Standalone Interactive Cloud Browser (per-user persistent sidebar session) ─
+// GET  /browser-agent/session/status   — Is the hosted cloud browser enabled & available (+ open tabs)?
+router.get('/browser-agent/session/status', rejectChild, sessionStatusHandler);
+// POST /browser-agent/session/open     — Launch or resume the user's persistent cloud browser
+router.post('/browser-agent/session/open', rejectChild, sessionOpenHandler);
+// POST /browser-agent/session/navigate — Navigate / back / forward / reload / switch_tab / close_tab
+router.post('/browser-agent/session/navigate', rejectChild, sessionNavigateHandler);
+// POST /browser-agent/session/input    — Forward one mouse, keyboard or scroll event (never logged)
+router.post('/browser-agent/session/input', rejectChild, sessionInputHandler);
+// GET  /browser-agent/session/frame    — Capture a fresh JPEG frame + tabs
+router.get('/browser-agent/session/frame', rejectChild, sessionFrameHandler);
+// GET  /browser-agent/session/stream   — Real-time SSE CDP screencast stream
+router.get('/browser-agent/session/stream', rejectChild, sessionStreamHandler);
+// POST /browser-agent/session/reset    — Wipe cookies & storageState for the user's cloud browser
+router.post('/browser-agent/session/reset', rejectChild, sessionResetHandler);
+
+// PUT  /browser-agent/routing-preference     — Set preferred browser surface (auto / cloud / specific connected device)
+router.put('/browser-agent/routing-preference', rejectChild, setRoutingPreferenceHandler);
+
+// ── Native macOS Desktop Sidebar Browser Relay (Digby.app ≥ 0.2.1) ──────────
+// GET  /browser-agent/desktop-sidebar/status — Is a live Digby.app native sidebar connected for this user?
+router.get('/browser-agent/desktop-sidebar/status', rejectChild, desktopSidebarStatusHandler);
+// GET  /browser-agent/desktop-sidebar/stream — Authenticated SSE stream delivering agent commands to Digby.app
+router.get('/browser-agent/desktop-sidebar/stream', rejectChild, desktopSidebarStreamHandler);
+// POST /browser-agent/desktop-sidebar/result — Return one command result from Digby.app (never logged)
+router.post('/browser-agent/desktop-sidebar/result', rejectChild, desktopSidebarResultHandler);
 
 export default router;

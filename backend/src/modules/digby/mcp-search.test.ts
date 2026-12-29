@@ -308,9 +308,10 @@ describe('routeMcpTool — hedged gateway', () => {
 
   it('the hedged gateway comes back empty first → the direct answer still ships (hedged, winner direct)', async () => {
     process.env.WEB_HEDGE_MS = '10'; // MCP_DIGBY_TOKEN unset → the gateway tier answers null at once
-    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('DIRECT'), 80)));
+    const directSerp = JSON.stringify({ organic: [{ link: 'https://direct.example/a' }] });
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res(directSerp), 80)));
     const { callMcpTool } = load();
-    expect(await callMcpTool('search_engine', { query: 'q' })).toBe('DIRECT');
+    expect(await callMcpTool('search_engine', { query: 'q' })).toBe(directSerp);
     await flush();
     expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ tool: 'search_engine', winner: 'direct', hedged: true, directOutcome: 'ok' }) }));
   });
@@ -348,11 +349,11 @@ describe('webHedgeMs — scrape trigger (ticket c58d3cdd)', () => {
   });
   const load = () => require('./mcp-search') as typeof import('./mcp-search');
 
-  it('scrape hedges at 6 s, search keeps 12 s, scrape_batch never hedges', () => {
+  it('scrape hedges at 3.5 s, search keeps 12 s, scrape_batch never hedges', () => {
     const { webHedgeMs, WEB_HEDGE_SCRAPE_DEFAULT_MS, WEB_HEDGE_DEFAULT_MS } = load();
-    expect(WEB_HEDGE_SCRAPE_DEFAULT_MS).toBe(6_000);
+    expect(WEB_HEDGE_SCRAPE_DEFAULT_MS).toBe(3_500);
     expect(WEB_HEDGE_DEFAULT_MS).toBe(12_000);
-    expect(webHedgeMs('scrape_as_markdown')).toBe(6_000);
+    expect(webHedgeMs('scrape_as_markdown')).toBe(3_500);
     expect(webHedgeMs('search_engine')).toBe(12_000);
     expect(webHedgeMs('scrape_batch')).toBe(0);
   });
@@ -487,13 +488,38 @@ describe('routeMcpTool — adaptive hedge (backlog audit PE-06)', () => {
     process.env.WEB_DIRECT_ADAPTIVE_MIN_SAMPLES = '2';
     const { callMcpTool, noteDirectOutcome, directMissRate } = load();
     noteDirectOutcome('search_engine', true); noteDirectOutcome('search_engine', true);
-    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('DIRECT'), 10)));
+    const directSerp = JSON.stringify({ organic: [{ link: 'https://direct.example/fast' }] });
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res(directSerp), 10)));
     mockGet.mockResolvedValue({ status: 200, data: 'ok' });
     mockPost.mockImplementation(() => new Promise((res) => setTimeout(() => res({ headers: { 'content-type': 'text/event-stream' }, data: sseStream('GATEWAY') }), 400)));
-    expect(await callMcpTool('search_engine', { query: 'q' })).toBe('DIRECT');
+    expect(await callMcpTool('search_engine', { query: 'q' })).toBe(directSerp);
     await flush();
     expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ winner: 'direct', hedged: true, directOutcome: 'ok', adaptive: true }) }));
     expect(directMissRate('search_engine')).toEqual({ rate: 2 / 3, n: 3 });
+  });
+
+  it('treats linkless non-JSON plain-text/HTML direct SERP bodies as direct-tier misses and fails over to gateway immediately', async () => {
+    process.env.MCP_DIGBY_TOKEN = 'tok';
+    const { callMcpTool, isUnusableDirectSerpText } = load();
+    expect(isUnusableDirectSerpText('Temporarily unable to complete your search request.')).toBe(true);
+    expect(isUnusableDirectSerpText('[BrightData] service unavailable')).toBe(true);
+    expect(isUnusableDirectSerpText('{broken non-json notice without urls')).toBe(true);
+    expect(isUnusableDirectSerpText('<!DOCTYPE html><html><body>Access denied</body></html>')).toBe(true);
+    expect(isUnusableDirectSerpText('   ')).toBe(true);
+    expect(isUnusableDirectSerpText('{"organic":[{"link":"https://example.test/ok"}]}')).toBe(false);
+    expect(isUnusableDirectSerpText('Result: https://example.test/ok')).toBe(false);
+
+    mockTryDirect.mockResolvedValue('Temporarily unable to complete your search request.');
+    mockGet.mockResolvedValue({ status: 200, data: 'ok' });
+    const gwSerp = '{"organic":[{"link":"https://gw-fallback.example/a","title":"OK"}]}';
+    mockPost.mockResolvedValue({ headers: { 'content-type': 'text/event-stream' }, data: sseStream(gwSerp) });
+    const out = await callMcpTool('search_engine', { query: 'q' });
+    expect(out).toBe(gwSerp);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    await flush();
+    expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({
+      meta: expect.objectContaining({ tool: 'search_engine', winner: 'gateway', directOutcome: 'empty', directClass: 'unusable_serp_text' }),
+    }));
   });
 
   it('a deterministic empty (scrape) never feeds the window', async () => {
@@ -606,10 +632,11 @@ describe('webHedgeWallMs — hard wall for a hedged call (ticket c58d3cdd)', () 
   });
   const load = () => require('./mcp-search') as typeof import('./mcp-search');
 
-  it('defaults to 18 s for the hedged single-target tools; batches are never walled', () => {
-    const { webHedgeWallMs, WEB_HEDGE_WALL_DEFAULT_MS } = load();
+  it('defaults to 12 s for interactive scrapes and 18 s for search; batches are never walled', () => {
+    const { webHedgeWallMs, WEB_HEDGE_WALL_DEFAULT_MS, WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS } = load();
     expect(WEB_HEDGE_WALL_DEFAULT_MS).toBe(18_000);
-    expect(webHedgeWallMs('scrape_as_markdown')).toBe(18_000);
+    expect(WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS).toBe(12_000);
+    expect(webHedgeWallMs('scrape_as_markdown')).toBe(12_000);
     expect(webHedgeWallMs('search_engine')).toBe(18_000);
     expect(webHedgeWallMs('scrape_batch')).toBe(0);
   });
@@ -705,7 +732,7 @@ describe('webHedgeWallMs — hard wall for a hedged call (ticket c58d3cdd)', () 
     mockPost.mockResolvedValue({
       headers: { 'content-type': 'text/event-stream' },
       data: require('stream').Readable.from([
-        `data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'GATEWAY-OK' }] } })}\n\n`,
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '{"organic":[{"link":"https://example.test/gateway-ok"}]}' }] } })}\n\n`,
       ]),
     });
     const { callMcpTool } = load();
@@ -719,6 +746,39 @@ describe('webHedgeWallMs — hard wall for a hedged call (ticket c58d3cdd)', () 
     mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('DIRECT'), 30)));
     const { callMcpTool } = load();
     expect(await callMcpTool('scrape_as_markdown', { url: 'https://example.com/ok' })).toBe('DIRECT');
+  });
+
+  it('first gateway call skips blocking cold-start /health GET when gateway is healthy', async () => {
+    const prevUrl = process.env.MCP_DIGBY_URL;
+    process.env.MCP_DIGBY_TOKEN = 'tok';
+    process.env.MCP_DIGBY_URL = 'http://brightdata-mcp:8000/mcp';
+    try {
+      mockDirectAvailable.mockReturnValue(false);
+      const sse = require('stream').Readable.from([
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '# Page' }] } })}\n\n`,
+      ]);
+      mockPost.mockResolvedValue({ headers: { 'content-type': 'text/event-stream' }, data: sse });
+      const { callMcpTool } = load();
+      const out = await callMcpTool('scrape_as_markdown', { url: 'https://example.com/cold' });
+      expect(out).toBe('# Page');
+      expect(mockGet).not.toHaveBeenCalled();
+      expect(mockPost).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevUrl === undefined) delete process.env.MCP_DIGBY_URL;
+      else process.env.MCP_DIGBY_URL = prevUrl;
+    }
+  });
+
+  it('scrape_batch enforces a bounded wall timeout (webScrapeBatchWallMs) so stalled batches never hang unbounded', async () => {
+    process.env.WEB_HEDGE_WALL_MS = '80';
+    mockDirectAvailable.mockReturnValue(true);
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('LATE-BATCH'), 5_000)));
+    const { callMcpTool, webScrapeBatchWallMs } = load();
+    expect(webScrapeBatchWallMs()).toBe(80);
+    const t0 = Date.now();
+    const out = await callMcpTool('scrape_batch', { urls: ['https://example.com/a', 'https://example.com/b'] });
+    expect(out).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(1_200);
   });
 
   it('REDDIT (review r2-B1): the gateway leg never races the slow reddit reader — no second BrightData call, the reader\'s answer ships even past the hedge trigger', async () => {
@@ -864,5 +924,27 @@ describe('extractPdfTextFromUrl — guarded fetch (SSRF)', () => {
     const out = await callMcpTool('scrape_as_markdown', { url: 'https://intranet.example.com/download?id=7' });
     expect(out).toBeNull();
     expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it('callMcpTool forwards caller AbortSignal to tryDirectBrightData and resolves null immediately when aborted mid-flight', async () => {
+    let directSignalAborted = false;
+    mockTryDirect.mockImplementationOnce((_tool: string, _args: any, _timeout: any, opts: any) => {
+      return new Promise<string | null>((resolve) => {
+        opts?.signal?.addEventListener('abort', () => {
+          directSignalAborted = true;
+          resolve(null);
+        });
+      });
+    });
+    const ac = new AbortController();
+    const { callMcpTool } = load();
+    const pending = callMcpTool('scrape_as_markdown', { url: 'https://docs.example.org/slow' }, 30_000, { signal: ac.signal });
+    // Let preflight resolve and enter tryDirectBrightData
+    await new Promise((r) => setTimeout(r, 10));
+    ac.abort();
+    const out = await pending;
+    expect(out).toBeNull();
+    expect(directSignalAborted).toBe(true);
+    expect(mockPost).not.toHaveBeenCalled();
   });
 });

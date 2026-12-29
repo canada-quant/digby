@@ -35,14 +35,30 @@ export function shouldSuppressPwaInstallPrompt(
 ): boolean {
   if (!pathname) return false;
   const normalized = pathname.trim().toLowerCase();
+  if (normalized === "/admin" || normalized.startsWith("/admin/")) return true;
   if (search) {
     const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
-    if (params.has('chat')) return true;
+    if (params.has('chat') || params.has('chatId') || params.get('tab') === 'supervisor') return true;
   }
-  if (normalized === "/") return false;
+  if (normalized === "/") return true;
   return !APP_PROMPT_PREFIXES.some(
     (route) => normalized === route || normalized.startsWith(`${route}/`)
   );
+}
+
+/**
+ * Keep the floating install toast above the bottom-pinned composer on nested
+ * active-chat routes (`/digby/<id>`, `/crossmodel/<id>`), while docking near
+ * the bottom edge on Home (`/`, `/digby`) and settings/directory pages
+ * (`/account`, `/admin`, etc.) so it never floats mid-screen over prompt pills
+ * or settings cards.
+ */
+export function pwaInstallPromptBottomOffset(pathname: string | null | undefined): string {
+  const normalized = (pathname ?? "").trim().toLowerCase();
+  if (normalized.startsWith("/digby/") || normalized.startsWith("/crossmodel/")) {
+    return "calc(7.25rem + env(safe-area-inset-bottom, 0px))";
+  }
+  return "calc(1rem + env(safe-area-inset-bottom, 0px))";
 }
 
 interface BeforeInstallPromptEvent extends Event {
@@ -54,7 +70,28 @@ export function PWAInstallPrompt() {
   const branding = useBranding();
   const pathname = usePathname();
   const [visible, setVisible] = useState(false);
+  const [liveSearch, setLiveSearch] = useState("");
+  const [activeChatOpen, setActiveChatOpen] = useState(
+    () => typeof document !== "undefined" && document.documentElement.dataset.activeChat === "true",
+  );
   const deferredPrompt = useRef<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sync = () => {
+      setLiveSearch(window.location.search);
+      setActiveChatOpen(document.documentElement.dataset.activeChat === "true");
+    };
+    sync();
+    window.addEventListener("popstate", sync);
+    window.addEventListener("digby:active-chat-change", sync);
+    const id = visible ? window.setInterval(sync, 500) : null;
+    return () => {
+      window.removeEventListener("popstate", sync);
+      window.removeEventListener("digby:active-chat-change", sync);
+      if (id !== null) window.clearInterval(id);
+    };
+  }, [pathname, visible]);
 
   useEffect(() => {
     // Never prompt inside the installed app itself.
@@ -114,31 +151,32 @@ export function PWAInstallPrompt() {
     localStorage.setItem(DISMISSED_KEY, Date.now().toString());
   };
 
-  const currentSearch = typeof window !== "undefined" ? window.location.search : "";
-  if (!visible || shouldSuppressPwaInstallPrompt(pathname, currentSearch)) return null;
+  const currentSearch = liveSearch || (typeof window !== "undefined" ? window.location.search : "");
+  const isChatSurfaceMounted = activeChatOpen || (typeof document !== "undefined" && document.documentElement.dataset.activeChat === "true");
+  if (!visible || isChatSurfaceMounted || shouldSuppressPwaInstallPrompt(pathname, currentSearch)) return null;
 
   return (
     <div
       role="dialog"
       data-pwa-install-prompt="true"
       aria-label={`Install ${branding.name}`}
-      className="fixed left-1/2 z-(--z-rail) flex w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-2xl"
-      style={{ bottom: 'calc(7.25rem + env(safe-area-inset-bottom, 0px))' }}
+      className="fixed left-1/2 sm:left-auto sm:right-4 z-(--z-rail) flex w-[calc(100%-1.5rem)] max-w-sm -translate-x-1/2 sm:translate-x-0 items-center gap-3 rounded-2xl border border-line/85 bg-card/92 backdrop-blur-md px-3.5 py-2.5 shadow-[0_8px_28px_rgba(0,0,0,0.09)] dark:shadow-[0_10px_32px_rgba(0,0,0,0.42)] ring-1 ring-inset ring-white/40 dark:ring-white/[0.04]"
+      style={{ bottom: pwaInstallPromptBottomOffset(pathname) }}
     >
       <img
         src={branding.assets.icon192}
         alt=""
-        width={32}
-        height={32}
-        className="shrink-0 rounded-lg"
+        width={28}
+        height={28}
+        className="shrink-0 rounded-lg ring-1 ring-line/60"
       />
-      <p className="flex-1 text-sm text-card-foreground">
+      <p className="flex-1 text-[13px] font-medium leading-snug text-card-foreground">
         Install {branding.name} for the best experience
       </p>
       <button
         type="button"
         onClick={handleInstall}
-        className="shrink-0 rounded-lg bg-brand px-3 min-h-11 py-1.5 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-hover active:bg-brand-hover touch-manipulation"
+        className="shrink-0 rounded-xl bg-brand px-3.5 min-h-9 py-1.5 text-xs font-semibold text-brand-foreground shadow-xs transition-all hover:bg-brand-hover active:scale-[0.97] active:bg-brand-hover touch-manipulation"
       >
         Install
       </button>

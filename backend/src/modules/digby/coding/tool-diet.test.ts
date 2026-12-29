@@ -189,22 +189,20 @@ afterEach(() => {
 
 describe('pure pieces', () => {
   it('the store row → config: absent = shadow + the TOOL_DIET_CANARY_USER_IDS list (empty by default); malformed values fall back', () => {
-    // (+ the build 2026-10-08 A2b lane fields, defaults: shadow / 0.1 — pinned in tool-diet-lanes.test.ts)
     expect(toolDietConfigFrom(null)).toMatchObject({ chatToolGroups: 'shadow', canaryUserIds: [CANARY], canaryDefault: true });
-    // the shipped default (audit 2026-11-10): no env, no row ⇒ NOBODY acts
     expect(toolDietConfigFrom(null, {}).canaryUserIds).toEqual([]);
     expect(TOOL_DIET_CANARY_DEFAULT_USER_IDS).toEqual([]);
     expect(toolDietConfigFrom({ chatToolGroups: 'act', canaryUserIds: [] })).toMatchObject({ chatToolGroups: 'act', canaryUserIds: [], canaryDefault: false });
     expect(toolDietConfigFrom({ chatToolGroups: 'bogus', canaryUserIds: ['a', ' a ', 3, ''] })).toMatchObject({ chatToolGroups: 'shadow', canaryUserIds: ['a'], canaryDefault: false });
   });
   it('the decision: shadow acts for the canary only; act for everyone; off for nobody', () => {
-    const shadow = toolDietConfigFrom(null);
-    expect(decideChatToolGroups(shadow, CANARY)).toEqual({ mode: 'shadow', acts: true, canary: true });
-    expect(decideChatToolGroups(shadow, MEMBER)).toEqual({ mode: 'shadow', acts: false, canary: false });
+    const def = toolDietConfigFrom(null);
+    expect(decideChatToolGroups(def, CANARY)).toEqual({ mode: 'shadow', acts: true, canary: true });
+    expect(decideChatToolGroups(def, MEMBER)).toEqual({ mode: 'shadow', acts: false, canary: false });
     expect(decideChatToolGroups(toolDietConfigFrom({ chatToolGroups: 'act' }), MEMBER).acts).toBe(true);
     expect(decideChatToolGroups(toolDietConfigFrom({ chatToolGroups: 'off' }), CANARY).acts).toBe(false);
   });
-  it('an empty canary list warns ONCE per process, naming TOOL_DIET_CANARY_USER_IDS', async () => {
+  it('an empty canary list warns ONCE per process in shadow mode, naming TOOL_DIET_CANARY_USER_IDS', async () => {
     delete process.env.TOOL_DIET_CANARY_USER_IDS;
     __resetToolDietConfigForTests();
     const warn = (logger as any).warn as jest.Mock;
@@ -293,7 +291,7 @@ describe('A2-1 guest subset (prod: a guest turn was sent 208 tools; 1 platform c
 });
 
 describe('A2-2 progressive disclosure on human chat turns', () => {
-  it('SHADOW (default) for a member: full list, the call executes, one would-miss row', async () => {
+  it('SHADOW for a member: full list, the call executes, one would-miss row', async () => {
     mockRunModelTurn.mockResolvedValueOnce(call('c1', 'create_project', { name: 'Garden' })).mockResolvedValue(FINAL);
     await runCodingAgent(makeInput());
     const t1 = toolNames(mockRunModelTurn.mock.calls[0]);
@@ -389,7 +387,7 @@ describe('A2-2 progressive disclosure on human chat turns', () => {
     expect(rows('tool_diet')).toEqual([]);
   });
 
-  it('a store read failure = the defaults (shadow + the configured canary) — nothing widens', async () => {
+  it('a store read failure = the safe defaults (shadow)', async () => {
     mockStoreGet.mockRejectedValueOnce(new Error('db down'));
     mockRunModelTurn.mockResolvedValue(FINAL);
     await runCodingAgent(makeInput());

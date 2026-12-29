@@ -34,6 +34,7 @@ import {
   type FindingKind,
 } from '../named-agents/proactive/proactive-limits';
 import { listPendingConfirmationsForUser } from '../platform/pending-confirmations';
+import { invalidateCommitmentsCacheForUser } from '../memory/commitments-cache';
 
 // ── Bounds ───────────────────────────────────────────────────────────────────
 
@@ -107,6 +108,8 @@ export interface TaskBoardFindingItem {
   agentName?: string;
   agentEmoji?: string | null;
   chatId?: string | null;
+  /** Dedicated 1-chat-per-card thread opened from this finding, if created yet. */
+  threadChatId?: string | null;
   kind: FindingKind;
   source: string;
   title: string;
@@ -668,23 +671,32 @@ export async function getTaskBoard(
     else freshConfirmations.push(item);
   }
 
-  const findingItems: TaskBoardFindingItem[] = openFindings.map((f: any) => ({
-    itemType: 'finding' as const,
-    id: String(f.id),
-    agentId: String(f.agentId),
-    ...(typeof f.agent?.name === 'string' && f.agent.name.trim()
-      ? { agentName: cleanHumanText(f.agent.name, 80) }
-      : {}),
-    ...(f.agent && 'emoji' in f.agent ? { agentEmoji: f.agent.emoji ?? null } : {}),
-    ...(f.agent && 'homeChatId' in f.agent ? { chatId: f.agent.homeChatId ?? null } : {}),
-    kind: normalizeFindingKind(f.kind),
-    source: String(f.source ?? ''),
-    title: cleanHumanText(f.title, TASK_BOARD_LIMITS.titleMax) || 'Open item',
-    summary: cleanHumanText(f.summary, TASK_BOARD_LIMITS.summaryMax),
-    dueAt: toNullableIso(f.dueAt),
-    createdAt: toIso(f.createdAt, now),
-    action: normalizeFindingAction(f.action),
-  }));
+  const findingItems: TaskBoardFindingItem[] = openFindings.map((f: any) => {
+    const rawAction = f.action && typeof f.action === 'object' && !Array.isArray(f.action)
+      ? (f.action as Record<string, unknown>)
+      : null;
+    const threadChatId = typeof rawAction?.threadChatId === 'string' && rawAction.threadChatId.trim()
+      ? rawAction.threadChatId.trim()
+      : null;
+    return {
+      itemType: 'finding' as const,
+      id: String(f.id),
+      agentId: String(f.agentId),
+      ...(typeof f.agent?.name === 'string' && f.agent.name.trim()
+        ? { agentName: cleanHumanText(f.agent.name, 80) }
+        : {}),
+      ...(f.agent && 'emoji' in f.agent ? { agentEmoji: f.agent.emoji ?? null } : {}),
+      ...(f.agent && 'homeChatId' in f.agent ? { chatId: f.agent.homeChatId ?? null } : {}),
+      ...(threadChatId ? { threadChatId } : {}),
+      kind: normalizeFindingKind(f.kind),
+      source: String(f.source ?? ''),
+      title: cleanHumanText(f.title, TASK_BOARD_LIMITS.titleMax) || 'Open item',
+      summary: cleanHumanText(f.summary, TASK_BOARD_LIMITS.summaryMax),
+      dueAt: toNullableIso(f.dueAt),
+      createdAt: toIso(f.createdAt, now),
+      action: normalizeFindingAction(f.action),
+    };
+  });
 
   // Due-soon findings first, then newest findings.
   findingItems.sort((a, b) => {
@@ -845,6 +857,9 @@ export async function actOnTaskBoardFinding(
     data,
   });
   if (count === 0) throw new AppError(404, 'Finding not found');
+
+  // Keep cross-chat active commitments awareness fresh immediately after resolution.
+  invalidateCommitmentsCacheForUser(userId);
 
   return {
     id: existing.id,

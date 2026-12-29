@@ -447,12 +447,12 @@ describe('gatherStarterContext', () => {
     mockPrisma.crossModelMessage.findMany.mockRejectedValue(new Error('rows offline'));
     const ctx = await gatherStarterContext('u-ctx-1');
     const [windowed, unwindowed] = mockPrisma.crossModelChat.findMany.mock.calls.map((c: any[]) => c[0].where);
-    expect(windowed).toMatchObject({ userId: 'u-ctx-1', archivedAt: null, isSupervisor: false, parentChatId: null });
+    expect(windowed).toMatchObject({ userId: 'u-ctx-1', archivedAt: null, isSupervisor: false, isProjectSupervisor: false, parentChatId: null });
     expect(windowed.updatedAt.gte).toBeInstanceOf(Date);
     expect(windowed).not.toHaveProperty('codingState');
     // ghostMode:false joined the base exclusion (owner 2026-10-22 — a ghost
     // chat's first message never feeds the suggestion utility calls).
-    expect(unwindowed).toEqual({ userId: 'u-ctx-1', archivedAt: null, isSupervisor: false, parentChatId: null, ghostMode: false });
+    expect(unwindowed).toEqual({ userId: 'u-ctx-1', archivedAt: null, isSupervisor: false, isProjectSupervisor: false, parentChatId: null, ghostMode: false });
     expect(ctx.factDatesReliable).toBe(false);
     expect(ctx.facts).toEqual([{ key: 'occupation', line: 'fact:occupation — "founder" (date unknown)' }]);
     expect(ctx.recentChats).toEqual([{ title: 'Alpha Beta Gamma', date: '2026-09-01', firstMessage: '' }]);

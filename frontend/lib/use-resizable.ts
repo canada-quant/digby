@@ -126,13 +126,18 @@ export function clearStoredWidth(
 export interface Resizable {
   /** Current width in px — feed it to the surface's style/CSS var. */
   width: number;
-  /** PointerDown handler for the grab strip. */
-  startResize: (e: React.PointerEvent) => void;
+  /** PointerDown handler for the grab strip. `fromWidth` is the width the
+   *  drag starts from when the surface renders narrower than `width` (e.g. a
+   *  CSS clamp after the viewport shrank). */
+  startResize: (e: React.PointerEvent, fromWidth?: number) => void;
   /** Reset to defaultWidth and clear the stored value (double-click/Enter). */
   reset: () => void;
   /** Keyboard nudge in POINTER space (px moved right); the hook applies the
    *  edge direction, clamps, and persists. */
-  nudge: (deltaX: number) => void;
+  nudge: (deltaX: number, fromWidth?: number) => void;
+  /** Adopt a width directly (a Maximize / Restore control): clamps to the
+   *  rail's bounds like the end of a drag and persists under the same key. */
+  resizeTo: (width: number) => void;
   /** True while a pointer drag is in progress — surfaces that animate their
    *  width (the Frontier sidebar collapse) drop the transition while it is. */
   resizing?: boolean;
@@ -162,10 +167,10 @@ export function useResizable(cfg: ResizableConfig): Resizable {
     }
   }, [storageKey]);
 
-  const startResize = useCallback((e: React.PointerEvent) => {
+  const startResize = useCallback((e: React.PointerEvent, fromWidth?: number) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = widthRef.current;
+    const startW = fromWidth ?? widthRef.current;
     let latest = startW;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
@@ -191,13 +196,19 @@ export function useResizable(cfg: ResizableConfig): Resizable {
     clearStoredWidth(getLocalStorage(), cfgRef.current);
   }, [defaultWidth]);
 
-  const nudge = useCallback((deltaX: number) => {
+  const nudge = useCallback((deltaX: number, fromWidth?: number) => {
     setWidth(w => {
-      const next = clampWidth(w + (edge === 'right' ? deltaX : -deltaX), minWidth, maxWidth);
+      const next = clampWidth((fromWidth ?? w) + (edge === 'right' ? deltaX : -deltaX), minWidth, maxWidth);
       persist(next);
       return next;
     });
   }, [edge, minWidth, maxWidth, persist]);
 
-  return { width, startResize, reset, nudge, resizing };
+  const resizeTo = useCallback((w: number) => {
+    const next = clampWidth(w, minWidth, maxWidth);
+    setWidth(next);
+    persist(next);
+  }, [minWidth, maxWidth, persist]);
+
+  return { width, startResize, reset, nudge, resizeTo, resizing };
 }

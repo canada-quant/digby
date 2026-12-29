@@ -13,6 +13,7 @@
  * web_unlocker1) — passed to the backend container via docker-compose.app.yml.
  */
 
+import * as https from 'node:https';
 import axios from 'axios';
 import logger from '../../utils/logger';
 import { logExternal } from '../../utils/log-level';
@@ -546,18 +547,114 @@ function parseRetryAfterMs(err: any): number | null {
 
 const sleep = (ms: number) => new Promise(res => setTimeout(res, ms));
 
-async function bdRequest(body: Record<string, any>, timeoutMs: number, retryBudget?: BdRetryBudget, creds?: DirectBrightDataCreds): Promise<string> {
+const makeCancelErr = () => Object.assign(new Error('BrightData direct canceled'), { code: 'ERR_CANCELED' });
+
+/** Bounded keep-alive HTTPS agent for BrightData direct calls (Wave 9B Class 4.1). */
+export const bdHttpsAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 24,
+  maxTotalSockets: 64,
+});
+
+/** Process-wide BrightData direct HTTP concurrency ceiling (Wave 9B Class 4.1). */
+export const BD_MAX_INFLIGHT = 16;
+
+interface BdSlotWaiter {
+  resolve: () => void;
+  reject: (err: Error) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}
+
+let bdInFlight = 0;
+const bdWaitQueue: BdSlotWaiter[] = [];
+
+/** Test seam: observe live in-flight BrightData slot count. */
+export function __getBdInflightForTest(): number {
+  return bdInFlight;
+}
+
+function releaseBdSlot(): void {
+  while (bdWaitQueue.length > 0) {
+    const next = bdWaitQueue.shift()!;
+    if (next.signal && next.onAbort) {
+      next.signal.removeEventListener('abort', next.onAbort);
+    }
+    if (next.signal?.aborted) {
+      next.reject(makeCancelErr());
+      continue;
+    }
+    // Hand off the slot directly to this waiter — bdInFlight stays unchanged
+    // so concurrent wakeups can never overshoot BD_MAX_INFLIGHT.
+    next.resolve();
+    return;
+  }
+  bdInFlight = Math.max(0, bdInFlight - 1);
+}
+
+async function acquireBdSlot(signal?: AbortSignal): Promise<() => void> {
+  if (signal?.aborted) throw makeCancelErr();
+  const makeReleaser = () => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      releaseBdSlot();
+    };
+  };
+  if (bdInFlight < BD_MAX_INFLIGHT) {
+    bdInFlight += 1;
+    return makeReleaser();
+  }
+  await new Promise<void>((resolve, reject) => {
+    const waiter: BdSlotWaiter = { resolve, reject, signal };
+    if (signal) {
+      const onAbort = () => {
+        const idx = bdWaitQueue.indexOf(waiter);
+        if (idx >= 0) bdWaitQueue.splice(idx, 1);
+        reject(makeCancelErr());
+      };
+      waiter.onAbort = onAbort;
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    bdWaitQueue.push(waiter);
+  });
+  const release = makeReleaser();
+  if (signal?.aborted) {
+    release();
+    throw makeCancelErr();
+  }
+  return release;
+}
+
+async function bdRequest(
+  body: Record<string, any>,
+  timeoutMs: number,
+  retryBudget?: BdRetryBudget,
+  creds?: DirectBrightDataCreds,
+  signal?: AbortSignal,
+): Promise<string> {
   const deadline = Date.now() + Math.round(timeoutMs * BD_TOTAL_BUDGET_FACTOR);
   for (let attempt = 1; attempt <= BD_MAX_ATTEMPTS; attempt++) {
+    if (signal?.aborted) throw makeCancelErr();
     try {
-      const r = await axios.post(BD_REQUEST_URL, body, {
-        headers: { Authorization: `Bearer ${creds ? creds.token : TOKEN}`, 'Content-Type': 'application/json' },
-        // Per-attempt timeout never exceeds what's left of the overall budget.
-        timeout: Math.max(1, Math.min(timeoutMs, deadline - Date.now())),
-        // BrightData returns the target's body (string) with format:'raw'.
-        responseType: 'text',
-        transformResponse: [(d: any) => d],
-      });
+      const releaseSlot = await acquireBdSlot(signal);
+      let r: any;
+      try {
+        r = await axios.post(BD_REQUEST_URL, body, {
+          headers: { Authorization: `Bearer ${creds ? creds.token : TOKEN}`, 'Content-Type': 'application/json' },
+          // Per-attempt timeout never exceeds what's left of the overall budget.
+          timeout: Math.max(1, Math.min(timeoutMs, deadline - Date.now())),
+          ...(signal ? { signal } : {}),
+          httpsAgent: bdHttpsAgent,
+          // BrightData returns the target's body (string) with format:'raw'.
+          responseType: 'text',
+          transformResponse: [(d: any) => d],
+        });
+      } finally {
+        releaseSlot();
+      }
+      if (signal?.aborted) throw makeCancelErr();
       // BrightData's API wraps zone-level rejections (IP not whitelisted, zone
       // suspended, bad credentials) as HTTP 200 + empty body + structured error
       // headers. Classify on the headers FIRST so an upstream rejection is always
@@ -606,6 +703,7 @@ async function bdRequest(body: Record<string, any>, timeoutMs: number, retryBudg
       if (attempt > 1) logger.info(`BrightData direct: recovered on attempt ${attempt}/${BD_MAX_ATTEMPTS}`);
       return text;
     } catch (err: any) {
+      if (signal?.aborted || err?.code === 'ERR_CANCELED') throw err;
       if (err instanceof DirectUpstreamError || err instanceof DirectEmptyBodyError) throw err;
       if (attempt >= BD_MAX_ATTEMPTS || !isRetryableBdError(err)) throw err;
       // Permanent auth/zone 403s (revoked token, disabled zone) never heal —
@@ -778,6 +876,7 @@ async function directSearchEngineWithFailover(
   engine: 'google' | 'bing',
   timeoutMs: number,
   creds?: DirectBrightDataCreds,
+  signal?: AbortSignal,
 ): Promise<string> {
   const ladder = serpEngineLadder(engine);
   // The wall clock ONE call already had — the ladder's hard ceiling.
@@ -808,8 +907,9 @@ async function directSearchEngineWithFailover(
         );
     const rungStarted = Date.now();
     try {
-      return await directSearchEngine(query, ladder[i], attemptTimeout, creds);
+      return await directSearchEngine(query, ladder[i], attemptTimeout, creds, signal);
     } catch (err) {
+      if (signal?.aborted || (err as any)?.code === 'ERR_CANCELED') throw err;
       lastErr = err;
       const rungClass = classifyDirectMiss(err).class;
       rungs.push({ engine: ladder[i], class: rungClass, ms: Date.now() - rungStarted });
@@ -844,7 +944,13 @@ async function directSearchEngineWithFailover(
 
 /** SERP via the unlocker zone with brd_json=1 → parsed JSON ({organic:[...]}) —
  *  the same payload shape the MCP's search_engine returns as text. */
-export async function directSearchEngine(query: string, engine: 'google' | 'bing' = 'google', timeoutMs = DEFAULT_TIMEOUT_MS, creds?: DirectBrightDataCreds): Promise<string> {
+export async function directSearchEngine(
+  query: string,
+  engine: 'google' | 'bing' = 'google',
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  creds?: DirectBrightDataCreds,
+  signal?: AbortSignal,
+): Promise<string> {
   const base = engine === 'bing' ? 'https://www.bing.com/search' : 'https://www.google.com/search';
   const url = `${base}?q=${encodeURIComponent(query)}&brd_json=1`;
   // 2026-11-15: search rides the resolved SERP zone (a `serp`-type zone is the
@@ -852,7 +958,7 @@ export async function directSearchEngine(query: string, engine: 'google' | 'bing
   // to the unlocker zone when none is configured. Same request shape either
   // way: /request + brd_json=1.
   const zone = creds ? (creds.serpZone || creds.zone) : resolveEnvSerpZone();
-  const text = await bdRequest({ zone, url, format: 'raw' }, timeoutMs, undefined, creds);
+  const text = await bdRequest({ zone, url, format: 'raw' }, timeoutMs, undefined, creds, signal);
   // Sanity: parsed SERP JSON must carry results; a block/captcha page would not.
   if (!/"organic"\s*:/.test(text)) throw new DirectSerpShapeError(classifySerpBody(text));
   logger.info(`BrightData direct: SERP ok for "${query.slice(0, 50)}" (${text.length} chars)`);
@@ -860,7 +966,13 @@ export async function directSearchEngine(query: string, engine: 'google' | 'bing
 }
 
 /** Scrape one URL to markdown via the unlocker zone (data_format: markdown). */
-export async function directScrapeMarkdown(url: string, timeoutMs = DEFAULT_TIMEOUT_MS, retryBudget?: BdRetryBudget, creds?: DirectBrightDataCreds): Promise<string> {
+export async function directScrapeMarkdown(
+  url: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  retryBudget?: BdRetryBudget,
+  creds?: DirectBrightDataCreds,
+  signal?: AbortSignal,
+): Promise<string> {
   // 2026-11-15 (reddit-direct): www.reddit.com is fetched RAW and parsed
   // LOCALLY — BrightData's markdown conversion of reddit's JS-app HTML is an
   // empty shell, while the server HTML carries fully-structured shreddit
@@ -868,7 +980,7 @@ export async function directScrapeMarkdown(url: string, timeoutMs = DEFAULT_TIME
   // parser. Reddit pages are big (600 KB+) — a 30 s budget floor.
   if (isRedditScrapeUrl(url)) {
     const budget = Math.max(timeoutMs, 30_000);
-    const raw = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw' }, budget, retryBudget, creds);
+    const raw = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw' }, budget, retryBudget, creds, signal);
     const md = redditHtmlToMarkdown(String(raw), url);
     if (md) {
       logger.info(`BrightData direct: reddit scrape parsed locally for "${url.slice(0, 60)}" (${md.length} chars — own parser, no markdown-conversion dependency)`);
@@ -883,7 +995,7 @@ export async function directScrapeMarkdown(url: string, timeoutMs = DEFAULT_TIME
     logger.warn(`BrightData direct: reddit parse yielded nothing for "${url.slice(0, 60)}" — reddit's HTML shape may have changed`, { source: 'brightdata-direct', tool: 'scrape_as_markdown' });
     throw new DirectEmptyBodyError(`reddit parse failed for ${url.slice(0, 120)} — the page was fetched but the local shreddit parser found no known structure (HTML shape change?); the markdown-conversion path is not retried because it is measured dead for reddit`);
   }
-  const text = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw', data_format: 'markdown' }, timeoutMs, retryBudget, creds);
+  const text = await bdRequest({ zone: creds ? creds.zone : UNLOCKER_ZONE, url, format: 'raw', data_format: 'markdown' }, timeoutMs, retryBudget, creds, signal);
   logger.info(`BrightData direct: scrape ok for "${url.slice(0, 60)}" (${text.length} chars)`);
   return text;
 }
@@ -909,6 +1021,7 @@ export async function directScreenshotPng(url: string, timeoutMs = 30_000): Prom
       headers: { Authorization: `Bearer ${creds.token}`, 'Content-Type': 'application/json' },
       timeout: timeoutMs,
       responseType: 'arraybuffer',
+      httpsAgent: bdHttpsAgent,
       validateStatus: (s) => s >= 200 && s < 300,
     });
     const errCode = r.headers?.['x-brd-err-code'];
@@ -937,8 +1050,9 @@ export async function tryDirectBrightData(
   args: Record<string, any>,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   /** PE-06: receives the miss class for every null this call returns (never for a thrown deterministic empty). */
-  opts?: { onMiss?: (miss: DirectMissInfo) => void },
+  opts?: { onMiss?: (miss: DirectMissInfo) => void; signal?: AbortSignal },
 ): Promise<string | null> {
+  if (opts?.signal?.aborted) return null;
   const noteMiss = (miss: DirectMissInfo) => {
     try { opts?.onMiss?.(miss); } catch { /* telemetry only */ }
   };
@@ -947,6 +1061,7 @@ export async function tryDirectBrightData(
   // 30 s resolver cache without a process restart. Null creds = the direct
   // tier cannot run on this instance (no env token, no admin store key).
   const creds = await resolveDirectBrightDataCreds();
+  if (opts?.signal?.aborted) return null;
   if (!creds) {
     noteMiss({ class: 'no_token' });
     return null;
@@ -956,7 +1071,7 @@ export async function tryDirectBrightData(
       const engine = args.engine === 'bing' ? 'bing' : 'google';
       // Engine failover (ticket c58d3cdd): a Google block/captcha SERP is
       // engine-specific, not a reason to give up on the direct tier.
-      return await directSearchEngineWithFailover(String(args.query || ''), engine, timeoutMs, creds);
+      return await directSearchEngineWithFailover(String(args.query || ''), engine, timeoutMs, creds, opts?.signal);
     }
     if (toolName === 'scrape_as_markdown') {
       const url = String(args.url || '');
@@ -964,7 +1079,7 @@ export async function tryDirectBrightData(
       if (why) throw new DirectUnfetchableTargetError(url, why); // deterministic — skips the gateway too
       // c58d3cdd: cap the DIRECT attempt ceiling (default-only; an explicit
       // caller override such as the browser agent's 45 s passes through).
-      return await directScrapeMarkdown(url, scrapeDirectTimeoutMs(timeoutMs), undefined, creds);
+      return await directScrapeMarkdown(url, scrapeDirectTimeoutMs(timeoutMs), undefined, creds, opts?.signal);
     }
     if (toolName === 'scrape_batch') {
       const urls: string[] = Array.isArray(args.urls) ? args.urls.slice(0, 5) : [];
@@ -976,7 +1091,7 @@ export async function tryDirectBrightData(
       const results = await Promise.all(urls.map(u => {
         const why = classifyUnfetchableTarget(String(u));
         if (why) return Promise.resolve(`## ${u}\n\n[scrape failed: unfetchable target: ${why} — read it from the sandbox with run_command curl]`);
-        return directScrapeMarkdown(String(u), timeoutMs, retryBudget, creds)
+        return directScrapeMarkdown(String(u), timeoutMs, retryBudget, creds, opts?.signal)
           .then(md => `## ${u}\n\n${md}`)
           .catch(e => {
             // Upstream rejections must stay loud even when batched — the inline
@@ -1006,6 +1121,7 @@ export async function tryDirectBrightData(
     }
     return null; // tool not covered by the direct tier
   } catch (err: any) {
+    if (opts?.signal?.aborted || err?.code === 'ERR_CANCELED') return null;
     // ZONE CONFIG ERROR (ticket 02f8c83f) — the zone does not exist on the
     // account, so EVERY search/scrape answers 200 + empty body. Say that, out
     // loud, instead of the generic upstream wording: an operator reading the

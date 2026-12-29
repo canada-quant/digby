@@ -398,6 +398,7 @@ describe('LOOP_METRIC_KINDS', () => {
       CAPACITY_DEV_MEMORY: 'capacity_dev_memory',
       CAPACITY_TICKET_QUEUE: 'capacity_ticket_queue',
       MACHINE_START_DEFERRED_RETIRING: 'machine_start_deferred_retiring',
+      MACHINE_START_REFUSED: 'machine_start_refused',
       PRODUCT_ALERT: 'product_alert',
       // 2026-11-09 (goal 7ee40dc6 / todo 16c321e5): the post-import re-embed repair. A
       // project bundle carries chunk TEXT and never the vector (embeddings are
@@ -776,6 +777,11 @@ describe('LOOP_METRIC_KINDS', () => {
       REGISTRATION_BLOCKED: 'registration_blocked',
       MEMORY_HIGH_WATER: 'memory_high_water',
       HEAP_PRESSURE_RELIEF: 'heap_pressure_relief',
+      // Sparse plain-chat & scheduled-run anomaly telemetry
+      PLAIN_TOOL_FAILURE: 'plain_tool_failure',
+      SCHEDULE_DELIVERY_OUTCOME: 'schedule_delivery_outcome',
+      QUICK_LANE_DEAD_END: 'quick_lane_dead_end',
+      CHAT_INTENT_MISS: 'chat_intent_miss',
     });
   });
 });

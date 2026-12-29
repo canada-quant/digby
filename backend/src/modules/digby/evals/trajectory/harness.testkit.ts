@@ -34,9 +34,9 @@ export interface TrialOptions {
   liveModelOverride?: (...args: any[]) => Promise<any>;
 }
 
-/** The seat a role runs on when the case names none (prod's built-in seats). */
+/** The seat a role runs on when the case names none (prod's built-in open-weight seats). */
 export function defaultSeatModel(c: TrajectoryCase): string {
-  return c.seat?.model || 'glm-5.3';
+  return c.seat?.model || 'deepseek-flash';
 }
 
 function registryEntryFor(spec: string, gateway: TrialOptions['gateway']): EvalRegistryEntry | null {
@@ -45,10 +45,11 @@ function registryEntryFor(spec: string, gateway: TrialOptions['gateway']): EvalR
   const label = spec.slice(0, i);
   const model = spec.slice(i + 1);
   const baseUrl = (gateway?.baseUrl || 'https://eval-gateway.invalid/v1').replace(/\/+$/, '');
+  const apiKey = gateway?.apiKey || 'eval-replay';
   return {
     url: `${baseUrl}/chat/completions`,
     baseUrl,
-    apiKey: gateway?.apiKey || 'eval-replay',
+    apiKey,
     model,
     label,
     supportsVision: false,
@@ -64,12 +65,96 @@ function registryEntryFor(spec: string, gateway: TrialOptions['gateway']): EvalR
   };
 }
 
-async function profileFor(c: TrajectoryCase): Promise<any> {
+/**
+ * Wave B22 (Wave B19 parity): bound silent-stream stall detection on live
+ * trajectory trials (60s..120s, 20% of trial timeout) so Wave B19's sticky
+ * repeated-ESTALL failover saves stalled live trials instead of timing out at 900s.
+ * Pure.
+ */
+export function resolveLiveTrialStreamStallMs(timeoutMs: number): number {
+  const scaled = Math.floor(timeoutMs * 0.2);
+  return Math.max(60_000, Math.min(120_000, scaled));
+}
+
+/**
+ * Cap a profile's soft runDeadlineMs to the live trial timeout without ever
+ * WIDENING a tighter profile deadline (e.g. chatProfile's 480s stays 480s under
+ * a 900s trial timeout, while supervisorProfile's 2700s shrinks to 900s). Pure.
+ */
+export function resolveLiveTrialDeadlineMs(existingDeadlineMs: unknown, timeoutMs: number): number {
+  const existing = typeof existingDeadlineMs === 'number' && existingDeadlineMs > 0
+    ? existingDeadlineMs
+    : timeoutMs;
+  return Math.min(existing, timeoutMs);
+}
+
+async function profileFor(c: TrajectoryCase, opts?: Pick<TrialOptions, 'mode' | 'timeoutMs'>): Promise<any> {
   const p = await import('../../coding/agent-profiles');
   const base = c.role === 'fleet_supervisor' ? p.supervisorProfile()
     : c.role === 'project_supervisor' ? p.projectSupervisorProfile()
-      : p.chatProfile('thinking', false);
-  return c.harness?.maxSteps ? { ...base, maxSteps: c.harness.maxSteps } : base;
+      : c.role === 'coding' ? { ...p.CODING_PROFILE, planReminders: false }
+        : p.chatProfile('thinking', false);
+  const withSteps = c.harness?.maxSteps ? { ...base, maxSteps: c.harness.maxSteps } : base;
+  if (opts?.mode === 'live' && opts.timeoutMs && opts.timeoutMs > 0) {
+    const capStall = resolveLiveTrialStreamStallMs(opts.timeoutMs);
+    const existingStall = typeof withSteps.streamStallMs === 'number' && withSteps.streamStallMs > 0
+      ? withSteps.streamStallMs
+      : capStall;
+    return {
+      ...withSteps,
+      runDeadlineMs: resolveLiveTrialDeadlineMs(withSteps.runDeadlineMs, opts.timeoutMs),
+      streamStallMs: Math.min(existingStall, capStall),
+    };
+  }
+  return withSteps;
+}
+
+function extraToolsFor(c: TrajectoryCase): Array<{ schema: any; execute: (args: any) => Promise<string> }> | undefined {
+  const extras: Array<{ schema: any; execute: (args: any) => Promise<string> }> = [];
+  if (c.fixtures.some((f) => f.tool === 'consult_checkers')) {
+    const { evalToolCall } = require('./eval-runtime');
+    extras.push({
+      schema: {
+        type: 'function',
+        function: {
+          name: 'consult_checkers',
+          description: 'Consult one or more independent checker models to verify claims, calculations, or research.',
+          parameters: {
+            type: 'object',
+            properties: {
+              mode: { type: 'string' },
+              models: { type: 'array', items: { type: 'string' } },
+              brief: { type: 'string' },
+            },
+            required: ['brief'],
+          },
+        },
+      },
+      execute: async (args: any) => evalToolCall('consult_checkers', args, 'lead') ?? '{"verdict":"unavailable"}',
+    });
+  }
+  if (c.fixtures.some((f) => f.tool === 'send_telegram')) {
+    const { evalToolCall } = require('./eval-runtime');
+    extras.push({
+      schema: {
+        type: 'function',
+        function: {
+          name: 'send_telegram',
+          description: 'Send a concise message to the user on Telegram.',
+          parameters: {
+            type: 'object',
+            properties: {
+              text: { type: 'string' },
+              chatId: { type: 'string' },
+            },
+            required: ['text'],
+          },
+        },
+      },
+      execute: async (args: any) => evalToolCall('send_telegram', args, 'lead') ?? '{"ok":true}',
+    });
+  }
+  return extras.length ? extras : undefined;
 }
 
 export async function runTrial(c: TrajectoryCase, opts: TrialOptions): Promise<TrialOutcome> {
@@ -132,8 +217,12 @@ export async function runTrial(c: TrajectoryCase, opts: TrialOptions): Promise<T
       model,
       projectName: 'chat',
       branch: 'chat',
-      seatRole: c.role === 'fleet_supervisor' ? 'supervisor' : c.role === 'project_supervisor' ? 'project_supervisor' : 'chat_orchestrator',
-      profile: await profileFor(c),
+      seatRole: c.role === 'fleet_supervisor' ? 'supervisor'
+        : c.role === 'project_supervisor' ? 'project_supervisor'
+          : c.role === 'coding' ? 'coding_default'
+            : 'chat_orchestrator',
+      profile: await profileFor(c, opts),
+      extraTools: extraToolsFor(c),
       doctrineOverride: prompt.doctrine,
       history: (c.input.history ?? []).map((h) => ({ role: h.role, content: h.content })),
       userMessage: c.input.message,

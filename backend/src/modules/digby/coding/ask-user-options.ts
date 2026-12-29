@@ -217,8 +217,12 @@ export function formatAskUserBatchAnswers(
 ): string {
   return questions
     .map((q) => {
-      const a = answers[q.id];
-      const rendered = Array.isArray(a) ? a.filter(Boolean).join(', ') : String(a ?? '').trim();
+      const a = answers && Object.prototype.hasOwnProperty.call(answers, q.id)
+        ? answers[q.id]
+        : undefined;
+      const rendered = Array.isArray(a)
+        ? a.map((item) => String(item ?? '').trim()).filter(Boolean).join(', ')
+        : String(a ?? '').trim();
       const title = q.header ? `${q.header} (${q.question})` : q.question;
       return `- ${title}: ${rendered || '(no answer)'}`;
     })

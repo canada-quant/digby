@@ -10,6 +10,9 @@
 export const PROACTIVE_SOURCES = ['mail', 'calendar', 'documents'] as const;
 export type ProactiveSource = (typeof PROACTIVE_SOURCES)[number];
 
+/** Canonical sentinel identifying the hidden account-owned ambient watch agent (homeChatId: null). */
+export const ACCOUNT_WATCH_DESCRIPTION = '__digby_account_ambient_watch__';
+
 /** The providers a source can read from. */
 export const PROACTIVE_PROVIDERS = ['google', 'microsoft'] as const;
 export type ProactiveProvider = (typeof PROACTIVE_PROVIDERS)[number];

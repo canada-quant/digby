@@ -40,6 +40,14 @@ import {
 } from './memory/doc-outline.service';
 import { filterCrossProjectEnabledIds } from './memory/memory-access';
 import { assertSovereignUrlAllowed, sovereignStrictMode, sovereignStrictRefusalMessage } from './platform/sovereign-strict';
+import { providerAuthHeaders } from './coding/provider-key-pool';
+import {
+  clearEmbedCacheL1,
+  embedWithSharedCache,
+  type EmbedCacheHit,
+} from './memory/embed-cache-store';
+
+export type { EmbedCacheHit };
 
 // SOTA calibrated cross-project RAG relevance gates (No-Answer Gate + Score-Cliff Autocut):
 // Prevent unrelated plain/cross-project KB chunks from leaking into chats when
@@ -719,7 +727,7 @@ async function embedTextsCustom(
   attemptTimeoutMs: number = EMBED_ATTEMPT_TIMEOUT_MS,
 ): Promise<number[][]> {
   const BATCH_SIZE = EMBED_BATCH_SIZE;
-  const headers = { ...(target.apiKey ? { Authorization: `Bearer ${target.apiKey}` } : {}), 'Content-Type': 'application/json' };
+  const headers = providerAuthHeaders(target.apiKey, target.url, { 'Content-Type': 'application/json' });
   // Some servers reject the OpenAI `dimensions` param — retry once without it
   // and latch off for the remaining batches of this call. Remember that it
   // happened: the mismatch error below says REJECTED vs IGNORED, which point
@@ -899,11 +907,10 @@ async function embedTextsDashscope(
             dimensions: 1536,
           },
           {
-            headers: {
-              'Authorization': `Bearer ${dsKey}`,
+            headers: providerAuthHeaders(dsKey, DASHSCOPE_EMBEDDING_URL, {
               'Content-Type': 'application/json',
               [LITELLM_CALL_ID_HEADER]: callId,
-            },
+            }),
             timeout: Math.max(1, Math.min(attemptTimeoutMs, left)),
           }
         );
@@ -1115,67 +1122,58 @@ const maxGlobalSlots = (topK: number): number => Math.max(1, Math.floor(topK * 0
  * Keyed on the resolved embed spec + normalized query so seat switches never
  * mix vector spaces. Failures are never cached.
  */
-const QUERY_EMBED_COALESCE_TTL_MS = 30_000;
-const QUERY_EMBED_COALESCE_MAX = 256;
-const queryEmbedCoalesceCache = new Map<string, { at: number; vec: number[] }>();
-const queryEmbedInFlight = new Map<string, Promise<number[] | null>>();
-
 export function __clearQueryEmbedCoalesceCacheForTests(): void {
-  queryEmbedCoalesceCache.clear();
-  queryEmbedInFlight.clear();
+  clearEmbedCacheL1();
+}
+
+export async function embedQueryWithCacheInfo(
+  query: string,
+  provider: EmbeddingProvider = 'dashscope',
+  opts?: {
+    timeoutMs?: number;
+    attemptTimeoutMs?: number;
+    bucket?: EmbedBucket;
+    ghostMode?: boolean;
+    skipFetchOnMiss?: boolean;
+  },
+): Promise<{ vec: number[] | null; cached: EmbedCacheHit }> {
+  const normalized = String(query ?? '').trim();
+  if (!normalized) return { vec: null, cached: 'miss' };
+  const spec = await authoritativeEmbedTargetSpec().catch(() => `dashscope:${DASHSCOPE_EMBEDDING_MODEL}`);
+  const specKey = `${provider}\u0000${spec}`;
+  return embedWithSharedCache(
+    specKey,
+    normalized,
+    async (cleanedQuery) => {
+      const [vec] = await embedTexts([cleanedQuery], provider, {
+        bucket: 'query',
+        ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+        ...(opts?.attemptTimeoutMs !== undefined ? { attemptTimeoutMs: opts.attemptTimeoutMs } : {}),
+        ...(opts?.bucket !== undefined ? { bucket: opts.bucket } : {}),
+      });
+      return Array.isArray(vec) && vec.length > 0 ? vec : null;
+    },
+    {
+      ghostMode: opts?.ghostMode === true,
+      skipFetchOnMiss: opts?.skipFetchOnMiss === true,
+    },
+  );
 }
 
 export async function embedQueryCoalesced(
   query: string,
   provider: EmbeddingProvider = 'dashscope',
-  opts?: { timeoutMs?: number; attemptTimeoutMs?: number; bucket?: EmbedBucket },
+  opts?: { timeoutMs?: number; attemptTimeoutMs?: number; bucket?: EmbedBucket; ghostMode?: boolean },
 ): Promise<number[] | null> {
-  const normalized = String(query ?? '').trim();
-  if (!normalized) return null;
-  const spec = await authoritativeEmbedTargetSpec().catch(() => `dashscope:${DASHSCOPE_EMBEDDING_MODEL}`);
-  const key = `${provider}\u0000${spec}\u0000${normalized.toLowerCase().replace(/\s+/g, ' ')}`;
-  const now = Date.now();
-  const cached = queryEmbedCoalesceCache.get(key);
-  if (cached) {
-    if (now - cached.at < QUERY_EMBED_COALESCE_TTL_MS) {
-      queryEmbedCoalesceCache.delete(key);
-      queryEmbedCoalesceCache.set(key, cached);
-      return cached.vec.slice();
-    }
-    queryEmbedCoalesceCache.delete(key);
-  }
-  const active = queryEmbedInFlight.get(key);
-  if (active) {
-    const vec = await active;
-    return vec ? vec.slice() : null;
-  }
-  const p = (async (): Promise<number[] | null> => {
-    const [vec] = await embedTexts([normalized], provider, { bucket: 'query', ...opts });
-    if (Array.isArray(vec) && vec.length > 0) {
-      if (queryEmbedCoalesceCache.has(key)) queryEmbedCoalesceCache.delete(key);
-      queryEmbedCoalesceCache.set(key, { at: Date.now(), vec: vec.slice() });
-      while (queryEmbedCoalesceCache.size > QUERY_EMBED_COALESCE_MAX) {
-        const oldest = queryEmbedCoalesceCache.keys().next().value;
-        if (oldest === undefined) break;
-        queryEmbedCoalesceCache.delete(oldest);
-      }
-      return vec;
-    }
-    return null;
-  })();
-  queryEmbedInFlight.set(key, p);
-  try {
-    const vec = await p;
-    return vec ? vec.slice() : null;
-  } finally {
-    if (queryEmbedInFlight.get(key) === p) queryEmbedInFlight.delete(key);
-  }
+  const res = await embedQueryWithCacheInfo(query, provider, opts);
+  return res.vec;
 }
 
 async function embedQueryVectorOrNull(
   query: string,
   embeddingProvider: EmbeddingProvider,
   caller: string,
+  opts?: { ghostMode?: boolean },
 ): Promise<string | null> {
   // Fast-path for embedding-free self-hosted installs: skip doomed embed calls
   // cleanly with zero warning noise and let Postgres GIN FTS serve retrieval.
@@ -1183,7 +1181,10 @@ async function embedQueryVectorOrNull(
     return null;
   }
   try {
-    const queryEmbedding = await embedQueryCoalesced(query, embeddingProvider, { bucket: 'query' });
+    const queryEmbedding = await embedQueryCoalesced(query, embeddingProvider, {
+      bucket: 'query',
+      ghostMode: opts?.ghostMode === true,
+    });
     if (!Array.isArray(queryEmbedding) || queryEmbedding.length === 0) {
       logExternal(`${caller}: query embedding returned empty vector — degrading to keyword-only FTS retrieval`);
       return null;
@@ -1201,7 +1202,8 @@ export async function retrieveChunks(
   topK: number = 5,
   embeddingProvider: EmbeddingProvider = 'dashscope',
   ancestorProjectIds: string[] = [],
-  userId?: string
+  userId?: string,
+  opts?: { ghostMode?: boolean },
 ): Promise<RetrievedChunk[]> {
   try {
     query = boundRagQuery(query);
@@ -1214,7 +1216,7 @@ export async function retrieveChunks(
     const scoped = scopeIds.length > 1;
 
     // Step 1: Embed the query using the specified provider (graceful FTS-only fallback on outage)
-    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveChunks');
+    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveChunks', opts);
 
     // Step 2: Semantic search (pgvector cosine) — skipped when query embedding unavailable
     const semanticResults: any[] = !vectorStr
@@ -1595,6 +1597,7 @@ export async function retrieveGlobalChunks(
   userId: string,
   topK: number = 5,
   embeddingProvider: EmbeddingProvider = 'dashscope',
+  opts?: { ghostMode?: boolean },
 ): Promise<RetrievedChunk[]> {
   try {
     query = boundRagQuery(query);
@@ -1610,7 +1613,7 @@ export async function retrieveGlobalChunks(
     if (ownedIds.length === 0) return [];
     const nameById = new Map(owned.map(p => [p.id, p.name]));
 
-    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveGlobalChunks');
+    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveGlobalChunks', opts);
 
     const semanticResults: any[] = !vectorStr
       ? []
@@ -1711,13 +1714,14 @@ export async function retrieveDocumentChunks(
   ownerId: string,
   topK: number = 5,
   embeddingProvider: EmbeddingProvider = 'dashscope',
+  opts?: { ghostMode?: boolean },
 ): Promise<RetrievedChunk[]> {
   const ids = [...new Set(documentIds.filter((id) => typeof id === 'string' && id))];
   if (ids.length === 0 || !ownerId) return [];
   try {
     query = boundRagQuery(query);
     if (!query) return [];
-    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveDocumentChunks');
+    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveDocumentChunks', opts);
 
     const semanticResults: any[] = !vectorStr
       ? []
@@ -1975,7 +1979,7 @@ export interface RagAttempt extends RagAttemptLeg {
   spec: string;
   ok: boolean;
   ms: number;
-  errorKind?: 'timeout' | 'auth' | 'http_4xx' | 'http_5xx' | 'network' | 'empty' | 'dims';
+  errorKind?: 'timeout' | 'auth' | 'http_4xx' | 'http_5xx' | 'network' | 'empty' | 'dims' | 'latched';
   status?: number;
   /** Typed end reason (ticket b5f4d5e2). Present on failures; success leaves it out. */
   abort?: RagAbortReason;
@@ -2313,7 +2317,7 @@ export function rungLatched(spec: string, now: number = Date.now()): boolean {
 }
 
 /** Record how a rung performed; consecutive failures latch it out. */
-function noteRungOutcome(spec: string, ok: boolean): void {
+function noteRungOutcome(spec: string, ok: boolean, soleRung = false): void {
   if (ok) {
     rungHealth.delete(spec);
     return;
@@ -2329,7 +2333,10 @@ function noteRungOutcome(spec: string, ok: boolean): void {
     // per degraded call). A second warn here would double-count the same fault
     // in the log-signal sweep, and a latch is a cost guard — an expected,
     // self-healing action — not a new degradation to file.
-    logger.info(`rag: rerank rung "${spec}" latched out for ${Math.round(RERANK_RUNG_COOLDOWN_MS / 1000)}s after ${RERANK_RUNG_FAIL_THRESHOLD} consecutive failures — rung 1 serves until then`);
+    const tail = soleRung
+      ? 'caller keeps its own order until cooldown expires'
+      : 'rung 1 serves until then';
+    logger.info(`rag: rerank rung "${spec}" latched out for ${Math.round(RERANK_RUNG_COOLDOWN_MS / 1000)}s after ${RERANK_RUNG_FAIL_THRESHOLD} consecutive failures — ${tail}`);
   }
   rungHealth.set(spec, h);
 }
@@ -2364,7 +2371,7 @@ export function __resetRungHealthForTests(): void {
  * Rerank is ORDER-ONLY — a different reranker changes ranking, never stored
  * data — so rotating it is always safe (unlike embeddings, see embedTexts).
  */
-async function rerankLadder(): Promise<RagTarget[]> {
+async function rerankLadderWithState(): Promise<{ targets: RagTarget[]; soleLatchedSpec?: string; totalConfigured: number }> {
   const ladder: RagTarget[] = [];
   const ds = dashscopeRerankTarget();
   if (ds) ladder.push(ds);
@@ -2380,15 +2387,16 @@ async function rerankLadder(): Promise<RagTarget[]> {
     // role whose config cannot be read.
     logger.warn(`rag: rerank role unusable (${err?.message ?? err}) — using the remaining rung(s)`);
   }
-  // Skip latched rungs — but NEVER return an empty ladder: a latch is a cost
-  // guard, and it must not be able to turn "degraded" into "rerank disabled".
-  // When EVERY rung is latched we have no healthy choice, so we probe RUNG 1
-  // ONLY rather than replaying the whole dead ladder: the caller keeps its own
-  // order either way, and one bounded timeout instead of one-per-rung is the
-  // difference between a degraded rerank costing 9 s and costing 15 s.
   const live = ladder.filter(t => !rungLatched(t.spec));
-  if (live.length) return live;
-  return ladder.slice(0, 1);
+  if (live.length) return { targets: live, totalConfigured: ladder.length };
+  // Single-rung cooldown (self-hosted / single-provider instances): when the
+  // SOLE configured reranker is actively latched inside its cooldown window
+  // after consecutive failures, short-circuit immediately (0ms) so every
+  // memory search does not stall for the full 15s timeout. Once cooldownUntil
+  // expires, rungLatched() flips back to false and automatically half-open
+  // re-probes the rung. Multi-rung ladders keep probing rung 1.
+  if (ladder.length === 1) return { targets: [], soleLatchedSpec: ladder[0].spec, totalConfigured: 1 };
+  return { targets: ladder.slice(0, 1), totalConfigured: ladder.length };
 }
 
 /**
@@ -2398,7 +2406,7 @@ async function postRerankTo(target: RagTarget, query: string, documents: string[
   const response = await axios.post(
     target.url,
     { model: target.model, query, documents, top_n: topN, return_documents: false },
-    { headers: { ...(target.apiKey ? { Authorization: `Bearer ${target.apiKey}` } : {}), 'Content-Type': 'application/json', [LITELLM_CALL_ID_HEADER]: callId }, timeout: timeoutMs }
+    { headers: providerAuthHeaders(target.apiKey, target.url, { 'Content-Type': 'application/json', [LITELLM_CALL_ID_HEADER]: callId }), timeout: timeoutMs }
   );
   // Flat (Cohere/OpenAI-style) shape: { results: [{ index, relevance_score }] }
   const results = response.data?.results ?? [];
@@ -2422,8 +2430,12 @@ async function postRerankTo(target: RagTarget, query: string, documents: string[
 async function postRerank(
   query: string, documents: string[], topN: number, budgetMs: number = RERANK_HTTP_TIMEOUT_MS,
   attempts?: RagAttempt[],
-): Promise<any[]> {
-  const ladder = await rerankLadder();
+): Promise<any[] | null> {
+  const { targets: ladder, soleLatchedSpec, totalConfigured } = await rerankLadderWithState();
+  if (soleLatchedSpec) {
+    attempts?.push({ spec: soleLatchedSpec, ok: false, ms: 0, errorKind: 'latched' });
+    return null;
+  }
   if (!ladder.length) throw new Error('no reranker configured (DASHSCOPE_API_KEY unset, no rerank role override)');
   const budgets = ladderRungBudgets(budgetMs, ladder.length);
   let lastErr: any;
@@ -2435,12 +2447,12 @@ async function postRerank(
     const t0 = Date.now();
     try {
       const { results, headers } = await postRerankTo(target, query, documents, topN, budgets[i], callId);
-      noteRungOutcome(target.spec, true);
+      noteRungOutcome(target.spec, true, totalConfigured === 1);
       attempts?.push({ spec: target.spec, ok: true, ms: Date.now() - t0, ...attemptLeg(headers, callId) });
       return results;
     } catch (err: any) {
       lastErr = err;
-      noteRungOutcome(target.spec, false);
+      noteRungOutcome(target.spec, false, totalConfigured === 1);
       const kind = classifyRagError(err);
       // `leg` comes from the error's OWN response headers when the rung answered
       // (a 5xx/empty body still names its deployment); absent on a caller abort.
@@ -2475,6 +2487,7 @@ export async function rerankTexts(
       attempts,
     );
     for (const a of attempts) recordRagTransport('rag_rerank_call', a, { op: 'rerankTexts' });
+    if (results === null) return null;
     const seenIdx = new Set<number>();
     const cleaned = results
       .filter((r: any) => {
@@ -2523,6 +2536,12 @@ async function dashscopeRerankWithStatus(
   try {
     const results = await postRerank(query, candidates.map(c => c.content), topN, RERANK_HTTP_TIMEOUT_MS, attempts);
     for (const a of attempts) recordRagTransport('rag_rerank_call', a, { op: 'dashscopeRerankWithStatus' });
+    if (results === null) {
+      return {
+        chunks: candidates.slice(0, topN).map(toFallbackRetrievedChunk),
+        reranked: false,
+      };
+    }
     const chunks: RetrievedChunk[] = [];
     const seenIdx = new Set<number>();
     if (Array.isArray(results)) {

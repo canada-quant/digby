@@ -23,8 +23,22 @@ import { promises as fs, constants as fsConstants } from 'fs';
 import path from 'path';
 import { parseSkillMd, SKILL_LIMITS, SKILL_NAME_RE, type ParsedSkill } from './skill-md';
 
-/** The two repository folders skills are read from, in precedence order. */
-export const REPO_SKILL_ROOTS: readonly string[] = ['.digby/skills', '.claude/skills'];
+/**
+ * Repository folders skills are read from, in precedence order.
+ * `.digby/skills` always wins, followed by `.claude/skills`, the cross-harness
+ * open standard `.agents/skills`, and other major AI coding harness skill roots.
+ */
+export const REPO_SKILL_ROOTS: readonly string[] = [
+  '.digby/skills',
+  '.claude/skills',
+  '.agents/skills',
+  '.gemini/skills',
+  '.cursor/skills',
+  '.codex/skills',
+  '.opencode/skills',
+  '.windsurf/skills',
+  '.github/skills',
+];
 
 export const REPO_SKILL_LIMITS = Object.freeze({
   /** Folders looked at per root (alphabetical). */
@@ -45,14 +59,22 @@ export interface RepoSkill {
   name: string;
   description: string;
   whenToUse?: string;
-  /** The root it was found under ('.digby/skills' | '.claude/skills'). */
+  /** The root it was found under (e.g. '.digby/skills', '.claude/skills', '.agents/skills', '.gemini/skills'). */
   root: string;
   /** The skill's folder name under that root. */
   folder: string;
-  /** The folder's real absolute path (inside the worktree). */
+  /** The folder's real absolute path (inside the worktree), or '' when backed by clientWorkspace. */
   dir: string;
+  /** Checkout-relative POSIX folder path when discovered over a clientWorkspace. */
+  clientRelDir?: string;
   /** Front-matter keys present but ignored (e.g. allowed-tools). */
   ignoredKeys: string[];
+}
+
+/** Narrow read-only view of ClientWorkspace used for local-checkout repo skills. */
+export interface ClientRepoSkillReader {
+  listDir(p: string): Promise<Array<{ name: string; type: string }>>;
+  readFile(p: string): Promise<{ content: string; bytes: number }>;
 }
 
 export interface RepoSkillProblem {
@@ -80,7 +102,7 @@ const OPEN_NOFOLLOW = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
  * `expectIno` (from an earlier lstat) must match the opened inode — a swap
  * between the check and the open is refused. Never throws.
  */
-async function readNoFollow(file: string, maxBytes: number, expectIno?: number): Promise<{ ok: true; buf: Buffer; size: number } | { ok: false; error: string }> {
+export async function readNoFollow(file: string, maxBytes: number, expectIno?: number): Promise<{ ok: true; buf: Buffer; size: number } | { ok: false; error: string }> {
   let handle: import('fs/promises').FileHandle | null = null;
   try {
     handle = await fs.open(file, OPEN_NOFOLLOW);
@@ -270,5 +292,171 @@ export async function listSkillFiles(skillDir: string): Promise<{ files: string[
     }
   };
   await walk(skillDir, '', 1);
+  return { files, more };
+}
+
+const CLIENT_SECRET_BASENAME_RE = /^(?:\.env(?:\..+)?|id_rsa|id_ed25519|id_ecdsa|\.npmrc|\.netrc|credentials)$/i;
+const CLIENT_SECRET_EXT_RE = /\.(?:pem|key|p12|pfx)$/i;
+
+function isClientSecretRelPath(rel: string): boolean {
+  const parts = rel.split('/').filter(Boolean);
+  if (parts.some((p) => p === '.ssh' || p === '.aws' || p === '.gnupg')) return true;
+  if (parts.length >= 2 && parts[0] === '.digby' && parts[1] === 'secrets') return true;
+  const base = parts[parts.length - 1] ?? '';
+  return CLIENT_SECRET_BASENAME_RE.test(base) || CLIENT_SECRET_EXT_RE.test(base);
+}
+
+/** Read + parse one skill folder's SKILL.md over a clientWorkspace (`digby code --local` / `digby acp`). Never throws. */
+export async function readClientSkillMd(
+  reader: ClientRepoSkillReader,
+  clientRelDir: string,
+  fallbackName?: string,
+): Promise<{ ok: true; skill: ParsedSkill } | { ok: false; error: string }> {
+  const filePath = `${clientRelDir.replace(/\/+$/, '')}/SKILL.md`;
+  try {
+    const read = await reader.readFile(filePath);
+    const bytes = Number.isFinite(read.bytes) ? read.bytes : Buffer.byteLength(read.content, 'utf8');
+    if (bytes > SKILL_LIMITS.fileMaxBytes) {
+      return { ok: false, error: `SKILL.md is ${bytes.toLocaleString('en-US')} bytes; the limit is ${SKILL_LIMITS.fileMaxBytes.toLocaleString('en-US')} (64 KB)` };
+    }
+    if (read.content.includes('\u0000')) {
+      return { ok: false, error: 'SKILL.md looks binary — only UTF-8 text skills can be read' };
+    }
+    return parseSkillMd(read.content, { fallbackName: fallbackName && SKILL_NAME_RE.test(fallbackName) ? fallbackName : undefined });
+  } catch (err: any) {
+    const code = err?.code;
+    if (code === 'not_found') return { ok: false, error: 'no SKILL.md in the folder' };
+    if (code === 'symlink_escape' || code === 'outside_root') return { ok: false, error: 'SKILL.md resolves outside the checkout — refused' };
+    return { ok: false, error: `SKILL.md could not be read (${err?.message || code || 'error'})` };
+  }
+}
+
+/** Discover repository skills (`.digby/skills` then `.claude/skills`) over a clientWorkspace. Never throws. */
+export async function discoverClientRepoSkills(
+  reader: ClientRepoSkillReader,
+  roots: readonly string[] = REPO_SKILL_ROOTS,
+): Promise<RepoSkillDiscovery> {
+  const out: RepoSkillDiscovery = { skills: [], problems: [] };
+  const seen = new Map<string, RepoSkill>();
+
+  for (const root of roots) {
+    let entries: Array<{ name: string; type: string }>;
+    try {
+      entries = await reader.listDir(root);
+    } catch {
+      continue;
+    }
+    const folders = entries
+      .filter((e) => typeof e?.name === 'string' && !e.name.startsWith('.'))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (folders.length > REPO_SKILL_LIMITS.maxDirsPerRoot) {
+      out.problems.push({ path: root, reason: `${folders.length} entries — only the first ${REPO_SKILL_LIMITS.maxDirsPerRoot} are read` });
+    }
+    for (const e of folders.slice(0, REPO_SKILL_LIMITS.maxDirsPerRoot)) {
+      const rel = `${root}/${e.name}`;
+      if (e.type === 'symlink') {
+        out.problems.push({ path: rel, reason: 'a symlink — refused' });
+        continue;
+      }
+      if (e.type !== 'dir' && e.type !== 'directory') continue;
+      if (e.name.includes('/') || e.name.includes('\\') || e.name === '..' || e.name === '.') continue;
+      const parsed = await readClientSkillMd(reader, rel, e.name);
+      if (!parsed.ok) {
+        out.problems.push({ path: `${rel}/SKILL.md`, reason: parsed.error });
+        continue;
+      }
+      const prior = seen.get(parsed.skill.name);
+      if (prior) {
+        out.problems.push({ path: `${rel}/SKILL.md`, reason: `skill "${parsed.skill.name}" is already defined in ${prior.root}/${prior.folder} — that one is used` });
+        continue;
+      }
+      if (seen.size >= REPO_SKILL_LIMITS.maxSkills) {
+        out.problems.push({ path: rel, reason: `more than ${REPO_SKILL_LIMITS.maxSkills} repository skills — the rest are ignored` });
+        break;
+      }
+      const skill: RepoSkill = {
+        name: parsed.skill.name,
+        description: parsed.skill.description,
+        ...(parsed.skill.whenToUse ? { whenToUse: parsed.skill.whenToUse } : {}),
+        root,
+        folder: e.name,
+        dir: '',
+        clientRelDir: rel,
+        ignoredKeys: parsed.skill.ignoredKeys,
+      };
+      seen.set(skill.name, skill);
+      out.skills.push(skill);
+    }
+  }
+  return out;
+}
+
+/** Read one supporting file inside a local-checkout repository skill folder. Never throws. */
+export async function readClientRepoSkillFile(
+  reader: ClientRepoSkillReader,
+  clientRelDir: string,
+  relPath: unknown,
+): Promise<SkillFileRead> {
+  const clean = cleanSkillFilePath(relPath);
+  if (!clean.ok) return clean;
+  const relJoined = clean.segments.join('/');
+  if (isClientSecretRelPath(relJoined)) {
+    return { ok: false, reason: 'that is a secrets path (.env family, .digby/secrets, or a credential filename) — skill files never serve secrets' };
+  }
+  const target = `${clientRelDir.replace(/\/+$/, '')}/${relJoined}`;
+  try {
+    const read = await reader.readFile(target);
+    if (read.content.includes('\u0000')) {
+      return { ok: false, reason: `${relJoined} looks binary — only text files can be read` };
+    }
+    const buf = Buffer.from(read.content, 'utf8');
+    const bytes = Math.max(buf.length, Number.isFinite(read.bytes) ? read.bytes : buf.length);
+    const truncated = buf.length > REPO_SKILL_LIMITS.fileReadMaxBytes || bytes > REPO_SKILL_LIMITS.fileReadMaxBytes;
+    let content = buf.length > REPO_SKILL_LIMITS.fileReadMaxBytes
+      ? buf.subarray(0, REPO_SKILL_LIMITS.fileReadMaxBytes).toString('utf8')
+      : read.content;
+    if (truncated) content = content.replace(/\uFFFD$/, '');
+    return { ok: true, path: relJoined, content, bytes, truncated };
+  } catch (err: any) {
+    const code = err?.code;
+    if (code === 'not_found') return { ok: false, reason: `no such file in the skill folder: ${relJoined}` };
+    if (code === 'symlink_escape' || code === 'outside_root') return { ok: false, reason: 'that path resolves outside the skill folder — refused' };
+    if (code === 'binary') return { ok: false, reason: `${relJoined} looks binary — only text files can be read` };
+    return { ok: false, reason: `${relJoined}: ${String(err?.message || code || 'could not be read').replace(/[\r\n]+/g, ' ')}` };
+  }
+}
+
+/** List supporting files inside a local-checkout repository skill folder. Never throws. */
+export async function listClientSkillFiles(
+  reader: ClientRepoSkillReader,
+  clientRelDir: string,
+): Promise<{ files: string[]; more: boolean }> {
+  const files: string[] = [];
+  let more = false;
+  const base = clientRelDir.replace(/\/+$/, '');
+  const walk = async (rel: string, depth: number): Promise<void> => {
+    if (depth > REPO_SKILL_LIMITS.listMaxDepth || more) return;
+    let entries: Array<{ name: string; type: string }>;
+    try {
+      entries = await reader.listDir(rel ? `${base}/${rel}` : base);
+    } catch {
+      return;
+    }
+    for (const e of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!e?.name || e.name.startsWith('.') || e.type === 'symlink') continue;
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.type === 'dir' || e.type === 'directory') {
+        await walk(r, depth + 1);
+        continue;
+      }
+      if (e.type !== 'file' || r === 'SKILL.md' || isClientSecretRelPath(r)) continue;
+      if (files.length >= REPO_SKILL_LIMITS.listMaxFiles) {
+        more = true;
+        return;
+      }
+      files.push(r);
+    }
+  };
+  await walk('', 1);
   return { files, more };
 }

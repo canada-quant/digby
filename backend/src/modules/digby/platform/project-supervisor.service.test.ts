@@ -126,10 +126,12 @@ import {
   projectSupervisorTitle,
   buildProjectSupervisorPrompt,
   buildProjectSupervisorSweepPrompt,
+  rescaffoldProjectSupervisorPrompt,
   ensureProjectSupervisor,
   pauseProjectSupervisor,
   healProjectSupervisors,
   gcDetachedProjectSupervisors } from './project-supervisor.service';
+import { isAnySupervisorChat } from './supervision-scope';
 import { AUTONOMY_GRANTABLE_TOOLS } from './autonomy.service';
 import { buildFleetSupervisorPrompt } from './supervisor.service';
 // Layered prompts 2026-09-27: the composed prompts carry the GENERIC core
@@ -2151,5 +2153,91 @@ describe('project supervisor system prompt — mission KPI contract + time-boxin
     expect(p).toContain('## Mission KPI contract');
     expect(p).toContain('## Time-boxing');
     expect(p).toContain('## Spawn-guard doctrine');
+  });
+});
+
+describe('fleetSupervised: false isolation + rescaffold + isAnySupervisorChat', () => {
+  it('eliminates ALL Fleet escalation / report-up clauses across core precedence, timebox, sweep step 4, and rescaffold', async () => {
+    const sys = buildProjectSupervisorPrompt({ projectName: PROJECT.name, projectId: PID, fleetSupervisorChatId: FLEET.id, fleetSupervised: false });
+    expect(sys).toContain('NEVER send status report-ups to the Fleet Supervisor');
+    expect(sys).not.toContain('WAKE: reported —');
+    expect(sys).not.toContain('report the tension UP as a delta');
+    expect(sys).not.toContain('The FLEET SUPERVISOR decides ACROSS projects');
+    expect(sys).not.toContain('ESCALATE STUCK-SINCE to the Fleet Supervisor');
+    expect(sys).not.toContain('surface the idle verdict in your report-up');
+    expect(sys).not.toContain('hand off to Fleet Supervisor');
+    expect(sys).not.toContain('(or escalate to Fleet Supervisor)');
+
+    const sweep = buildProjectSupervisorSweepPrompt({ projectName: PROJECT.name, projectId: PID, fleetSupervisorChatId: FLEET.id, fleetSupervised: false });
+    expect(sweep).toContain('opted OUT of Fleet Supervision (supervised: false)');
+    expect(sweep).not.toContain('SWEEP: reported —');
+    expect(sweep).not.toContain('escalate to the Fleet Supervisor ONLY');
+    expect(sweep).not.toContain('an owner-armed cadence is reported UP');
+    expect(sweep).toContain('flag the owner directly ONLY for what is genuinely ambiguous');
+
+    mockPrisma.crossModelChat.findUnique.mockResolvedValue({
+      id: 'psup1', userId: UID, projectId: PID, isProjectSupervisor: true,
+      systemPrompt: `${PROJECT_SUPERVISOR_PROMPT_OPENER} old stock prompt`,
+      project: { id: PID, name: PROJECT.name, supervised: false, description: null, repoUrl: null, repoProvider: null, defaultBranch: null, githubLabel: null },
+    });
+    const res = await rescaffoldProjectSupervisorPrompt('psup1');
+    expect(res.outcome).toBe('rewritten');
+    const rewritten = mockPrisma.crossModelChat.update.mock.calls.at(-1)?.[0]?.data?.systemPrompt as string;
+    expect(rewritten).toContain('opted OUT of Fleet Supervision');
+    expect(rewritten).not.toContain('ESCALATE STUCK-SINCE to the Fleet Supervisor');
+    expect(rewritten).not.toContain('The FLEET SUPERVISOR decides ACROSS projects');
+  });
+
+  it('isAnySupervisorChat covers both Fleet and Project Supervisor flags', () => {
+    expect(isAnySupervisorChat({ isSupervisor: true, isProjectSupervisor: false })).toBe(true);
+    expect(isAnySupervisorChat({ isSupervisor: false, isProjectSupervisor: true })).toBe(true);
+    expect(isAnySupervisorChat({ isSupervisor: false, isProjectSupervisor: false })).toBe(false);
+    expect(isAnySupervisorChat(null)).toBe(false);
+    expect(isAnySupervisorChat(undefined)).toBe(false);
+  });
+
+  it('non-admin USER accounts run Project Supervisor in standalone mode even when project.supervised is default true', async () => {
+    mockFlagOnProject();
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, supervised: true });
+    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false, role: 'USER', email: 'member@example.test' });
+    mockPrisma.crossModelChat.findFirst.mockImplementation(async ({ where }: any) =>
+      where?.isSupervisor === true ? null : null);
+
+    const chat = await ensureProjectSupervisor(UID, PID);
+    expect(chat.id).toBe('psup1');
+    const createData = mockPrisma.crossModelChat.create.mock.calls[0][0].data;
+    expect(createData.systemPrompt).toContain('opted OUT of Fleet Supervision');
+    expect(createData.systemPrompt).not.toContain("resolve its chat id with list_chats (title 'Fleet Supervisor')");
+    expect(createData.systemPrompt).not.toContain('ESCALATE STUCK-SINCE to the Fleet Supervisor');
+
+    const sweepData = mockPrisma.chatSchedule.create.mock.calls[0][0].data;
+    expect(sweepData.prompt).toContain('opted OUT of Fleet Supervision');
+    expect(sweepData.prompt).toContain('flag the owner directly ONLY for what is genuinely ambiguous');
+    expect(sweepData.prompt).not.toContain("resolve its chat id with list_chats (title 'Fleet Supervisor')");
+
+    // rescaffoldProjectSupervisorPrompt also treats non-admin USER accounts as standalone
+    mockPrisma.crossModelChat.findUnique.mockResolvedValue({
+      id: 'psup1', userId: UID, projectId: PID, isProjectSupervisor: true,
+      systemPrompt: `${PROJECT_SUPERVISOR_PROMPT_OPENER} old stock prompt`,
+      user: { role: 'USER', email: 'member@example.test' },
+      project: { id: PID, name: PROJECT.name, supervised: true, description: null, repoUrl: null, repoProvider: null, defaultBranch: null, githubLabel: null },
+    });
+    const rescaffold = await rescaffoldProjectSupervisorPrompt('psup1');
+    expect(rescaffold.outcome).toBe('rewritten');
+    const rewritten = mockPrisma.crossModelChat.update.mock.calls.at(-1)?.[0]?.data?.systemPrompt as string;
+    expect(rewritten).toContain('opted OUT of Fleet Supervision');
+    expect(rewritten).not.toContain("resolve its chat id with list_chats (title 'Fleet Supervisor')");
+  });
+
+  it('ADMIN accounts keep Fleet Supervision wiring when project.supervised is true', async () => {
+    mockFlagOnProject();
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, supervised: true });
+    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false, role: 'ADMIN', email: 'admin@example.test' });
+
+    const chat = await ensureProjectSupervisor(UID, PID);
+    expect(chat.id).toBe('psup1');
+    const createData = mockPrisma.crossModelChat.create.mock.calls[0][0].data;
+    expect(createData.systemPrompt).toContain(`send_chat_message to chat id ${FLEET.id}`);
+    expect(createData.systemPrompt).not.toContain('opted OUT of Fleet Supervision');
   });
 });

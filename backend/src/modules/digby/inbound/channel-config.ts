@@ -9,7 +9,11 @@
  */
 
 import { discordInboundConfig } from './channels/discord';
+import { discordGatewayConfig } from './channels/discord-gateway';
 import { emailInboundConfig } from './channels/email';
+import { homeassistantInboundConfig } from './channels/homeassistant';
+import { matrixInboundConfig } from './channels/matrix';
+import { signalInboundConfig } from './channels/signal';
 import { slackInboundConfig } from './channels/slack';
 import { whatsappInboundConfig } from './channels/whatsapp';
 import type { InboundChannel } from './inbound.types';
@@ -17,7 +21,12 @@ import type { InboundChannel } from './inbound.types';
 export function channelConfigured(channel: InboundChannel): { configured: boolean; missing: string[] } {
   switch (channel) {
     case 'slack': { const c = slackInboundConfig(); return { configured: !c.missing.length, missing: c.missing }; }
-    case 'discord': { const c = discordInboundConfig(); return { configured: !c.missing.length, missing: c.missing }; }
+    case 'discord': {
+      const c = discordInboundConfig();
+      const gw = discordGatewayConfig();
+      if (!c.missing.length || !gw.missing.length) return { configured: true, missing: [] };
+      return { configured: false, missing: c.missing };
+    }
     case 'whatsapp': { const c = whatsappInboundConfig(); return { configured: !c.missing.length, missing: c.missing }; }
     case 'email': {
       const c = emailInboundConfig();
@@ -25,5 +34,8 @@ export function channelConfigured(channel: InboundChannel): { configured: boolea
       return { configured: !missing.length, missing };
     }
     case 'imessage': return { configured: true, missing: [] };
+    case 'signal': { const c = signalInboundConfig(); return { configured: !c.missing.length, missing: c.missing }; }
+    case 'matrix': { const c = matrixInboundConfig(); return { configured: !c.missing.length, missing: c.missing }; }
+    case 'homeassistant': { const c = homeassistantInboundConfig(); return { configured: !c.missing.length, missing: c.missing }; }
   }
 }

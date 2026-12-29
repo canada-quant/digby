@@ -92,6 +92,7 @@
 import axios from 'axios';
 import logger from '../../utils/logger';
 import { externalProviderEnvKey, isExternalThirdPartyVendorUrl, sovereignStrictMode } from './platform/sovereign-strict';
+import { providerAuthHeaders } from './coding/provider-key-pool';
 
 const DASHSCOPE_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1';
 const ZAI_BASE_URL = 'https://api.z.ai/api/paas/v4';
@@ -735,7 +736,7 @@ async function downloadVideo(
     responseType: 'arraybuffer',
     timeout: clampToDeadline(DOWNLOAD_TIMEOUT_MS, deadline),
     maxContentLength: MAX_VIDEO_OUTPUT_BYTES + 1024,
-    ...(auth?.apiKey && sameOrigin ? { headers: { Authorization: `Bearer ${auth.apiKey}` } } : {}),
+    ...(auth?.apiKey && sameOrigin ? { headers: providerAuthHeaders(auth.apiKey, auth.origin ?? url) } : {}),
   });
   const bytes = Buffer.from(resp.data ?? []);
   if (!bytes.length) throw new VideoGenerationError('provider', `${model}: the video URL returned no bytes`);
@@ -874,7 +875,7 @@ async function dashscopeSubmit(leg: VideoLeg, req: LegRequest, timeoutMs: number
         },
   };
   const resp = await axios.post(leg.videosUrl, body, {
-    headers: { Authorization: `Bearer ${leg.apiKey}`, 'Content-Type': 'application/json', 'X-DashScope-Async': 'enable' },
+    headers: providerAuthHeaders(leg.apiKey, leg.videosUrl, { 'Content-Type': 'application/json', 'X-DashScope-Async': 'enable' }),
     timeout: timeoutMs,
     maxBodyLength: 40 * 1024 * 1024,
   });
@@ -908,7 +909,7 @@ async function zaiSubmit(leg: VideoLeg, req: LegRequest, timeoutMs: number): Pro
   };
   if (req.reference) body.image_url = referenceDataUrl(req.reference);
   const resp = await axios.post(leg.videosUrl, body, {
-    headers: { Authorization: `Bearer ${leg.apiKey}`, 'Content-Type': 'application/json' },
+    headers: providerAuthHeaders(leg.apiKey, leg.videosUrl, { 'Content-Type': 'application/json' }),
     timeout: timeoutMs,
     maxBodyLength: 40 * 1024 * 1024,
   });
@@ -1084,7 +1085,7 @@ async function pollJob(leg: VideoLeg, statusUrl: string, jobLabelRaw: string, re
     let resp: any;
     try {
       resp = await axios.get(statusUrl, {
-        headers: { ...((leg.apiKey && pollAuth) ? { Authorization: `Bearer ${leg.apiKey}` } : {}) },
+        headers: pollAuth ? providerAuthHeaders(leg.apiKey, leg.videosUrl) : {},
         timeout: clampToDeadline(VIDEO_POLL_TIMEOUT_MS, req.legDeadline),
         maxContentLength: 2 * MAX_VIDEO_OUTPUT_BYTES,
         responseType: 'arraybuffer',
@@ -1203,7 +1204,7 @@ async function customVideoLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number)
     ...(req.reference ? { image_url: referenceDataUrl(req.reference) } : {}),
   };
   const post = (url: string, body: Record<string, unknown>) => axios.post(url, body, {
-    headers: { ...(leg.apiKey ? { Authorization: `Bearer ${leg.apiKey}` } : {}), 'Content-Type': 'application/json' },
+    headers: providerAuthHeaders(leg.apiKey, url, { 'Content-Type': 'application/json' }),
     timeout: timeoutMs,
     maxContentLength: 2 * MAX_VIDEO_OUTPUT_BYTES,
     maxBodyLength: 40 * 1024 * 1024,

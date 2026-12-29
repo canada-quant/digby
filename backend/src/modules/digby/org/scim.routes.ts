@@ -52,6 +52,7 @@ import { adaptiveJitRole, isJitAssignableRole } from './org-sso.service';
 import { isOwnerRole } from './org-access';
 import { assertSeatAvailable } from './licence.service';
 import { recordAuditEvent } from './audit-log';
+import { publicBaseUrl } from '../platform/instance-identity';
 
 export const scimRoutes = Router();
 
@@ -250,7 +251,7 @@ async function assertNotLastOwner(organizationId: string, userId: string): Promi
 scimRoutes.get('/ServiceProviderConfig', authenticateScim, (_req, res) => {
   res.status(200).json({
     schemas: ['urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig'],
-    documentationUri: 'https://digby.ai/docs/scim',
+    documentationUri: `${publicBaseUrl()}/help/self-host`,
     patch: { supported: true },
     bulk: { supported: false, maxOperations: 0, maxPayloadSize: 0 },
     filter: { supported: true, maxResults: 500 },

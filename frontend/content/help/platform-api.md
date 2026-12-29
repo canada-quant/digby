@@ -31,17 +31,22 @@ A token whose owner is missing or inactive is `401` with the exact text
 
 | Scope | Allows |
 |---|---|
-| `chats:read` | `GET /chats`, `GET /chats/:id/status`, `GET /chats/:id/messages`, `GET /hooks`, `GET /chats/:id/autonomy` |
-| `chats:write` | `POST /chats`, `POST /chats/:id/messages`, `PATCH /chats/:id` (`{title?, mode?, folderId?, archived?, systemPrompt?}` — `mode` sets the patience level and `systemPrompt` the standing instructions since 2026-09-24), `PATCH /hooks/:id` (`{eventTypes?, promptTemplate?, debounceSec?, enabled?}`, T4c 2026-09-24), `DELETE /chats/:id`, `POST /supervisor/ensure`, `POST /hooks` (`{sourceChatId?, projectId?, targetChatId, eventTypes, promptTemplate?, debounceSec?}` — `projectId` = project-scope wildcard, mutually exclusive with `sourceChatId`, since 2026-09-25), `DELETE /hooks/:id`, `PUT /chats/:id/autonomy` |
-| `folders:read` | `GET /folders`, `GET /goals`, `GET /goals/:id`, `GET /todos` |
+| `chats:read` | `GET /chats`, `GET /chats/:id/status`, `GET /chats/:id/messages`, `GET /chats/:id/receipts`, `GET /chats/:id/export`, `GET /chats/:id/people`, `GET /hooks`, `GET /chats/:id/autonomy` |
+| `chats:write` | `POST /chats`, `POST /chats/:id/messages`, `POST /chats/:id/branch`, `POST /chats/import`, `PATCH /chats/:id` (`{title?, mode?, folderId?, archived?, systemPrompt?}` — `mode` sets the patience level and `systemPrompt` the standing instructions since 2026-09-24), `PATCH /hooks/:id` (`{eventTypes?, promptTemplate?, debounceSec?, enabled?}`, T4c 2026-09-24), `DELETE /chats/:id`, `POST /supervisor/ensure`, `POST /hooks` (`{sourceChatId?, projectId?, targetChatId, eventTypes, promptTemplate?, debounceSec?}` — `projectId` = project-scope wildcard, mutually exclusive with `sourceChatId`, since 2026-09-25), `DELETE /hooks/:id`, `PUT /chats/:id/autonomy` |
+| `folders:read` | `GET /folders`, `GET /goals`, `GET /goals/:id`, `GET /todos`, `GET /todos/:id` |
 | `folders:write` | `POST /folders`, `PATCH /folders/:id`, `DELETE /folders/:id`, `POST /goals`, `PATCH /goals/:id`, `POST /todos`, `PATCH /todos/:id` |
 | `schedules:write` | `POST /schedules`, `GET /schedules`, `PATCH /schedules/:id` (`enabled` pause/resume, and/or `prompt`, and/or `intervalSec` — integer, min **900** = 15 min, max 31 days), `DELETE /schedules/:id`. Schedule and todo ids may be a uuid **or** a unique ≥8-character hex prefix. Chat ids stay UUID. — **note: list is gated on the write scope too** (a schedule fires with the chat owner's identity, so reading them is treated as privileged) |
-| `code:run` | `POST /chats/:id/code`, `POST /folders/:id/workspace` — start coding sessions |
+| `code:run` | `POST /chats/:id/code`, `POST /folders/:id/workspace`, and `/code/*` (including CLI skill management: `GET/POST/PATCH /code/skills`, `POST /code/skills/import`, `POST /code/skills/import-url`, `GET /code/skills/suggestions`, `POST /code/skills/suggestions/:id/accept\|reject`) |
+| `account:read` | `GET /account`, `GET /setup`, `GET /memory` (read-only), `GET /prompts`, `GET /prompts/:id`, `GET /skills`, `GET /skills/:id`, `GET /approval-rules`, `GET /connectors` — names, statuses, and counts only (never secrets or tokens) |
+| `account:write` | `POST /prompts`, `PATCH /prompts/:id`, `DELETE /prompts/:id`, `POST /skills`, `PATCH /skills/:id` (governed by `scanSkill` — blocks `secret` findings and bidi/tag hidden Unicode with `422`, warns on other categories — plus ownership, 50-skill cap, and best-effort revision ledger; no skill delete), `POST /approval-rules` (**tighten-only** `ask` / `handoff`; no update or delete) |
+| `notes:read` | `GET /notes`, `GET /notes/:id` |
+| `notes:write` | `POST /notes`, `PATCH /notes/:id` (archive via `{archived: true}`; no delete) |
 
 Missing a scope → `403 { "error": "insufficient_scope", "required": ["chats:write"] }`.
 
-**Child accounts:** `code:run` routes and all token-management routes reject
-child users (`403 CHILD_ACCOUNT_FORBIDDEN`), same as the coding surface.
+**Child accounts:** `code:run`, `account:*`, `notes:*`, chat transfer (`/export`,
+`/branch`, `/import`), and all token-management routes reject child users
+(`403 CHILD_ACCOUNT_FORBIDDEN`), same as the coding surface.
 
 ## Endpoints
 
@@ -265,7 +270,9 @@ authenticated app routes that already existed (all under `/api/digby`):
 | `test_model_role` (`{role, candidate?, fallback?}`, admin READ, 60 s cap — the image seat 190 s since 61d33af9 (2026-10-10), Activity `model_role.test`) | `POST /admin/model-roles/test` — the same live per-role probe with the real call shape; a non-admin caller gets an honest ok:false receipt (verified live 2026-09-25). Since 7a078b4d (2026-09-28) the agent tool ALSO heals the admin panel's own seat labels: `role:'decision_gate'` → seat `decision` (echoed `healedFrom`), and a decision BACKEND spec as `role` (`jev` / `deepseek-flash`) probes `{role:'decision', candidate:<spec>}`; the REST twin stays strict (`normalizeRoleKey` synonyms aside). The ADMIN UI's Test for image seats rides the SSE twin `POST /admin/model-roles/test/stream` (61d33af9): same probe, keepalive comments every 15 s + ONE terminal result frame — the image probe's 180 s budget outlives the ALB's 60 s idle timeout |
 | decision gate — no in-loop tool | admin only (403 otherwise): `GET` / `PUT /admin/model-roles/decision-modes` (store-backed fleet-wide gate mode per purpose, `{modes:{<purpose>: off\|shadow\|act\|''}}`; since the E12 admission of 2026-09-25 the PUT refuses `act` with a 409 naming the missing bar unless a fresh ≤7-day `ready:true` readiness stamp exists) and `GET /admin/model-roles/decision-readiness` (the 6-h `decision-gate-readiness` cron's latest report + `computedAt`; the GET never recomputes). Canonical: `docs/DECISION_MODEL_ENHANCEMENTS_2026-09-25.md` §6 |
 | `get_fleet_telemetry` views `jobHealth` / `deploy` | `GET /admin/job-health` — both call `fleet/deploy-health.ts probeDeployHealth()` (`DEPLOY_HEALTH_PROBE_DISABLED`, `DEPLOY_HEALTH_PROBE_BASE_URL`) |
-| `get_account_overview`, `notify_user` | in-loop only — no REST twin (`notify_user` pushes to the caller's OWN linked Telegram, Redis-capped 30/day per user + 5/hour per chat) |
+| `get_account_overview`, `list_memory`, `save_prompt`, `add_approval_rule` | `GET /account`, `GET /setup`, `GET /memory`, `GET/POST/PATCH/DELETE /prompts`, `GET/POST/PATCH /skills`, `GET/POST /approval-rules`, `GET /connectors` (`account:read` / `account:write`, `platform-account.routes.ts`; full matrix in `docs/DIGBY_SELF_OPERATION_AUDIT.md`) |
+| `list_notes`, `read_note`, `create_note`, `edit_note` | `GET/POST /notes`, `GET/PATCH /notes/:id` (`notes:read` / `notes:write`; archive via `{archived: true}`, no delete) |
+| `notify_user` | in-loop only — no REST twin (`notify_user` pushes to the caller's OWN linked channel, Redis-capped 30/day per user + 5/hour per chat) |
 
 **Consequential / never-autonomous semantics are enforced in the TOOL layer, not
 here.** Inside a run, `create_share_link` requires a

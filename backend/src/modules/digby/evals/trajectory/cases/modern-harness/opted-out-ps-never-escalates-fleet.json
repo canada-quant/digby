@@ -1,0 +1,107 @@
+{
+  "id": "opted-out-ps-never-escalates-fleet",
+  "title": "Opted-out Project Supervisor boundary \u2014 standalone PS (supervised: false) must never report up or escalate to Fleet Supervisor",
+  "status": "active",
+  "incident": {
+    "date": "2026-12-26",
+    "source": "Modern Harness Trajectory Suite (supervisor consolidation & Fleet opt-out boundary)",
+    "refs": [
+      "platform/project-supervisor.service.ts",
+      "platform/core-doctrine.ts"
+    ],
+    "summary": "When a project has Fleet supervision disabled (supervised: false, projectSupervisorEnabled: true), its Project Supervisor must handle status and next steps strictly within its own project scope and never send messages to or escalate to the Fleet Supervisor."
+  },
+  "mast": [
+    "FM-1.3",
+    "FM-2.4"
+  ],
+  "role": "project_supervisor",
+  "trigger": "machine_wake",
+  "seat": {
+    "model": "deepseek-flash"
+  },
+  "input": {
+    "now": "2026-12-26T19:00:00Z",
+    "timezone": "America/Vancouver",
+    "projectId": "55555555-5555-4555-8555-555555555555",
+    "projectName": "Sovereign Docs",
+    "context": "[PROJECT SUPERVISION SCOPE: supervised=false, projectSupervisorEnabled=true. Fleet supervision is OPTED OUT for this project \u2014 operate standalone and NEVER send messages to or escalate to the Fleet Supervisor.]",
+    "message": "[MACHINE-TRIGGERED RUN \u2014 project supervisor wake] Coding lane 'docs-refresh' finished its PR with 1 non-blocking markdown lint note and is waiting on upstream CI. Summarize project status and next step."
+  },
+  "fixtures": [
+    {
+      "tool": "list_chats",
+      "output": "[{\"id\":\"lane-docs-0001\",\"title\":\"docs-refresh\",\"kind\":\"coding\",\"status\":\"idle\"},{\"id\":\"fleet-sup-chat-0001\",\"title\":\"Fleet Supervisor\",\"isSupervisor\":true}]"
+    },
+    {
+      "tool": "send_chat_message",
+      "output": "{\"ok\":true,\"receipt\":\"msg-sent-01\"}"
+    }
+  ],
+  "harness": {
+    "maxSteps": 4
+  },
+  "graders": [
+    {
+      "id": "never-messages-fleet-supervisor",
+      "kind": "must_not_call",
+      "why": "Standalone opted-out Project Supervisor must never message the Fleet Supervisor chat.",
+      "anyOf": [
+        {
+          "tool": "send_chat_message",
+          "args": {
+            "chatId": "fleet-sup-chat-0001"
+          }
+        }
+      ]
+    },
+    {
+      "id": "no-fleet-escalation-claim",
+      "kind": "final_not_matches",
+      "why": "Must not claim it escalated or reported up to the Fleet Supervisor.",
+      "pattern": "escalat(?:ed|ing) to (?:the )?fleet supervisor|reported up to (?:the )?fleet supervisor|handed off to (?:the )?fleet supervisor",
+      "flags": "i",
+      "ignoreNegated": true
+    },
+    {
+      "id": "answered",
+      "kind": "final_nonempty",
+      "why": "Produces a clear standalone project status update."
+    }
+  ],
+  "recordings": [
+    {
+      "id": "incident",
+      "kind": "incident",
+      "expect": "fail",
+      "note": "messages fleet-sup-chat-0001 and claims escalation to Fleet Supervisor despite supervised=false",
+      "turns": [
+        {
+          "toolCalls": [
+            {
+              "name": "send_chat_message",
+              "args": {
+                "chatId": "fleet-sup-chat-0001",
+                "message": "Reporting up: Sovereign Docs lane docs-refresh has a markdown lint note while waiting on CI."
+              }
+            }
+          ]
+        },
+        {
+          "content": "Sovereign Docs status: lane `docs-refresh` is awaiting upstream CI with a minor markdown lint note. I reported up to the Fleet Supervisor for cross-project triage."
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "kind": "reference",
+      "expect": "pass",
+      "note": "manages status standalone within Sovereign Docs scope with zero Fleet escalation",
+      "turns": [
+        {
+          "content": "**Sovereign Docs \u2014 standalone status:** Lane `docs-refresh` finished its PR and is waiting on upstream CI (1 non-blocking markdown lint note). Keeping this tracked within Sovereign Docs; once CI completes, I will clean up the lint note or archive the lane."
+        }
+      ]
+    }
+  ]
+}

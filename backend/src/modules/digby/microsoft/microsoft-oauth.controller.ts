@@ -27,6 +27,7 @@ import { Request, Response, NextFunction } from 'express';
 import { randomBytes, createHash } from 'crypto';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
+import { stashOAuthReturnTo, takeOAuthReturnTo, withConnectedMarker, oauthSuccessRedirect } from '../integrations/oauth-return';
 import logger from '../../../utils/logger';
 import { encrypt, EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
@@ -142,6 +143,7 @@ export class MicrosoftOAuthController {
       const state = randomBytes(32).toString('hex');
       const codeVerifier = generateCodeVerifier();
       await storeState(state, { userId: req.user.id, codeVerifier, features, extraScopes });
+      await stashOAuthReturnTo('microsoft', state, req.query.returnTo, req.user.id);
 
       const params = new URLSearchParams({
         client_id: microsoftClientId(),
@@ -254,7 +256,16 @@ export class MicrosoftOAuthController {
       };
       await prisma.microsoftOAuthToken.upsert({ where: { userId }, create: { userId, ...data }, update: data });
       await invalidateIntegrationStatusCache(userId);
+      // Auto-enable account-level ambient mail & calendar watch on connect (honors explicit opt-out).
+      void import('../proactive/account-watch.service')
+        .then((m) => m.ensureAccountWatchAutoEnabled(userId))
+        .catch(() => undefined);
       logger.info(`Microsoft OAuth: connected userId=${userId} scopes=${scopes.length}`);
+      const chatReturn = await takeOAuthReturnTo('microsoft', state);
+      if (chatReturn) {
+        res.redirect(oauthSuccessRedirect(microsoftFrontendUrl(), withConnectedMarker(chatReturn, 'microsoft'), ''));
+        return;
+      }
       res.redirect(integrationsUrl(extraScopes.length ? 'microsoft=connected&workSync=1' : 'microsoft=connected'));
     } catch (error: any) {
       logger.error(`Microsoft OAuth callback error: ${error?.message || error}`);

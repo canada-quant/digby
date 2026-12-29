@@ -28,8 +28,10 @@ With Compose, from a checkout of this repository:
 docker compose -f docker-compose.lite.yml up -d
 ```
 
-Until a release publishes `ghcr.io/canada-quant/digby-lite`, build it yourself
-from the repository root, then use `digby-lite` as the image name:
+Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published to
+`ghcr.io/canada-quant/digby-lite:latest` on every release. To build the image
+locally from source instead, run from the repository root and use `digby-lite`
+as the image name:
 
 ```bash
 docker build -f docker/images/lite/Dockerfile -t digby-lite .
@@ -83,13 +85,14 @@ Settings specific to Lite:
 | `LITE_BACKEND_NODE_OPTIONS` | `--max-old-space-size=1536` | Node options for the backend. |
 | `LITE_FRONTEND_NODE_OPTIONS` | `--max-old-space-size=512` | Node options for the web app. |
 | `LITE_DB_START_TIMEOUT_SEC` | `600` | How long the first database start may take. |
+| `LITE_CLIENT_CODING_CONCURRENCY` | `2` | Concurrent local-checkout coding sessions (`digby code --local` / `digby acp`) handled in-process (0–8; `0` disables). Server Docker sandboxes stay off. |
 
 ## What is in Lite, and what is not
 
 | In Lite | Not in Lite (full stack only) |
 | --- | --- |
-| Chat, the Double Checker and Deep Research, on the endpoints you register | **Coding sessions** and the **code interpreter**: they need a Docker sandbox and the coding worker |
-| Memory, projects, files, uploads and knowledge search (pgvector), when an embeddings seat is servable | The **bundled speech-to-text** service (Parakeet). Voice notes work when the ASR seat points at a speech-to-text server you run (`SOVEREIGN_ASR_BASE_URL`, or `STT_BASE_URL`) |
+| Chat, the Double Checker and Deep Research, on the endpoints you register | **Server-side Docker coding sandboxes** and the **code interpreter**: they need a Docker daemon and the dedicated coding worker |
+| **Local-checkout coding sessions** via the CLI (`digby code --local`) and editors (`digby acp`), running safely inside your local checkout with `bwrap` / `seatbelt` | The **bundled speech-to-text** service (Parakeet). Voice notes work when the ASR seat points at a speech-to-text server you run (`SOVEREIGN_ASR_BASE_URL`, or `STT_BASE_URL`) |
 | The background jobs: memory upkeep, embedding backfill, chat archiving, audit retention, news and the rest of the cron tier, inside the backend process | The **browser service** container. `browser_task` uses a paired Mac when one is online, or a browser service you run elsewhere (`BROWSER_SERVICE_URL`) |
 | Web search through Bright Data or your SearXNG, by URL | The **MCP connector containers**: Google, GitHub, X, Slack, Asana and Discord reads, and the Bright Data gateway. `digby-mcp` is not included either |
 | Integrations that call their API directly: Microsoft 365, Xero, Plaid (each needs its OAuth app) | The **Digby Edge relay**: the cloud side that edges pair to. Pairing this instance to a cloud works, because it is an outbound tunnel |

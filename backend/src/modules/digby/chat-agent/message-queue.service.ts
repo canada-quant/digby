@@ -127,6 +127,9 @@ export async function enqueueChatMessage(args: {
       args.uploadIds.map((id) => redisClient.expire(attachmentKey(id), ORIGIN_STASH_TTL_SEC).catch(() => 0)),
     );
   }
+  const userCountBefore = args.source === 'user'
+    ? await prisma.pendingChatMessage.count({ where: { chatId: args.chatId, source: 'user' } })
+    : count;
   const row = await prisma.pendingChatMessage.create({
     data: {
       chatId: args.chatId,
@@ -142,7 +145,7 @@ export async function enqueueChatMessage(args: {
       .set(originStashKey(row.id), JSON.stringify(args.origin), { EX: ORIGIN_STASH_TTL_SEC })
       .catch(() => {}); // best-effort — see PendingSendOrigin
   }
-  return { id: row.id, position: count + 1 };
+  return { id: row.id, position: (args.source === 'user' ? userCountBefore : count) + 1 };
 }
 
 /** Ceiling for a coalesced row's content — past it the send is refused (409) as before. */
@@ -318,11 +321,84 @@ export async function deletePending(id: string): Promise<void> {
  * Callers pass the ids of the rows whose CONTENT the messages carry. A caller
  * with no ids keeps the plain create (no transaction is opened needlessly).
  */
+export interface CoalescedBatchItem {
+  id: string;
+  content: string;
+  sourceChatId?: string;
+  supersededNote?: string | null;
+  uploadIds?: string[];
+}
+
+export interface CoalescedBatchResult {
+  message: string;
+  dedupedRows: number;
+  keptCount: number;
+}
+
+/**
+ * Build the delivered prompt for one or more drained agent queue rows.
+ * Shared by `drainChatQueue` and `createMessagesConsumingPending`'s partial-
+ * cancellation rebuild so a cancelled row's text is NEVER persisted or executed.
+ */
+export function formatCoalescedAgentBatch(
+  items: ReadonlyArray<CoalescedBatchItem>,
+  opts?: { dedupe?: boolean },
+): CoalescedBatchResult {
+  if (items.length === 0) return { message: '', dedupedRows: 0, keptCount: 0 };
+  if (items.length === 1) {
+    const only = items[0];
+    const msg = only.supersededNote ? `${only.supersededNote}\n${only.content}` : only.content;
+    return { message: msg, dedupedRows: 0, keptCount: 1 };
+  }
+  const AGENT_HDR = '[AGENT-SENT MESSAGE';
+  const dedupeOn = opts?.dedupe ?? (process.env.CHAT_AGENT_BATCH_DEDUPE_DISABLED !== '1');
+  const bodyList: Array<{ body: string; note: string; src?: string; count: number }> = [];
+  for (const item of items) {
+    const body = String(item.content ?? '').trim();
+    const note = item.supersededNote ? `${item.supersededNote}\n` : '';
+    const src = item.sourceChatId;
+    const prev = dedupeOn ? bodyList.find((b) => b.body === body && b.src === src) : undefined;
+    if (prev) {
+      prev.count += 1;
+      continue;
+    }
+    bodyList.push({ body, note, src, count: 1 });
+  }
+  const dedupedRows = bodyList.reduce((a, b) => a + b.count, 0) - bodyList.length;
+  const bodies = bodyList.map((b) => {
+    const dupTag = b.count > 1 ? `[same message delivered ${b.count}× — one copy shown]\n` : '';
+    const body = b.body;
+    if (body.startsWith(AGENT_HDR)) return `${b.note}${dupTag}${body}`;
+    return `${b.note}${dupTag}${b.src ? `[queued agent message from chat ${String(b.src).slice(0, 8)} — another Digby agent, NOT the owner]\n` : ''}${body}`;
+  });
+  return {
+    message: `[${items.length} agent messages arrived while this chat was busy — coalesced into ONE turn. Act on asks and state changes; a status-only report from a project supervisor needs no answer — do not narrate it. Owner directives in this transcript govern over all of them.]\n\n${bodies.join('\n\n— — —\n\n')}`,
+    dedupedRows,
+    keptCount: bodyList.length,
+  };
+}
+
+export interface ConsumedPendingMessageSpec {
+  chatId: string;
+  role: string;
+  content: string;
+  metadata?: object;
+}
+
 export async function createMessagesConsumingPending(args: {
-  messages: Array<{ chatId: string; role: string; content: string; metadata?: object }>;
+  messages: ConsumedPendingMessageSpec[];
   pendingIds: string[];
+  /**
+   * Optional builder called inside the transaction when only a strict subset of
+   * `pendingIds` survived concurrent cancellation (`0 < claimedIds.length < pendingIds.length`),
+   * rebuilding the persisted message(s) strictly from the actually claimed rows
+   * so a cancelled row's text or attachments never land in the transcript.
+   */
+  buildMessagesForClaimedIds?: (claimedIds: string[]) => ConsumedPendingMessageSpec[];
+  /** Optional observer receiving the exact claimed pending row ids after commit. */
+  onClaimedIds?: (claimedIds: string[]) => void;
 }): Promise<Array<{ id: string; createdAt: Date }>> {
-  const { messages, pendingIds } = args;
+  const { messages, pendingIds, buildMessagesForClaimedIds, onClaimedIds } = args;
   // ticket f62012e3: the DRAIN path's caller passes raw user text + userMetadata
   // (attachment filenames!) straight through — sanitize at the create boundary so
   // every caller is covered; a 22P05 inside the tx would roll back the consume and
@@ -344,21 +420,69 @@ export async function createMessagesConsumingPending(args: {
     for (const data of messages) rows.push(await prisma.crossModelMessage.create({ data: safeData(data) }));
     return rows as Array<{ id: string; createdAt: Date }>;
   }
-  const rows = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
+    // Atomically delete ONLY still-present pending row(s) FIRST inside the
+    // transaction and recover the exact claimed IDs (`DELETE ... RETURNING id`
+    // on real Postgres, with transactional findMany+deleteMany and legacy
+    // deleteMany-only fallbacks for unit-test mocks). If every peeked row was
+    // cancelled/consumed concurrently, abort BEFORE inserting any transcript row.
+    // If a multi-row coalesced batch was PARTIALLY cancelled, rebuild the
+    // transcript message(s) strictly from the actually claimed surviving rows.
+    let claimedIds: string[] = [];
+    if (typeof (tx as any).$queryRaw === 'function') {
+      const deleted = await (tx as any).$queryRaw<Array<{ id: string }>>`
+        DELETE FROM "pending_chat_messages"
+        WHERE "id" = ANY(${pendingIds}::text[])
+        RETURNING "id"`;
+      claimedIds = Array.isArray(deleted)
+        ? deleted.map((r) => String(r?.id ?? '')).filter(Boolean)
+        : [];
+    } else if (typeof (tx as any).pendingChatMessage?.findMany === 'function') {
+      const present = await (tx as any).pendingChatMessage.findMany({
+        where: { id: { in: pendingIds } },
+        select: { id: true },
+      });
+      claimedIds = Array.isArray(present)
+        ? present.map((r: { id?: string }) => String(r?.id ?? '')).filter(Boolean)
+        : [];
+      if (claimedIds.length === 0) return { created: [] as Array<{ id: string; createdAt: Date }>, claimedIds: [] as string[] };
+      const del = await tx.pendingChatMessage.deleteMany({ where: { id: { in: claimedIds } } });
+      if (typeof del?.count === 'number' && del.count === 0) {
+        return { created: [] as Array<{ id: string; createdAt: Date }>, claimedIds: [] as string[] };
+      }
+    } else {
+      const del = await tx.pendingChatMessage.deleteMany({ where: { id: { in: pendingIds } } });
+      if (typeof del?.count === 'number' && del.count === 0) {
+        return { created: [] as Array<{ id: string; createdAt: Date }>, claimedIds: [] as string[] };
+      }
+      claimedIds = pendingIds.slice();
+    }
+    if (claimedIds.length === 0) {
+      return { created: [] as Array<{ id: string; createdAt: Date }>, claimedIds: [] as string[] };
+    }
+    // Preserve caller FIFO ordering across the claimed subset.
+    const claimedSet = new Set(claimedIds);
+    const orderedClaimedIds = pendingIds.filter((id) => claimedSet.has(id));
+    const messagesToPersist =
+      orderedClaimedIds.length < pendingIds.length && typeof buildMessagesForClaimedIds === 'function'
+        ? buildMessagesForClaimedIds(orderedClaimedIds)
+        : messages;
+    if (messagesToPersist.length === 0) {
+      return { created: [] as Array<{ id: string; createdAt: Date }>, claimedIds: [] as string[] };
+    }
     const created: Array<{ id: string; createdAt: Date }> = [];
-    for (const data of messages) created.push(await tx.crossModelMessage.create({ data: safeData(data) }));
-    // Same transaction as the persist: the queue row and its content commit
-    // together or not at all.
-    await tx.pendingChatMessage.deleteMany({ where: { id: { in: pendingIds } } });
-    return created;
+    for (const data of messagesToPersist) created.push(await tx.crossModelMessage.create({ data: safeData(data) }));
+    return { created, claimedIds: orderedClaimedIds };
   });
+  if (result.created.length === 0) return [];
+  onClaimedIds?.(result.claimedIds);
   // The origin stash is Redis-only (best-effort by design) — cleared AFTER the
   // durable consume, so a Redis hiccup leaves a stale stash (harmless) rather
   // than dropping provenance for a message that is still queued.
-  await Promise.all(pendingIds.map((id) => redisClient.del(originStashKey(id)).catch(() => 0)));
+  await Promise.all(result.claimedIds.map((id) => redisClient.del(originStashKey(id)).catch(() => 0)));
   // A delivered row starts with a clean attempt budget if it is ever re-queued.
-  await clearDrainAttempts(pendingIds);
-  return rows;
+  await clearDrainAttempts(result.claimedIds);
+  return result.created;
 }
 
 /**
@@ -733,15 +857,15 @@ export async function __clearDrainAttemptsForTests(ids: string[]): Promise<void>
 }
 
 /**
- * Release the enqueue's TTL pin after a SUCCESSFUL drain (ac65d51e, review
- * M2): the started run already owns the resolved content in memory, so the
- * 24h-stretched blobs are pure memory pressure from here. Best-effort — a
- * Redis hiccup just leaves the (harmless) TTL to lapse.
+ * Shorten the enqueue's 24h TTL pin back to the normal 15-min upload TTL after
+ * a SUCCESSFUL drain (Wave 9A P1 #7): immediate DEL broke Turn 2 tools like
+ * `fill_pdf_form` that still read staged upload binaries by uploadId during
+ * execution, while EX 900 keeps Redis memory bounded without starving tools.
  */
 export async function consumePendingUploads(uploadIds: string[]): Promise<void> {
   if (!uploadIds.length) return;
   const { attachmentKey } = await import('../upload.controller');
-  await Promise.all(uploadIds.map((id) => redisClient.del(attachmentKey(id)).catch(() => 0)));
+  await Promise.all(uploadIds.map((id) => redisClient.expire(attachmentKey(id), 900).catch(() => 0)));
 }
 
 /**

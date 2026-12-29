@@ -72,6 +72,7 @@ jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState:
 
 import {
   runUpdateContextPipeline,
+  getEnrichedContext,
   diffNewDecisions,
   decisionRef,
   decisionSlug,
@@ -395,5 +396,62 @@ describe('decision helpers', () => {
     expect(bTitle.endsWith('…')).toBe(true);
     expect(b.content).toContain(long);
     expect(buildDecisionMemoryItems([D1], { origin: 'chat', when })[0].content).toContain('from a chat');
+  });
+
+  it('getEnrichedContext forwards ghostMode: true to both selectRelevantFacts and buildEpisodicBlock', async () => {
+    const { selectRelevantFacts } = jest.requireMock('../memory/user-facts.service') as { selectRelevantFacts: jest.Mock };
+    const { buildEpisodicBlock } = jest.requireMock('../memory/episodic.service') as { buildEpisodicBlock: jest.Mock };
+    mockFindUnique.mockResolvedValue({ facts: { role: 'architect' } });
+    mockStoreGet.mockResolvedValue(null);
+    selectRelevantFacts.mockResolvedValue({ alwaysInclude: {}, relevant: {}, semantic: false });
+    buildEpisodicBlock.mockResolvedValue('');
+
+    await getEnrichedContext({
+      userId: 'u-ghost',
+      chatId: null,
+      projectId: null,
+      userMessage: 'what did we discuss last week about my private medical summary?',
+      ghostMode: true,
+    });
+
+    expect(selectRelevantFacts).toHaveBeenCalledWith(
+      'u-ghost',
+      expect.any(Object),
+      expect.any(String),
+      expect.any(Array),
+      expect.objectContaining({ ghostMode: true }),
+    );
+    expect(buildEpisodicBlock).toHaveBeenCalledWith(
+      'u-ghost',
+      expect.any(String),
+      null,
+      expect.objectContaining({ ghostMode: true }),
+    );
+  });
+
+  it('interactive getEnrichedContext races selectRelevantFacts and buildEpisodicBlock independently so an episodic timeout never discards completed facts', async () => {
+    const { selectRelevantFacts } = jest.requireMock('../memory/user-facts.service') as { selectRelevantFacts: jest.Mock };
+    const { buildEpisodicBlock } = jest.requireMock('../memory/episodic.service') as { buildEpisodicBlock: jest.Mock };
+    const { filterFactsByRelevance } = jest.requireMock('../memory-relevance') as { filterFactsByRelevance: jest.Mock };
+    mockFindUnique.mockResolvedValue({ facts: { hometown: 'Victoria BC', editor: 'Neovim' } });
+    mockStoreGet.mockResolvedValue(null);
+    filterFactsByRelevance.mockReturnValue({ alwaysInclude: {}, relevant: {} });
+    selectRelevantFacts.mockResolvedValue({
+      alwaysInclude: {},
+      relevant: { hometown: 'Victoria BC' },
+      semantic: true,
+    });
+    // Episodic leg hangs past the interactive ceiling
+    buildEpisodicBlock.mockImplementation(() => new Promise(() => {}));
+
+    const ctx = await getEnrichedContext({
+      userId: 'u-indep',
+      chatId: 'chat-indep',
+      projectId: null,
+      userMessage: 'Recommend a coffee shop near me',
+    });
+
+    // Completed semantic factSelection MUST be preserved even though episodic timed out
+    expect(ctx.userMemoryBlock).toContain('Victoria BC');
   });
 });

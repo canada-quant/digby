@@ -76,6 +76,7 @@ export const CONVERTED_FILES = [
   'components/ui/password-toggle.tsx',
   'components/ui/load-error-state.tsx',
   'components/ui/page-back-button.tsx',
+  'app/digby/components/ClarifyingQaCard.tsx',
 ] as const;
 
 /** User-visible string props. */

@@ -84,6 +84,14 @@ final class DigbyServerConfig {
         UserDefaults.standard.set(true, forKey: Self.onboardingDoneKey)
     }
 
+    /// Clear persisted server origin, install directory, and onboarding flag so
+    /// the app launches cleanly into the Setup Wizard without touching local server files.
+    func resetSavedSettings() {
+        UserDefaults.standard.removeObject(forKey: Self.defaultsKey)
+        UserDefaults.standard.removeObject(forKey: Self.localDirDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: Self.onboardingDoneKey)
+    }
+
     /// Persisted local self-host Docker Compose install directory (defaults to `~/digby`).
     var localInstallDirectory: String {
         get {

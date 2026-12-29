@@ -19,6 +19,7 @@ import { stdin as input, stdout as output } from 'process';
 import { AgentConfig, loadConfig, reloadConfig, saveConfig, clearConfig, configPath, getDeviceId } from './config';
 import { pairComplete, pollCommand, postResult, AgentCommand, fetchRelayFrames, postRelayFrame, isIdleRelayRefusal, RelayFrame } from './api';
 import { executeCommand, GeometryCache, CommandHandlers } from './commands';
+import { signingKeyFromAgentToken } from './local-files';
 import { RustHelperClient, HelperWin32Surface, HelperWin32Input, resolveHelperCommand } from './rust-helper';
 import { SafetyGate } from './safety';
 import { systemClipboard } from './clipboard';
@@ -43,6 +44,7 @@ import {
   realWinRemoteIo,
   evaluateWinRemoteAccess,
   remoteAccessAdvertValue as winRemoteAccessAdvertValue,
+  tunnelAdvertProven,
   planWinRemoteEnable,
   planWinRemoteRevert,
   runWinRemotePlan,
@@ -173,6 +175,7 @@ async function cmdRun(): Promise<void> {
     safety,
     clipboard: systemClipboard,
     browser: browserHandlers(),
+    localFilesSigningKey: signingKeyFromAgentToken(config.agentToken),
   };
   const geometry: GeometryCache = { imageWidth: 0, imageHeight: 0, screenWidth: 0, screenHeight: 0 };
 
@@ -189,6 +192,7 @@ async function cmdRun(): Promise<void> {
     // config.json; a daemon holding its startup snapshot re-advertised a stale
     // preset forever AND clobbered the CLI's write on its next saveConfig.
     config = reloadConfig(config);
+    deps.localFilesSigningKey = signingKeyFromAgentToken(config.agentToken);
     let command: AgentCommand | null = null;
     try {
       // "Unattended / Autonomous use" preset advert (2026-10-28, owner request
@@ -202,7 +206,13 @@ async function cmdRun(): Promise<void> {
       let unattendedAdvert = '';
       try {
         const snap = await probeWinUnattended(realWinIo, {
-          user: config.unattended?.backup?.user || process.env.USERNAME || '',
+          // 0bbd8a39: the expected principal comes from the config the enable
+          // RECORDED — never process.env.USERNAME. An elevated or service
+          // shell can carry a different principal, and a guessed one
+          // misreports the drift detector's baseline. Never enabled ⇒ ''
+          // (unknown), which the probe treats the same as every other
+          // unreadable key — absent never accuses.
+          user: config.unattended?.backup?.user || '',
           enabled: !!config.unattended?.enabled,
         });
         unattendedAdvert = unattendedAdvertValue(snap);
@@ -236,12 +246,21 @@ async function cmdRun(): Promise<void> {
           const snap = await probeWinRemoteAccess(realWinRemoteIo, {
             channelAccount: config.remoteAccess?.account ?? null,
             tunnelCidr: config.remoteAccess?.tunnelCidr || DEFAULT_TUNNEL_CIDR,
-            tunnelBound: config.remoteAccess?.tunnelOnly === true,
           });
           const verdict = evaluateWinRemoteAccess(snap);
           remoteAccessAdvert = winRemoteAccessAdvertValue({
             enabled: verdict.enabled,
-            tunnelOnly: config.remoteAccess?.tunnelOnly === true,
+            // d81d129b — THE PRODUCER: `tunnel` is emitted only when the live
+            // probe proves the binding (this PC holds an address inside the
+            // tunnel CIDR) AND the Defender scoping is enforced. Unproven (or
+            // unreadable) scoping withholds the token — the backend then
+            // reports blocked, never a false green.
+            // 55fbb889: the scoping is MEASURED (netsh rule scoped to the
+            // tunnel CIDR + every profile on — readable by a standard user on
+            // Windows, so it is continuously attestable, unlike macOS's
+            // root-only pfctl), never the config `tunnelOnly` echo that no
+            // code path ever set true.
+            tunnelOnly: tunnelAdvertProven(snap),
             blockers: verdict.blockers,
             off: !verdict.enabled,
           });
@@ -249,8 +268,14 @@ async function cmdRun(): Promise<void> {
             lastRemoteAccessAdvert = remoteAccessAdvert;
             if (verdict.blockers.length > 0) {
               log(`⚠️  remote-access: NOT ready — ${verdict.blockers.join('; ')} (run \`digby-win-agent remote-access status\`)`);
-            } else if (verdict.enabled) {
+            } else if (verdict.enabled && tunnelAdvertProven(snap)) {
               log('✅ remote-access: ready (tunnel-scoped, NLA, dedicated account)');
+            } else if (verdict.enabled && snap.tunnelBound !== true) {
+              // Enabled with no blockers but the binding not PROVEN — the
+              // fleet still answers not-ready; say so instead of "ready".
+              log('⚠️  remote-access: NOT ready — tunnel binding not proven (run `remote-access status` for the cause)');
+            } else if (verdict.enabled && snap.firewallScopedToTunnel !== true) {
+              log('⏳ remote-access: enabled but the tunnel scoping is not provable — fail closed');
             } else {
               log('✅ remote-access: off — nothing is listening (the default; opt in per device to enable)');
             }
@@ -348,7 +373,7 @@ const relayOutbox: RelayFrame[] = [];
 /**
  * The live RFB carrier for the brokered session, or null when none is running.
  *
- * ── WHY THIS EXISTS (post-merge review of PR #2341) ────────────────────────
+ * ── WHY THIS EXISTS (post-merge review of upstream change) ────────────────────────
  * The review found "the relay had a server and NO CLIENT": `queueRelayFrame`
  * below had no callers at all, so nothing on this PC ever produced a byte for
  * the operator, and the backend's Windows/RFB decoder could never run against a
@@ -511,11 +536,12 @@ async function pumpRelay(config: AgentConfig): Promise<void> {
 async function cmdUnattended(argv: string[]): Promise<void> {
   const sub = (argv[0] || 'status').toLowerCase();
   const config = loadConfig();
-  const user = process.env.USERNAME || '';
   const enabled = !!config?.unattended?.enabled;
 
   if (sub === 'status') {
-    const snap = await probeWinUnattended(realWinIo, { user: config?.unattended?.backup?.user || user, enabled });
+    // 0bbd8a39: status reads the principal the enable RECORDED — an env-var
+    // guess (service / elevated shell) is never a principal source.
+    const snap = await probeWinUnattended(realWinIo, { user: config?.unattended?.backup?.user || '', enabled });
     const v = evaluateWinUnattended(snap);
     console.log(`Unattended preset: ${v.enabled ? 'ENABLED' : 'OFF (opt-in, per device)'}`);
     console.log(`Unattended-ready:  ${v.enabled && v.blockers.length === 0 ? 'YES' : 'NO'}`);
@@ -536,7 +562,21 @@ async function cmdUnattended(argv: string[]): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    const loginUser = (argv[1] || user).trim();
+    // 0bbd8a39 — NO env principal. The pre-fix code fell back to
+    // process.env.USERNAME, which under an elevated shell (runas, an
+    // administrator PowerShell) can name a DIFFERENT account than the one
+    // the operator intends, silently scoping the auto-logon preset to the
+    // wrong principal — the Windows form of the b9e45021 sudo→"root" trap.
+    // A missing argument here selects a principal, so it REFUSES.
+    const loginUser = (argv[1] || '').trim();
+    if (!loginUser) {
+      console.error('✗ enable requires the login user the preset scopes auto-logon to — name it explicitly.');
+      console.error('  process.env.USERNAME is NOT a safe default: an elevated shell can carry a different');
+      console.error('  principal, silently scoping the preset to the wrong account (the 0bbd8a39 trap class).');
+      console.error('Usage: digby-win-agent unattended enable <loginUser>');
+      process.exitCode = 1;
+      return;
+    }
     console.log(`Enabling the unattended preset for "${loginUser}".`);
     console.log("This LOWERS this PC's security while it is enabled: anyone with physical access to the");
     console.log('signed-in machine can use it, and the account password is kept in the LSA secret store');
@@ -586,12 +626,12 @@ async function cmdUnattended(argv: string[]): Promise<void> {
     return;
   }
 
-  console.log('Usage: digby-win-agent unattended <status|enable [loginUser]|disable>');
+  console.log('Usage: digby-win-agent unattended <status|enable <loginUser>|disable>');
   process.exitCode = 1;
 }
 
 /**
- * `digby-win-agent remote-access <status|enable <account> [tunnelCidr]|disable>`
+ * `digby-win-agent remote-access <status|enable <account> <tunnelCidr>|disable>`
  * — the BROKERED REMOTE ACCESS CLI (ticket c468f922, OWNER RULING 2026-10-29 on
  * card oq_b5118c38: "can we do option three but a little more secure like how
  * it's just like TeamViewer").
@@ -626,15 +666,34 @@ async function cmdRemoteAccess(argv: string[]): Promise<void> {
     const snap = await probeWinRemoteAccess(realWinRemoteIo, {
       channelAccount: config?.remoteAccess?.account ?? null,
       tunnelCidr: cidr,
-      tunnelBound: config?.remoteAccess?.tunnelOnly === true,
     });
     const v = evaluateWinRemoteAccess(snap);
+    // 55fbb889: `tunnelBound` is the MEASURED scoping — the same fact the
+    // daemon advertises and the fleet renders, so the CLI and the badge can
+    // no longer disagree.
     console.log(`Brokered remote access: ${v.enabled ? 'ENABLED' : 'OFF (opt-in, per device)'}`);
-    console.log(`Remote-ready:           ${v.enabled && v.blockers.length === 0 ? 'YES' : 'NO'}`);
+    // d81d129b: local "ready" now matches the fleet verdict exactly — the
+    // `tunnel` token (bound AND enforced scoping) is required, so the CLI and
+    // the backend can never disagree about the same machine.
+    console.log(`Remote-ready:           ${v.enabled && v.blockers.length === 0 && tunnelAdvertProven(snap) ? 'YES' : 'NO'}`);
     for (const b of v.blockers) console.log(`  - ${b}`);
     console.log(`rdpEnabled=${snap.rdpEnabled} nla=${snap.nlaRequired} scopedToTunnel(${cidr})=${snap.firewallScopedToTunnel} ` +
       `channelAccount=${snap.channelAccount ?? '(none)'} primaryAccount=${snap.primaryAccount ?? '(none)'} ` +
       `tunnelBound=${snap.tunnelBound}`);
+    // d81d129b (fix c) — NAME THE CAUSE when the binding is not proven: the
+    // not-ready line above is useless to an operator without this. The old
+    // build could only ever print the same permanent "not ready" with no
+    // diagnosis and no reachable green.
+    if (v.enabled && !tunnelAdvertProven(snap)) {
+      const parts: string[] = [];
+      if (!snap.tunnelBound) {
+        parts.push(`no address on this PC falls inside ${cidr} — the tunnel must be UP (e.g. Tailscale, whose peers live in that block)`);
+      }
+      if (snap.tunnelBound && snap.firewallScopedToTunnel !== true) {
+        parts.push(`the firewall rule's 3389 scoping to ${cidr} reads ${snap.firewallScopedToTunnel === false ? 'NOT enforced' : 'unreadable'}`);
+      }
+      console.log(`tunnel binding NOT proven — ${parts.join('; ')}`);
+    }
     console.log('Nothing was changed (status is read-only).');
     return;
   }
@@ -646,13 +705,29 @@ async function cmdRemoteAccess(argv: string[]): Promise<void> {
       return;
     }
     const account = (argv[1] || '').trim();
-    const tunnelCidr = (argv[2] || DEFAULT_TUNNEL_CIDR).trim();
+    // 0bbd8a39 — NO silent boundary. The pre-fix code fell back to
+    // the built-in default (100.64.0.0/10), so an omitted argument silently
+    // selected which hosts may reach 3389 — and 100.64.0.0/10 is shared
+    // CGNAT space, not tailnet-exclusive. A missing argument here selects
+    // the exposure boundary, so it REFUSES instead of defaulting. (The
+    // account above was already required; this closes the same class on
+    // the boundary argument.)
+    const tunnelCidr = (argv[2] || '').trim();
     if (!account) {
-      console.error('Usage: digby-win-agent remote-access enable <dedicatedAccount> [tunnelCidr]');
+      console.error('Usage: digby-win-agent remote-access enable <dedicatedAccount> <tunnelCidr>');
       console.error('');
       console.error('The account MUST be a dedicated account for brokered access — NOT the account');
       console.error('this PC auto-logs-in as. Create it first (Settings → Accounts, or `net user`),');
       console.error('then re-run this. This command never sets or stores a password.');
+      process.exitCode = 1;
+      return;
+    }
+    if (!tunnelCidr) {
+      console.error('✗ enable requires the tunnel CIDR that scopes the 3389 firewall rule — name it explicitly.');
+      console.error('  An omitted argument used to silently default to 100.64.0.0/10 (shared CGNAT space,');
+      console.error('  not tailnet-exclusive), deciding which hosts may reach this PC without the operator');
+      console.error('  ever seeing the boundary (the 0bbd8a39 trap class).');
+      console.error('Usage: digby-win-agent remote-access enable <dedicatedAccount> <tunnelCidr>');
       process.exitCode = 1;
       return;
     }
@@ -678,22 +753,45 @@ async function cmdRemoteAccess(argv: string[]): Promise<void> {
       return;
     }
     for (const r of results) console.log(`✓ ${r.cmd} — ${r.why}`);
+    // d81d129b — no more `tunnelOnly` in the saved config AT ALL. The old save
+    // wrote a hard-coded `tunnelOnly: false` ("a local probe cannot attest the
+    // OUTBOUND broker binding"), and the poll then copied that flag into every
+    // advert — so no agent could ever emit `tunnel` and `remote-ready` was
+    // structurally unreachable. The binding is now PROBED LIVE on every poll
+    // (this PC must hold an address inside the tunnel CIDR + the Defender rule
+    // must stay enforced), so there is nothing to save: the config records the
+    // FACTS (account, CIDR), the probe supplies the truth.
     saveConfig({
       ...config,
       remoteAccess: {
         enabled: true,
         account,
         tunnelCidr,
-        // A local probe cannot attest the OUTBOUND broker binding, so this stays
-        // false until the broker path confirms it — which makes the fleet show
-        // "not ready" rather than a false green.
-        tunnelOnly: false,
+        // 55fbb889: the scoping needs no record on Windows — netsh/reg are
+        // readable by a standard user, so the daemon advertises `tunnel` from
+        // the MEASURED netsh scoping directly (the `tunnelOnly` config echo
+        // is GONE from the schema, d81d129b).
         enabledAt: new Date().toISOString(),
       },
     });
     console.log('\nThe channel is up and firewalled to the tunnel.');
-    console.log('The fleet will show remote-ready: NO until the brokered tunnel binding is confirmed');
-    console.log('(deliberate — an unprovable exposure boundary never reads as ready).');
+    // d81d129b — the completion line is now TRUE state, not a permanent
+    // not-ready: probe the binding once here and say what the fleet will
+    // actually show (it re-proves on every poll, so this can flip back when
+    // the tunnel drops — never a stale green).
+    const postSnap = await probeWinRemoteAccess(realWinRemoteIo, { channelAccount: account, tunnelCidr });
+    if (tunnelAdvertProven(postSnap)) {
+      console.log(`The fleet will show remote-ready: YES — this PC holds an address inside ${tunnelCidr}`);
+      console.log('and the firewall scoping is enforced (re-proven on every poll; if the tunnel drops,');
+      console.log('the device flips back to not-ready until it returns).');
+      console.log('Every probe this needs is readable by a standard user on Windows, so the attestation');
+      console.log('stays continuous without any elevated context (55fbb889).');
+    } else {
+      console.log('The fleet will show remote-ready: NO — the binding is not proven yet:');
+      console.log(`  this PC must hold an address inside ${tunnelCidr} and the firewall rule must stay`);
+      console.log('  enforced. A tunnel (e.g. Tailscale) must be UP on this PC — no tunnel ships with');
+      console.log('  the agent (docs/UNATTENDED_DEVICES.md §10.4). Run `remote-access status` for the cause.');
+    }
     return;
   }
 
@@ -724,7 +822,7 @@ async function cmdRemoteAccess(argv: string[]): Promise<void> {
     return;
   }
 
-  console.log('Usage: digby-win-agent remote-access <status|enable <dedicatedAccount> [tunnelCidr]|disable>');
+  console.log('Usage: digby-win-agent remote-access <status|enable <dedicatedAccount> <tunnelCidr>|disable>');
   process.exitCode = 1;
 }
 
@@ -791,7 +889,7 @@ async function main(): Promise<void> {
     //             and reports survivors rather than printing "done".
     case 'remote-access': return cmdRemoteAccess(process.argv.slice(3));
     default:
-      console.log(`Digby Windows agent v${AGENT_VERSION} (W0 scaffold)`);
+      console.log(`Digby Windows agent v${AGENT_VERSION}`);
       console.log('');
       console.log('Usage:');
       console.log('  digby-win-agent pair                    Pair with a code from the Digby web UI');

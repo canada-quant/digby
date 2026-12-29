@@ -313,6 +313,20 @@ export async function listAgents(userId: string): Promise<IMessageAgentRow[]> {
   }
 }
 
+/** Internal-only: fetch the SHA-256 tokenHash for HMAC signing commands to a
+ *  paired agent, NEVER exposed over any API response. */
+export async function getAgentTokenHash(agentId: string, userId: string): Promise<string | null> {
+  try {
+    const row = await (prisma as any).iMessageAgent.findFirst({
+      where: { id: agentId, userId },
+      select: { tokenHash: true },
+    });
+    return typeof row?.tokenHash === 'string' && row.tokenHash.length > 0 ? row.tokenHash : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface AgentSelection {
   agent: IMessageAgentRow | null;
   /** Which device was chosen and why — rides the result header (routing transparency). */

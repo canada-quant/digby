@@ -111,6 +111,7 @@ export function TranscriptAttachmentChips({
               target={{ kind: 'chat-file', id: a.fileId!, route: 'inline' }}
               alt={a.filename}
               className="max-h-48 max-w-full rounded-lg object-contain"
+              fallbackSrc={a.localPreview}
             />
           )}
           {isPlayableAudioChip(a) && (

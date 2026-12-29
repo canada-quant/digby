@@ -7,12 +7,21 @@
  */
 import {
   DigbyApiClient,
+  ApiError,
   fetchAuth,
   fetchChats,
+  fetchCrossModelChats,
+  fetchDigbyChats,
   SseParser,
+  openStream,
   sendMessageStream,
+  queueMessageBehindLive,
   attachChatStream,
+  DEFAULT_STREAM_POST_TIMEOUT_MS,
+  DEFAULT_UPLOAD_TIMEOUT_MS,
+  uploadAttachment,
   uploadImage,
+  steerCodingSession,
 } from './src/index';
 import type { SseEvent } from './src/index';
 
@@ -21,6 +30,7 @@ import type { SseEvent } from './src/index';
 declare const console: { log: (...a: unknown[]) => void; error: (...a: unknown[]) => void };
 declare const process: { exit(code?: number): void };
 declare const TextEncoder: { new (): { encode(s: string): Uint8Array } };
+declare function setTimeout(cb: () => void, ms: number): unknown;
 
 // ── §streaming: SseParser (pure unit checks — no transport) ─────────────────
 {
@@ -35,7 +45,7 @@ declare const TextEncoder: { new (): { encode(s: string): Uint8Array } };
   if ((out2[1].event as any).type !== 'complete') throw new Error('complete parse');
   // id: line (coding resume cursor)
   const out3 = p.push('id: run-1:42\ndata: {"type":"progress","data":{"message":"working","stage":"agent"}}\n\n');
-  if (out3[0].id !== 'run-1:42') throw new Error(`id line: ${out3[0].id}`);
+  if (out3[0].id !== 'run-1:42' || out3[0].frameId !== 'run-1:42') throw new Error(`id/frameId line: ${out3[0].id}/${out3[0].frameId}`);
   if ((out3[0].event as any).data?.stage !== 'agent') throw new Error('progress parse');
   // mid-frame split: half a frame now, rest later
   const out4 = p.push('data: {"type":"chunk","data":{"content":"spl');
@@ -227,6 +237,11 @@ async function main() {
   const stub = async (url: string, init?: any) => {
     const auth = init?.headers?.Authorization;
     calls.push({ method: init?.method ?? 'GET', url, auth, body: init?.body });
+    if (url.endsWith('/api/auth/register')) {
+      currentRefreshToken = 'R-REG-1';
+      return ok({ user: { id: 'u-reg', email: 'new@b.c', role: 'user' }, accessToken: 'T-REG' },
+        `refreshToken=${currentRefreshToken}; HttpOnly; Path=/; Max-Age=604800`);
+    }
     if (url.endsWith('/api/auth/login')) {
       // login issues R2 via Set-Cookie (backend: httpOnly cookie only)
       currentRefreshToken = 'R2';
@@ -268,11 +283,18 @@ async function main() {
   const auth = fetchAuth(client);
   const chats = fetchChats(client);
 
+  // 0. register — access token set; refresh token surfaced from Set-Cookie
+  const reg = await auth.register({ email: 'new@b.c', password: 'password123', acceptedTerms: true });
+  if (reg.accessToken !== 'T-REG') throw new Error('register token');
+  if (reg.refreshToken !== 'R-REG-1') throw new Error(`register refreshToken: ${reg.refreshToken}`);
+  if (rotations.at(-1) !== 'R-REG-1') throw new Error('onRefreshToken not fired on register');
+  console.log('✓ register → T-REG + refreshToken R-REG-1 captured from Set-Cookie');
+
   // 1. login — access token set; refresh token surfaced from Set-Cookie
   const login = await auth.login({ email: 'a@b.c', password: 'pw' });
   if (login.accessToken !== 'T1') throw new Error('login token');
   if (login.refreshToken !== 'R2') throw new Error(`login refreshToken: ${login.refreshToken} (expected R2 from Set-Cookie)`);
-  if (storedRefreshToken !== 'R2') throw new Error('onRefreshToken not fired on login');
+  if (rotations.at(-1) !== 'R2') throw new Error('onRefreshToken not fired on login');
   console.log('✓ login → T1 + refreshToken R2 captured from Set-Cookie (onRefreshToken fired)');
 
   // 2. me() with expired T1 → 401 → refresh (body token) → retry → user
@@ -314,6 +336,304 @@ async function main() {
   console.log('✓ definitive auth failure → ApiError(401) + onSessionExpired');
 
   await streamingChecks();
+
+  // 7. queueMessageBehindLive: ignores pre-admission routing/keepalive frames,
+  //    settles queued / question_answered / started_immediately cleanly, and
+  //    steerCodingSession posts to /coding/sessions/:id/steer.
+  {
+    const makeQueueClient = (sseFrames: string[]) => {
+      let steerCall: { url: string; body: unknown } | null = null;
+      const qFetch = async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+        if (url.endsWith('/api/digby/stream/register')) {
+          return { ok: true, status: 200, headers: new Map(), json: async () => ({ streamToken: 'tok-q1' }), text: async () => '' };
+        }
+        if (url.includes('/api/digby/stream?streamToken=tok-q1')) {
+          const enc = new TextEncoder();
+          const chunks = sseFrames.map((f) => enc.encode(f));
+          let idx = 0;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map(),
+            json: async () => ({}),
+            text: async () => '',
+            body: {
+              getReader: () => ({
+                read: async () => (idx < chunks.length ? { done: false, value: chunks[idx++] } : { done: true, value: undefined }),
+                cancel: async () => {},
+              }),
+            },
+          };
+        }
+        if (url.includes('/api/digby/coding/sessions/sess-1/steer')) {
+          steerCall = { url, body: init?.body ? JSON.parse(init.body) : null };
+          return { ok: true, status: 200, headers: new Map(), json: async () => ({ success: true, data: { steered: true } }), text: async () => '' };
+        }
+        return { ok: false, status: 404, headers: new Map(), json: async () => ({}), text: async () => 'not found' };
+      };
+      const c = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: qFetch as any });
+      c.setAccessToken('T2');
+      return { client: c, getSteerCall: () => steerCall };
+    };
+
+    // (a) routing + keepalive BEFORE queued → MUST ignore pre-admission frames and settle 'queued'!
+    const cQueued = makeQueueClient([
+      'data: {"type":"routing","data":{"level":"thinking"}}\n\n',
+      'data: {"type":"keepalive","data":{}}\n\n',
+      'data: {"type":"queued","data":{"id":"pq-42","position":2}}\n\n',
+    ]);
+    const rQueued = await queueMessageBehindLive(cQueued.client, { chatId: 'c1', message: 'wait my turn' });
+    if (rQueued.outcome !== 'queued' || rQueued.pendingId !== 'pq-42' || rQueued.position !== 2) {
+      throw new Error(`unexpected queue result after routing: ${JSON.stringify(rQueued)}`);
+    }
+    console.log('✓ queueMessageBehindLive ignores routing/keepalive and settles queued');
+
+    // (b) question_answered returns messageId + questionId
+    const cQa = makeQueueClient([
+      'data: {"type":"question_answered","data":{"messageId":"m-qa-1","questionId":"q-1"}}\n\n',
+    ]);
+    const rQa = await queueMessageBehindLive(cQa.client, { chatId: 'c1', message: 'yes, here is the photo', uploadIds: ['up-1'] });
+    if (rQa.outcome !== 'question_answered' || rQa.messageId !== 'm-qa-1' || rQa.questionId !== 'q-1') {
+      throw new Error(`unexpected question_answered result: ${JSON.stringify(rQa)}`);
+    }
+    console.log('✓ queueMessageBehindLive handles question_answered with messageId + questionId');
+
+    // (c) genuine run-execution frame (user_message) settles started_immediately
+    const cStarted = makeQueueClient([
+      'data: {"type":"routing","data":{"level":"thinking"}}\n\n',
+      'data: {"type":"user_message","data":{"id":"m-2","role":"user","content":"go"}}\n\n',
+    ]);
+    const rStarted = await queueMessageBehindLive(cStarted.client, { chatId: 'c1', message: 'go' });
+    if (rStarted.outcome !== 'started_immediately') {
+      throw new Error(`expected started_immediately on user_message, got ${JSON.stringify(rStarted)}`);
+    }
+    console.log('✓ queueMessageBehindLive settles started_immediately on run-execution frames');
+
+    // (d) steerCodingSession helper
+    const rSteer = await steerCodingSession(cQueued.client, 'sess-1', 'also check tests', { uploadIds: ['up-s1'] });
+    if (!rSteer.steered) throw new Error('steerCodingSession expected steered=true');
+    const sc = cQueued.getSteerCall() as any;
+    if (!sc || sc.body?.message !== 'also check tests' || sc.body?.uploadIds?.[0] !== 'up-s1') {
+      throw new Error(`unexpected steerCodingSession call: ${JSON.stringify(sc)}`);
+    }
+    console.log('✓ steerCodingSession POSTs message + uploadIds cleanly');
+  }
+
+  // 8. Wave 9C: read-idle SSE watchdog, heartbeat reset, attachChatStream afterSeq + frameId,
+  //    uploadAttachment + /stream/register 401 retry & timeout, promoteQueueItem { interrupt: true }.
+  {
+    const enc = new TextEncoder();
+
+    // (a) Half-open stalled stream triggers stream_idle_timeout and aborts fetch signal
+    let abortedOnIdle = false;
+    const stallFetch = async (_url: string, init?: any) => {
+      init?.signal?.addEventListener?.('abort', () => { abortedOnIdle = true; });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => '',
+        body: {
+          getReader: () => ({
+            read: () => new Promise<{ done: boolean; value?: Uint8Array }>(() => { /* never resolves */ }),
+            cancel: async () => {},
+          }),
+        },
+      };
+    };
+    const stallClient = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: stallFetch as any, accessToken: 'T-STALL' });
+    const stallEvents: SseEvent[] = [];
+    const stallHandle = await openStream(
+      stallClient,
+      '/api/digby/chats/c-stall/stream',
+      { onEvent: (ev) => stallEvents.push(ev) },
+      { readIdleTimeoutMs: 40 }
+    );
+    await stallHandle.done;
+    const stallErr = stallEvents.find((e) => e.type === 'error') as any;
+    if (!stallErr || stallErr.data?.transport !== true || stallErr.data?.reason !== 'stream_idle_timeout') {
+      throw new Error(`expected stream_idle_timeout error event, got ${JSON.stringify(stallEvents)}`);
+    }
+    if (!abortedOnIdle) throw new Error('expected AbortController to abort on idle timeout');
+    console.log('✓ openStream read-idle watchdog aborts half-open sockets and emits stream_idle_timeout');
+
+    // (b) Heartbeat comment chunks (`: hb\n\n`) reset the idle watchdog so healthy streams stay alive
+    const hbSteps = [
+      { delayMs: 25, chunk: ': hb\n\n' },
+      { delayMs: 25, chunk: ': keepalive\n\n' },
+      { delayMs: 25, chunk: 'id: run-9:7\ndata: {"type":"chunk","data":{"content":"alive"}}\n\n' },
+      { delayMs: 10, chunk: 'data: {"type":"complete","data":{}}\n\n' },
+    ];
+    let hbIdx = 0;
+    let sawAttachUrl = '';
+    const hbFetch = async (url: string) => {
+      sawAttachUrl = url;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({}),
+        text: async () => '',
+        body: {
+          getReader: () => ({
+            read: () =>
+              new Promise<{ done: boolean; value?: Uint8Array }>((resolve) => {
+                if (hbIdx >= hbSteps.length) {
+                  resolve({ done: true, value: undefined });
+                  return;
+                }
+                const step = hbSteps[hbIdx++];
+                setTimeout(() => resolve({ done: false, value: enc.encode(step.chunk) }), step.delayMs);
+              }),
+            cancel: async () => {},
+          }),
+        },
+      };
+    };
+    const hbClient = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: hbFetch as any, accessToken: 'T-HB' });
+    const hbSeen: Array<{ type: string; frameId?: string }> = [];
+    const hbHandle = await attachChatStream(
+      hbClient,
+      'chat-9',
+      (ev, frameId) => hbSeen.push({ type: ev.type, frameId }),
+      { afterSeq: 'run-9:6', readIdleTimeoutMs: 60 }
+    );
+    await hbHandle.done;
+    if (!sawAttachUrl.includes('/api/digby/chats/chat-9/stream?after_seq=run-9%3A6')) {
+      throw new Error(`attachChatStream missing after_seq param: ${sawAttachUrl}`);
+    }
+    if (hbSeen.length !== 2 || hbSeen[0].type !== 'chunk' || hbSeen[0].frameId !== 'run-9:7' || hbSeen[1].type !== 'complete') {
+      throw new Error(`unexpected heartbeat/afterSeq stream events: ${JSON.stringify(hbSeen)}`);
+    }
+    console.log('✓ SSE comment heartbeats reset read-idle watchdog; attachChatStream sends after_seq + forwards frameId');
+
+    // (c) uploadAttachment retries once on 401 via single-flight refresh, and bounds hung requests via timeoutMs
+    let uploadAttempts = 0;
+    let uploadRefreshCount = 0;
+    const uploadFetch = async (url: string, init?: any) => {
+      if (url.endsWith('/api/auth/refresh')) {
+        uploadRefreshCount++;
+        return { ok: true, status: 200, json: async () => ({ success: true, data: { accessToken: 'T-FRESH' } }), text: async () => '' };
+      }
+      if (url.endsWith('/api/digby/upload')) {
+        uploadAttempts++;
+        if (init?.headers?.Authorization !== 'Bearer T-FRESH') {
+          return { ok: false, status: 401, json: async () => ({}), text: async () => 'unauthorized' };
+        }
+        return { ok: true, status: 200, json: async () => ({ uploadId: 'up-401-ok', type: 'image', filename: 'p.png' }), text: async () => '' };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => 'nope' };
+    };
+    const upClient = new DigbyApiClient({
+      baseUrl: 'https://digby.ai',
+      fetch: uploadFetch as any,
+      accessToken: 'T-STALE',
+      getRefreshToken: async () => 'R-UP',
+    });
+    const upOk = await uploadAttachment(upClient, { filename: 'p.png', mimeType: 'image/png', base64: 'AAAA' });
+    if (upOk.uploadId !== 'up-401-ok' || uploadAttempts !== 2 || uploadRefreshCount !== 1) {
+      throw new Error(`uploadAttachment 401 retry mismatch: ${JSON.stringify({ upOk, uploadAttempts, uploadRefreshCount })}`);
+    }
+    console.log('✓ uploadAttachment retries once on 401 via single-flight refresh');
+
+    let uploadAborted = false;
+    const hungUploadFetch = async (_url: string, init?: any) => {
+      init?.signal?.addEventListener?.('abort', () => { uploadAborted = true; });
+      return new Promise<any>(() => { /* never resolves */ });
+    };
+    const hungClient = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: hungUploadFetch as any, accessToken: 'T-HUNG' });
+    let upTimedOutStatus: number | null = null;
+    try {
+      await uploadAttachment(hungClient, { filename: 'p.png', mimeType: 'image/png', base64: 'AAAA' }, { timeoutMs: 30 });
+    } catch (e) {
+      if (e instanceof ApiError) upTimedOutStatus = e.status;
+    }
+    if (upTimedOutStatus !== 408 || !uploadAborted) {
+      throw new Error(`expected ApiError(408) + abort on uploadAttachment timeout, got ${upTimedOutStatus} aborted=${uploadAborted}`);
+    }
+    let regTimedOutStatus: number | null = null;
+    try {
+      await sendMessageStream(hungClient, { message: 'hello', timeoutMs: 30 }, () => {});
+    } catch (e) {
+      if (e instanceof ApiError) regTimedOutStatus = e.status;
+    }
+    if (regTimedOutStatus !== 408) {
+      throw new Error(`expected ApiError(408) on sendMessageStream register timeout, got ${regTimedOutStatus}`);
+    }
+    console.log('✓ uploadAttachment and sendMessageStream /stream/register enforce bounded timeoutMs (ApiError 408)');
+
+    // (c2) uploadAttachment and uploadImage use generous DEFAULT_UPLOAD_TIMEOUT_MS (120s), NOT 30s JSON POST timeout
+    if (DEFAULT_UPLOAD_TIMEOUT_MS !== 120_000 || DEFAULT_UPLOAD_TIMEOUT_MS <= DEFAULT_STREAM_POST_TIMEOUT_MS) {
+      throw new Error(`expected DEFAULT_UPLOAD_TIMEOUT_MS=120000 > ${DEFAULT_STREAM_POST_TIMEOUT_MS}, got ${DEFAULT_UPLOAD_TIMEOUT_MS}`);
+    }
+    {
+      const g = globalThis as any;
+      const origSetTimeout = g.setTimeout;
+      const seenDelays: number[] = [];
+      g.setTimeout = (cb: () => void, ms: number) => {
+        seenDelays.push(ms);
+        return origSetTimeout(cb, ms);
+      };
+      try {
+        const fastFetch = async (url: string) => {
+          if (url.endsWith('/api/digby/upload')) {
+            return { ok: true, status: 200, json: async () => ({ uploadId: 'up-big', type: 'document', filename: 'big.pdf' }), text: async () => '' };
+          }
+          if (url.endsWith('/api/digby/stream/register')) {
+            return { ok: true, status: 200, json: async () => ({ streamToken: 'st-big' }), text: async () => '' };
+          }
+          return {
+            ok: true, status: 200, json: async () => ({}), text: async () => '',
+            body: { getReader: () => ({ read: async () => ({ done: true, value: undefined }), cancel: async () => {} }) },
+          };
+        };
+        const tClient = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: fastFetch as any, accessToken: 'T-UP' });
+        await uploadAttachment(tClient, { filename: 'big.pdf', mimeType: 'application/pdf', base64: 'AAAA' });
+        await uploadImage(tClient, { filename: 'big.jpg', mimeType: 'image/jpeg', base64: 'BBBB' });
+        await uploadImage(tClient, { filename: 'custom.jpg', mimeType: 'image/jpeg', base64: 'CCCC' }, { timeoutMs: 45_000 });
+        const s = await sendMessageStream(tClient, { message: 'hi' }, () => {});
+        await s.stream.done;
+      } finally {
+        g.setTimeout = origSetTimeout;
+      }
+      // First two POSTs are uploadAttachment + uploadImage (default 120s), third is custom 45s, fourth is /stream/register (30s)
+      if (seenDelays[0] !== DEFAULT_UPLOAD_TIMEOUT_MS || seenDelays[1] !== DEFAULT_UPLOAD_TIMEOUT_MS) {
+        throw new Error(`uploads inherited wrong default timeout: ${JSON.stringify(seenDelays)}`);
+      }
+      if (seenDelays[2] !== 45_000) {
+        throw new Error(`uploadImage caller timeoutMs override ignored: ${JSON.stringify(seenDelays)}`);
+      }
+      if (seenDelays[3] !== DEFAULT_STREAM_POST_TIMEOUT_MS) {
+        throw new Error(`sendMessageStream register timeout changed unexpectedly: ${JSON.stringify(seenDelays)}`);
+      }
+      console.log('✓ uploadAttachment / uploadImage default to 120s upload timeout (not 30s POST timeout) and honor timeoutMs override');
+    }
+
+    // (d) promoteQueueItem / promoteChatQueueItem forwards { interrupt: true } when requested
+    const promoteBodies: unknown[] = [];
+    const promoteFetch = async (url: string, init?: any) => {
+      if (url.includes('/queue/pq-7/promote')) {
+        promoteBodies.push(init?.body ? JSON.parse(init.body) : null);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: { queue: [{ id: 'pq-7', position: 1, content: 'hi', createdAt: 't', attachmentCount: 0 }] } }),
+          text: async () => '',
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}), text: async () => 'nope' };
+    };
+    const promoteClient = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: promoteFetch as any, accessToken: 'T-PROM' });
+    if (fetchDigbyChats !== fetchCrossModelChats) {
+      throw new Error('fetchDigbyChats alias must equal fetchCrossModelChats');
+    }
+    const digbyChats = fetchDigbyChats(promoteClient);
+    await digbyChats.promoteQueueItem('c1', 'pq-7');
+    await digbyChats.promoteChatQueueItem('c1', 'pq-7', { interrupt: true });
+    if (JSON.stringify(promoteBodies) !== JSON.stringify([{}, { interrupt: true }])) {
+      throw new Error(`unexpected promote bodies: ${JSON.stringify(promoteBodies)}`);
+    }
+    console.log('✓ promoteQueueItem / promoteChatQueueItem sends { interrupt: true } when requested');
+  }
 
   console.log('\nALL SMOKE CHECKS PASSED');
 }

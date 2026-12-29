@@ -1894,8 +1894,10 @@ model SavedLogin {
   origin     String
   /// The identifier (username or email) — shown in Account → Saved logins.
   username   String
-  secretEnc  String    @db.Text
-  createdAt  DateTime  @default(now())
+  secretEnc       String    @db.Text
+  /// Explicit allow for unattended runs (schedules, hooks, agent wakes). Default off.
+  allowUnattended Boolean   @default(false)
+  createdAt       DateTime  @default(now())
   /// Last time the agent filled it (null = saved, never reused).
   lastUsedAt DateTime?
 

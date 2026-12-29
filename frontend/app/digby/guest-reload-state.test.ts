@@ -184,7 +184,7 @@ describe('4. server-listed queued rows (ticket c0b2b0c8) — pendingMessages sur
     // server rows) instead of two sequential setMessages calls — the old
     // `return [...prev, ...restoredPending.filter(...)]` append double-rendered
     // a plain "Send now" message (tmp-* echo + its pending-<rowId> row).
-    expect(r).toContain('const appendedPending = restoredPending.filter(m => !baseIds.has(m.id));');
+    expect(r).toContain('const appendedPending = echoReconcile.pendingRows.filter(m => !baseIds.has(m.id));');
     expect(r).toContain('setMessages(finalMessages);');
     expect(r).toContain('const listedPendingIds = new Set(restoredPending.map(m => m.id));');
     expect(r).toContain('if (mergedIds.has(id) && !r.idMap.has(id)) next.add(id);');

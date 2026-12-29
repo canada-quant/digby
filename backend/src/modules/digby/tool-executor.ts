@@ -48,10 +48,12 @@ import {
   planNextRouteForRun, recordAttempt, clusterFor, nextRouteClass, isTransientSearchFailure,
   exhaustedSearchMessage, ROUTE_LABEL, type RouteCluster,
 } from './coding/web-search-route';
-import { runWebPipe } from './coding/web-pipe';
+import { runWebPipe, webPipeHtmlDirectFallbackDisabled } from './coding/web-pipe';
 // BS-1 D4/D5 (2026-11-02): the scrape tool's URL hygiene — the incomplete-URL
 // pre-flight and the resolveDomainUrl retry ladder. PURE leaf + injected I/O.
 import { preflightUrl, scrapeViaDomainResolve } from './coding/url-preflight';
+import { isScrapeErrorResult, scrapeWithPlainHttpFastPath } from './plain-http-scrape';
+import { classifyUnfetchableTarget } from './brightdata-direct';
 import { runYoutubePipe } from './coding/youtube-pipe';
 // Ticket 987774fa: the YouTube retrieval class — its own ladder, never one
 // markdown scrape, and never "route failed" restated as "no transcript".
@@ -64,6 +66,9 @@ import { generateDocument, fillPdfForm, listPdfFormFields } from './document-gen
 import { isDeckRequest, deckImageIds, sniffDeckImage, DECK_LIMITS, DECK_LAYOUTS, DECK_THEMES, type DeckImage } from './deck-generator';
 import { loadAttachment } from './upload.controller';
 import { sessionBrowserAction, BROWSER_SERVICE_ENABLED } from './browser-agent/session-browser-client';
+import { namesProxyVendor } from './proxy-brand';
+import { resolveBrowserTaskBudget } from './browser-agent/browser-budget';
+import { formatPageLoads } from './browser-agent/report-guard';
 // Type-only: the runtime call dynamic-imports './browser-agent' (no static cycle).
 import type { BrowserAgentResult } from './browser-agent/types';
 import type { ComputerAgentResult } from './computer-agent/types';
@@ -253,13 +258,40 @@ export function formatBrowserTaskToolResult(result: BrowserAgentResult): string 
   const text = (result.finalResponse || '').trim();
   const clean = (s?: string) => (s || '').replace(/[\r\n[\]]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 200);
   const localLine = result.localBrowserStatus ? ` · local browser: ${clean(result.localBrowserStatus)}` : '';
-  const whyLine = result.driverReason ? ` · why: ${clean(result.driverReason)}` : '';
+  const whyLine = result.driverReason && !namesProxyVendor(result.driverReason)
+    ? ` · why: ${clean(result.driverReason)}`
+    : '';
   const deviceLine = (result as any).device && (result as any).device !== 'Mac' ? ` · device: ${clean((result as any).device)}` : '';
   // Ticket ccd634fb: a read-only cloud session whose limit never bit carries a one-line header fact,
   // not the hard banner (which read as a failed tool over a correct page read).
   const readOnlyLine = result.readOnlyNote && !result.capabilityNotice ? ` · mode: ${clean(result.readOnlyNote)}` : '';
   const banner = result.capabilityNotice
     ? `[BROWSER_TASK — INTERACTION UNAVAILABLE (hard capability limit)]\n${result.capabilityNotice}\n`
+    : '';
+  const incompleteBanner = (() => {
+    if (result.finished !== false) return null;
+    const why = result.stageTiming?.stopReason;
+    const stepBudget = typeof result.stageTiming?.maxSteps === 'number'
+      ? ` — stopped at step ${result.steps ?? '?'} of ${result.stageTiming.maxSteps} (cap hit, not a page error; a continuation call resumes with a fresh budget)`
+      : '';
+    if (why === 'max_steps') return `[BROWSER_TASK — INCOMPLETE (step budget used up${stepBudget}): the browser sub-agent stopped before completing the task. `;
+    if (why === 'deadline') return '[BROWSER_TASK — INCOMPLETE (time budget used up): the browser sub-agent stopped before completing the task. ';
+    if (why === 'sidebar_unresponsive') return '[BROWSER_TASK — INCOMPLETE (sidebar browser stopped responding): the browser sub-agent stopped before completing the task. ';
+    if (why === 'ask_user') return '[BROWSER_TASK — INCOMPLETE (waiting for the user): the browser sub-agent stopped to ask a question. ';
+    if (why === 'confirm_handoff') return '[BROWSER_TASK — INCOMPLETE (waiting for a confirmation): the browser sub-agent stopped at a step that needs the user’s confirmation. ';
+    if (why === 'captcha') return '[BROWSER_TASK — INCOMPLETE (blocked by a CAPTCHA): the browser sub-agent stopped before completing the task. ';
+    if (why === 'degenerate') return '[BROWSER_TASK — INCOMPLETE (no coherent report): the browser sub-agent stopped before completing the task. ';
+    return '[BROWSER_TASK — INCOMPLETE: the browser sub-agent stopped before completing the task. ';
+  })();
+  const budgetTell = result.finished === false
+    ? (result.stageTiming?.stopReason === 'max_steps'
+      ? ' When you reply, say plainly that the browser reached its step limit and stopped before finishing.'
+      : result.stageTiming?.stopReason === 'deadline'
+        ? ' When you reply, say plainly that the browser reached its time limit and stopped before finishing.'
+        : '')
+    : '';
+  const incompleteLine = incompleteBanner
+    ? `${incompleteBanner}${budgetTell}Treat the text below as partial work, not a completed report — follow its instruction on whether to continue, retry elsewhere or stop.]\n`
     : '';
   // Feedback 88915954 (ask a): a local run's header must state plainly WHAT the
   // local browser is — a separate Digby-managed profile, NOT the user's everyday
@@ -282,7 +314,28 @@ export function formatBrowserTaskToolResult(result: BrowserAgentResult): string 
   const observeDisclosure = result.driverUsed === 'computer' && result.computerObserveOnly
     ? '\n[COMPUTER DESTINATION — OBSERVE-ONLY: this session ran CAMERA-ONLY on the user\'s desktop (you are a read-only worker). Screenshots were taken; NO clicks, keystrokes, scrolling, app opens or quits were possible — every input action is refused at the harness gate. Report observations only; if the task required acting on the desktop, say so and let the orchestrator perform it with full computer use.]'
     : '';
-  return `${banner}[Browser agent result — driver: ${result.driverUsed}, steps: ${result.steps}${localLine}${whyLine}${deviceLine}${readOnlyLine}]${localDisclosure}${observeDisclosure}\n${text}`;
+  const inAppDisclosure = result.driverUsed === 'desktop'
+    ? '\n[IN-APP BROWSER — this ran in Digby\'s native in-app browser (the sidebar pane of the Digby desktop app, or the browser embedded in the Digby mobile app): an interactive browser embedded in the user\'s Digby app, where navigation, clicks, typing and form fills are supported. It is NOT view-only and NOT a separate browser profile. What this run actually did is stated above and in the result text. If the user asks to use the in-app/sidebar browser, this IS that browser — call browser_task with target="in_app"; never tell them it cannot be typed into.]'
+    : '';
+  // When an in_app request fell back to the server-side hosted Cloud Browser,
+  // state clearly that it did NOT load inside the macOS app's native rightmost
+  // Safari sidebar pane so the calling model never misdirects the user to a
+  // blank right-hand pane.
+  const hostedFallbackDisclosure = result.driverUsed === 'hosted' && /native Digby app/i.test(result.driverReason || '')
+    ? '\n[CLOUD BROWSER FALLBACK — this ran in Digby\'s server-side Cloud Browser container, NOT in the macOS app\'s native rightmost Safari sidebar pane (which remains blank until its sidebar connection is active). Its view appears in the chat\'s Browser tab (click Take over while running, or Open Cloud Browser / Reopen afterwards) — never tell the user this loaded inside their blank native right-hand sidebar pane.]'
+    : '';
+  const pageLoadsLine = formatPageLoads(result.pageLoads);
+  return `${incompleteLine}${banner}[Browser agent result — driver: ${result.driverUsed}, steps: ${result.steps}${localLine}${whyLine}${deviceLine}${readOnlyLine}]${inAppDisclosure}${hostedFallbackDisclosure}${localDisclosure}${observeDisclosure}\n${text}${pageLoadsLine ? `\n${pageLoadsLine}` : ''}`;
+}
+
+export function forwardableBrowserBudgetProgress(
+  type: string,
+  data: any,
+): { stage: string; message: string } | null {
+  if (type !== 'progress' || !data || typeof data !== 'object') return null;
+  if (data.stage !== 'browser-budget') return null;
+  const message = String(data.message ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  return message ? { stage: 'browsing', message } : null;
 }
 
 /**
@@ -542,6 +595,10 @@ export function formatComputerTaskToolResult(result: ComputerAgentResult): strin
   const harnessLine = h
     ? ` · harness: refusedRepeats=${h.refusedRepeats} noChangeStrikes=${h.noChangeStrikes} degenerateFrames=${h.degenerateFrames}` +
       ` frame=${h.frameGeometry || 'none'} displays=${h.displayCount === null || h.displayCount === undefined ? 'unknown' : h.displayCount}` +
+      // 6e72d4f4: full display enumeration rides the header so callers can see
+      // every display (index, name, size, position) and pick a capture target.
+      (h.displayList ? ` displayList: ${h.displayList}` : '') +
+      (h.captureWarning ? ` · CAPTURE WARNING: ${clean(h.captureWarning)}` : '') +
       (h.probesRun ? ` probe=${h.probesPassed}/${h.probesRun}${h.inputProven ? ' input-proven' : ' FAILED'}` : '') +
       (h.frontmostChanges ? ` frontmostChanges=${h.frontmostChanges}` : '') +
       // Ticket a7f604ab: a probe that had to RE-SERVE an older frame instead of
@@ -1602,6 +1659,15 @@ export const TOOL_DEFINITIONS = [
             type: 'string',
             description: 'Optional starting URL if known (must start with http:// or https://).',
           },
+          target: {
+            type: 'string',
+            enum: ['auto', 'in_app', 'cloud', 'local', 'computer'],
+            description: 'Optional destination override. "auto" (default) picks the best available browser; "in_app" uses Digby\'s native macOS sidebar browser (or local container browser) without touching the user\'s screen; "cloud" uses the persistent container browser; "local" uses the paired desktop Playwright browser; "computer" hands off to full desktop computer use.',
+          },
+          maxSteps: {
+            type: 'number',
+            description: 'Optional step budget override (bounded: up to 16 attended, up to 8 unattended).',
+          },
           attach: {
             type: 'boolean',
             description: 'OPT-IN per task (default false): run in a NEW TAB of the user\'s EVERYDAY signed-in Chrome via CDP attach — only when they asked for their own Chrome. Needs desktop agent v0.5.0+ with attach enabled and Chrome started with --remote-debugging-port=9222, else Digby\'s profile runs (the header says which — relay it). Attached mode never types into password fields or submits forms.',
@@ -1636,6 +1702,10 @@ export const TOOL_DEFINITIONS = [
           device: {
             type: 'string',
             description: 'Which paired computer to drive (its label, e.g. "MacBook Pro") when the user has several; omit for their default. If the task text names a paired device, that machine is auto-bound even when this is omitted — and the result header says so; when the text names SEVERAL paired devices and this is omitted, the call is refused. Pass the device explicitly for machine-specific tasks.',
+          },
+          maxSteps: {
+            type: 'number',
+            description: 'Optional step budget override (default 12; bounded up to 20 attended, 12 unattended).',
           },
         },
         required: ['task'],
@@ -2267,10 +2337,35 @@ export class ToolCache {
           // resolveDomainUrl primitive in: ask the SERP what the real url for this
           // domain is, retry it once, and say NOT FOUND (never "down") if that
           // fails too. The ladder is bounded: one search, one retry.
+          let skipResolveReason: string | null = null;
           const ladder = await scrapeViaDomainResolve(url, {
+            // Skip domain-resolve homepage fallback when the first scrape failed
+            // due to wall timeout, 403/429/bot-block, or non-retryable upstream block.
+            skipResolve: () => skipResolveReason,
             scrape: async (target: string) => {
-              const r = await callMcpTool('scrape_as_markdown', { url: target }).catch(() => null);
-              return typeof r === 'string' && r.trim() ? r : null;
+              const htmlFallbackDisabled = typeof webPipeHtmlDirectFallbackDisabled === 'function'
+                ? webPipeHtmlDirectFallbackDisabled()
+                : process.env.WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED === '1';
+              const res = await scrapeWithPlainHttpFastPath(
+                target,
+                (signal) => callMcpTool('scrape_as_markdown', { url: target }, undefined, { signal }).catch(() => null),
+                { disabled: htmlFallbackDisabled },
+              );
+              if (res.text && res.text.trim()) return res.text;
+              if (target === url) {
+                if (res.brightDataElapsedMs >= 10_000) {
+                  skipResolveReason = `the first scrape hit the wall timeout (${Math.round(res.brightDataElapsedMs / 1000)}s)`;
+                } else if (res.plainHttpStatus === 403 || res.plainHttpStatus === 429) {
+                  skipResolveReason = `the host refused the scrape with HTTP ${res.plainHttpStatus}`;
+                } else if (res.plainHttpRead?.kind === 'blocked') {
+                  skipResolveReason = 'the host answered with a bot-block/challenge interstitial';
+                } else if (typeof res.brightDataRaw === 'string' && isScrapeErrorResult(res.brightDataRaw)) {
+                  skipResolveReason = 'the upstream fetcher reported the target unfetchable or blocked';
+                } else if (typeof classifyUnfetchableTarget === 'function' && classifyUnfetchableTarget(target)) {
+                  skipResolveReason = 'the host is blocked or restricted upstream';
+                }
+              }
+              return null;
             },
             search: async (query: string) => {
               const serp = await callMcpTool('search_engine', { query: query.slice(0, 200), engine: 'google' }).catch(() => null);
@@ -2415,14 +2510,33 @@ export class ToolCache {
           // Last screenshot frame of this sub-session → attached to the chat
           // as an image part once the tool returns (see AttachedImage).
           let lastShot: { data: string; mediaType: string; pageUrl?: string; app?: string; source: 'browser' | 'computer' } | null = null;
+          let hostedSessionKey: string | null = this.chatId ? `chat:${this.chatId}` : null;
+          if (this.userId) {
+            try {
+              const { chatAllowsSave } = await import('./browser-agent/saved-logins.service');
+              const allowPersistentProfile = !this.chatId || (await chatAllowsSave(this.userId, this.chatId));
+              hostedSessionKey = allowPersistentProfile ? `user:${this.userId}` : (this.chatId ? `chat:${this.chatId}` : null);
+            } catch {
+              hostedSessionKey = `user:${this.userId}`;
+            }
+          }
+          const provenance = this.computerProvenance();
+          const rawMaxSteps = typeof args.maxSteps === 'number'
+            ? args.maxSteps
+            : (typeof args.maxSteps === 'string' && args.maxSteps.trim() !== '' ? Number(args.maxSteps) : undefined);
+          const budget = resolveBrowserTaskBudget({
+            machineTriggered: provenance.machineTriggered === true,
+            requestedMaxSteps: rawMaxSteps,
+          });
+          const validTargets = new Set(['auto', 'in_app', 'cloud', 'local', 'computer']);
+          const rawTarget = typeof args.target === 'string' ? args.target.trim().toLowerCase() : '';
+          const browserTarget = validTargets.has(rawTarget) ? (rawTarget as 'auto' | 'in_app' | 'cloud' | 'local' | 'computer') : undefined;
           const result = await runBrowserAgentSession({
             userId: this.userId,
-            chatId: null,
+            chatId: this.chatId,
             message: args.url ? `${task}\n\nStart at: ${args.url}` : task,
-            // ea3ad8a8: hosted hardened browser — the persistent context is
-            // scoped to the chat the tool runs in (this.chatId; worker
-            // sub-sessions without a chat fall back to no hosted option).
-            sessionKey: this.chatId ? `chat:${this.chatId}` : null,
+            sessionKey: hostedSessionKey,
+            ...(browserTarget && browserTarget !== 'auto' ? { target: browserTarget } : {}),
             // 4258335e: per-task CDP-attach opt-in (the user asked for their own
             // Chrome) — requires a ≥0.5.0 agent + the owner-side switch; the
             // result reports the mode that ACTUALLY ran.
@@ -2436,7 +2550,7 @@ export class ToolCache {
             ...(this.opts.computerInputMode === 'observe' ? { computerInputMode: 'observe' as const } : {}),
             // cu-diag fix #6: provenance for the COMPUTER handoff's
             // owner-presence gate + use-lock holder record.
-            ...this.computerProvenance(),
+            ...provenance,
             // SUP-1: an unattended run never signs in with a saved login without its card unless an Allow rule says so.
             ...(this.runCtx.unattended === true ? { unattended: true } : {}),
             // Tool-delegated session: the calling model still narrates
@@ -2445,6 +2559,12 @@ export class ToolCache {
             // transparency events forward up the calling run's event stream
             // (UI Phase 6a) so the browser panel can render a live view.
             sendEvent: (t: string, d: any) => {
+              const budgetLine = forwardableBrowserBudgetProgress(t, d);
+              if (budgetLine) {
+                if (!this.onAgentEvent) return;
+                try { this.onAgentEvent('progress', budgetLine); } catch { /* the UI feed must never break the tool */ }
+                return;
+              }
               const fwd = forwardableBrowserObservation(t, d);
               if (!fwd) return;
               const shot = screenshotFromFrame(fwd.data);
@@ -2459,8 +2579,8 @@ export class ToolCache {
               if (!this.onAgentEvent) return;
               try { this.onAgentEvent(fwd.type, fwd.data); } catch { /* the UI feed must never break the tool */ }
             },
-            maxSteps: 6,
-            deadlineMs: 120000,
+            maxSteps: budget.maxSteps,
+            deadlineMs: budget.deadlineMs,
           });
           if (lastShot) {
             const ls = lastShot as { data: string; mediaType: string; pageUrl?: string; app?: string; source: 'browser' | 'computer' };
@@ -2492,6 +2612,14 @@ export class ToolCache {
           // Dynamic import — same no-cycle pattern as browser_task above.
           const { runComputerAgentSession } = await import('./computer-agent');
           let lastScreen: { data: string; mediaType: string; app?: string; seq?: number } | null = null;
+          const compProvenance = this.computerProvenance();
+          const rawCompSteps = typeof args.maxSteps === 'number'
+            ? args.maxSteps
+            : (typeof args.maxSteps === 'string' && args.maxSteps.trim() !== '' ? Number(args.maxSteps) : undefined);
+          const compStepCap = compProvenance.machineTriggered === true ? 12 : 20;
+          const compMaxSteps = typeof rawCompSteps === 'number' && Number.isFinite(rawCompSteps)
+            ? Math.max(1, Math.min(Math.floor(rawCompSteps), compStepCap))
+            : 12;
           const result = await runComputerAgentSession({
             userId: this.userId,
             chatId: null,
@@ -2505,7 +2633,7 @@ export class ToolCache {
             ...(this.opts.computerInputMode === 'observe' ? { inputMode: 'observe' as const } : {}),
             // cu-diag fix #6: machine-run provenance (owner-presence gate) +
             // the holder label recorded next to the device use-lock.
-            ...this.computerProvenance(),
+            ...compProvenance,
             // Tool-delegated session: the calling model narrates (progress/chunk
             // stay private; ask_user surfaces in the returned text) — but the
             // per-action computer-observation frames forward up the calling
@@ -2525,8 +2653,8 @@ export class ToolCache {
               try { this.onAgentEvent(fwd.type, fwd.data); } catch { /* the UI feed must never break the tool */ }
             },
             // Desktop tasks take more steps than a bounded web read (open app →
-            // find the thing → act → verify): 12 steps / 5 min.
-            maxSteps: 12,
+            // find the thing → act → verify): default 12 (up to 20 attended) / 5 min.
+            maxSteps: compMaxSteps,
             deadlineMs: 300000,
           });
           if (lastScreen) {
@@ -2983,7 +3111,25 @@ export class ToolCache {
             } else if (upload) {
               return `Upload ${uploadId} is a ${upload.type}, not a PDF — fill_pdf_form only works on PDF attachments.`;
             } else {
-              return `Upload ${uploadId} expired or was not found — attachments live for ~15 minutes after upload. Ask the user to re-attach the PDF, then retry fill_pdf_form with the new uploadId.`;
+              // Durable ChatFile fallback (Wave 9A P1 #7): if the transient Redis
+              // upload blob expired or was evicted (e.g. long queue dwell), recover
+              // the persisted PDF bytes from this chat's ChatFile row.
+              const chatFile = this.chatId && typeof (prisma as any)?.chatFile?.findFirst === 'function'
+                ? await (prisma as any).chatFile.findFirst({
+                    where: { chatId: this.chatId, uploadId },
+                    select: { filename: true, mimeType: true, data: true },
+                  }).catch(() => null)
+                : null;
+              if (chatFile && chatFile.data) {
+                const mime = String(chatFile.mimeType || '').toLowerCase();
+                if (mime !== 'application/pdf' && !/\.pdf$/i.test(String(chatFile.filename || ''))) {
+                  return `Upload ${uploadId} is not a PDF (${mime || 'unknown'}) — fill_pdf_form only works on PDF attachments.`;
+                }
+                template = Buffer.from(chatFile.data);
+                sourceBase = String(chatFile.filename || 'form').replace(/\.pdf$/i, '');
+              } else {
+                return `Upload ${uploadId} expired or was not found — attachments live for ~15 minutes after upload. Ask the user to re-attach the PDF, then retry fill_pdf_form with the new uploadId.`;
+              }
             }
           } else {
             return "fill_pdf_form needs a source PDF: pass `fileId` (a generated PDF from list_files) or `uploadId` (from an attached PDF's context line).";
@@ -3317,22 +3463,32 @@ export class ToolCache {
             logger.info(`ToolExecutor: scrape_batch refused ${refused.length}/${sentUrls.length} URL(s) at pre-flight`);
           }
           const parts: string[] = [];
-          // The unambiguous majority rides ONE call — the normal path, unchanged.
-          // The 5-URL cap applies to what is DISPATCHED, not to what was sent.
-          if (clean.length) {
-            const r = await callMcpTool('scrape_batch', { urls: clean.slice(0, 5).map((c) => c.url) });
-            parts.push(r || webNullResultMsg(`Failed to fetch the URLs — pages may be unavailable, blocked, or rate-limited (a transient 403/429 often clears after a cooldown). A retry after a short wait, or trying a different official source for the same content, is fine — just don't hammer the same URLs repeatedly. If they keep failing, answer from the search results you already have.`));
-          }
-          // Ambiguous members are isolated so one cannot take down the rest.
-          for (const a of ambiguous.slice(0, 5)) {
-            let r: string | null = null;
-            try {
-              r = await callMcpTool('scrape_batch', { urls: [a.url] });
-            } catch {
-              r = null; // a dispatch failure is this member's alone
-            }
-            parts.push(r || `[could not fetch] ${a.url} — this link may have been cut off, or the page may be unavailable. If it came from a snippet, re-send the whole URL.`);
-          }
+          // The unambiguous majority rides ONE call; ambiguous members are
+          // isolated into individual calls running concurrently (capped at 5)
+          // so one truncated URL cannot poison the batch or serialize wall time.
+          const cleanPromise = clean.length
+            ? callMcpTool('scrape_batch', { urls: clean.slice(0, 5).map((c) => c.url) })
+                .then((r) => r || webNullResultMsg(`Failed to fetch the URLs — pages may be unavailable, blocked, or rate-limited (a transient 403/429 often clears after a cooldown). A retry after a short wait, or trying a different official source for the same content, is fine — just don't hammer the same URLs repeatedly. If they keep failing, answer from the search results you already have.`))
+            : null;
+          const ambigPromise = ambiguous.length
+            ? Promise.all(
+                ambiguous.slice(0, 5).map(async (a) => {
+                  let r: string | null = null;
+                  try {
+                    r = await callMcpTool('scrape_batch', { urls: [a.url] });
+                  } catch {
+                    r = null; // a dispatch failure is this member's alone
+                  }
+                  return r || `[could not fetch] ${a.url} — this link may have been cut off, or the page may be unavailable. If it came from a snippet, re-send the whole URL.`;
+                }),
+              )
+            : null;
+          const [cleanPart, ambigParts] = await Promise.all([
+            cleanPromise ?? Promise.resolve(null),
+            ambigPromise ?? Promise.resolve([] as string[]),
+          ]);
+          if (cleanPart !== null) parts.push(cleanPart);
+          if (ambigParts.length) parts.push(...ambigParts);
           if (refused.length) {
             parts.push(`[not fetched] ${refused.length} URL(s) were refused at pre-flight — re-send them in full:\n`
               + refused.map((r) => `- ${r.reason}`).join('\n'));

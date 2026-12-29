@@ -161,6 +161,13 @@ export interface ChatAgentRunArgs {
    * exactly once (no duplication). Absent = not a queue drain.
    */
   drainedPendingIds?: string[];
+  /** Per-row payload for a multi-row coalesced batch so atomic claim-time
+   *  partial cancellation rebuilds the prompt/attachments strictly from the
+   *  surviving claimed row ids (never persisting or executing a cancelled row). */
+  drainedBatchItems?: import('./message-queue.service').CoalescedBatchItem[];
+  /** Staged upload ids from drainChatQueue — deleted from Redis only after the
+   *  drained user row durably commits (never before persist succeeds). */
+  queuedUploadIdsToConsume?: string[];
   send: LegacySend;
   isCancelled?: () => boolean;
   /**

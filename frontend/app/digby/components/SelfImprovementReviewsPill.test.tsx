@@ -16,6 +16,7 @@ import { join } from 'path';
 
 const api = vi.hoisted(() => ({
   rollbackRevision: vi.fn(),
+  patchLearning: vi.fn(),
 }));
 vi.mock('@/lib/api/skills', async (orig) => {
   const real = await orig<typeof import('@/lib/api/skills')>();
@@ -24,6 +25,16 @@ vi.mock('@/lib/api/skills', async (orig) => {
     skillsApi: {
       ...real.skillsApi,
       rollbackRevision: api.rollbackRevision,
+    },
+  };
+});
+vi.mock('@/lib/api/memory-studio', async (orig) => {
+  const real = await orig<typeof import('@/lib/api/memory-studio')>();
+  return {
+    ...real,
+    memoryStudioApi: {
+      ...real.memoryStudioApi,
+      patchLearning: api.patchLearning,
     },
   };
 });
@@ -126,6 +137,7 @@ async function click(el: Element | null | undefined) {
 beforeEach(() => {
   (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   api.rollbackRevision.mockReset();
+  api.patchLearning.mockReset();
   mockToast.success.mockReset();
   mockToast.error.mockReset();
 });
@@ -306,6 +318,43 @@ describe('SelfImprovementReviewsPill', () => {
     expect(host.textContent).toContain('Révision d’amélioration continue');
     expect(host.textContent).toContain('Annuler');
     expect(host.textContent).toContain('Gérer les compétences');
+  });
+
+  it('1-click Undo on an auto-approved procedural learning archives it via memoryStudioApi and links to Memory', async () => {
+    api.patchLearning.mockResolvedValueOnce({ learning: { id: 'lrn_auto_1', status: 'archived' } });
+    const learningReview: SelfImprovementReviewEntry = {
+      id: '66666666-6666-4666-8666-666666666666',
+      at: '2026-12-29T05:00:00.000Z',
+      actions: [
+        {
+          kind: 'procedural_learning',
+          label: 'Procedural rule updated',
+          learningId: 'lrn_auto_1',
+          learningScopeType: 'project',
+          learningScopeId: 'proj-123',
+          reason: 'Verify live URLs before claiming a deploy is done',
+        },
+      ],
+    };
+
+    await mount({ reviews: [learningReview] });
+    await click($('[data-self-improvement-toggle]'));
+
+    expect($('[data-self-improvement-learning-link]')?.getAttribute('href')).toBe('/account?tab=memory');
+    const undoBtn = $('[data-self-improvement-undo]') as HTMLButtonElement | null;
+    expect(undoBtn).not.toBeNull();
+
+    await click(undoBtn);
+    expect(api.patchLearning).toHaveBeenCalledWith('lrn_auto_1', {
+      status: 'archived',
+      scopeType: 'project',
+      scopeId: 'proj-123',
+    });
+    expect($('[data-self-improvement-reverted]')?.textContent).toContain('Reverted');
+    expect(mockToast.success).toHaveBeenCalledWith('Removed learned rule');
+    // Zero internal IDs leaked into visible text
+    expect(host.textContent).not.toContain('lrn_auto_1');
+    expect(host.textContent).not.toContain('proj-123');
   });
 
   it('uses Frontier semantic tokens only and is wired into CodeSessionView', () => {

@@ -435,11 +435,12 @@ class CodingController {
     // (active monitors with lastFiredAt/lastStatus — status readers can see a
     // silently-skipped or stalled heartbeat instead of a bare running flag).
     // ENG-12: a session on the user's local checkout (the Digby CLI) carries its flag — the UI's "client" badge.
-    const [sessionUsage, uiState, scheduleHealth, clientFlag] = await Promise.all([
+    const [sessionUsage, uiState, scheduleHealth, clientFlag, readCursor] = await Promise.all([
       loadSessionUsage(id).catch(() => null),
       storeGet<{ previewPort?: number }>([id, 'coding-ui'], 'state').catch(() => null),
       getScheduleHealth(id).catch(() => null),
       import('./client-workspace').then((m) => m.readClientWorkspaceFlag(id)).catch(() => null),
+      import('../chat-read-cursor.service').then((m) => m.getChatReadCursor(userId, id)).catch(() => null),
     ]);
     // Minimal view (2026-10-16, view/minimal-view.ts): no machinery, no model ids, no token / cost figures.
     const minimal = (await resolveViewModeForRequest(req as any)) === 'minimal';
@@ -451,6 +452,7 @@ class CodingController {
         messages: minimal ? minimalMessages(legacyMessages) : legacyMessages,
         sessionUsage: minimal ? null : sessionUsage,
         uiState, scheduleHealth,
+        readCursor,
         ...(clientFlag ? { clientWorkspace: { root: clientFlag.root, name: clientFlag.name, platform: clientFlag.platform } } : {}),
         ...(messageLimit !== undefined
           ? { hasMoreMessages, ...(nextMessagesBefore ? { nextMessagesBefore } : {}) }

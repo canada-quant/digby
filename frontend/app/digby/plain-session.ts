@@ -19,6 +19,7 @@ import type { ActivePatienceMode } from '@/lib/preferences';
 import { depthPrefToWire, parseCheckState, parseChips, progressTextFor, reduceCheckState, type CheckState, type DepthChip, type DepthQuotaView, type PlainModeSource } from '@/lib/depth-ux';
 import { TASK_EVENT_TYPE, parseTaskEvent } from '@/lib/task-card';
 import { upsertTaskPartParts } from '@/lib/transcript-parts';
+import { clientTimezone } from '@/lib/device-location';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
 
 /**
@@ -179,12 +180,21 @@ export function mapPlainMessages(full: any): CodingMessage[] {
  * the pending entry and dropPrevAbsent releases it).
  */
 export function mapPlainPendingMessages(full: any): CodingMessage[] {
-  return (full?.pendingMessages || []).map((m: any) => ({
-    id: m.id as string,
-    role: 'user' as const,
-    content: m.content || '',
-    createdAt: m.timestamp ?? m.createdAt,
-  }));
+  return (full?.pendingMessages || []).map((m: any) => {
+    const base = (m.metadata && typeof m.metadata === 'object' ? m.metadata : undefined) as PlainMessageMeta | undefined;
+    const stamped = !!(base && typeof base.authorId === 'string' && base.authorId);
+    const resolvedName = stamped ? full?.messageAuthors?.[base!.authorId!] : undefined;
+    const plainMeta = stamped
+      ? { ...base!, ...(typeof resolvedName === 'string' && resolvedName ? { authorName: resolvedName } : {}) }
+      : base;
+    return {
+      id: m.id as string,
+      role: 'user' as const,
+      content: m.content || '',
+      ...(plainMeta ? { plainMeta } : {}),
+      createdAt: m.timestamp ?? m.createdAt,
+    };
+  });
 }
 
 /**
@@ -359,7 +369,16 @@ export function makeLegacyNormalizer(opts: {
         if (e.kind === 'sub_end') return { type: 'subagent_end', data: { role: e.label, title: e.detail || e.label } };
         return null;
       }
-      case 'ask-user': return { type: 'ask_user', data };
+      case 'ask-user': return {
+        type: 'ask_user',
+        data: data && typeof data === 'object'
+          ? {
+              ...data,
+              ...(Array.isArray(data.optionDetails) ? { optionDetails: data.optionDetails } : {}),
+              ...(Array.isArray(data.questions) ? { questions: data.questions } : {}),
+            }
+          : data,
+      };
       case 'ask-user-resolved': return { type: 'ask_user_resolved', data };
       // Inline task card (cohesive chat, 2026-09-28 — lib/task-card.ts): the
       // harness's task lifecycle frame. The parsed payload rides the accumulated
@@ -439,6 +458,16 @@ export function makeLegacyNormalizer(opts: {
         return line ? { type: 'progress', data: line.key ? { message: line.message, key: line.key } : { message: line.message } } : null;
       }
       case 'chat-title': return { type: 'session_title', data: { title: data?.title } };
+      // Quick→Lead mid-turn escalation supersede: clear any interim Quick-lane text already
+      // accumulated in this stream so the escalated Lead reply renders cleanly without concatenation.
+      case 'interim-supersede': {
+        answer = '';
+        parts = parts.filter((p) => p.type !== 'text');
+        return {
+          type: 'interim_supersede',
+          data: { ...(typeof data?.reason === 'string' ? { reason: data.reason } : {}) },
+        };
+      }
       // Keep the original flags (interrupted/stopped drive the attach-path
       // toast) and hand back the accumulated parts — review M4/M5.
       case 'complete': {
@@ -719,6 +748,9 @@ export interface PlainSendParams {
       ChatId-less guest sends only; the backend honors it solely for anonymous
       streams and falls back to an approximate IP lookup when it is absent. */
   userLocation?: string;
+  /** Device location ("lat,lon" rounded to ~1 km) when the user allowed browser
+      geolocation and the fix is fresh (lib/device-location.ts). */
+  userGeo?: string;
   /** Ghost mode (2026-10-22): true = this send's models are routed to the
       admin-designated self-hosted endpoint and the turn is kept out of memory
       / learning / cross-chat surfacing. The open /digby/stream endpoint
@@ -813,9 +845,15 @@ export async function buildPlainStreamUrl(p: PlainSendParams): Promise<string> {
     p.uploadIds?.forEach(id => q.append('uploadId', id));
     url = `${apiBase}/digby/stream?${q}`;
   }
-  // Guest location rides the GET query on BOTH branches (the register body
-  // does not carry it) — the stream handler reads it for anonymous callers only.
-  const loc = p.userLocation ? `&${new URLSearchParams({ userLocation: p.userLocation.slice(0, 120) })}` : '';
+  // Location & timezone ride the GET query on BOTH branches (the register body
+  // does not carry them): tz needs no permission, userGeo rides when allowed,
+  // and guest userLocation stays supported for anonymous streams.
+  const where = new URLSearchParams();
+  if (p.userLocation) where.set('userLocation', p.userLocation.slice(0, 120));
+  if (p.userGeo && /^-?\d{1,2}(\.\d+)?,-?\d{1,3}(\.\d+)?$/.test(p.userGeo)) where.set('userGeo', p.userGeo);
+  const tz = clientTimezone();
+  if (tz) where.set('tz', tz);
+  const loc = where.toString() ? `&${where}` : '';
   return `${url}${loc}&_t=${Date.now()}`;
 }
 

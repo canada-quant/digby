@@ -380,7 +380,10 @@ export function buildUserMcpDoctrine(servers: DoctrineServer[], opts: { machine:
   for (const s of servers.slice(0, 10)) {
     const safeName = sanitizeMcpMetadataText(s.name) || 'MCP';
     if (s.omittedReason) {
-      lines.push(`- ${safeName}: ${sanitizeMcpMetadataText(s.omittedReason)} — its tools are NOT offered this run. If the user needs it, say so plainly (they can fix it in Account → Integrations → MCP servers; Digby re-checks it automatically).`);
+      const fixHint = opts.machine
+        ? 'they can fix it in Account → Integrations → MCP servers; Digby re-checks it automatically'
+        : 'on this live turn you can inspect, test alternate auth headers such as X-API-KEY, update credentials, or start OAuth yourself with list_mcp_servers / manage_mcp_server — once healthy, its tools load immediately in this run; the user can also edit it in Account → Integrations → MCP servers';
+      lines.push(`- ${safeName}: ${sanitizeMcpMetadataText(s.omittedReason)} — its tools are NOT offered this run. If the user needs it, say so plainly (${fixHint}).`);
       continue;
     }
     const shown = s.toolNames.slice(0, 8).join(', ');

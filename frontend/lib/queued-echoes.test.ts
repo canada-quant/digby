@@ -15,7 +15,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { partitionQueuedEchoes, reconcileQueuedEchoes, reconcilePendingEchoes, isPlainQueueEchoId } from './queued-echoes';
+import { partitionQueuedEchoes, reconcileQueuedEchoes, reconcilePendingEchoes, isPlainQueueEchoId, type EchoRow } from './queued-echoes';
 
 type Row = { id: string; content: string };
 const row = (id: string): Row => ({ id, content: `content of ${id}` });
@@ -321,5 +321,123 @@ describe('reconcilePendingEchoes (ticket 81b229e1 — "Send now" showed the mess
     const asst = row('pending-pq1', 'same words', at('00'), 'assistant');
     const { messages } = reconcilePendingEchoes([echo], [asst], { isQueueEcho: isPlainQueueEchoId });
     expect(messages.map((m) => m.id)).toEqual(['tmp-1762376400000']);
+  });
+
+  it('normalizes pending- prefix: raw DB pendingId in echoToPending matches pending-<id> server row', () => {
+    const echo = row('tmp-1762376400000', 'send now me', at('00'));
+    const restamped = row('pending-pq1', 'send now me', '2026-11-05T20:20:00.000Z');
+    // CodeSessionView stores the raw DB cuid from SSE queued { id: 'pq1' }
+    const pairing = new Map([['tmp-1762376400000', 'pq1']]);
+    const { messages, idMap } = reconcilePendingEchoes([echo], [restamped], {
+      isQueueEcho: isPlainQueueEchoId,
+      echoToPending: pairing,
+    });
+    expect(messages).toEqual([]);
+    expect([...idMap.entries()]).toEqual([['tmp-1762376400000', 'pending-pq1']]);
+  });
+
+  it('matches attachment-only / image-only queued echoes by uploadId intersection and preserves localPreview when fileId is missing', () => {
+    const echo: EchoRow = {
+      id: 'tmp-1762376400001',
+      role: 'user',
+      content: '',
+      createdAt: at('00'),
+      plainMeta: {
+        attachments: [{ filename: 'photo.jpg', type: 'image', uploadId: 'up-img-1', localPreview: 'blob:local-1' }],
+      },
+    };
+    const serverRowNoFileId: EchoRow = {
+      id: 'pending-pq-img',
+      role: 'user',
+      content: 'Describe and analyze the attached file(s).',
+      createdAt: at('00'),
+      plainMeta: {
+        attachments: [{ filename: 'photo.jpg', type: 'image', uploadId: 'up-img-1' }],
+      },
+    };
+    const { messages, idMap, pendingRows } = reconcilePendingEchoes([echo], [serverRowNoFileId], {
+      isQueueEcho: isPlainQueueEchoId,
+    });
+    expect(messages).toEqual([]);
+    expect(idMap.get('tmp-1762376400001')).toBe('pending-pq-img');
+    // Preserves localPreview because server row does not carry fileId yet
+    expect(pendingRows[0].plainMeta?.attachments?.[0]?.localPreview).toBe('blob:local-1');
+
+    // Wave 9C (Bug 5.3): even when the server row DOES carry durable fileId,
+    // preserve localPreview alongside fileId so AuthedFileImage paints the
+    // blob thumbnail continuously while fetching (zero loading-box flash).
+    const serverRowWithFileId: EchoRow = {
+      ...serverRowNoFileId,
+      plainMeta: {
+        attachments: [{ filename: 'photo.jpg', type: 'image', uploadId: 'up-img-1', fileId: 'cf-1', mimeType: 'image/jpeg' }],
+      },
+    };
+    const res2 = reconcilePendingEchoes([echo], [serverRowWithFileId], { isQueueEcho: isPlainQueueEchoId });
+    expect(res2.messages).toEqual([]);
+    expect(res2.pendingRows[0].plainMeta?.attachments?.[0]?.fileId).toBe('cf-1');
+    expect(res2.pendingRows[0].plainMeta?.attachments?.[0]?.localPreview).toBe('blob:local-1');
+  });
+
+  it('reconcileQueuedEchoes carries localPreview onto same-id non-echo rows (e.g. question_answered re-keyed photo answers) with zero flash', () => {
+    const isLocalEcho = (id: string) => /^(tmp-|steer-)/.test(id);
+    // Already re-keyed from tmp-* to server messageId by onQuestionAnswered, carrying localPreview
+    const prevRow: EchoRow = {
+      id: 'srv-msg-qa-1',
+      role: 'user',
+      content: 'Here is the screenshot',
+      createdAt: at('00'),
+      plainMeta: {
+        attachments: [{ filename: 'shot.png', type: 'image', uploadId: 'up-qa-1', localPreview: 'blob:qa-shot' }],
+      },
+    };
+    // Subsequent reloadPlain returns the same server id with durable fileId (no localPreview)
+    const freshServerRow: EchoRow = {
+      id: 'srv-msg-qa-1',
+      role: 'user',
+      content: 'Here is the screenshot',
+      createdAt: at('00'),
+      plainMeta: {
+        attachments: [{ filename: 'shot.png', type: 'image', uploadId: 'up-qa-1', fileId: 'cf-qa-1', mimeType: 'image/png' }],
+      },
+    };
+    const { messages } = reconcileQueuedEchoes([prevRow], [freshServerRow], new Set(), {
+      isLocalEcho,
+      windowBeforeMs: 60_000,
+      windowAfterMs: Number.POSITIVE_INFINITY,
+    });
+    expect(messages).toHaveLength(1);
+    expect(messages[0].plainMeta?.attachments?.[0]?.fileId).toBe('cf-qa-1');
+    expect(messages[0].plainMeta?.attachments?.[0]?.localPreview).toBe('blob:qa-shot');
+  });
+
+  it('reconcileQueuedEchoes matches attachment-only echoes to persisted server rows by uploadId and preserves localPreview when fileId is missing', () => {
+    const isLocalEcho = (id: string) => /^(tmp-|steer-)/.test(id);
+    const echo: EchoRow = {
+      id: 'tmp-1762376400002',
+      role: 'user',
+      content: '',
+      createdAt: at('00'),
+      plainMeta: {
+        attachments: [{ filename: 'sample.png', type: 'image', uploadId: 'up-b1', localPreview: 'blob:sample' }],
+      },
+    };
+    const persisted: EchoRow = {
+      id: 'srv-msg-1',
+      role: 'user',
+      content: 'Analyze the attached file(s).',
+      createdAt: at('05'),
+      plainMeta: {
+        attachments: [{ filename: 'sample.png', type: 'image', uploadId: 'up-b1' }],
+      },
+    };
+    const { messages, idMap } = reconcileQueuedEchoes([echo], [persisted], new Set(['tmp-1762376400002']), {
+      isLocalEcho,
+      windowBeforeMs: 60_000,
+      windowAfterMs: Number.POSITIVE_INFINITY,
+    });
+    expect(idMap.get('tmp-1762376400002')).toBe('srv-msg-1');
+    expect(messages).toHaveLength(1);
+    expect(messages[0].id).toBe('srv-msg-1');
+    expect(messages[0].plainMeta?.attachments?.[0]?.localPreview).toBe('blob:sample');
   });
 });

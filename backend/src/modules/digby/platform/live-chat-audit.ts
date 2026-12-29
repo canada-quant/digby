@@ -40,6 +40,8 @@ export const LIVE_CHAT_AUDIT_JOB_ID = 'live-chat-audit';
 export const LIVE_CHAT_AUDIT_INTERVAL_SEC = 86_400;
 export const LIVE_CHAT_AUDIT_WINDOW_MS = 24 * 60 * 60_000;
 export const LIVE_CHAT_AUDIT_MAX_ROWS = 2000;
+export const LIVE_CHAT_AUDIT_BUCKETS = 24;
+export const LIVE_CHAT_AUDIT_PER_BUCKET = Math.floor(LIVE_CHAT_AUDIT_MAX_ROWS / LIVE_CHAT_AUDIT_BUCKETS);
 export const LIVE_CHAT_AUDIT_KIND = 'live_chat_audit';
 /** The decision segment replayed asks are stamped with — partitioned away from the human READY sample. */
 export const REPLAY_SEGMENT = 'replay';
@@ -50,6 +52,12 @@ const LANES = ['quick', 'standard', 'checked', 'research'] as const;
 type Lane = typeof LANES[number];
 
 const asRecord = (v: unknown): Record<string, any> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, any> : {});
+const isGhostOrChildMetadata = (meta: unknown): boolean => {
+  const md = asRecord(meta);
+  return md.ghost === true || md.ghost === 'true'
+    || md.ghostMode === true || md.ghostMode === 'true'
+    || md.isChild === true || md.isChild === 'true';
+};
 const onFlag = (v: unknown) => ['1', 'true', 'on'].includes(String(v ?? '').trim().toLowerCase());
 
 export function liveChatAuditDisabled(env: Record<string, string | undefined> = process.env): boolean {
@@ -212,7 +220,16 @@ export interface QualityResult { score: number | null; issue: QualityIssue }
  *  chat-agent.service.ts attachmentMeta) and the turn's SIDE-ROW text (deeper_findings / continuation_result /
  *  deliverable_handoff … — the continuation the same turn delivered after the answer row). Without these the judge
  *  scored attachment turns 'incorrect' 4/4 blind (5/none informed) and never saw a turn's real deliverable. */
-export interface JudgeContext { images?: number; documents?: number; sideRowText?: string; webToolCalls?: number }
+export interface JudgeContext {
+  images?: number;
+  documents?: number;
+  sideRowText?: string;
+  webToolCalls?: number;
+  /** Non-web internal/connected-app read-only evidence tool calls in the answer row's parts. */
+  evidenceToolCalls?: number;
+  /** Connected-app/platform action-tool outcomes from the answer row's own parts (ticket 12825225). */
+  actionToolOutcomes?: ActionToolOutcomes;
+}
 
 /**
  * Ticket 3ff96116 (recurrence, 2026-10-14): the web tools whose calls count as a turn's GROUNDING —
@@ -228,8 +245,289 @@ export function countWebGroundingCalls(parts: unknown): number {
     ? parts.filter((p: any) => p?.type === 'tool_call' && WEB_GROUNDING_TOOL_NAMES.has(String(p?.name))).length
     : 0;
 }
+
+/** Media-generation tool names excluded from both read-evidence and action-tool counts. */
+export const GENERATION_TOOL_NAMES = new Set(['generate_image', 'generate_video']);
+
+/** Pinned read-only internal/connected-app evidence tool names (disjoint from web, generation, meta, and mutations). */
+export const INTERNAL_EVIDENCE_TOOL_NAMES = new Set([
+  'search_memory', 'list_memory', 'query_knowledge_graph', 'search_chats', 'get_chat_messages',
+  'get_chat_instructions', 'get_chat_status', 'get_account_overview', 'get_run_receipts',
+  'read_document', 'list_files', 'list_chat_uploads', 'read_chat_upload', 'list_canvases', 'get_canvas',
+  'list_knowledge_documents', 'list_notes', 'read_note', 'get_project', 'list_projects',
+  'goal_list', 'goal_get', 'todo_list', 'todo_get', 'list_schedules', 'schedule_get', 'hook_list',
+  'list_feedback', 'get_feedback', 'list_owner_questions', 'list_github_repos', 'fetch_image',
+  'batch_read_tools', 'read_session_file', 'list_session_files', 'get_session_diff', 'get_chat_autonomy',
+  'gmail_search', 'gmail_get_message', 'gmail_get_message_html', 'gmail_get_settings', 'gmail_list_drafts',
+  'drive_search', 'github_get_file_contents', 'github_search_code', 'github_get_issue', 'github_list_issues',
+  'github_list_prs', 'lsp_definition', 'lsp_references', 'search_code_semantic',
+  'run_python',
+]);
+
+/** Meta/orchestration utility tools excluded from both read-evidence and action-tool counts (ticket 12825225). */
+export const META_UTILITY_TOOL_NAMES = new Set([
+  'load_tools', 'load_tool_group', 'list_tool_groups', 'load_skill',
+  'ask_user', 'consult_checkers', 'call_in', 'collect_research_reports',
+  'set_chat_title', 'set_agent_status', 'update_plan', 'finish_run',
+]);
+
+const MUTATING_TOOL_VERB_RE =
+  /(?:^|[_-])(?:create|update|delete|remove|send|post|write|edit|append|upload|manage|set|patch|put|cancel|archive|restore|schedule|remember|forget|stop|start|spawn|merge|push|reply|react|add|insert|rename|move|copy|share|revoke|enable|disable|pause|resume|approve|reject|dismiss)(?:[_-]|$)/;
+
+const INTERNAL_EVIDENCE_READ_RE =
+  /^(?:get|list|read|search|find|fetch|query|inspect|describe|check|show|count)_|_(?:get|list|read|search|find|fetch|query|inspect|describe|check|show|count)(?:_|$)/;
+
+/**
+ * Ticket 12825225: true when `name` is a read-only internal/connected-app evidence tool.
+ * Excludes web-grounding, media-generation, meta/utility, and mutating tools; accepts both the
+ * pinned `INTERNAL_EVIDENCE_TOOL_NAMES` allowlist and any non-mutating connector/platform tool
+ * matching the structural read-verb naming pattern. Pure.
+ */
+export function isInternalEvidenceToolName(name: string): boolean {
+  const n = String(name ?? '').trim().toLowerCase();
+  if (!n) return false;
+  if (WEB_GROUNDING_TOOL_NAMES.has(n) || GENERATION_TOOL_NAMES.has(n) || META_UTILITY_TOOL_NAMES.has(n)) return false;
+  if (INTERNAL_EVIDENCE_TOOL_NAMES.has(n)) return true;
+  if (MUTATING_TOOL_VERB_RE.test(n)) return false;
+  return INTERNAL_EVIDENCE_READ_RE.test(n);
+}
+
+/** Count of non-web evidence tool calls in an answer row's parts (pure; bad input → 0; never counts web tools). */
+export function countInternalEvidenceCalls(parts: unknown): number {
+  return Array.isArray(parts)
+    ? parts.filter((p: any) => p?.type === 'tool_call' && isInternalEvidenceToolName(String(p?.name ?? ''))).length
+    : 0;
+}
+
+/**
+ * Ticket 12825225: connected-app / platform action-tool outcomes read from an answer row's own
+ * parts (tool_call + tool_result) for non-web, non-generation, non-internal-evidence, non-meta
+ * tools. Unique tool names are capped at 6 for prompt compactness. Pure.
+ */
+export interface ActionToolOutcomes { attempted: number; succeeded: number; failed: number; tools: string[] }
+
+const ACTION_TOOL_NAME_CAP = 6;
+const ACTION_EXCLUDED_META_TOOLS = new Set([
+  ...META_UTILITY_TOOL_NAMES,
+  'batch_read_tools',
+]);
+
+const ACTION_RESULT_FAIL_HEAD_RE =
+  /^(?:\{\s*"ok"\s*:\s*false\b|error\s*:|failed\s*:|permission\s+denied\b|http\s*(?:401|403|404|500)\b|refused\b|blocked\b|\[(?:command\s+refused|tool\s+call\s+rejected|error|infra)\b|(?:google|tool)\s+[a-z0-9_]+\s+(?:failed\s*:|returned\s+no\s+result\b))/i;
+
+function isActionToolName(name: string): boolean {
+  const n = String(name ?? '').trim().toLowerCase();
+  if (!n) return false;
+  if (WEB_GROUNDING_TOOL_NAMES.has(n) || GENERATION_TOOL_NAMES.has(n) || ACTION_EXCLUDED_META_TOOLS.has(n)) return false;
+  if (isInternalEvidenceToolName(n)) return false;
+  return true;
+}
+
+function isActionToolResultFailure(part: { ok?: unknown; result?: unknown }): boolean {
+  if (part.ok === false) return true;
+  const raw = part.result;
+  if (raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === false) return true;
+  const head = String(raw ?? '').trimStart().slice(0, 240);
+  if (!head) return false;
+  return ACTION_RESULT_FAIL_HEAD_RE.test(head);
+}
+
+/** Connected-app / platform action-tool outcomes from an answer row's parts (pure; bad input → zeros). */
+export function actionToolOutcomesFromParts(parts: unknown): ActionToolOutcomes {
+  const out: ActionToolOutcomes = { attempted: 0, succeeded: 0, failed: 0, tools: [] };
+  if (!Array.isArray(parts)) return out;
+  const seen = new Set<string>();
+  let lastCallName = '';
+  for (const p of parts as any[]) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.type === 'tool_call') {
+      const rawName = String(p.name ?? '').trim();
+      lastCallName = rawName;
+      if (!isActionToolName(rawName)) continue;
+      out.attempted += 1;
+      const key = rawName.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        if (out.tools.length < ACTION_TOOL_NAME_CAP) out.tools.push(rawName);
+      }
+    } else if (p.type === 'tool_result') {
+      const rawName = String(p.name ?? lastCallName ?? '').trim();
+      if (!p.name) lastCallName = '';
+      if (!isActionToolName(rawName)) continue;
+      if (isActionToolResultFailure(p)) out.failed += 1;
+      else out.succeeded += 1;
+    }
+  }
+  return out;
+}
 export const QUALITY_ISSUES = ['none', 'incomplete', 'incorrect', 'ungrounded', 'unclear', 'refused', 'off_topic'] as const;
 export type QualityIssue = typeof QUALITY_ISSUES[number];
+
+/** Severe quality issue categories that trigger `answer_quality` even when
+ *  scores cluster at 3/5 (`low: 0`) so structural answer gaps never slip past. */
+export const SEVERE_QUALITY_ISSUES: ReadonlySet<QualityIssue> = new Set<QualityIssue>([
+  'incomplete',
+  'ungrounded',
+  'incorrect',
+  'refused',
+  'off_topic',
+]);
+export const QUALITY_SEVERE_ISSUE_SHARE = 0.35;
+export const QUALITY_SEVERE_ISSUE_MIN_COUNT = 5;
+
+export function severeQualityIssueCount(issues: Record<string, number> | null | undefined): number {
+  if (!issues || typeof issues !== 'object') return 0;
+  let total = 0;
+  for (const [k, v] of Object.entries(issues)) {
+    if (SEVERE_QUALITY_ISSUES.has(k as QualityIssue) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      total += v;
+    }
+  }
+  return total;
+}
+
+/** Sparse harness telemetry rows joined into the nightly audit (`loop_metrics`). */
+export const HARNESS_TELEMETRY_KINDS = [
+  'plain_tool_failure',
+  'schedule_delivery_outcome',
+  'quick_lane_dead_end',
+  'chat_intent_miss',
+] as const;
+export type HarnessTelemetryKind = typeof HARNESS_TELEMETRY_KINDS[number];
+
+export interface HarnessTelemetryRow {
+  kind: string;
+  sessionId?: string | null;
+  meta?: unknown;
+}
+
+export interface HarnessAuditTelemetry {
+  plainToolFailure: { count: number; byTool: Record<string, number>; byErrorClass: Record<string, number>; chatIds: string[] };
+  scheduleDeliveryOutcome: { count: number; byOutcome: Record<string, number>; chatIds: string[] };
+  quickLaneDeadEnd: { count: number; byReason: Record<string, number>; chatIds: string[] };
+  chatIntentMiss: { count: number; byReason: Record<string, number>; chatIds: string[] };
+}
+
+export const HARNESS_TELEMETRY_BARS: Readonly<{
+  plainToolFailure: number;
+  scheduleDeliveryOutcome: number;
+  quickLaneDeadEnd: number;
+  chatIntentMiss: number;
+}> = Object.freeze({
+  plainToolFailure: 5,
+  scheduleDeliveryOutcome: 2,
+  quickLaneDeadEnd: 3,
+  chatIntentMiss: 5,
+});
+
+/** Aggregate the 4 sparse harness telemetry kinds over one audit window. Pure. */
+export function summarizeHarnessTelemetry(rows: readonly HarnessTelemetryRow[]): HarnessAuditTelemetry | null {
+  const out: HarnessAuditTelemetry = {
+    plainToolFailure: { count: 0, byTool: {}, byErrorClass: {}, chatIds: [] },
+    scheduleDeliveryOutcome: { count: 0, byOutcome: {}, chatIds: [] },
+    quickLaneDeadEnd: { count: 0, byReason: {}, chatIds: [] },
+    chatIntentMiss: { count: 0, byReason: {}, chatIds: [] },
+  };
+  const pushChat = (arr: string[], sessionId: unknown) => {
+    const id = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!id || id.startsWith('anon-') || arr.includes(id) || arr.length >= 5) return;
+    arr.push(id);
+  };
+  let total = 0;
+  for (const r of rows) {
+    if (!r || typeof r.kind !== 'string') continue;
+    const meta = asRecord(r.meta);
+    if (isGhostOrChildMetadata(meta)) continue;
+    if (r.kind === 'plain_tool_failure') {
+      total += 1;
+      out.plainToolFailure.count += 1;
+      pushChat(out.plainToolFailure.chatIds, r.sessionId);
+      const tools = Array.isArray(meta.failedTools)
+        ? meta.failedTools
+        : Array.isArray(meta.tools)
+        ? meta.tools
+        : [];
+      for (const item of tools) {
+        const rec = asRecord(item);
+        const rawName = typeof rec.tool === 'string' && rec.tool.trim()
+          ? rec.tool
+          : typeof rec.name === 'string' && rec.name.trim()
+          ? rec.name
+          : null;
+        const name = rawName ? rawName.trim().slice(0, 64) : null;
+        if (name) out.plainToolFailure.byTool[name] = (out.plainToolFailure.byTool[name] ?? 0) + 1;
+        const ec = typeof rec.errorClass === 'string' && rec.errorClass.trim() ? rec.errorClass.trim().slice(0, 48) : null;
+        if (ec) out.plainToolFailure.byErrorClass[ec] = (out.plainToolFailure.byErrorClass[ec] ?? 0) + 1;
+      }
+      if (!tools.length) {
+        const singleTool = typeof meta.tool === 'string' && meta.tool.trim() ? meta.tool.trim().slice(0, 64) : null;
+        if (singleTool) out.plainToolFailure.byTool[singleTool] = (out.plainToolFailure.byTool[singleTool] ?? 0) + 1;
+        const singleClass = typeof meta.errorClass === 'string' && meta.errorClass.trim() ? meta.errorClass.trim().slice(0, 48) : null;
+        if (singleClass) out.plainToolFailure.byErrorClass[singleClass] = (out.plainToolFailure.byErrorClass[singleClass] ?? 0) + 1;
+      }
+    } else if (r.kind === 'schedule_delivery_outcome') {
+      total += 1;
+      out.scheduleDeliveryOutcome.count += 1;
+      pushChat(out.scheduleDeliveryOutcome.chatIds, r.sessionId);
+      const outcome = typeof meta.outcome === 'string' && meta.outcome.trim() ? meta.outcome.trim().slice(0, 64) : 'unknown';
+      out.scheduleDeliveryOutcome.byOutcome[outcome] = (out.scheduleDeliveryOutcome.byOutcome[outcome] ?? 0) + 1;
+    } else if (r.kind === 'quick_lane_dead_end') {
+      total += 1;
+      out.quickLaneDeadEnd.count += 1;
+      pushChat(out.quickLaneDeadEnd.chatIds, r.sessionId);
+      const reason = typeof meta.reason === 'string' && meta.reason.trim() ? meta.reason.trim().slice(0, 64) : 'unspecified';
+      out.quickLaneDeadEnd.byReason[reason] = (out.quickLaneDeadEnd.byReason[reason] ?? 0) + 1;
+    } else if (r.kind === 'chat_intent_miss') {
+      total += 1;
+      out.chatIntentMiss.count += 1;
+      pushChat(out.chatIntentMiss.chatIds, r.sessionId);
+      const rawSignal = typeof meta.signal === 'string' && meta.signal.trim()
+        ? meta.signal
+        : typeof meta.reason === 'string' && meta.reason.trim()
+        ? meta.reason
+        : null;
+      const reason = rawSignal ? rawSignal.trim().slice(0, 64) : 'unspecified';
+      out.chatIntentMiss.byReason[reason] = (out.chatIntentMiss.byReason[reason] ?? 0) + 1;
+    }
+  }
+  return total > 0 ? out : null;
+}
+
+/** ISO-8601 week key (`YYYY-Www`, UTC) for rolling weekly regression fingerprints. Pure. */
+export function isoWeekStamp(d: Date): string {
+  const utc = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  const day = utc.getUTCDay() || 7;
+  utc.setUTCDate(utc.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  const week = Math.ceil((((utc.getTime() - yearStart.getTime()) / 86_400_000) + 1) / 7);
+  return `${utc.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
+/** Deterministic rolling fingerprint for anti-storm reopen-saturation escape
+ *  in `feedback.service.ts` (≤ 1 escape ticket per `(title, regressionFingerprint)`). Pure. */
+export function regressionFingerprintFor(r: Regression, summary: AuditSummary, now: Date = new Date()): string {
+  const week = isoWeekStamp(now);
+  if (r.signal === 'answer_quality' && summary.quality?.issues) {
+    const top = Object.entries(summary.quality.issues)
+      .filter(([k, v]) => SEVERE_QUALITY_ISSUES.has(k as QualityIssue) && v > 0)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 2)
+      .map(([k]) => k)
+      .join('+');
+    return `${r.signal}:${top || 'score'}:${week}`;
+  }
+  if (r.signal === 'plain_tool_failure' && summary.harnessTelemetry?.plainToolFailure) {
+    const topTool = Object.entries(summary.harnessTelemetry.plainToolFailure.byTool)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? 'any';
+    return `${r.signal}:${topTool}:${week}`;
+  }
+  if (r.signal === 'schedule_delivery_outcome' && summary.harnessTelemetry?.scheduleDeliveryOutcome) {
+    const topOutcome = Object.entries(summary.harnessTelemetry.scheduleDeliveryOutcome.byOutcome)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? 'any';
+    return `${r.signal}:${topOutcome}:${week}`;
+  }
+  return `${r.signal}:${week}`;
+}
 
 // ── all-user PAIN leg (owner ask 2026-11-08) ─────────────────────────────────
 //
@@ -423,6 +721,10 @@ export interface AuditSummary {
     researchUnderRoutedWhy?: { uncalibrated: number; routerNotAsked: number };
     /** Ticket f2e34408: how many replayed turns carried an UNCALIBRATED turn plan (usableTurnPlan refuses those). */
     uncalibrated?: number };
+  /** Present when the 24 h window had more eligible turns than the stratified sample cap. */
+  sampled?: { sampledTurns: number; totalWindowTurns: number; buckets: number };
+  /** Sparse harness telemetry joined from loop_metrics. */
+  harnessTelemetry?: HarnessAuditTelemetry;
 }
 
 export interface HumanTtft { n: number; p50: number | null; p90: number | null; noChunk: number; guests: number; supervisor: number; slowest: string[] }
@@ -544,7 +846,7 @@ export function routerHealthFromRows(rows: readonly RouterAskRow[]): RouterHealt
 export const ROUTER_GATE_BARS: Readonly<{ noAnswerRate: number; minEligible: number }> = Object.freeze({ noAnswerRate: 0.5, minEligible: 10 });
 
 /** Signals + transcript counts + replay results → the night's summary (pure). */
-export function summarizeAudit(signals: TurnSignals[], extra: { duplicateAnswers: number; verifierCorrections: number; replays: ReplayResult[]; windowHours?: number; quality?: QualityResult[]; humanTtft?: HumanTtft | null; router?: RouterHealth | null; pain?: PainSummary | null }): AuditSummary {
+export function summarizeAudit(signals: TurnSignals[], extra: { duplicateAnswers: number; verifierCorrections: number; replays: ReplayResult[]; windowHours?: number; quality?: QualityResult[]; humanTtft?: HumanTtft | null; router?: RouterHealth | null; pain?: PainSummary | null; totalWindowTurns?: number; harnessTelemetry?: HarnessAuditTelemetry | null }): AuditSummary {
   const laneMix: Record<string, number> = {};
   const ttftByKey: Record<string, number[]> = {};
   const checks: Record<string, number> = {};
@@ -634,6 +936,10 @@ export function summarizeAudit(signals: TurnSignals[], extra: { duplicateAnswers
     },
     ...(extra.router ? { router: extra.router } : {}),
     ...(extra.pain ? { pain: extra.pain } : {}),
+    ...(typeof extra.totalWindowTurns === 'number' && extra.totalWindowTurns > signals.length
+      ? { sampled: { sampledTurns: signals.length, totalWindowTurns: extra.totalWindowTurns, buckets: LIVE_CHAT_AUDIT_BUCKETS } }
+      : {}),
+    ...(extra.harnessTelemetry ? { harnessTelemetry: extra.harnessTelemetry } : {}),
   };
 }
 
@@ -685,9 +991,13 @@ export function detectRegressions(cur: AuditSummary, baseline: AuditSummary[]): 
     out.push({ signal: 'answer_refusals', type: 'enhancement', priority: 3, title: t('benign asks refused or disclaimed'),
       detail: `${cur.refusals} answers in ${cur.windowHours} h refused or disclaimed ("I can't browse" — the chat has live web tools). Check the doctrine / the lead model's tool use.` });
   }
-  if (cur.quality && cur.quality.n >= 10 && (cur.quality.low >= 3 || (cur.quality.mean !== null && cur.quality.mean < 3.5))) {
+  const severeIssues = cur.quality ? severeQualityIssueCount(cur.quality.issues) : 0;
+  const severeIssueBreach = !!cur.quality && cur.quality.n >= 10
+    && severeIssues >= QUALITY_SEVERE_ISSUE_MIN_COUNT
+    && severeIssues / cur.quality.n >= QUALITY_SEVERE_ISSUE_SHARE;
+  if (cur.quality && cur.quality.n >= 10 && (cur.quality.low >= 3 || (cur.quality.mean !== null && cur.quality.mean < 3.5) || severeIssueBreach)) {
     out.push({ signal: 'answer_quality', type: 'bug_report', priority: 2, title: t('answer quality below the bar'),
-      detail: `A reasoning judge scored ${cur.quality.n} sampled real answers: mean ${cur.quality.mean}/5, ${cur.quality.low} scored ≤ 2. Issues: ${Object.entries(cur.quality.issues).map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a'}. Read the low-scored chats.` });
+      detail: `A reasoning judge scored ${cur.quality.n} sampled real answers: mean ${cur.quality.mean}/5, ${cur.quality.low} scored ≤ 2${severeIssueBreach ? `, ${severeIssues}/${cur.quality.n} (${Math.round((severeIssues / cur.quality.n) * 100)}%) severe issues` : ''}. Issues: ${Object.entries(cur.quality.issues).map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a'}. Read the low-scored and severe-issue chats.` });
   }
   if (cur.handbacks >= 3) {
     out.push({ signal: 'handbacks', type: 'enhancement', priority: 3, title: t('answers handing requested work back to the user'),
@@ -765,6 +1075,50 @@ export function detectRegressions(cur: AuditSummary, baseline: AuditSummary[]): 
     out.push({ signal: 'user_pain', type: 'bug_report', priority: 2, title: t('users reported pain in chat'),
       detail: `${cur.pain.feedback} explicit dissatisfaction signal(s) from users across ${cur.pain.chats.length} chat(s) in the last ${cur.windowHours} h (${cur.pain.reports} read 'report'). Reason mix: ${reasons.map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a'}. These are the users' OWN verdicts (message_feedback thumbs_down / report), not a model judge — the population spans EVERY account, including accounts no admin-scoped sweep can see. No user comment, user id or message text is recorded here by design: this ticket describes the PRODUCT's experience, not a person. Read the chats (id prefixes under context.chatIds) in prod with prodq probes to find the shared cause; then dedupe by reason — one root cause per reason family is the expected shape.` });
   }
+  const ht = cur.harnessTelemetry;
+  if (ht) {
+    if (ht.plainToolFailure.count >= HARNESS_TELEMETRY_BARS.plainToolFailure) {
+      const tools = Object.entries(ht.plainToolFailure.byTool).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a';
+      const classes = Object.entries(ht.plainToolFailure.byErrorClass).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a';
+      out.push({
+        signal: 'plain_tool_failure',
+        type: 'bug_report',
+        priority: 2,
+        title: t('plain-chat tool failures spiking'),
+        detail: `${ht.plainToolFailure.count} plain-chat turns recorded tool failures in the last ${cur.windowHours} h (plain_tool_failure telemetry). Top tools: ${tools}. Error classes: ${classes}. Inspect chat-agent/tool-telemetry.ts, coding/tool-error-detect.ts, and the failing tool adapters.`,
+      });
+    }
+    if (ht.scheduleDeliveryOutcome.count >= HARNESS_TELEMETRY_BARS.scheduleDeliveryOutcome) {
+      const outcomes = Object.entries(ht.scheduleDeliveryOutcome.byOutcome).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a';
+      out.push({
+        signal: 'schedule_delivery_outcome',
+        type: 'bug_report',
+        priority: 2,
+        title: t('scheduled runs failing to deliver'),
+        detail: `${ht.scheduleDeliveryOutcome.count} scheduled run(s) failed, stalled, or dropped delivery in the last ${cur.windowHours} h (schedule_delivery_outcome telemetry). Outcomes: ${outcomes}. Inspect coding/run-executor.ts, coding/agent.ts delivery reserve, and coding/schedule-fire.ts.`,
+      });
+    }
+    if (ht.quickLaneDeadEnd.count >= HARNESS_TELEMETRY_BARS.quickLaneDeadEnd) {
+      const reasons = Object.entries(ht.quickLaneDeadEnd.byReason).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a';
+      out.push({
+        signal: 'quick_lane_dead_end',
+        type: 'bug_report',
+        priority: 2,
+        title: t('Quick-lane turns hitting tool/step dead-ends'),
+        detail: `${ht.quickLaneDeadEnd.count} Quick-lane turns hit a tool/step dead-end in the last ${cur.windowHours} h (quick_lane_dead_end telemetry). Reasons: ${reasons}. Inspect Quick-lane routing, step caps, and escalation seams in chat-agent.service.ts.`,
+      });
+    }
+    if (ht.chatIntentMiss.count >= HARNESS_TELEMETRY_BARS.chatIntentMiss) {
+      const reasons = Object.entries(ht.chatIntentMiss.byReason).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${v}`).join(', ') || 'n/a';
+      out.push({
+        signal: 'chat_intent_miss',
+        type: 'enhancement',
+        priority: 3,
+        title: t('chat intent / follow-up misses spiking'),
+        detail: `${ht.chatIntentMiss.count} plain-chat turns recorded an intent or follow-up miss in the last ${cur.windowHours} h (chat_intent_miss telemetry). Reasons: ${reasons}. Inspect thread-context injection, follow-up routing, and clarifying-Q&A handling.`,
+      });
+    }
+  }
   return out;
 }
 
@@ -793,8 +1147,24 @@ export function auditBriefingLine(s: AuditSummary | null, regressions: string[] 
   if (!s || !s.turns) return null;
   const quick = s.ttft['quick-ran'];
   const rest = Object.entries(s.ttft).filter(([k]) => k !== 'quick-ran').flatMap(([, v]) => (v.p50 !== null ? [v.p50] : []));
+  const topQualityIssues = s.quality?.issues
+    ? Object.entries(s.quality.issues)
+      .filter(([, v]) => typeof v === 'number' && v > 0)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 4)
+      .map(([k, v]) => `${k} ${v}`)
+      .join(', ')
+    : '';
+  const htParts = s.harnessTelemetry
+    ? [
+      s.harnessTelemetry.plainToolFailure.count ? `plain_tool_failure ${s.harnessTelemetry.plainToolFailure.count}` : null,
+      s.harnessTelemetry.scheduleDeliveryOutcome.count ? `schedule_delivery_outcome ${s.harnessTelemetry.scheduleDeliveryOutcome.count}` : null,
+      s.harnessTelemetry.quickLaneDeadEnd.count ? `quick_lane_dead_end ${s.harnessTelemetry.quickLaneDeadEnd.count}` : null,
+      s.harnessTelemetry.chatIntentMiss.count ? `chat_intent_miss ${s.harnessTelemetry.chatIntentMiss.count}` : null,
+    ].filter(Boolean)
+    : [];
   const parts = [
-    `${s.turns} human turns`,
+    s.sampled ? `${s.turns} sampled human turns (of ${s.sampled.totalWindowTurns} across ${s.sampled.buckets}h)` : `${s.turns} human turns`,
     s.ranQuick ? `Quick lane ${s.ranQuick}${quick?.p50 ? ` (first token p50 ${(quick.p50 / 1000).toFixed(0)} s)` : ''}` : null,
     rest.length ? `other lanes p50 ${(Math.round((median(rest) ?? 0) / 1000))} s` : null,
     s.humanTtft?.n ? `first word (all ${s.humanTtft.n} human turns) p50 ${Math.round((s.humanTtft.p50 ?? 0) / 1000)} s / p90 ${Math.round((s.humanTtft.p90 ?? 0) / 1000)} s` : null,
@@ -807,12 +1177,13 @@ export function auditBriefingLine(s: AuditSummary | null, regressions: string[] 
     s.effortArms?.high?.n && s.effortArms?.max?.n && s.effortArms.high.ttftP50 !== null && s.effortArms.max.ttftP50 !== null
       ? `effort A/B first token high ${Math.round(s.effortArms.high.ttftP50 / 1000)} s (n ${s.effortArms.high.n}) vs max ${Math.round(s.effortArms.max.ttftP50 / 1000)} s (n ${s.effortArms.max.n})`
       : null,
-    s.quality?.n ? `answer quality ${s.quality.mean}/5 (n ${s.quality.n}, ${s.quality.low} low)` : null,
+    s.quality?.n ? `answer quality ${s.quality.mean}/5 (n ${s.quality.n}, ${s.quality.low} low)${topQualityIssues ? ` [issues: ${topQualityIssues}]` : ''}` : null,
     s.leaks ? `${s.leaks} leaked answers` : null,
     s.refusals ? `${s.refusals} refusals` : null,
     s.errors ? `${s.errors} errors` : null,
     s.duplicateAnswers ? `${s.duplicateAnswers} double answers` : null,
     s.verifierCorrections ? `${s.verifierCorrections} chats with verifier convictions` : null,
+    htParts.length ? `harness telemetry (${htParts.join(', ')})` : null,
     painBriefingFragment(s.pain),
   ].filter(Boolean);
   return `Live-chat audit (last ${s.windowHours} h): ${parts.join(' · ')}${regressionBriefingTail(regressions, filing)}`;
@@ -973,7 +1344,9 @@ export function qualityJudgeContextNote(ctx: JudgeContext): string {
   const images = Math.max(0, Math.floor(Number(ctx.images ?? 0)));
   const documents = Math.max(0, Math.floor(Number(ctx.documents ?? 0)));
   const webToolCalls = Math.max(0, Math.floor(Number(ctx.webToolCalls ?? 0)));
-  if (!images && !documents && !ctx.sideRowText?.trim() && webToolCalls < 1) return '';
+  const evidenceToolCalls = Math.max(0, Math.floor(Number(ctx.evidenceToolCalls ?? 0)));
+  const actionAttempted = Math.max(0, Math.floor(Number(ctx.actionToolOutcomes?.attempted ?? 0)));
+  if (!images && !documents && !ctx.sideRowText?.trim() && webToolCalls < 1 && evidenceToolCalls < 1 && actionAttempted < 1) return '';
   const lines: string[] = [];
   if (images > 0) {
     const docNote = documents > 0 ? ` and ${documents} document attachment(s)` : '';
@@ -982,6 +1355,18 @@ export function qualityJudgeContextNote(ctx: JudgeContext): string {
     lines.push(`NOTE: the user message arrived with ${documents} document attachment(s) whose contents you cannot see; the assistant could see them. Score the TEXT answer on its own merits; do not penalize references to attachment content you cannot verify.\n`);
   }
   if (webToolCalls > 0) lines.push(`NOTE: the assistant made ${webToolCalls} live web search/browse tool call(s) during this turn before answering (verified in the transcript; the raw results are not shown to you). It did look the facts up — judge how well the answer uses that evidence rather than whether lookups happened.\n`);
+  if (evidenceToolCalls > 0) lines.push(`NOTE: the assistant also made ${evidenceToolCalls} verified internal evidence tool call(s) during this turn before answering — reads of memory, the knowledge base / files / uploads, canvases, notes, connected apps (mail / drive / GitHub) or a code/data read (verified in the transcript; the raw results are not shown to you). It did look facts up rather than guessing — judge how well the answer uses that evidence, and still score down a time-sensitive claim that reads as a guess.\n`);
+  if (ctx.actionToolOutcomes && actionAttempted > 0) {
+    const a = ctx.actionToolOutcomes;
+    const succeeded = Math.max(0, Math.floor(Number(a.succeeded ?? 0)));
+    const failed = Math.max(0, Math.floor(Number(a.failed ?? 0)));
+    const toolList = a.tools.length ? ` (${a.tools.join(', ')})` : '';
+    if (failed === 0) {
+      lines.push(`NOTE: this turn executed ${actionAttempted} connected-app/platform action tool call(s)${toolList} — ${succeeded} returned results with 0 tool failures (verified in the tool log; you cannot see the raw tool outputs). Do not penalize the answer as ungrounded merely for citing IDs/URLs/confirmations from those executed actions; still judge whether the answer is clear, accurate, and complete.\n`);
+    } else {
+      lines.push(`NOTE: this turn executed ${actionAttempted} connected-app/platform action tool call(s)${toolList}: ${succeeded} succeeded and ${failed} returned an error/refusal (verified in the tool log). If the answer hides or contradicts a tool failure, score it down honestly; if it reported the failure accurately and delivered what succeeded, judge it fairly.\n`);
+    }
+  }
   if (ctx.sideRowText?.trim()) lines.push('NOTE: after this answer the SAME turn delivered a continuation note to the user, appended below — treat it as part of the answer the user received.\n');
   return lines.join('');
 }
@@ -1151,16 +1536,21 @@ export async function comparativeJudgeOnModel(
 
 async function defaultFileTicket(r: Regression, summary: AuditSummary, chatIds: string[]): Promise<string | null> {
   const { fileFeedbackTicket } = await import('../feedback/feedback.service');
+  const regressionFingerprint = regressionFingerprintFor(r, summary);
+  const harnessSignal = (['quick_lane_dead_end', 'schedule_delivery_outcome', 'plain_tool_failure'] as readonly string[]).includes(r.signal)
+    ? r.signal
+    : undefined;
   const res = await fileFeedbackTicket({
     userId: null, type: r.type, title: r.title, priority: r.priority, area: 'framework',
-    description: `${r.detail}\n\nNightly live-chat audit (platform/live-chat-audit.ts) over the last ${summary.windowHours} h of real human turns: ${summary.turns} turns, ${summary.errors} errors, ${summary.duplicateAnswers} double answers, ${summary.verifierCorrections} verifier corrections, ${summary.handbacks} hand-backs, Quick lane ${summary.ranQuick} (${summary.quickTapped} tapped). Sample chat ids (internal): ${chatIds.slice(0, 5).join(', ') || 'n/a'}. No message text is recorded here — read the chats in prod with prodq probes if needed. Re-sighted nightly while the signal persists.`,
-    context: { source: SOURCE, signal: r.signal, sessionId: `${SOURCE}:${r.signal}`, filedBy: SOURCE, chatIds: chatIds.slice(0, 5), summary: { turns: summary.turns, errors: summary.errors, duplicateAnswers: summary.duplicateAnswers, verifierCorrections: summary.verifierCorrections, replay: summary.replay } },
+    description: `${r.detail}\n\nNightly live-chat audit (platform/live-chat-audit.ts) over the last ${summary.windowHours} h of real human turns: ${summary.turns} turns, ${summary.errors} errors, ${summary.duplicateAnswers} double answers, ${summary.verifierCorrections} verifier corrections, ${summary.handbacks} hand-backs, Quick lane ${summary.ranQuick} (${summary.quickTapped} tapped). Sample chat ids (internal): ${chatIds.slice(0, 5).join(', ') || 'n/a'}. No message text is recorded here — inspect the chats if needed. Re-sighted nightly while the signal persists.`,
+    context: { source: SOURCE, signal: r.signal, sessionId: `${SOURCE}:${r.signal}`, filedBy: SOURCE, chatIds: chatIds.slice(0, 5), regressionFingerprint, ...(harnessSignal ? { harnessFailureKind: harnessSignal } : {}), summary: { turns: summary.turns, errors: summary.errors, duplicateAnswers: summary.duplicateAnswers, verifierCorrections: summary.verifierCorrections, replay: summary.replay } },
   });
   if ('error' in res) { logger.warn(`${SOURCE}: ticket not filed (${res.error}): ${res.message}`); return null; }
+  if ('suppressed' in res && res.suppressed) return null;
   return res.ticket?.id ? String(res.ticket.id) : null;
 }
 
-interface RawAnswer { id: string; chatId: string; createdAt: Date; content: string; parts: unknown; metadata: unknown }
+interface RawAnswer { id: string; chatId: string; createdAt: Date; content: string; parts: unknown; metadata: unknown; windowTotal?: number | null; ghostMode?: boolean; isChild?: boolean }
 
 /**
  * Ticket 3ff96116: the judge context for ONE sampled answer — what the user's message carried and what the
@@ -1176,6 +1566,10 @@ async function judgeContextFor(a: { chatId: string; createdAt: Date; parts?: unk
   // row's own parts (same source as chat_search_usage) — before any DB read, so it survives read errors.
   const webToolCalls = countWebGroundingCalls(a.parts);
   if (webToolCalls > 0) out.webToolCalls = webToolCalls;
+  const evidenceToolCalls = countInternalEvidenceCalls(a.parts);
+  if (evidenceToolCalls > 0) out.evidenceToolCalls = evidenceToolCalls;
+  const actions = actionToolOutcomesFromParts(a.parts);
+  if (actions.attempted > 0) out.actionToolOutcomes = actions;
   try {
     const userRow = prior[0] && asRecord(prior[0].metadata).attachments
       ? prior[0]
@@ -1211,20 +1605,45 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
   const now = deps.now ?? new Date();
   const since = new Date(now.getTime() - LIVE_CHAT_AUDIT_WINDOW_MS);
   try {
+    // 24-hour stratified sampling + fail-closed Ghost & child privacy (guests preserved via LEFT JOIN).
+    // Project only (id, createdAt) through the 24h window sort, then PK-join wide blobs for <= 1992 sampled rows.
+    const sampleSalt = now.toISOString().slice(0, 10);
     const rows = await prisma.$queryRaw<RawAnswer[]>`
-      SELECT m."id", m."chatId", m."createdAt", m."content", m."parts", m."metadata"
-      FROM "crossmodel_messages" m
-      JOIN "crossmodel_chats" c ON c."id" = m."chatId"
-      LEFT JOIN "users" bu ON bu."id" = c."userId" AND bu."email" = ${MODEL_BENCH_ACCOUNT_EMAIL}
-      WHERE m."role" = 'assistant'
-        AND m."createdAt" > ${since} AND m."createdAt" <= ${now}
-        AND c."isSupervisor" = false AND c."isProjectSupervisor" = false
-        AND bu."id" IS NULL
-        AND coalesce(c."title", '') NOT LIKE ${MODEL_BENCH_TITLE_PREFIX + '%'}
-        AND m."metadata" -> 'depth' IS NOT NULL
+      WITH eligible AS (
+        SELECT m."id", m."createdAt",
+               COUNT(*) OVER ()::int AS "windowTotal",
+               ROW_NUMBER() OVER (
+                 PARTITION BY date_trunc('hour', m."createdAt")
+                 ORDER BY md5(m."id" || ${sampleSalt})
+               ) AS bucket_rn
+        FROM "crossmodel_messages" m
+        JOIN "crossmodel_chats" c ON c."id" = m."chatId"
+        LEFT JOIN "users" u ON u."id" = c."userId"
+        LEFT JOIN "users" bu ON bu."id" = c."userId" AND bu."email" = ${MODEL_BENCH_ACCOUNT_EMAIL}
+        WHERE m."role" = 'assistant'
+          AND m."createdAt" > ${since} AND m."createdAt" <= ${now}
+          AND c."isSupervisor" = false AND c."isProjectSupervisor" = false
+          AND c."ghostMode" = false
+          AND (u."isChild" IS NULL OR u."isChild" = false)
+          AND coalesce((m."metadata"->>'ghost')::boolean, false) = false
+          AND bu."id" IS NULL
+          AND coalesce(c."title", '') NOT LIKE ${MODEL_BENCH_TITLE_PREFIX + '%'}
+          AND m."metadata" -> 'depth' IS NOT NULL
+      ),
+      sampled AS (
+        SELECT "id", "createdAt", "windowTotal"
+        FROM eligible
+        WHERE bucket_rn <= ${LIVE_CHAT_AUDIT_PER_BUCKET}
+      )
+      SELECT m."id", m."chatId", m."createdAt", m."content", m."parts", m."metadata", s."windowTotal"
+      FROM sampled s
+      JOIN "crossmodel_messages" m ON m."id" = s."id"
       ORDER BY m."createdAt" ASC
       LIMIT ${LIVE_CHAT_AUDIT_MAX_ROWS}`;
-    const answers = rows.filter((r) => isAuditableAnswer(r.metadata));
+    const totalWindowTurnsRaw = rows.length && typeof rows[0]?.windowTotal === 'number' && Number.isFinite(rows[0].windowTotal)
+      ? rows[0].windowTotal
+      : undefined;
+    const answers = rows.filter((r) => !r.ghostMode && !r.isChild && !isGhostOrChildMetadata(r.metadata) && isAuditableAnswer(r.metadata));
     const ids = answers.map((a) => a.id);
     const fb = ids.length
       ? await prisma.messageFeedback.findMany({ where: { messageId: { in: ids } }, select: { messageId: true, type: true } }).catch(() => [])
@@ -1241,14 +1660,19 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
     const dup = await prisma.$queryRaw<Array<{ chatId: string }>>`
       SELECT u."chatId" FROM "crossmodel_messages" u
       JOIN "crossmodel_chats" c ON c."id" = u."chatId"
+      LEFT JOIN "users" usr ON usr."id" = c."userId"
       LEFT JOIN "users" bu ON bu."id" = c."userId" AND bu."email" = ${MODEL_BENCH_ACCOUNT_EMAIL}
       WHERE u."role" = 'user' AND u."createdAt" > ${since} AND u."createdAt" <= ${now}
         AND c."isSupervisor" = false AND c."isProjectSupervisor" = false
+        AND c."ghostMode" = false
+        AND (usr."isChild" IS NULL OR usr."isChild" = false)
         AND bu."id" IS NULL
         AND coalesce(c."title", '') NOT LIKE ${MODEL_BENCH_TITLE_PREFIX + '%'}
         AND coalesce(u."metadata"->>'origin', 'user') = 'user'
+        AND coalesce((u."metadata"->>'ghost')::boolean, false) = false
         AND (SELECT count(*) FROM "crossmodel_messages" a
              WHERE a."chatId" = u."chatId" AND a."role" = 'assistant' AND a."createdAt" > u."createdAt"
+               AND coalesce((a."metadata"->>'ghost')::boolean, false) = false
                AND a."createdAt" < coalesce((SELECT min(n."createdAt") FROM "crossmodel_messages" n WHERE n."chatId" = u."chatId" AND n."role" = 'user' AND n."createdAt" > u."createdAt"), ${now})
                AND coalesce(a."metadata"->>'kind', '') NOT IN ('deeper_findings','continuation_result','deliverable_handoff','control_note','check_addendum','council_addendum','session_status','project_status','owner_briefing')
                AND (a."metadata"->>'origin' = 'user' OR a."metadata"->'depth' IS NOT NULL)
@@ -1257,10 +1681,14 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
     const verifierCorrectionRows = await prisma.$queryRaw<Array<{ chatId: string }>>`
       SELECT m."chatId" FROM "crossmodel_messages" m
       JOIN "crossmodel_chats" c ON c."id" = m."chatId"
+      LEFT JOIN "users" usr ON usr."id" = c."userId"
       LEFT JOIN "users" bu ON bu."id" = c."userId" AND bu."email" = ${MODEL_BENCH_ACCOUNT_EMAIL}
       WHERE m."role" = 'assistant' AND m."createdAt" > ${since} AND m."createdAt" <= ${now}
         AND m."metadata"->>'verifier' = 'action-verifier'
         AND c."isSupervisor" = false AND c."isProjectSupervisor" = false
+        AND c."ghostMode" = false
+        AND (usr."isChild" IS NULL OR usr."isChild" = false)
+        AND coalesce((m."metadata"->>'ghost')::boolean, false) = false
         AND bu."id" IS NULL
         AND coalesce(c."title", '') NOT LIKE ${MODEL_BENCH_TITLE_PREFIX + '%'}
       LIMIT 200`.catch(() => [] as Array<{ chatId: string }>);
@@ -1281,8 +1709,13 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
              (coalesce(c."isSupervisor", false) OR coalesce(c."isProjectSupervisor", false)) AS supervisor
       FROM "loop_metrics" u
       LEFT JOIN "crossmodel_chats" c ON c."id" = u."sessionId"
+      LEFT JOIN "users" usr ON usr."id" = c."userId"
       WHERE u."kind" = 'ux_ttft' AND u."createdAt" > ${since} AND u."createdAt" <= ${now}
         AND coalesce((u."meta"->>'synthetic')::boolean, false) = false
+        AND coalesce((u."meta"->>'ghost')::boolean, false) = false
+        AND coalesce((u."meta"->>'ghostMode')::boolean, false) = false
+        AND coalesce((u."meta"->>'isChild')::boolean, false) = false
+        AND (c."id" IS NULL OR (c."ghostMode" = false AND (usr."isChild" IS NULL OR usr."isChild" = false)))
       LIMIT 5000`.catch(() => [] as Array<{ sessionId: string | null; value: number | null; guest: string | null; no_chunk: string | null; supervisor: boolean | null }>);
     const humanTtft = ttftRows.length
       ? humanTtftFromRows(ttftRows.map((r) => ({ sessionId: r.sessionId, value: r.value === null ? null : Number(r.value), guest: r.guest === 'true', noChunk: r.no_chunk === 'true', supervisor: r.supervisor === true })))
@@ -1303,13 +1736,16 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
     const replays: ReplayResult[] = [];
     for (let i = 0; i < sample.length; i += 1) {
       const a = sample[i];
+      // Defense-in-depth fail-closed privacy guard: never send Ghost or child chat content to any cloud LLM judge.
+      if (a.ghostMode === true || a.isChild === true || isGhostOrChildMetadata(a.metadata)) continue;
       const prior = await prisma.crossModelMessage.findMany({
         where: { chatId: a.chatId, role: 'user', createdAt: { lt: a.createdAt } },
         orderBy: { createdAt: 'desc' }, take: 3, select: { content: true, metadata: true, createdAt: true },
       }).catch(() => [] as Array<{ content: string; metadata?: unknown; createdAt?: Date }>);
+      if (isGhostOrChildMetadata(prior[0]?.metadata)) continue;
       const message = String(prior[0]?.content ?? '');
       if (!message.trim()) continue;
-      const earlier = prior.slice(1).map((p) => String(p.content ?? '')).reverse();
+      const earlier = prior.slice(1).filter((p) => !isGhostOrChildMetadata(p.metadata)).map((p) => String(p.content ?? '')).reverse();
       // Ticket 4c3f2a5c: reconstruct the state the LIVE ask carried (the replay was attachment-blind,
       // turn_in_chat = the ≤2 prior window instead of the true count, and never sent
       // previous_answer_lane — prod probe 1ca1a5af measured these as the FALSE-drift causes).
@@ -1392,6 +1828,21 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
       })))
       : null;
 
+    // Sparse harness telemetry: read AFTER routerRows so positional $queryRaw mocks stay aligned.
+    const harnessRows = await prisma.$queryRaw<Array<HarnessTelemetryRow>>`
+      SELECT u."kind", u."sessionId", u."meta"
+      FROM "loop_metrics" u
+      LEFT JOIN "crossmodel_chats" c ON c."id" = u."sessionId"
+      LEFT JOIN "users" usr ON usr."id" = c."userId"
+      WHERE u."kind" IN ('plain_tool_failure', 'schedule_delivery_outcome', 'quick_lane_dead_end', 'chat_intent_miss')
+        AND u."createdAt" > ${since} AND u."createdAt" <= ${now}
+        AND coalesce((u."meta"->>'ghost')::boolean, false) = false
+        AND coalesce((u."meta"->>'ghostMode')::boolean, false) = false
+        AND coalesce((u."meta"->>'isChild')::boolean, false) = false
+        AND (c."id" IS NULL OR (c."ghostMode" = false AND (usr."isChild" IS NULL OR usr."isChild" = false)))
+      LIMIT 2000`.catch(() => [] as Array<HarnessTelemetryRow>);
+    const harnessTelemetry = harnessRows.length ? summarizeHarnessTelemetry(harnessRows) : null;
+
     // ── all-user PAIN leg (owner ask 2026-11-08) ──────────────────────────
     // The ONLY leg that reads the user's own verdict instead of our judge. Population: the
     // message_feedback rows digby.controller.ts writes on every thumbs_down / report, over
@@ -1418,36 +1869,49 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
     if (!liveChatAuditPainDisabled()) {
       try {
         const painRows = await prisma.messageFeedback.findMany({
-          where: { type: { in: ['thumbs_down', 'report'] }, createdAt: { gt: since, lte: now } },
+          where: {
+            type: { in: ['thumbs_down', 'report'] },
+            createdAt: { gt: since, lte: now },
+            AND: [
+              { OR: [{ userId: null }, { user: { isChild: false } }] },
+              { OR: [{ messageId: null }, { message: { chat: { ghostMode: false, user: { isChild: false } } } }] },
+            ],
+          },
           select: { chatId: true, type: true, reason: true },
           take: 2000,
         });
-        let anchoredChatIds: Set<string> | null = null;
+        let anchoredChatIds: Set<string> = new Set();
         try {
           const ids = [...new Set(painRows.map((r) => r.chatId).filter((id): id is string => typeof id === 'string' && !!id))];
           if (ids.length) {
-            // The anchor predicate, three typed read-only probes over the window's ids. Each
-            // returns `chatId` ONLY — never a title, never message text, and the userId leg is a
-            // PREDICATE (`not: null`), never a selected column, so no identity value is read.
-            const [chatRows, msgRows, userRows] = await Promise.all([
-              prisma.crossModelChat.findMany({ where: { id: { in: ids } }, select: { id: true } }),
-              prisma.crossModelMessage.findMany({ where: { chatId: { in: ids } }, select: { chatId: true }, distinct: ['chatId'] }),
-              prisma.messageFeedback.findMany({ where: { chatId: { in: ids }, userId: { not: null } }, select: { chatId: true }, distinct: ['chatId'] }),
+            // Fail-closed privacy & attributability gate: resolve EVERY chatId against crossModelChat
+            // (ghostMode: false, user: { isChild: false }). Never let messageId: null, userId: null,
+            // or a failed lookup admit Ghost, child, or unknown chatIds into pain counts or tickets.
+            const [chatRows, msgRows] = await Promise.all([
+              prisma.crossModelChat.findMany({
+                where: { id: { in: ids }, ghostMode: false, user: { isChild: false } },
+                select: { id: true },
+              }),
+              prisma.crossModelMessage.findMany({
+                where: { chatId: { in: ids }, chat: { ghostMode: false, user: { isChild: false } } },
+                select: { chatId: true },
+                distinct: ['chatId'],
+              }),
             ]);
+            const safeChatIds = new Set<string>(chatRows.map((c) => String(c.id)));
             anchoredChatIds = new Set<string>([
-              ...chatRows.map((c) => String(c.id)),
-              ...msgRows.map((m) => String(m.chatId)),
-              ...userRows.map((u) => String(u.chatId)),
+              ...safeChatIds,
+              ...msgRows.map((m) => String(m.chatId)).filter((id) => safeChatIds.has(id)),
             ]);
-          } else {
-            anchoredChatIds = new Set();
           }
-        } catch { anchoredChatIds = null; /* fail-open — an unreadable anchor read must not hide real pain */ }
+        } catch {
+          anchoredChatIds = new Set(); /* fail-closed privacy: never admit unverified Ghost/child chatIds */
+        }
         pain = summarizePain(painRows, { anchoredChatIds });
       } catch { pain = null; /* fail-open — an unreadable feedback table must not silence the audit */ }
     }
 
-    const summary = summarizeAudit(signals, { duplicateAnswers: dup.length, verifierCorrections: verifierRows.length, replays, quality: qualities, humanTtft, router: routerHealth, pain });
+    const summary = summarizeAudit(signals, { duplicateAnswers: dup.length, verifierCorrections: verifierRows.length, replays, quality: qualities, humanTtft, router: routerHealth, pain, ...(totalWindowTurnsRaw !== undefined ? { totalWindowTurns: totalWindowTurnsRaw } : {}), ...(harnessTelemetry ? { harnessTelemetry } : {}) });
     const baselineRows = await prisma.loopMetric.findMany({
       where: { kind: LIVE_CHAT_AUDIT_KIND, createdAt: { lt: since, gt: new Date(since.getTime() - 8 * LIVE_CHAT_AUDIT_WINDOW_MS) } },
       orderBy: { createdAt: 'desc' }, take: 7, select: { meta: true },
@@ -1463,7 +1927,11 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
       if (signal === 'handbacks') return answers.filter((_, i) => signals[i].handback).map((a) => a.chatId);
       if (signal === 'answer_leaks') return answers.filter((_, i) => signals[i].leak).map((a) => a.chatId);
       if (signal === 'answer_refusals') return answers.filter((_, i) => signals[i].refusal).map((a) => a.chatId);
-      if (signal === 'answer_quality') return qualities.filter((q) => (q.score ?? 5) <= 2).map((q) => q.chatId);
+      if (signal === 'answer_quality') return qualities.filter((q) => (q.score ?? 5) <= 2 || SEVERE_QUALITY_ISSUES.has(q.issue)).map((q) => q.chatId);
+      if (signal === 'plain_tool_failure') return harnessTelemetry?.plainToolFailure.chatIds ?? [];
+      if (signal === 'schedule_delivery_outcome') return harnessTelemetry?.scheduleDeliveryOutcome.chatIds ?? [];
+      if (signal === 'quick_lane_dead_end') return harnessTelemetry?.quickLaneDeadEnd.chatIds ?? [];
+      if (signal === 'chat_intent_miss') return harnessTelemetry?.chatIntentMiss.chatIds ?? [];
       if (signal === 'quick_tapped') return answers.filter((_, i) => signals[i].ranQuick && signals[i].escalated).map((a) => a.chatId);
       if (signal === 'ttft_absolute') return humanTtft?.slowest ?? [];
       // All-user PAIN: the survey keeps DISTINCT chat ids; the filing path truncates them to a

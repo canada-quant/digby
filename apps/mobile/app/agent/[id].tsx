@@ -7,7 +7,8 @@
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, RefreshControl, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, RefreshControl, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { ApiError, type AgentActivityItem, type AgentFinding, type NamedAgentDetail } from '@digby/api';
 import { useAuth } from '../../lib/auth-context';
@@ -15,7 +16,9 @@ import { useTheme } from '../../lib/theme';
 import { useLocale, useT } from '../../lib/i18n';
 import { relativeTime, shortDateTime } from '../../lib/format';
 import { useOnline } from '../../lib/network';
-import { useOnForeground } from '../../lib/app-sync';
+import { computeStackHeaderKeyboardOffset } from '../../lib/keyboard-avoidance';
+import { useOnForeground, useOnTaskBoardChanged, emitTaskBoardChanged } from '../../lib/app-sync';
+import { isAccountWatchSentinel } from '../../lib/action-feed-helpers';
 import { togglePinned } from '../../lib/pinned-agents';
 import { readPinnedAgents, refreshWidgets, savePinnedAgents } from '../../lib/widget-sync';
 import { Button, CenteredState, Chip, OfflineBanner } from '../../components/ui';
@@ -24,14 +27,18 @@ type Tab = 'activity' | 'findings';
 
 export default function AgentDetail() {
   const { id, tab: tabParam } = useLocalSearchParams<{ id: string; tab?: string }>();
-  const { agents, api } = useAuth();
+  const { agents, taskBoard, api } = useAuth();
   const router = useRouter();
   const navigation = useNavigation();
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const { width: winWidth, height: winHeight } = useWindowDimensions();
   const t = useT('agents');
+  const th = useT('home');
   const tc = useT('common');
   const locale = useLocale();
   const online = useOnline();
+  const [openingFindingId, setOpeningFindingId] = useState<string | null>(null);
 
   const [agent, setAgent] = useState<NamedAgentDetail | null>(null);
   const [loadError, setLoadError] = useState<string | undefined>();
@@ -95,6 +102,12 @@ export default function AgentDetail() {
     }, [id, tab])
   );
   useOnForeground(() => void loadAll());
+  useOnTaskBoardChanged((findingId, status) => {
+    if (findingId && (!status || status !== 'open')) {
+      setFindings((prev) => (prev ? prev.filter((x) => x.id !== findingId) : prev));
+    }
+    if (tab === 'findings') void loadList('findings');
+  });
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -149,9 +162,25 @@ export default function AgentDetail() {
     try {
       await agents.updateFinding(id, f.id, status === 'snoozed' ? { status, snoozeHours: 24 } : { status });
       setFindings((prev) => (prev ?? []).filter((x) => x.id !== f.id));
+      emitTaskBoardChanged(f.id, status);
       void refreshWidgets(api);
     } catch {
       Alert.alert(tc('errorTitle'), t('findingActionFailed'));
+    }
+  };
+
+  const openFindingChat = async (f: AgentFinding) => {
+    if (openingFindingId) return;
+    setOpeningFindingId(f.id);
+    try {
+      const res = await taskBoard.openFindingChat(f.id);
+      if (res?.chatId) {
+        router.push(`/chat/${encodeURIComponent(res.chatId)}`);
+      }
+    } catch {
+      Alert.alert(tc('errorTitle'), t('findingActionFailed'));
+    } finally {
+      setOpeningFindingId(null);
     }
   };
 
@@ -172,7 +201,9 @@ export default function AgentDetail() {
           <Chip label={agent.running ? t('running') : statusText} tone={active ? 'accent' : 'warning'} />
           {agent.waitingCount ? <Chip label={t('waiting', { count: agent.waitingCount })} tone="danger" /> : null}
         </View>
-        {agent.description ? <Text style={[styles.body, { color: colors.textMuted }]}>{agent.description}</Text> : null}
+        {agent.description && !isAccountWatchSentinel(agent.description) ? (
+          <Text style={[styles.body, { color: colors.textMuted }]}>{agent.description}</Text>
+        ) : null}
         <View style={styles.actions}>
           <Button
             label={active ? t('pause') : t('resume')}
@@ -245,24 +276,45 @@ export default function AgentDetail() {
     </Pressable>
   );
 
-  const renderFinding = ({ item }: { item: AgentFinding }) => (
-    <View style={[styles.item, { borderBottomColor: colors.border }]}>
-      <Chip label={kindLabel(item.kind)} />
-      <Text style={[styles.itemTitle, { color: colors.text }]}>{item.title}</Text>
-      {item.summary ? <Text style={[styles.body, { color: colors.textMuted }]}>{item.summary}</Text> : null}
-      {item.dueAt ? <Text style={[styles.meta, { color: colors.warning }]}>{t('findingDue', { when: shortDateTime(item.dueAt, locale) ?? '' })}</Text> : null}
-      <View style={styles.actions}>
-        <Button label={t('findingDone')} variant="secondary" onPress={() => void actOnFinding(item, 'done')} accessibilityLabel={`${t('findingDone')}: ${item.title}`} />
-        <Button label={t('findingSnooze')} variant="ghost" onPress={() => void actOnFinding(item, 'snoozed')} accessibilityLabel={`${t('findingSnooze')}: ${item.title}`} />
-        <Button label={t('findingDismiss')} variant="ghost" onPress={() => void actOnFinding(item, 'dismissed')} accessibilityLabel={`${t('findingDismiss')}: ${item.title}`} />
+  const renderFinding = ({ item }: { item: AgentFinding }) => {
+    const hasThread =
+      Boolean(item.action && typeof item.action === 'object' && typeof (item.action as Record<string, unknown>).threadChatId === 'string');
+    return (
+      <View style={[styles.item, { borderBottomColor: colors.border }]}>
+        <Chip label={kindLabel(item.kind)} />
+        <Pressable onPress={() => void openFindingChat(item)} accessibilityRole="button" accessibilityLabel={item.title}>
+          <Text style={[styles.itemTitle, { color: colors.text }]}>{item.title}</Text>
+        </Pressable>
+        {item.summary ? <Text style={[styles.body, { color: colors.textMuted }]}>{item.summary}</Text> : null}
+        {item.dueAt ? <Text style={[styles.meta, { color: colors.warning }]}>{t('findingDue', { when: shortDateTime(item.dueAt, locale) ?? '' })}</Text> : null}
+        <View style={styles.actions}>
+          <Button
+            label={hasThread ? th('actionFeedResumeChat') : th('actionFeedStartChat')}
+            onPress={() => void openFindingChat(item)}
+            busy={openingFindingId === item.id}
+            disabled={!online}
+            accessibilityLabel={`${hasThread ? th('actionFeedResumeChat') : th('actionFeedStartChat')}: ${item.title}`}
+          />
+          <Button label={t('findingDone')} variant="secondary" onPress={() => void actOnFinding(item, 'done')} accessibilityLabel={`${t('findingDone')}: ${item.title}`} />
+          <Button label={t('findingSnooze')} variant="ghost" onPress={() => void actOnFinding(item, 'snoozed')} accessibilityLabel={`${t('findingSnooze')}: ${item.title}`} />
+          <Button label={t('findingDismiss')} variant="ghost" onPress={() => void actOnFinding(item, 'dismissed')} accessibilityLabel={`${t('findingDismiss')}: ${item.title}`} />
+        </View>
       </View>
-    </View>
-  );
+    );
+  };
 
   const refresh = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />;
 
+  const keyboardOffset = computeStackHeaderKeyboardOffset({
+    platform: Platform.OS,
+    topInset: insets.top,
+    width: winWidth,
+    height: winHeight,
+    isPad: Platform.OS === 'ios' && Platform.isPad,
+  });
+
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={90}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior="padding" keyboardVerticalOffset={keyboardOffset}>
       <OfflineBanner visible={!online} />
       {tab === 'activity' ? (
         <FlatList
@@ -274,7 +326,7 @@ export default function AgentDetail() {
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
           ListEmptyComponent={activity === null ? <CenteredState loading /> : <CenteredState body={t('activityEmpty')} />}
-          ListFooterComponent={cursor ? <Button label={tc('loadMore')} variant="ghost" onPress={() => void loadList('activity', true)} /> : null}
+          ListFooterComponent={cursor ? <Button label={tc('loadMore')} variant="ghost" onPress={() => void loadList('activity', true)} /> : undefined}
         />
       ) : (
         <FlatList

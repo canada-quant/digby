@@ -56,8 +56,8 @@ export const MODEL_BENCH_STORE_NS: string[] = ['instance', 'model-bench'];
 export const MODEL_BENCH_STORE_KEY = 'scorecard';
 /** Chat-title prefix the bench writes and the ingest selects on: `model-bench <runId> q<idx> <spec>[ k:<kind>]`. */
 export const MODEL_BENCH_TITLE_PREFIX = 'model-bench';
-/** The one account the bench may run on (AGENTS.md "Canonical prod test account" — never a real user). */
-export const MODEL_BENCH_ACCOUNT_EMAIL = 'claudebot@digby.ai';
+/** Synthetic default account email used by offline benchmark runs (never a real user). */
+export const MODEL_BENCH_ACCOUNT_EMAIL = 'bench@example.test';
 export const MODEL_BENCH_ALL_LANE = 'all';
 export const MODEL_BENCH_NO_LANE = 'none';
 export const MODEL_BENCH_UPDATED_BY = 'model-bench-ingest';

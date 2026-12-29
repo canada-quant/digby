@@ -19,6 +19,7 @@ jest.mock('../../utils/logger', () => ({
 
 const mockPrisma: any = {
   crossModelChat: { findFirst: jest.fn(), findMany: jest.fn() },
+  crossModelMessage: { findFirst: jest.fn(), create: jest.fn() },
 };
 jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
@@ -30,8 +31,12 @@ jest.mock('./coding/question-registry', () => ({
 }));
 
 const mockReadPending: jest.Mock = jest.fn(async () => new Map());
+const mockClaimQuestionResolution: jest.Mock = jest.fn(async () => true);
+const mockClearConfirmPending: jest.Mock = jest.fn(async () => undefined);
 jest.mock('./confirm-pending', () => ({
   readConfirmPendingForChats: (...a: any[]) => mockReadPending(...a),
+  claimQuestionResolution: (...a: any[]) => mockClaimQuestionResolution(...a),
+  clearConfirmPending: (...a: any[]) => mockClearConfirmPending(...a),
 }));
 
 // Cross-instance seam (dynamically imported on a local-registry miss): the Redis
@@ -121,6 +126,8 @@ beforeEach(() => {
   mockQuestionSession.mockReturnValue('c1');
   mockResolveAnswer.mockReturnValue(true);
   mockReadPending.mockResolvedValue(new Map()); // clearAllMocks keeps prior mockResolvedValue — reset the default
+  mockClaimQuestionResolution.mockResolvedValue(true);
+  mockClearConfirmPending.mockResolvedValue(undefined);
   mockListPending.mockResolvedValue([]);
   mockListExpired.mockResolvedValue([]);
   mockResolvePending.mockResolvedValue(true);
@@ -153,14 +160,27 @@ describe('postChatQuestion', () => {
     expect(res.body).toEqual({ success: false, error: 'unknown_or_expired' });
   });
 
-  it('cross-instance: local registry miss + Redis pending key for THIS chat → mailbox publish + success', async () => {
+  it('cross-instance: local registry miss + Redis pending key for THIS chat → mailbox publish + immediate clearConfirmPending + success', async () => {
     mockQuestionSession.mockReturnValue(null); // run lives on the peer web instance
     mockGetPendingSession.mockResolvedValue('c1');
     const res = mkRes();
     await controller.postChatQuestion(mkReq(), res);
     expect(mockResolveAnswer).not.toHaveBeenCalled(); // nothing local to resolve
+    expect(mockClaimQuestionResolution).toHaveBeenCalledWith('q-1');
+    expect(mockClearConfirmPending).toHaveBeenCalledWith('c1', 'q-1');
     expect(mockPublishResolution).toHaveBeenCalledWith('c1', 'q-1', 'use staging');
     expect(res.body).toEqual({ success: true });
+  });
+
+  it('Wave 9A P0 #3: cross-instance card click returns unknown_or_expired without publishing when message-as-answer already claimed the question', async () => {
+    mockQuestionSession.mockReturnValue(null);
+    mockGetPendingSession.mockResolvedValue('c1');
+    mockClaimQuestionResolution.mockResolvedValueOnce(false);
+    const res = mkRes();
+    await controller.postChatQuestion(mkReq(), res);
+    expect(mockPublishResolution).not.toHaveBeenCalled();
+    expect(mockClearConfirmPending).not.toHaveBeenCalled();
+    expect(res.body).toEqual({ success: false, error: 'unknown_or_expired' });
   });
 
   it('cross-instance: Redis pending key belongs to ANOTHER chat → unknown, nothing published', async () => {
@@ -676,5 +696,42 @@ describe('postOwnerQuestionAnswer / postOwnerQuestionDismiss (ticket 7705fec2 �
     const res2 = mkRes();
     await controller.postOwnerQuestionDismiss(mkReq({ params: { id: 'oq_1' }, user: undefined }), res2);
     expect(res2.statusCode).toBe(401);
+  });
+});
+
+describe('postChatQuestion — structured batched { answers } payload', () => {
+  it('formats batched { answers } via formatAskUserBatchAnswers and persists metadata.answers', async () => {
+    mockPrisma.crossModelChat.findFirst.mockResolvedValue({ id: 'c1' });
+    mockPrisma.crossModelMessage.findFirst.mockResolvedValue(null);
+    mockQuestionSession.mockReturnValue('c1');
+    mockResolveAnswer.mockReturnValue(true);
+    mockReadPending.mockResolvedValue(new Map([['c1', {
+      kind: 'question',
+      id: 'q-batch',
+      question: 'Audience: Who is it for? | Style: Which look?',
+      options: [],
+      questions: [
+        { id: 'audience', header: 'Audience', question: 'Who is it for?', labels: ['Developers'], details: [{ label: 'Developers' }], multiSelect: false },
+        { id: 'formats', header: 'Formats', question: 'Which formats?', labels: ['PDF', 'PNG'], details: [{ label: 'PDF' }, { label: 'PNG' }], multiSelect: true },
+      ],
+      ts: 1000,
+    }]]));
+
+    const res = mkRes();
+    await controller.postChatQuestion(
+      mkReq({
+        params: { chatId: 'c1', questionId: 'q-batch' },
+        body: { answers: { audience: 'Developers', formats: ['PDF', 'PNG'] } },
+      }),
+      res,
+    );
+
+    expect(res.body).toEqual({ success: true });
+    expect(mockResolveAnswer).toHaveBeenCalledWith(
+      'q-batch',
+      '- Audience (Who is it for?): Developers\n- Formats (Which formats?): PDF, PNG',
+    );
+    const created = mockPrisma.crossModelMessage.create.mock.calls.at(-1)?.[0]?.data;
+    expect(created?.metadata?.answers).toEqual({ audience: 'Developers', formats: ['PDF', 'PNG'] });
   });
 });

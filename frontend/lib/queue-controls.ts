@@ -23,6 +23,15 @@
 
 import { enCA } from './i18n/catalogs/en-CA';
 
+/** Resolved durable attachment metadata on a queued user message. */
+export interface QueuedItemAttachment {
+  type?: string;
+  filename: string;
+  mimeType?: string;
+  uploadId?: string;
+  fileId?: string;
+}
+
 /** One of the caller's own queued messages, in drain order (server truth). */
 export interface QueuedItem {
   /** pending_chat_messages id — the handle the control endpoints take. */
@@ -32,6 +41,7 @@ export interface QueuedItem {
   content: string;
   createdAt: string;
   attachmentCount: number;
+  attachments?: QueuedItemAttachment[];
 }
 
 /** Server refusal codes (backend digby.controller applyQueueControl). */

@@ -507,6 +507,8 @@ describe('durable cron wiring (Phase 3)', () => {
     ['memory-archive-retention', 86400],
     // 2026-10-20 memory wave: the scheduled learnings-index dream (DB + utility model, daily).
     ['learnings-dream', 86400],
+    // Automatic non-destructive User-Skill Curator overlap & stale sweep (daily).
+    ['skill-curator', 86400],
     // MERGE-INTENT-AWAIT (2026-10-20): the 2-min merge-intent + condition-wake pass (kill switches read inside).
     ['merge-intents', 120],
     // ENG-17: continuous training-trajectory capture to the rolling LOCAL dataset (a no-op until the admin turns it on).
@@ -519,8 +521,12 @@ describe('durable cron wiring (Phase 3)', () => {
     ['work-sync', 300],
     // Inbound IMAP email poller (no-op unless DIGBY_IMAP_* is configured).
     ['inbound-email-imap', 60],
+    // Zero-ingress Signal poller via signal-cli-rest-api (no-op unless configured without push webhook).
+    ['inbound-signal-poll', 30],
     // Real-time event watch auto-renewal (Gmail Pub/Sub + Google Calendar watches).
     ['event-watch-renew', 900],
+    // Account-level ambient mail, calendar & personal context watch.
+    ['ambient-watch', 600],
   ];
 
   it('registers all sixteen jobs at boot and starts the cron loop with their handlers', async () => {
@@ -582,7 +588,7 @@ describe('durable cron wiring (Phase 3)', () => {
       expect(claimable).not.toContain(id);
     }
     // DB-only sweeps (the agent-run reaper included — it never touches disk) stay claimable on the cron-only box.
-    for (const id of ['agent-run-reaper', 'agent-events-retention', 'attention-watchdog', 'project-status', 'session-status', 'project-digest', 'premise-check', 'ticket-drain', 'strike-adjudication', 'memory-dream', 'branch-janitor', 'memory-embed-backfill']) {
+    for (const id of ['agent-run-reaper', 'agent-events-retention', 'attention-watchdog', 'project-status', 'session-status', 'project-digest', 'premise-check', 'ticket-drain', 'strike-adjudication', 'memory-dream', 'skill-curator', 'branch-janitor', 'memory-embed-backfill']) {
       expect(registered).toContain(id);
       expect(claimable).toContain(id);
     }
@@ -756,6 +762,27 @@ describe('durable cron wiring (Phase 3)', () => {
     expect(mockCronLoopStop).not.toHaveBeenCalled();
     await w.stop();
     expect(mockCronLoopStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('drain() awaits cronLoop.stopAndDrain(30_000) before returning (0-slot cron-only worker safety)', async () => {
+    let releaseCron!: () => void;
+    const stopAndDrain = jest.fn(() => new Promise<void>((r) => { releaseCron = r; }));
+    mockStartCronLoop.mockReturnValueOnce({ stop: mockCronLoopStop, stopAndDrain });
+    mockClaimNextRun.mockResolvedValue(null);
+
+    const w = startWorker({ tickMs: 60_000, concurrency: 0 });
+    await settle();
+
+    let drainFinished = false;
+    const drainP = w.drain({ pollMs: 5 }).then((res) => { drainFinished = true; return res; });
+    await settle(25);
+    expect(stopAndDrain).toHaveBeenCalledWith(30_000);
+    expect(drainFinished).toBe(false); // still waiting on in-flight cron
+
+    releaseCron();
+    const res = await drainP;
+    expect(drainFinished).toBe(true);
+    expect(res).toMatchObject({ drained: 0, interrupted: 0 });
   });
 });
 

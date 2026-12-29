@@ -22,11 +22,15 @@
 
 import axios from 'axios';
 import logger from '../../../utils/logger';
+import { isResponseFormatRejectionError } from '../../../utils/response-format';
+import { isContentSafetyVerdict } from '../../../utils/content-safety-verdict';
+import { logHandled } from '../../../utils/log-level';
 import {
   ProviderConfig, THINKING_OFF_EXTRA, DEEPSEEK_THINKING_OFF_EXTRA, DASHSCOPE_THINKING_OFF_EXTRA,
   isDeepSeekBuiltInProvider, isDashScopeQwenBuiltInProvider, fastSeatQwenThinkingOffDisabled,
   latchReasoningEffort, nextReasoningEffortAfterRejection, reasoningEffortLatch,
 } from './coding-model';
+import { executeWithProviderKeyPool, providerAuthHeaders } from './provider-key-pool';
 import { assertSovereignProviderAllowed } from '../platform/sovereign-strict';
 
 export interface NonStreamingAnswer {
@@ -189,7 +193,8 @@ export async function postNonStreamingCompletion(
     const capped = effortCapLatches.get(effortCapKey(p));
     if (capped && capped !== 'none') payload = { ...payload, reasoning_effort: capped };
   }
-  const headers = { ...(p.apiKey ? { Authorization: `Bearer ${p.apiKey}` } : {}), 'Content-Type': 'application/json' };
+  const poolId = `${p.url}::${p.envKey || p.label}`;
+  const headers = providerAuthHeaders(p.apiKey, poolId, { 'Content-Type': 'application/json' });
   const latchKey = `${p.url}::${p.model}`;
   const tryOff = isCustomEndpoint(p) && !('chat_template_kwargs' in payload) && !thinkingOffRejected.has(latchKey);
   if (tryOff) {
@@ -197,6 +202,16 @@ export async function postNonStreamingCompletion(
       return await postWithEffortLadder(p, { ...payload, ...THINKING_OFF_EXTRA }, headers, opts.timeout);
     } catch (err: any) {
       const status = err?.response?.status;
+      const rawErrBody = typeof err?.response?.data === 'string'
+        ? err.response.data
+        : (err?.response?.data ? JSON.stringify(err.response.data) : '');
+      if (isContentSafetyVerdict(providerErrorDetail(err), rawErrBody)) {
+        logger.info(`helper-completion: ${p.model} (${p.label}) answered HTTP ${status} WITH the thinking-off directive — a content-safety verdict on the request's content, not a directive verdict; not latching and not retrying`, { source: 'helper-completion' });
+        throw err;
+      }
+      if ('response_format' in payload && isResponseFormatRejectionError(err)) {
+        throw err;
+      }
       // 2026-11-16 (title-outage root cause): ONLY a directive VERDICT latches.
       // A 429 (rate limit) rejects the REQUEST, not the param — latching on it
       // permanently re-enabled thinking for a model whose directive works fine.
@@ -262,16 +277,36 @@ async function postWithEffortLadder(
   headers: Record<string, string>,
   timeout: number,
 ): Promise<any> {
+  const poolId = `${p.url}::${p.envKey || p.label}`;
   let body = payload;
   let fixes = 0;
   for (;;) {
     try {
       assertSovereignProviderAllowed(p, 'postNonStreamingCompletion');
-      return await axios.post(p.url, body, { headers, timeout });
+      return await executeWithProviderKeyPool(
+        {
+          poolId,
+          rawKeys: p.apiKey,
+          onFailover: ({ fingerprint, status }) => {
+            logHandled(
+              `helper-completion: key ${fingerprint} returned ${status} on ${p.label}; failing over to next key in pool`,
+              { source: 'helper-completion', status, provider: p.label },
+            );
+          },
+        },
+        (key) => axios.post(p.url, body, {
+          headers: { ...headers, ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+          timeout,
+        }),
+      );
     } catch (err: any) {
       if (err?.response?.status !== 400 || fixes >= 2) throw err;
       const detail = providerErrorDetail(err);
       if (!detail) throw err;
+      const rawVerdictBody = typeof err?.response?.data === 'string'
+        ? err.response.data
+        : (err?.response?.data ? JSON.stringify(err.response.data) : '');
+      if (isContentSafetyVerdict(detail, rawVerdictBody)) throw err;
       const sent = body.reasoning_effort as string | undefined;
       const next = nextReasoningEffortAfterRejection(sent, detail);
       if (!next) throw err;

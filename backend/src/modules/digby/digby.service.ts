@@ -750,14 +750,45 @@ export class DigbyService {
       },
     });
 
+    type PendingRowRaw = { id: string; userId?: string | null; content: string; mode?: string | null; uploadIds?: unknown; createdAt: Date };
+    const readMessagesAndPending = async <T>(
+      readMsgs: (db: typeof prisma) => Promise<T>,
+    ): Promise<{ msgResult: T; pendingRows: PendingRowRaw[] | null }> => {
+      const exec = async (db: typeof prisma) => {
+        const msgResult = await readMsgs(db);
+        let pendingRows: PendingRowRaw[] | null = null;
+        try {
+          pendingRows = (await db.pendingChatMessage.findMany({
+            where: { chatId, source: 'user' },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            select: { id: true, userId: true, content: true, mode: true, uploadIds: true, createdAt: true },
+          })) ?? [];
+        } catch {
+          pendingRows = null; // fail-open: distinguish DB error from authoritative empty queue
+        }
+        return { msgResult, pendingRows };
+      };
+      if (typeof prisma.$transaction === 'function') {
+        return prisma.$transaction(
+          (tx) => exec(tx as unknown as typeof prisma),
+          { isolationLevel: 'RepeatableRead' },
+        );
+      }
+      return exec(prisma);
+    };
+
     // ── Legacy path (no messageLimit): full transcript, EXACTLY as before. ──
     if (paging?.messageLimit === undefined) {
-      // Load messages from normalized table
-      const rows = await prisma.crossModelMessage.findMany({
-        where: { chatId },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true, role: true, content: true, metadata: true, parts: true, createdAt: true, updatedAt: true },
-      });
+      // Snapshot-consistent read of persisted messages + pending user queue
+      // in one RepeatableRead transaction (eliminates the torn-read vanishing
+      // window during Turn 1 → Turn 2 drain handover).
+      const { msgResult: rows, pendingRows } = await readMessagesAndPending((db) =>
+        db.crossModelMessage.findMany({
+          where: { chatId },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, role: true, content: true, metadata: true, parts: true, createdAt: true, updatedAt: true },
+        }),
+      );
 
       // Additive (ticket 017f090b): carry the row id on the legacy path too —
       // the paged path already does; feedback submissions link back via messageId.
@@ -792,11 +823,10 @@ export class DigbyService {
       // Additive (f89d1213): authorId → display-name map for stamped user rows
       // so the frontend can label teammate messages without an N+1.
       const messageAuthors = await this.resolveMessageAuthors(messages);
-      // Ticket c0b2b0c8: the chat GET also returns the chat's QUEUED user
-      // messages so a reloaded/re-attached tab re-renders the queued bubbles
-      // the backend drain still answers. Omitted when empty (payload stays
-      // byte-identical to pre-fix for idle chats).
-      const pendingMessages = await this.pendingUserMessages(chatId);
+      // Ticket c0b2b0c8 + Wave 9A (Client Bug 3.1): always include `pendingMessages`
+      // (including `[]`) on a healthy read so clients have an authoritative
+      // empty-queue signal; omit only on a fail-open DB read error (`pendingRows === null`).
+      const pendingMessages = pendingRows !== null ? await this.pendingUserMessages(chatId, pendingRows) : null;
       // Ticket 5060c3d2 (owner: "when i leave a chat and come back mid
       // response i dont see the current progress"): the chat GET must carry
       // the SAME cross-process busy truth `listChats` already ships, because
@@ -810,7 +840,7 @@ export class DigbyService {
       const running = await isChatBusy(chatId).catch(() => false);
       // CHAT-14: additive — present only when the chat has members.
       const shared = await sharedChatSummary(chatId, userId, access === 'owner');
-      return { ...chat!, messages, access, running, ...(messageAuthors ? { messageAuthors } : {}), ...(pendingMessages.length ? { pendingMessages } : {}), ...(shared ? { shared } : {}) };
+      return { ...chat!, messages, access, running, ...(messageAuthors ? { messageAuthors } : {}), ...(pendingMessages !== null ? { pendingMessages } : {}), ...(shared ? { shared } : {}) };
     }
 
     // ── Paged path: newest `messageLimit` messages (optionally older than the
@@ -828,28 +858,30 @@ export class DigbyService {
       before = { createdAt: cursor.createdAt, id: paging.messagesBefore };
     }
 
-    const rows = await prisma.crossModelMessage.findMany({
-      // Compound cursor (createdAt, id) mirroring the sort below: createdAt is
-      // @default(now()) at ms precision, so ties are possible (e.g. a drain
-      // handoff writing two rows in the same ms). A plain `createdAt < cursor`
-      // filter strands a tied row in NO page — it sorts below the cursor by id
-      // yet `lt` excludes equality — so "older" must be
-      // createdAt < c OR (createdAt = c AND id < c.id).
-      where: {
-        chatId,
-        ...(before
-          ? {
-              OR: [
-                { createdAt: { lt: before.createdAt } },
-                { createdAt: before.createdAt, id: { lt: before.id } },
-              ],
-            }
-          : {}),
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: messageLimit + 1, // +1 row = the hasMore probe
-      select: { id: true, role: true, content: true, metadata: true, parts: true, createdAt: true, updatedAt: true },
-    });
+    const { msgResult: rows, pendingRows } = await readMessagesAndPending((db) =>
+      db.crossModelMessage.findMany({
+        // Compound cursor (createdAt, id) mirroring the sort below: createdAt is
+        // @default(now()) at ms precision, so ties are possible (e.g. a drain
+        // handoff writing two rows in the same ms). A plain `createdAt < cursor`
+        // filter strands a tied row in NO page — it sorts below the cursor by id
+        // yet `lt` excludes equality — so "older" must be
+        // createdAt < c OR (createdAt = c AND id < c.id).
+        where: {
+          chatId,
+          ...(before
+            ? {
+                OR: [
+                  { createdAt: { lt: before.createdAt } },
+                  { createdAt: before.createdAt, id: { lt: before.id } },
+                ],
+              }
+            : {}),
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: messageLimit + 1, // +1 row = the hasMore probe
+        select: { id: true, role: true, content: true, metadata: true, parts: true, createdAt: true, updatedAt: true },
+      }),
+    );
     const hasMoreMessages = rows.length > messageLimit;
     const page = rows.slice(0, messageLimit).reverse(); // chronological within the page
 
@@ -880,11 +912,10 @@ export class DigbyService {
     // Additive (f89d1213): same author map as the legacy branch, scoped to
     // THIS page's stamped rows (older pages resolve on their own fetch).
     const messageAuthors = await this.resolveMessageAuthors(messages);
-    // Ticket c0b2b0c8: queued user bubbles ride on EVERY page of the paged
-    // transcript too (the queue is chat-scoped, not page-scoped) — a
-    // re-attached tab paginating older history still re-seeds its queued
-    // partition. Omitted when empty.
-    const pendingMessages = await this.pendingUserMessages(chatId);
+    // Ticket c0b2b0c8 + Wave 9A (Client Bug 3.1): queued user bubbles ride on
+    // EVERY page of the paged transcript (including `[]` on healthy empty queue
+    // so clients have an authoritative empty-queue signal; omitted only on DB error).
+    const pendingMessages = pendingRows !== null ? await this.pendingUserMessages(chatId, pendingRows) : null;
     // Ticket 5060c3d2: same busy truth as the legacy branch above — this is
     // the shape the unified view actually uses (messageLimit is always set),
     // so omitting it here would leave the mid-run revert exactly as broken.
@@ -900,7 +931,7 @@ export class DigbyService {
       hasMoreMessages,
       ...(hasMoreMessages && page.length ? { nextMessagesBefore: page[0].id } : {}),
       ...(messageAuthors ? { messageAuthors } : {}),
-      ...(pendingMessages.length ? { pendingMessages } : {}),
+      ...(pendingMessages !== null ? { pendingMessages } : {}),
       ...(shared ? { shared } : {}),
     };
   }
@@ -919,30 +950,99 @@ export class DigbyService {
    *   frontend routes them into the queued partition by set membership.
    * - `pending: true` marks the row for the client as not-yet-persisted.
    */
-  private async pendingUserMessages(chatId: string): Promise<
-    { id: string; role: 'user'; content: string; timestamp: string; pending: true }[]
+  private async pendingUserMessages(
+    chatId: string,
+    preloadedRows?: { id: string; userId?: string | null; content: string; mode?: string | null; uploadIds?: unknown; createdAt: Date }[],
+  ): Promise<
+    {
+      id: string;
+      role: 'user';
+      content: string;
+      timestamp: string;
+      pending: true;
+      metadata?: {
+        attachments?: Array<{ type: string; filename: string; mimeType: string; uploadId: string; fileId: string }>;
+        authorId?: string;
+      };
+    }[]
   > {
     // Fail-open: this is optional transcript ENRICHMENT — a pending-queue
     // hiccup (or an older/mock prisma surface without the model) must never
     // 500 the chat GET itself; the client then just sees the persisted
     // transcript, exactly the pre-fix behaviour (ticket c0b2b0c8).
-    let rows: { id: string; content: string; createdAt: Date }[];
-    try {
-      rows = (await prisma.pendingChatMessage.findMany({
-        where: { chatId, source: 'user' },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true, content: true, mode: true, createdAt: true },
-      })) ?? [];
-    } catch {
-      return [];
+    let rows: { id: string; userId?: string | null; content: string; mode?: string | null; uploadIds?: unknown; createdAt: Date }[];
+    if (preloadedRows !== undefined) {
+      rows = preloadedRows;
+    } else {
+      try {
+        rows = (await prisma.pendingChatMessage.findMany({
+          where: { chatId, source: 'user' },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: { id: true, userId: true, content: true, mode: true, uploadIds: true, createdAt: true },
+        })) ?? [];
+      } catch {
+        return [];
+      }
     }
-    return rows.map(r => ({
-      id: `pending-${r.id}`,
-      role: 'user' as const,
-      content: r.content,
-      timestamp: r.createdAt.toISOString(),
-      pending: true as const,
-    }));
+    if (!rows.length) return [];
+
+    // Resolve staged uploadIds on queued rows against durable ChatFile rows in
+    // one batched query so queued bubbles render inline image thumbnails + chips.
+    const allUploadIds = new Set<string>();
+    for (const r of rows) {
+      if (Array.isArray(r.uploadIds)) {
+        for (const uid of r.uploadIds) {
+          if (typeof uid === 'string' && uid.length > 0) allUploadIds.add(uid);
+        }
+      }
+    }
+    const fileByUploadId = new Map<string, { id: string; uploadId: string | null; filename: string; mimeType: string }>();
+    if (allUploadIds.size > 0 && typeof prisma.chatFile?.findMany === 'function') {
+      try {
+        const files = (await prisma.chatFile.findMany({
+          where: { chatId, uploadId: { in: [...allUploadIds] } },
+          select: { id: true, uploadId: true, filename: true, mimeType: true },
+        })) ?? [];
+        for (const f of files) {
+          if (typeof f.uploadId === 'string' && f.uploadId) fileByUploadId.set(f.uploadId, f);
+        }
+      } catch { /* best-effort */ }
+    }
+
+    return rows.map((r) => {
+      const rowUploadIds = Array.isArray(r.uploadIds)
+        ? (r.uploadIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)
+        : [];
+      const attachments = rowUploadIds
+        .map((uid) => {
+          const f = fileByUploadId.get(uid);
+          if (!f) return null;
+          const mimeType = String(f.mimeType || 'application/octet-stream');
+          return {
+            type: mimeType.startsWith('image/') ? 'image' : 'file',
+            filename: f.filename,
+            mimeType,
+            uploadId: uid,
+            fileId: f.id,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      const metadata: {
+        attachments?: Array<{ type: string; filename: string; mimeType: string; uploadId: string; fileId: string }>;
+        authorId?: string;
+      } = {
+        ...(attachments.length ? { attachments } : {}),
+        ...(r.userId ? { authorId: r.userId } : {}),
+      };
+      return {
+        id: `pending-${r.id}`,
+        role: 'user' as const,
+        content: r.content,
+        timestamp: r.createdAt.toISOString(),
+        pending: true as const,
+        ...(Object.keys(metadata).length ? { metadata } : {}),
+      };
+    });
   }
 
   /**
@@ -950,7 +1050,9 @@ export class DigbyService {
    * other people's chats.
    */
   async deleteChat(chatId: string, userId: string) {
-    const ownerView = await this.getChatById(chatId, userId, 'owner');
+    // Owner auth + scalar metadata only — avoid loading the full transcript
+    // inside a 5s RepeatableRead $transaction right before deleting the chat.
+    const ownerView = await this.getChatById(chatId, userId, 'owner', { messageLimit: 0 });
 
     // CHAT-10: the chat's code-interpreter sandbox goes with it (its /work held
     // copies of the chat's files). Best-effort; a no-op when the chat never ran

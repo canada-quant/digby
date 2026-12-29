@@ -1,13 +1,14 @@
 /**
- * SUP-4 meetings — CALENDAR AUTO-JOIN.
+ * SUP-4 meetings (ported from public 8d484ac / PR #122) — CALENDAR AUTO-JOIN.
  *
- * Per agent, OFF until the owner opts in (named_agent_meeting_settings
- * .autoJoin). When on, the `meetings` cron (worker.ts, every minute) reads the
- * owner's connected calendars — every connected Google account (Calendar API,
- * the existing OAuth tokens and their calendar.readonly scope) and Microsoft
- * 365 (Graph calendarView, AGT-3's token and its Calendars feature) — for
- * events with a Meet, Zoom or Teams link, and sends the agent `leadMinutes`
- * before each one that passes the filters:
+ * Per agent, OFF until the owner opts in TWICE (production): meetings on for
+ * the agent (named_agent_meeting_settings.enabled) and auto-join on
+ * (.autoJoin). When both are on, the `meetings` cron (worker.ts, every
+ * minute) reads the owner's connected calendars — every connected Google
+ * account (Calendar API, the existing OAuth tokens and their calendar.readonly
+ * scope) and Microsoft 365 (Graph calendarView, the B3 connector's token and
+ * its Calendars feature) — for events with a Meet, Zoom or Teams link, and
+ * sends the agent `leadMinutes` before each one that passes the filters:
  *
  *   only events I organise    the owner is the organiser;
  *   only with external people an attendee outside the owner's own email
@@ -20,6 +21,10 @@
  * means a second pass (or a second worker) can never join the same event
  * twice. BOUNDED: 50 agents and 25 events per agent a pass, one calendar read
  * per owner per pass.
+ *
+ * Production: the cron runs on any worker (DB + Google / Graph HTTPS only), so
+ * it CREATES the meeting `scheduled`; a web process with a browser service
+ * claims and starts it (meetings.service startScheduledMeetings).
  */
 
 import axios from 'axios';
@@ -27,6 +32,7 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { MEETING_LIMITS, meetingsAvailability } from './meeting-limits';
 import { findMeetingLinks, type ParsedMeetingUrl } from './meeting-shared';
+import { warnCalendarReadOnce } from './calendar-read-warn';
 
 export interface CalendarMeeting {
   provider: 'google' | 'microsoft';
@@ -198,7 +204,15 @@ export async function readOwnerCalendars(ownerId: string, from: Date, to: Date):
         }
         sources.push('google');
       } catch (err: any) {
-        logger.warn(`meetings: Google calendar read for ${ownerId.slice(0, 8)} failed (${err?.response?.status ?? ''} ${String(err?.message ?? err).slice(0, 80)})`);
+        // 3fc80b16 (2026-12-22, log-signal family lead 9d50dd9e): the meetings
+        // cron runs every 60 s; an unlatched warn here re-announced the SAME
+        // standing 403 every minute (227 rows / 24 h). Latched to one row per
+        // (provider, owner, status) per 24 h fleet-wide; message byte-identical.
+        const status = err?.response?.status ?? '';
+        await warnCalendarReadOnce(
+          `google:${ownerId.slice(0, 8)}:${status}`,
+          `meetings: Google calendar read for ${ownerId.slice(0, 8)} failed (${status} ${String(err?.message ?? err).slice(0, 80)})`,
+        );
       }
     }
   } catch { /* Google not configured */ }
@@ -230,7 +244,13 @@ export async function readOwnerCalendars(ownerId: string, from: Date, to: Date):
       sources.push('microsoft');
     }
   } catch (err: any) {
-    logger.warn(`meetings: Microsoft calendar read for ${ownerId.slice(0, 8)} failed (${String(err?.message ?? err).slice(0, 80)})`);
+    // Same latch as the Google arm (3fc80b16): the Microsoft read is retried
+    // on the same 60 s cron pass and would storm identically on a standing
+    // failure. Message byte-identical.
+    await warnCalendarReadOnce(
+      `microsoft:${ownerId.slice(0, 8)}:${String(err?.message ?? err).slice(0, 40)}`,
+      `meetings: Microsoft calendar read for ${ownerId.slice(0, 8)} failed (${String(err?.message ?? err).slice(0, 80)})`,
+    );
   }
 
   events.sort((a, b) => a.start.getTime() - b.start.getTime());

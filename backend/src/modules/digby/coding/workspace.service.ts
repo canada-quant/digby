@@ -32,6 +32,16 @@ import logger from '../../../utils/logger';
 import { gitIdentity, gitIdentityArgs } from '../platform/instance-identity';
 import { withProjectLock } from './project-lock';
 import {
+  assertNoUnbeatableRepoUrlRewrite,
+  cwdFromGitArgs,
+  gitConfigPairsFromEnv,
+  harnessGitConfigEnv,
+  harnessGitRemoteAuthPairs,
+  hoistRemoteArgsCredentials,
+  withNoExternalDiff,
+  withoutGitConfigEntries,
+} from './harness-git';
+import {
   redactGitError,
   redactUrlCredentials,
 } from '../../../utils/redact-credentials';
@@ -129,8 +139,28 @@ function gitEnvIdentity(env: NodeJS.ProcessEnv = process.env): Record<string, st
 // git subprocess env: strip provider API keys so a hostile repo hook can't exfil
 // them, and disable interactive/credential prompts so a private repo without a
 // token fails fast instead of hanging.
-function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+export function gitEnv(
+  extra: Record<string, string> = {},
+  cwd?: string,
+  postNeutralizeConfig?: ReadonlyArray<readonly [string, string]>,
+): NodeJS.ProcessEnv {
   ensureHarnessAddIgnoreFile();
+  // Security hardening (harness-git.ts): this git runs in the WORKER process on
+  // repositories the session shell can write — core.hooksPath=/dev/null,
+  // core.fsmonitor=false, repo-local filter/merge/proxy/helper neutralizations
+  // and the rest of HARNESS_GIT_SAFE_CONFIG ride every call, appended AFTER the
+  // harness's own pairs (and after any pairs a caller passes in `extra`) so
+  // nothing can switch them back on.
+  const pairs: Array<readonly [string, string]> = [
+    // Ownership-drift resilience: dirs in the shared volume are normally
+    // nodejs-owned, but per-session runner containers (root in stock node:20)
+    // can leave root-owned paths behind between entrypoint chowns.
+    ['safe.directory', '*'],
+    // Harness git adds skip GIT_ADD_NEVER_INCLUDE via this ignore file
+    // regardless of the worktree's own exclude state.
+    ['core.excludesFile', HARNESS_ADD_IGNORE_FILE],
+    ...gitConfigPairsFromEnv(extra),
+  ];
   const base: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     HOME: WORKSPACE_ROOT,
@@ -145,27 +175,21 @@ function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     // return the stale dir as if healthy. Every legitimate repo lives UNDER
     // WORKSPACE_ROOT, so nothing real is blocked.
     GIT_CEILING_DIRECTORIES: WORKSPACE_ROOT,
-    // Ownership-drift resilience (nightly 2026-08-02): dirs in the shared volume
-    // are normally nodejs-owned, but per-session runner containers (root in stock
-    // node:20) can leave root-owned paths behind between entrypoint chowns — git
-    // then refuses with "fatal: detected dubious ownership" (prod: 49 fails/48h
-    // after the 2026-08-02 03:54Z chown). Subprocess-scoped: these git calls only
-    // ever operate on our own workspace volume.
-    GIT_CONFIG_COUNT: '2',
-    GIT_CONFIG_KEY_0: 'safe.directory',
-    GIT_CONFIG_VALUE_0: '*',
-    // 58cb5dfc: harness git adds skip GIT_ADD_NEVER_INCLUDE via this ignore
-    // file regardless of the worktree's own exclude state (a pre-fix
-    // worktree's info/exclude may not have been topped up yet).
-    GIT_CONFIG_KEY_1: 'core.excludesFile',
-    GIT_CONFIG_VALUE_1: HARNESS_ADD_IGNORE_FILE,
     // Deterministic identity for commits the agent makes, derived from THIS
     // instance's public origin (platform/instance-identity) — a commit made on
     // an operator's instance is never attributed to an address that is not
     // theirs.
     ...gitEnvIdentity(),
   };
-  return { ...base, ...extra };
+  return {
+    ...base,
+    ...withoutGitConfigEntries(extra),
+    ...harnessGitConfigEnv(pairs, cwd, {
+      postNeutralizeConfig,
+      home: WORKSPACE_ROOT,
+      ceiling: WORKSPACE_ROOT,
+    }),
+  };
 }
 
 export interface GitResult {
@@ -188,9 +212,48 @@ export async function git(
   extraEnv: Record<string, string> = {},
 ): Promise<GitResult> {
   try {
-    const { stdout, stderr } = await execFileAsync('git', args, {
+    const effectiveCwd = cwdFromGitArgs(args, cwd);
+    const hoisted = hoistRemoteArgsCredentials(args, effectiveCwd, {
+      home: WORKSPACE_ROOT,
+      ceiling: WORKSPACE_ROOT,
+    });
+    // Diff-family subcommands never run a repo-configured external diff or
+    // textconv driver in this process (harness-git.ts).
+    const { stdout, stderr } = await execFileAsync('git', withNoExternalDiff(hoisted.args), {
       cwd,
-      env: gitEnv(extraEnv),
+      env: gitEnv(extraEnv, effectiveCwd, hoisted.postNeutralizeConfig),
+      timeout: timeoutMs,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return { stdout: stdout.toString(), stderr: stderr.toString() };
+  } catch (err) {
+    throw redactGitError(err);
+  }
+}
+
+/**
+ * Run an authenticated remote git operation (clone / fetch / unshallow) with
+ * host-scoped `http.<origin>.extraHeader` and `url.<cleanUrl>.(push)insteadOf`
+ * protection in subprocess env ONLY — the token is never embedded in the remote
+ * URL or written to `.git/config`.
+ */
+export async function gitRemote(
+  args: string[],
+  cwd: string | undefined,
+  timeoutMs: number,
+  remoteUrl: string,
+  token?: string | null,
+): Promise<GitResult> {
+  try {
+    const effectiveCwd = cwdFromGitArgs(args, cwd);
+    const { cleanUrl, pairs } = harnessGitRemoteAuthPairs(remoteUrl, token);
+    assertNoUnbeatableRepoUrlRewrite(effectiveCwd, cleanUrl, {
+      home: WORKSPACE_ROOT,
+      ceiling: WORKSPACE_ROOT,
+    });
+    const { stdout, stderr } = await execFileAsync('git', withNoExternalDiff(args), {
+      cwd,
+      env: gitEnv({}, effectiveCwd, pairs),
       timeout: timeoutMs,
       maxBuffer: 64 * 1024 * 1024,
     });
@@ -271,6 +334,21 @@ const noteEnvPersistFailure = (sessionId: string, code: string | undefined, emit
   envPersistWarnedSessions.add(key);
   emit();
 };
+
+/** Validate a git ref name before passing it as a positional arg to git. */
+export function isSafeGitRefArg(ref: string): boolean {
+  if (typeof ref !== 'string') return false;
+  if (!ref || ref.length > 256) return false;
+  if (ref.startsWith('-') || ref.startsWith('/') || ref.endsWith('/') || ref.endsWith('.') || ref.endsWith('.lock')) return false;
+  if (ref.includes('..') || ref.includes('@{') || ref.includes('//')) return false;
+  if (/[\u0000-\u0020\u007f~^:?*[\]\\]/.test(ref)) return false;
+  return true;
+}
+
+/** Validate a hex commit/stash SHA before passing it to git commands. */
+export function isSafeGitSha(sha: string): boolean {
+  return typeof sha === 'string' && /^[0-9a-f]{7,64}$/i.test(sha);
+}
 
 /**
  * Snapshot the session's env seed to the sidecar (atomic tmp+rename, mode 600).
@@ -434,7 +512,10 @@ export async function ensureRepoMirror(
   return withProjectLock(projectId, async () => {
     await fs.mkdir(REPOS_DIR, { recursive: true });
     let mirror = repoMirrorPath(projectId);
-    const url = authedUrl(repoUrl, token);
+    // Keep the remote URL tokenless everywhere (never written to `.git/config`,
+    // never in argv); credentials ride only in host-scoped
+    // `http.<origin>.extraHeader` via `gitRemote`.
+    const { cleanUrl } = harnessGitRemoteAuthPairs(repoUrl, token);
 
     if (await pathExists(mirror)) {
       // A Digby-owned bare repo (provider 'local' — repoUrl '') has no remote to
@@ -445,20 +526,19 @@ export async function ensureRepoMirror(
       // flipped by persistProjectRepo after the first push) has NO origin —
       // set-url below would die "No such remote 'origin'" on EVERY provision
       // (prod 922fd3ad, 3× at 17:47Z) and the mirror never refreshes. Heal.
-      await healMissingOrigin(mirror, repoUrl);
+      await healMissingOrigin(mirror, cleanUrl);
       // Refresh; tolerate transient network errors (worktree can still use cache).
       try {
-        await git(['remote', 'set-url', 'origin', url], mirror);
+        await git(['remote', 'set-url', 'origin', cleanUrl], mirror);
         await demoteMirrorRefspec(mirror); // A1 — see below; idempotent
-        await git(['fetch', '--prune', 'origin'], mirror, 180_000);
-        await unshallowMirrorIfNeeded(mirror); // b3a35131 — see below; best-effort
+        await gitRemote(['fetch', '--prune', 'origin'], mirror, 180_000, cleanUrl, token);
+        await unshallowMirrorIfNeeded(mirror, { remoteUrl: cleanUrl, token }); // b3a35131 — see below; best-effort
       } catch (err: any) {
-        // d6110694-B: git error text embeds the AUTHED URL (live OAuth token) —
-        // redact before it reaches any log surface.
+        // d6110694-B: redact any credential shapes before reaching log surfaces.
         logger.warn(`coding workspace: mirror fetch failed for ${projectId} (using cache): ${redactUrlCredentials(err.message)}`);
       } finally {
-        // Never leave the token in the persisted remote config.
-        await git(['remote', 'set-url', 'origin', repoUrl], mirror).catch(() => {});
+        // Keep the persisted remote URL tokenless even if an older mirror carried one.
+        await git(['remote', 'set-url', 'origin', cleanUrl], mirror).catch(() => {});
       }
       return mirror;
     }
@@ -493,10 +573,10 @@ export async function ensureRepoMirror(
     if (placed.reason !== 'switch_off') recordIsolationMetric('placement', { what: 'mirror', projectId, layout: placed.layout, reason: placed.reason });
     logger.info(`coding workspace: cloning mirror for project ${projectId}`);
     try {
-      await git(['clone', '--mirror', url, mirror], undefined, 300_000);
+      await gitRemote(['clone', '--mirror', cleanUrl, mirror], undefined, 300_000, cleanUrl, token);
       await demoteMirrorRefspec(mirror);
     } finally {
-      await git(['remote', 'set-url', 'origin', repoUrl], mirror).catch(() => {});
+      await git(['remote', 'set-url', 'origin', cleanUrl], mirror).catch(() => {});
     }
     if (placed.layout === 'per_user') noteMirrorPlacement(projectId, mirror);
     return mirror;
@@ -518,6 +598,10 @@ export async function ensureRepoMirror(
 async function demoteMirrorRefspec(mirror: string): Promise<void> {
   await git(['config', 'remote.origin.mirror', 'false'], mirror).catch(() => {});
   await git(['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], mirror).catch(() => {});
+  // Scoped session containers mount only their own worktree alongside the shared
+  // bare mirror, making sibling worktrees look missing to git gc --auto. Never
+  // let background gc auto-prune linked worktree admin dirs out of the mirror.
+  await git(['config', 'gc.worktreePruneExpire', 'never'], mirror).catch(() => {});
 }
 
 /**
@@ -533,7 +617,10 @@ async function demoteMirrorRefspec(mirror: string): Promise<void> {
  * while the authed URL is set so private repos heal too. Best-effort: on
  * failure the cached (shallow) mirror still works and the next ensure retries.
  */
-async function unshallowMirrorIfNeeded(mirror: string): Promise<void> {
+async function unshallowMirrorIfNeeded(
+  mirror: string,
+  auth?: { remoteUrl: string; token?: string | null },
+): Promise<void> {
   let shallow = false;
   try {
     const { stdout } = await git(['rev-parse', '--is-shallow-repository'], mirror);
@@ -544,7 +631,11 @@ async function unshallowMirrorIfNeeded(mirror: string): Promise<void> {
   if (!shallow) return;
   logger.warn(`coding workspace: mirror at ${mirror} is SHALLOW — fetching full history (unshallow)`);
   try {
-    await git(['fetch', '--unshallow', 'origin'], mirror, 600_000);
+    if (auth?.remoteUrl) {
+      await gitRemote(['fetch', '--unshallow', 'origin'], mirror, 600_000, auth.remoteUrl, auth.token);
+    } else {
+      await git(['fetch', '--unshallow', 'origin'], mirror, 600_000);
+    }
     logger.info(`coding workspace: mirror unshallowed OK (${mirror})`);
   } catch (err: any) {
     logger.warn(`coding workspace: mirror unshallow failed for ${mirror} (staying shallow): ${redactUrlCredentials(err.message)}`);
@@ -804,20 +895,55 @@ async function healRefsHeadsLayout(mirror: string, branch: string): Promise<stri
  * cleanup time was created by us) — clean both before retrying so the retry
  * starts from a blank slate instead of dying "already exists".
  */
+/**
+ * Build subprocess-only `GIT_CONFIG_*` env overrides attaching a host-scoped
+ * HTTP Basic header (`http.<origin>.extraHeader`) for remote-backed git ops
+ * like `git worktree add` against a partial-clone (promisor) bare mirror.
+ * Preserves `gitEnv`'s `KEY_0` (`safe.directory`) and `KEY_1` (`core.excludesFile`)
+ * and never writes credentials to `.git/config` or command argv.
+ */
+export function promisorHeaderEnv(
+  remoteUrl?: string | null,
+  token?: string | null,
+): Record<string, string> {
+  if (!remoteUrl || !token) return {};
+  try {
+    const u = new URL(remoteUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return {};
+    const origin = `${u.protocol}//${u.host}`;
+    const b64 = Buffer.from(`x-access-token:${token}`).toString('base64');
+    return {
+      GIT_CONFIG_COUNT: '4',
+      GIT_CONFIG_KEY_2: 'http.extraHeader',
+      GIT_CONFIG_VALUE_2: '',
+      GIT_CONFIG_KEY_3: `http.${origin}.extraHeader`,
+      GIT_CONFIG_VALUE_3: `Authorization: Basic ${b64}`,
+    };
+  } catch {
+    return {};
+  }
+}
+
 async function addWorktreeSerialized(
   projectId: string,
   mirror: string,
   wt: string,
   args: string[],
   freshBranch?: string,
+  remote?: { remoteUrl?: string | null; token?: string | null },
 ): Promise<void> {
   // One ref-layout repair per call (ticket 42d94f76): a broken `refs/heads/digby`
   // namespace is a PERSISTENT condition, so a retry loop would spin on it — heal
   // once, then let a second failure surface git's real error.
+  //
+  // Partial-clone (promisor) mirrors keep a tokenless `origin` URL on disk, so
+  // pass ephemeral host-scoped headers via `GIT_CONFIG_*` env whenever remote
+  // credentials are available so lazy blob fetches during checkout succeed.
+  const extraEnv = promisorHeaderEnv(remote?.remoteUrl, remote?.token);
   let refHealAttempted = false;
   for (let attempt = 1; ; attempt++) {
     try {
-      await withProjectLock(projectId, () => git(args, mirror, 180_000));
+      await withProjectLock(projectId, () => git(args, mirror, 180_000, extraEnv));
       return;
     } catch (err: any) {
       if (!refHealAttempted && freshBranch && isRefLayoutError(err)) {
@@ -833,6 +959,7 @@ async function addWorktreeSerialized(
           logger.warn(
             `coding workspace: repaired a broken refs/heads layout in the mirror for ${projectId} (${healed.join('; ')}) — retrying the worktree add for ${freshBranch} (ticket 42d94f76)`,
           );
+          await unlockWorktreeInMirror(mirror, wt);
           await fs.rm(wt, { recursive: true, force: true }).catch(() => {});
           await git(['worktree', 'prune'], mirror).catch(() => {});
           continue;
@@ -843,6 +970,7 @@ async function addWorktreeSerialized(
       logger.warn(
         `coding workspace: worktree add hit a git config lock on ${projectId} (attempt ${attempt}/${WORKTREE_ADD_LOCK_ATTEMPTS}) — clearing this attempt's partial state, retrying in ${WORKTREE_ADD_LOCK_RETRY_MS}ms`,
       );
+      await unlockWorktreeInMirror(mirror, wt);
       await fs.rm(wt, { recursive: true, force: true }).catch(() => {});
       await git(['worktree', 'prune'], mirror).catch(() => {}); // drop the half-registered admin dir
       if (freshBranch) await git(['branch', '-D', freshBranch], mirror).catch(() => {});
@@ -867,6 +995,8 @@ export async function ensureWorktree(
   // Ticket 43ef7d53: a session row can still carry the creation-time
   // placeholder branch 'pending' (or an empty value) — never hand it to git.
   branch = resolveSessionBranch(sessionId, branch);
+  if (!isSafeGitRefArg(baseBranch)) throw new Error(`Invalid base branch ref: ${baseBranch}`);
+  if (!isSafeGitRefArg(branch)) throw new Error(`Invalid session branch ref: ${branch}`);
   const mirror = await ensureRepoMirror(projectId, repoUrl, token);
   await fs.mkdir(WORKTREES_DIR, { recursive: true });
   let wt = worktreePath(sessionId);
@@ -879,6 +1009,7 @@ export async function ensureWorktree(
     // index-writing paths that bypass gitEnv (worktreeDiffHash's
     // `git add -A -N`) — the reviewer's M3/M6 reproduced gap.
     await installWorktreeExcludes(wt);
+    await ensureWorktreeLocked(wt);
     return wt; // already provisioned
   }
   // build 2026-10-08 ISO: a NEW worktree goes where placement says (legacy
@@ -890,7 +1021,7 @@ export async function ensureWorktree(
   // branch, else HEAD. All sessions share the mirror, so a prior session branch
   // (e.g. digby/session-abc123) is a local ref here.
   let baseRef = '';
-  if (startRef) {
+  if (startRef && isSafeGitRefArg(startRef)) {
     try { await git(['rev-parse', '--verify', startRef], mirror); baseRef = startRef; } catch { baseRef = ''; }
   }
   if (!baseRef) {
@@ -918,7 +1049,8 @@ export async function ensureWorktree(
 
   // Create the worktree with a new branch. Add to the mirror's worktree list.
   // Serialized + retried (2026-10-20 race): see addWorktreeSerialized.
-  await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', '-b', branch, wt, baseRef], branch);
+  await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', '-b', branch, wt, baseRef], branch, { remoteUrl: repoUrl, token });
+  await ensureWorktreeLocked(wt);
   noteWorktreePlacement(sessionId, wt);
   await setWorktreeIdentity(wt);
   await restoreSessionEnv(wt, sessionId); // re-seed env after a reap/wipe
@@ -1014,7 +1146,7 @@ const repoNoticeCache = new Map<string, { at: number; notice: string }>();
 export function resetRepoNoticeCache(): void { repoNoticeCache.clear(); }
 
 export async function buildRepoDivergenceNotice(wt: string, baseBranch?: string | null): Promise<string> {
-  if (!baseBranch) return '';
+  if (!baseBranch || !isSafeGitRefArg(baseBranch)) return '';
   const cached = repoNoticeCache.get(wt);
   if (cached && Date.now() - cached.at < REPO_NOTICE_TTL_MS) return cached.notice;
   let notice = '';
@@ -1052,6 +1184,8 @@ export async function ensureBlankWorktree(
 ): Promise<string> {
   // Ticket 43ef7d53: never hand the creation-time placeholder to git.
   branch = resolveSessionBranch(sessionId, branch);
+  if (!isSafeGitRefArg(baseBranch)) throw new Error(`Invalid base branch ref: ${baseBranch}`);
+  if (!isSafeGitRefArg(branch)) throw new Error(`Invalid session branch ref: ${branch}`);
   await fs.mkdir(WORKTREES_DIR, { recursive: true });
   let wt = worktreePath(sessionId);
   if (await pathExists(wt)) {
@@ -1423,11 +1557,13 @@ export async function reattachWorktree(
       // paths like worktreeDiffHash's `git add -A -N` bypass gitEnv's
       // core.excludesFile).
       await installWorktreeExcludes(wt);
+      await ensureWorktreeLocked(wt);
       return wt;
     }
     logger.warn(`coding workspace: existing worktree for session ${sessionId} is not a usable git repo — rebuilding from mirror (#142)`);
     try {
       await persistSessionEnv(wt, sessionId); // rescue the env seed BEFORE the rm
+      await unlockWorktreeInMirror(mirror, wt);
       await fs.rm(wt, { recursive: true, force: true });
     } catch (err: any) {
       logger.warn(`coding workspace: stale worktree removal failed for ${sessionId} (${err.message}); reusing as-is`);
@@ -1445,30 +1581,33 @@ export async function reattachWorktree(
     // branch) when it still exists in the mirror; the session branch is the
     // fallback.
     let target = branch;
-    if (restore?.branch && restore.branch !== branch && !isPlaceholderSessionBranch(restore.branch)) {
+    if (restore?.branch && restore.branch !== branch && !isPlaceholderSessionBranch(restore.branch) && isSafeGitRefArg(restore.branch)) {
       const hasRestore = await git(['rev-parse', '--verify', restore.branch], mirror).then(() => true).catch(() => false);
       if (hasRestore) target = restore.branch;
     }
+    await unlockWorktreeInMirror(mirror, wt);
     await git(['worktree', 'prune'], mirror).catch(() => {}); // clear stale registration
     try {
       // Serialized + retried (2026-10-20 race): see addWorktreeSerialized.
-      await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', wt, target]);
+      await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', wt, target], undefined, { remoteUrl: repoUrl, token });
     } catch (err: any) {
       // e.g. the preferred branch is checked out in another worktree — fall back
       // to the session branch rather than failing the resume.
       if (target === branch) throw err;
       logger.warn(`coding workspace: re-attach on ${target} failed (${err.message}); falling back to ${branch}`);
+      await unlockWorktreeInMirror(mirror, wt);
       await git(['worktree', 'prune'], mirror).catch(() => {});
-      await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', wt, branch]);
+      await addWorktreeSerialized(projectId, mirror, wt, ['worktree', 'add', wt, branch], undefined, { remoteUrl: repoUrl, token });
       target = branch;
     }
+    await ensureWorktreeLocked(wt);
     noteWorktreePlacement(sessionId, wt);
     await setWorktreeIdentity(wt);
     // Re-apply the uncommitted work snapshotted at the last checkpoint. The wip
     // ref lives in the mirror's shared refs, so it survived the wipe. On a
     // conflicting apply, reset the JUST-CREATED worktree (nothing else to lose)
     // and keep the ref for manual recovery.
-    if (restore?.wip) {
+    if (restore?.wip && isSafeGitSha(restore.wip)) {
       const applied = await git(['stash', 'apply', restore.wip], wt, 180_000).then(() => true).catch(() => false);
       if (applied) {
         // Index hygiene (ticket 58cb5dfc): `git stash apply` lands the restored
@@ -1494,12 +1633,93 @@ export async function reattachWorktree(
   return ensureWorktree(projectId, sessionId, repoUrl, baseBranch, branch, token);
 }
 
+export const WORKTREE_LOCK_REASON =
+  'digby-session-worktree (protected from cross-container git worktree prune)';
+
+const LINKED_WORKTREE_GITDIR_RE = /[\\/]worktrees[\\/][^\\/]+$/;
+
+/**
+ * Read the bare-mirror admin directory referenced by a linked worktree's
+ * `.git` gitfile (`gitdir: <mirror>/worktrees/<name>`). Returns null for
+ * standalone/blank repos (where `.git` is a directory) or unreadable paths.
+ */
+export async function readLinkedWorktreeGitDir(wt: string): Promise<string | null> {
+  if (typeof fs.readFile !== 'function') return null;
+  const raw = await fs.readFile(path.join(wt, '.git'), 'utf8').catch(() => '');
+  const match = raw.match(/^gitdir:\s*(.+)$/m);
+  if (!match) return null;
+  const ref = match[1].trim();
+  if (!ref) return null;
+  const resolved = path.isAbsolute(ref) ? path.normalize(ref) : path.resolve(wt, ref);
+  return LINKED_WORKTREE_GITDIR_RE.test(resolved) ? resolved : null;
+}
+
+/**
+ * Lock a linked session worktree's admin dir in the shared bare mirror
+ * (`<mirror>/worktrees/<name>/locked`). Inside scoped session containers,
+ * sibling sessions' worktree paths are intentionally unmounted and appear
+ * `prunable` to git; Git's native `locked` file prevents both explicit
+ * `git worktree prune` and implicit `git gc --auto` from deleting live
+ * sibling admin dirs out from under concurrent runs. Idempotent, pure-fs,
+ * best-effort (never throws).
+ */
+export async function ensureWorktreeLocked(wt: string): Promise<boolean> {
+  if (typeof fs.stat !== 'function' || typeof fs.writeFile !== 'function') return false;
+  const gitdir = await readLinkedWorktreeGitDir(wt);
+  if (!gitdir) return false;
+  try {
+    const st = await fs.stat(gitdir);
+    if (!st.isDirectory()) return false;
+    await fs.writeFile(path.join(gitdir, 'locked'), `${WORKTREE_LOCK_REASON}\n`, { flag: 'wx' });
+    return true;
+  } catch (err: any) {
+    if (err?.code === 'EEXIST') return true;
+    return false;
+  }
+}
+
+/**
+ * Remove the `locked` marker for a single worktree inside `mirror` before
+ * host-side harness teardown (`removeWorktree`, broken-worktree rebuild,
+ * lock-retry cleanup) runs `git worktree remove --force` / `prune`. Handles
+ * both intact `.git` gitfiles and already-deleted worktree directories by
+ * matching `<mirror>/worktrees/<entry>/gitdir` against `wt`. Never unlocks
+ * sibling sessions' worktrees.
+ */
+export async function unlockWorktreeInMirror(mirror: string, wt: string): Promise<void> {
+  if (typeof fs.unlink !== 'function') return;
+  const unlocked = new Set<string>();
+  const tryUnlink = async (adminDir: string) => {
+    const normalized = path.normalize(adminDir);
+    if (unlocked.has(normalized) || !LINKED_WORKTREE_GITDIR_RE.test(normalized)) return;
+    unlocked.add(normalized);
+    await fs.unlink(path.join(normalized, 'locked')).catch(() => {});
+  };
+  const fromFile = await readLinkedWorktreeGitDir(wt);
+  if (fromFile) await tryUnlink(fromFile);
+  if (typeof fs.readdir !== 'function' || typeof fs.readFile !== 'function') return;
+  const wtAdminRoot = path.join(mirror, 'worktrees');
+  const entries = await fs.readdir(wtAdminRoot, { withFileTypes: true }).catch(() => []);
+  const targetNorm = path.normalize(path.resolve(wt));
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const adminDir = path.join(wtAdminRoot, entry.name);
+    const gitdirFile = await fs.readFile(path.join(adminDir, 'gitdir'), 'utf8').catch(() => '');
+    const trimmed = gitdirFile.trim();
+    if (!trimmed) continue;
+    const linkedDotGit = path.isAbsolute(trimmed) ? path.normalize(trimmed) : path.resolve(adminDir, trimmed);
+    const linkedWt = path.normalize(path.dirname(linkedDotGit));
+    if (linkedWt === targetNorm) await tryUnlink(adminDir);
+  }
+}
+
 /** Remove a session's worktree (best-effort; used on session archive/delete). */
 export async function removeWorktree(projectId: string, sessionId: string): Promise<void> {
   const mirror = repoMirrorPath(projectId);
   const wt = worktreePath(sessionId);
   try {
     if (await pathExists(mirror)) {
+      await unlockWorktreeInMirror(mirror, wt);
       await git(['worktree', 'remove', '--force', wt], mirror).catch(() => {});
       await git(['worktree', 'prune'], mirror).catch(() => {});
     }
@@ -1533,7 +1753,7 @@ export async function renamePlaceholderWorktreeBranch(sessionId: string, wt: str
     const cur = (await git(['symbolic-ref', '--short', 'HEAD'], wt)).stdout.trim();
     if (!isPlaceholderSessionBranch(cur)) return false;
     const target = sessionBranchName(sessionId);
-    if (!/^[A-Za-z0-9._/-]+$/.test(target) || target.includes('..') || target.startsWith('-') || target.endsWith('/')) return false;
+    if (!isSafeGitRefArg(target)) return false;
     await git(['branch', '-m', target], wt);
     logger.info(`coding workspace: renamed placeholder branch '${cur}' → ${target} for session ${sessionId}`);
     return true;

@@ -19,22 +19,48 @@
  * given the drivers actually available to this user.
  */
 
-/** The driver-agnostic browser action vocabulary GLM-5.3 is given as tools. */
+/**
+ * The driver-agnostic browser action vocabulary GLM-5.3 is given as tools.
+ *
+ * `ping` and `restart` (ticket 14e25b25) are NOT model tools — they are the
+ * desktop sidebar's internal health actions, dispatched by the driver's
+ * ping()/restart() and by the glm-loop's dispatch-timeout recovery. They live
+ * in this union so the typed action path (DesktopSidebarDriver.execute) can
+ * carry them; they are deliberately absent from BROWSER_TOOL_SCHEMA.
+ */
 export type BrowserActionName =
   | 'navigate'
   | 'get_content'
   | 'click'
   | 'type'
+  | 'select_option'
+  | 'press_key'
+  | 'wait'
   | 'scroll'
   | 'screenshot'
   | 'extract'
+  | 'upload'
+  | 'download'
+  | 'list_tabs'
+  | 'new_tab'
+  | 'switch_tab'
+  | 'close_tab'
   | 'ask_user'
-  | 'done';
+  | 'done'
+  | 'ping'
+  | 'restart';
 
 export interface BrowserAction {
   name: BrowserActionName;
   /** navigate */
   url?: string;
+  /** upload (ticket b887f84b): where the file comes from — exactly one of these. */
+  fileId?: string;
+  chatFileId?: string;
+  /** upload: an optional file name the model wants (the source's name wins for id sources). */
+  fileName?: string;
+  /** upload: resolved bytes — set by the backend resolver, never by the model. */
+  uploadFile?: BrowserUploadFile;
   /** get_content / extract */
   format?: 'text' | 'html' | 'snapshot';
   /** click / type / scroll target (local Playwright driver: CSS/text selector) */
@@ -54,8 +80,19 @@ export interface BrowserAction {
   element?: string;
   /** type */
   text?: string;
+  /** type — clear existing input text before typing (default true) */
+  clear?: boolean;
   /** type — press Enter after typing (e.g. submit a search box) */
   submit?: boolean;
+  /** select_option — option value, visible label, or 0-based index for native <select> or ARIA comboboxes */
+  value?: string;
+  label?: string;
+  index?: number;
+  /** press_key — named key (Enter, Tab, Escape, ArrowDown, Space, Backspace, …) and optional modifiers */
+  key?: string;
+  modifiers?: string[];
+  /** wait — bounded wait in seconds (0.5–10) for dynamic SPA/form hydration */
+  seconds?: number;
   /** scroll */
   direction?: 'up' | 'down' | 'top' | 'bottom';
   amount?: number;
@@ -65,14 +102,21 @@ export interface BrowserAction {
   message?: string;
   /** the model's own short rationale for this step (shown to the user for transparency) */
   reasoning?: string;
-  /** Optional tab pinning for multi-tab credential fills. */
-  tabId?: string;
+  /** Optional 0-based tab index for multi-tab drivers (e.g. macOS native sidebar browser). */
   tabIndex?: number;
+  /** Optional stable tab ID for multi-tab drivers. */
+  tabId?: string;
+  /** Optional activate flag for `new_tab` (defaults to true). */
+  activate?: boolean;
+  /** Optional flag on `navigate` to open in a fresh tab. */
+  newTab?: boolean;
+  /** Optional flag to run an action on a background tab without switching focus. */
+  background?: boolean;
 }
 
 export interface BrowserObservation {
   ok: boolean;
-  driver: 'cloud' | 'local' | 'hosted';
+  driver: 'cloud' | 'local' | 'hosted' | 'desktop';
   action: BrowserActionName;
   /** current page URL after the action, when known */
   url?: string;
@@ -83,6 +127,14 @@ export interface BrowserObservation {
   /** MIME of screenshotBase64 when the driver knows it (agent ≥ 0.4.1 returns
    *  JPEG for live-view captures); absent = PNG. */
   screenshotMime?: string;
+  /** Ticket 3676aa63 — `download` action: the file's raw bytes (base64) fetched
+   *  directly with the browser session's own cookies (never through page JS),
+   *  plus the byte count and the name/MIME the server suggested. The glm-loop
+   *  stores them as a GeneratedFile and NEVER passes the base64 to the model. */
+  downloadBase64?: string;
+  downloadBytes?: number;
+  downloadFilename?: string;
+  downloadMime?: string;
   /** links discovered (snapshot/get_content), kept compact for the model */
   links?: Array<{ text: string; href: string }>;
   error?: string;
@@ -94,10 +146,43 @@ export interface BrowserObservation {
    *  persistent profile (the default and the attach fallback). The disclosure
    *  wording branches on the ACTUAL mode, never on what was requested. */
   mode?: 'digby-profile' | 'attached';
+  /** True when routed through the BrightData escalation proxy after a bot block. */
+  proxyUsed?: boolean;
+  /** DESKTOP driver only (ticket 14e25b25, `ping` action): the sidebar
+   *  web-view health read-back from the Swift JS round-trip — present only on
+   *  a successful ping. The dispatch-timeout recovery uses it to tell a hung
+   *  web view from a lost result envelope. */
+  health?: { jsAlive: boolean; isLoading: boolean; estimatedProgress: number };
+  /** DESKTOP driver only (ticket 14e25b25, `restart` action): true when this
+   *  action re-created the sidebar WKWebView. */
+  restarted?: boolean;
+  /** Open tabs snapshot when supported by the driver (macOS sidebar / hosted). */
+  tabs?: BrowserTabInfo[];
+  /** Active 0-based tab index when `tabs` is reported. */
+  activeTabIndex?: number;
 }
 
 /** Actions that mutate page/site state — surfaced to the UI for transparency. */
-export const STATE_CHANGING_ACTIONS: Set<BrowserActionName> = new Set(['click', 'type']);
+export const STATE_CHANGING_ACTIONS: Set<BrowserActionName> = new Set(['click', 'type', 'select_option', 'press_key', 'upload']);
+
+/** Ticket b887f84b — the `upload` action's resolved payload (set by the backend
+ *  resolver BEFORE the driver runs; the model only names a source id). */
+export interface BrowserUploadFile {
+  name: string;
+  mimeType: string;
+  /** base64 bytes */
+  dataBase64: string;
+}
+
+/** Model-facing shape of the `upload` action — exactly one source field. */
+export interface BrowserUploadSource {
+  /** Digby generated-file id (create_document / generate_image / list_files). */
+  fileId?: string;
+  /** Durable chat upload id (list_chat_uploads). */
+  chatFileId?: string;
+  /** Public https URL to fetch the bytes from. */
+  url?: string;
+}
 
 /**
  * A driver's CURRENT interaction ceiling (feedback c3c06260):
@@ -111,7 +196,7 @@ export type BrowserInteractionCapability = 'cdp' | 'zone-blocked' | 'disabled-by
 
 /** A driver executes the action vocabulary against some browser backend. */
 export interface BrowserDriver {
-  readonly kind: 'cloud' | 'local' | 'hosted';
+  readonly kind: 'cloud' | 'local' | 'hosted' | 'desktop';
   /** Cheap liveness/capability check. */
   isAvailable(): Promise<boolean>;
   execute(action: BrowserAction): Promise<BrowserObservation>;
@@ -173,6 +258,52 @@ export interface BrowserDriver {
    * browser proxy or a device command queue.
    */
   credentialFillCapable?(): boolean;
+  /**
+   * Ticket 14e25b25 — health probe: a cheap round-trip with its OWN short
+   * deadline that answers even when the web view is hung (the desktop
+   * sidebar's Swift side imposes the deadline; a JS error still counts as
+   * alive). The glm-loop calls it after a dispatch timeout to tell a hung
+   * web view from a lost result envelope. Optional — only the desktop
+   * sidebar driver implements it.
+   */
+  ping?(): Promise<BrowserObservation>;
+  /**
+   * Ticket 14e25b25 — hard restart: re-create the driver's web view (the
+   * cure for a web view ping just proved hung). The glm-loop attempts it
+   * ONCE per session, before the 2-strike unresponsive abort ends the run.
+   * Optional — only the desktop sidebar driver implements it.
+   */
+  restart?(): Promise<BrowserObservation>;
+  /**
+   * True when the driver exposes full multi-tab awareness & control
+   * (`list_tabs`, `new_tab`, `switch_tab`, `close_tab`, plus optional `tabIndex`
+   * targeting on standard actions).
+   */
+  multiTabCapable?(): boolean;
+  /** Ticket b887f84b — true on a driver that can set a page's file input
+   *  (`upload` action). Omitted/false ⇒ the loop refuses the action with a
+   *  plain "not supported" reason instead of letting the model improvise. */
+  uploadCapable?(): boolean;
+  /** Ticket 3676aa63 — true on a driver that can fetch a URL's raw bytes with
+   *  the session's own cookies (`download` action — hosted Chromium /
+   *  desktop sidebar). Omitted/false ⇒ the loop refuses the action with a
+   *  plain "not supported" reason. */
+  downloadCapable?(): boolean;
+  /** Optional native client browser platform ('mac' | 'ios' | 'ipados' | 'android'). */
+  clientPlatform?(): string;
+  /** Optional native client browser target clientId. */
+  targetClientId?(): string | undefined;
+}
+
+/** One tab open in a multi-tab browser context (macOS native sidebar or hosted Chromium). */
+export interface BrowserTabInfo {
+  index: number;
+  id?: string;
+  url: string;
+  title: string;
+  active: boolean;
+  isLoading?: boolean;
+  agentDriving?: boolean;
 }
 
 /** One live-view capture for the browser panel. */
@@ -181,7 +312,12 @@ export interface LiveViewFrame {
   /** 'image/png' | 'image/jpeg' */
   mime: string;
   url?: string;
+  tabs?: BrowserTabInfo[];
+  proxyUsed?: boolean;
 }
+
+/** Explicit caller override for which browser surface should execute browser_task. */
+export type BrowserTarget = 'auto' | 'in_app' | 'cloud' | 'local' | 'computer';
 
 export interface BrowserAgentInput {
   userId: string;
@@ -189,6 +325,11 @@ export interface BrowserAgentInput {
   message: string;
   attachment?: unknown;
   sessionId?: string | null;
+  /** Optional explicit destination override: 'in_app' prefers native macOS sidebar
+   *  then hosted Cloud Browser (never hijacks Mac screen via computer_task);
+   *  'cloud' prefers hosted Cloud Browser then cloud reader; 'local' targets
+   *  paired Playwright; 'computer' targets full desktop; 'auto' (default) reasons. */
+  target?: BrowserTarget;
   /** ea3ad8a8 — the hosted hardened browser's per-session context key.
    *  `chat:<chatId>` for plain chats, `session:<sessionId>` for coding runs.
    *  Set by the callers; when absent the router never offers the hosted
@@ -210,6 +351,11 @@ export interface BrowserAgentInput {
   /** Multi-Mac (2026-09-24): target a specific paired Mac by label/name/id.
    *  Omit to use the default Mac (single-Mac users see zero change). */
   device?: string;
+  /** SUP-1: true when no real person's turn is behind this run (schedule/hook/wake). */
+  unattended?: boolean;
+  /** Multi-device client browser hint: prefer the native client browser
+   *  (macOS sidebar, iOS WKWebView, or Android WebView) matching this clientId. */
+  preferredClientId?: string;
   /** Ticket 8fe9429c (2026-09-25): the DEVICE-INPUT mode the COMPUTER
    *  destination runs in when the router hands the task to the computer
    *  agent. 'observe' = camera-only (screenshots/uia_tree reads; every input
@@ -223,15 +369,42 @@ export interface BrowserAgentInput {
    *  a machine-triggered run becomes camera-only when the owner appears
    *  active on the device (OWNER_PRESENCE_GATE_DISABLED=1 kills it). */
   machineTriggered?: boolean;
-  /** SUP-1 — no real person's turn is behind this run (action-gate isMachineRun,
-   *  or a delegate of an unattended parent). Read by the saved-login reuse only:
-   *  such a run never signs in with a saved login without its card unless the
-   *  owner's Allow rule says so. Absent = a person's turn (the browser_agent
-   *  mode, and every legacy caller). */
-  unattended?: boolean;
   /** cu-diag fix #6 — who is driving (recorded next to the device use-lock so
    *  a contending session's refusal can name the holder). Computer handoff only. */
   holder?: { chatId?: string | null; lane?: string | null };
+}
+
+export type BrowserAgentStopReason =
+  | 'done'
+  | 'model_answer'
+  | 'ask_user'
+  | 'confirm_handoff'
+  | 'max_steps'
+  | 'deadline'
+  | 'captcha'
+  | 'degenerate'
+  /** Ticket c9493f91: the agent's final turn was its own working notes (reasoning about
+   *  what to do next), not a report — withheld, wrap-up asked to write the report instead. */
+  | 'reasoning_leak'
+  | 'sidebar_unresponsive'
+  | 'unavailable'
+  | 'computer_handoff'
+  | 'wrap_up';
+
+/** Per-stage timing breakdown for browser-agent profiling (Phase 4A / G18). */
+export interface BrowserAgentStageTiming {
+  /** Time spent selecting/connecting the browser driver and initializing run state (ms). */
+  connectMs: number;
+  /** Cumulative time spent waiting on browser-agent LLM turns, including wrap-up (ms). */
+  modelMs: number;
+  /** Cumulative time spent executing browser actions and live-view captures (ms). */
+  actionMs: number;
+  /** Total browser tool steps executed in this session. */
+  totalSteps: number;
+  /** Ticket b887f84b — the step cap this run ran under (absent on older shapes). */
+  maxSteps?: number;
+  /** Why the browser session loop terminated. */
+  stopReason: BrowserAgentStopReason;
 }
 
 export interface BrowserAgentResult {
@@ -239,8 +412,9 @@ export interface BrowserAgentResult {
   elapsed: number;
   title?: string | null;
   /** 'computer' = the router handed the task to the computer agent (the user's
-   *  real desktop) instead of a browser driver (2026-09-09). */
-  driverUsed: 'cloud' | 'local' | 'computer' | 'hosted';
+   *  real desktop) instead of a browser driver (2026-09-09).
+   *  'desktop' = native Safari/WebKit WKWebView sidebar inside Digby.app. */
+  driverUsed: 'cloud' | 'local' | 'computer' | 'hosted' | 'desktop';
   /** Why this driver was chosen (the router's reason — surfaced for transparency,
    *  feedback 2027d98d). */
   driverReason?: string;
@@ -277,4 +451,35 @@ export interface BrowserAgentResult {
    *  device (same contract as ComputerAgentResult.platform). */
   computerPlatform?: 'macos' | 'windows';
   steps: number;
+  /** Ticket b887f84b — the step cap this run ran under (so a caller can say "step N of M"). */
+  maxSteps?: number;
+  /** Structured per-stage timing breakdown (kept off user-facing replies). */
+  stageTiming?: BrowserAgentStageTiming;
+  /** Ticket cbcaeca0 — false when the session ended WITHOUT the sub-agent's own
+   *  usable answer (budget / deadline exhausted before a report, a hung sidebar, a
+   *  wrap-up that produced nothing usable). A stop reason alone cannot say this:
+   *  a model that answers on its LAST allowed step still records 'max_steps'.
+   *  Whenever this is false, the tool-result header opens with a
+   *  `[BROWSER_TASK — INCOMPLETE …]` line (a stop-reason-specific wording where one
+   *  exists, a generic one otherwise). */
+  finished?: boolean;
+
+  /** Ticket c9493f91: every page load the HARNESS observed (one entry per executed
+   *  `navigate` action), stamped with the harness clock in UTC. The caller reads a
+   *  load's time from here instead of asking the sub-agent to look it up — that
+   *  lookup is what sent the agent into a reasoning stall. Newest-last, at most
+   *  BROWSER_PAGE_LOADS_MAX entries. Absent when the session loaded no page. */
+  pageLoads?: BrowserPageLoad[];
+}
+
+/** One page load as the harness saw it (ticket c9493f91). */
+export interface BrowserPageLoad {
+  /** Final URL after redirects, credential-scrubbed. */
+  url: string;
+  /** ISO-8601 UTC instant the load finished — harness clock, never the model's guess. */
+  at: string;
+  /** False when the driver reported an error (blocked, unreachable, timed out). */
+  ok: boolean;
+  /** Short driver error text when ok is false. */
+  error?: string;
 }

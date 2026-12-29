@@ -55,6 +55,7 @@
 import * as fs from 'fs/promises';
 import { randomUUID } from 'crypto';
 import logger from '../../../utils/logger';
+import { EpisodeLogGate } from '../../../utils/episode-log-gate';
 import { worktreePath } from './workspace.service';
 import { isDeniedSecretPath, isDigbyIgnored, ignoredRefusalMessage, SECRET_PATH_STATUS, secretRefusalMessage } from './secret-path-guard';
 
@@ -164,7 +165,13 @@ export function createRemoteReader(client: PubSubClient): RemoteReader {
     if (ready) return ready;
     ready = (async () => {
       const sub = client.duplicate();
-      sub.on?.('error', (err: any) => logger.warn(`worktree remote-read: reply subscriber error — ${err?.message ?? err}`));
+      const subErrorGate = new EpisodeLogGate();
+      sub.on?.('error', (err: any) => {
+        if (subErrorGate.shouldEmit(String(err?.message ?? err))) {
+          logger.warn(`worktree remote-read: reply subscriber error — ${err?.message ?? err}`);
+        }
+      });
+      sub.on?.('ready', () => subErrorGate.rearm());
       await sub.connect();
       await sub.pSubscribe(`${REMOTE_READ_REPLY_PREFIX}*`, (message: string) => {
         let parsed: any;
@@ -431,7 +438,13 @@ export async function startWorktreeReadResponder(opts?: {
     return mod.handleDevcRequest(devc, requestId);
   });
   const sub = client.duplicate();
-  sub.on?.('error', (err: any) => logger.warn(`worktree remote-read: request subscriber error — ${err?.message ?? err}`));
+  const subErrorGate = new EpisodeLogGate();
+  sub.on?.('error', (err: any) => {
+    if (subErrorGate.shouldEmit(String(err?.message ?? err))) {
+      logger.warn(`worktree remote-read: request subscriber error — ${err?.message ?? err}`);
+    }
+  });
+  sub.on?.('ready', () => subErrorGate.rearm());
   await sub.connect();
   let inflight = 0;
 

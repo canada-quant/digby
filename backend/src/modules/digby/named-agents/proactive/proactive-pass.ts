@@ -54,6 +54,7 @@ import { auditNamedAgent } from '../named-agent-ops';
 import { loadAgentMemoryForPrompt } from '../named-agent-memory';
 import { namedAgentsDisabled, normalizeNamedAgentStatus } from '../named-agent-limits';
 import {
+  ACCOUNT_WATCH_DESCRIPTION,
   PROACTIVE_LIMITS, PROACTIVE_SOURCES, findingKey, normalizeProactiveSettings,
   type FindingKind, type ProactiveSettings,
 } from './proactive-limits';
@@ -68,6 +69,8 @@ import {
   type SurfacedMeetingCommitment,
 } from './commitment-closure';
 import { notifyMobilePushLazy } from '../../push/mobile-push';
+import { coveredByStandingRules, emailsIn, ownerRepliedThreadKeys, standingRulesFromPrompt, type StandingRule } from './proactive-thread-gate';
+import { invalidateCommitmentsCacheForUser } from '../../memory/commitments-cache';
 
 export type PassTrigger = 'schedule' | 'manual';
 
@@ -93,6 +96,9 @@ export interface PassStats {
   approvals: number;
   escalated: number;
   held: number;
+  suppressedReplied: number;
+  suppressedRule: number;
+  autoResolved: number;
   quiet: boolean;
   commitmentsClosed: number;
   commitmentsSurfaced: number;
@@ -109,7 +115,7 @@ export interface PassResult {
 export const PROACTIVE_PASS_NOTE_KIND = 'proactive_pass';
 
 const emptyStats = (trigger: PassTrigger): PassStats => ({
-  trigger, read: { mail: 0, events: 0, docs: 0, bodies: 0 }, readErrors: 0, found: 0, new: 0, seen: 0, drafted: 0, approvals: 0, escalated: 0, held: 0, quiet: false, commitmentsClosed: 0, commitmentsSurfaced: 0,
+  trigger, read: { mail: 0, events: 0, docs: 0, bodies: 0 }, readErrors: 0, found: 0, new: 0, seen: 0, drafted: 0, approvals: 0, escalated: 0, held: 0, suppressedReplied: 0, suppressedRule: 0, autoResolved: 0, quiet: false, commitmentsClosed: 0, commitmentsSurfaced: 0,
 });
 
 // ── Small reads ──────────────────────────────────────────────────────────────
@@ -137,6 +143,15 @@ async function ownerAddresses(ownerId: string, accountEmail: string | null): Pro
     ]);
     for (const r of (g ?? []) as Array<{ email: string | null }>) if (r?.email) out.add(r.email.toLowerCase());
     if (m?.email) out.add(String(m.email).toLowerCase());
+    // Include Gmail Send-As aliases (e.g. a group alias receiving while the owner replies from their primary address).
+    if (((g ?? []) as unknown[]).length > 0) {
+      try {
+        const { getGmailSettings } = await import('../../google/google-mcp');
+        const settingsText = await getGmailSettings(ownerId, 'send_as');
+        const section = /\[Send Mail As Aliases[^\]]*\]([\s\S]*?)(?:\n\[|$)/.exec(settingsText)?.[1] ?? '';
+        for (const a of emailsIn(section)) out.add(a.toLowerCase());
+      } catch { /* account email alone */ }
+    }
   } catch { /* the account email alone */ }
   return [...out];
 }
@@ -324,10 +339,11 @@ export async function runProactivePass(
   const agent = await prisma.namedAgent.findFirst({
     where: { id: agentId, ownerId, archivedAt: null },
     select: {
-      id: true, name: true, status: true, homeChatId: true, toolGroups: true, instructions: true, model: true, modelSetById: true,
+      id: true, name: true, description: true, status: true, homeChatId: true, toolGroups: true, instructions: true, model: true, modelSetById: true,
       owner: { select: { isChild: true, isActive: true, deletedAt: true, email: true, name: true } },
     },
   }) as any;
+  const isAccountWatch = agent?.description === ACCOUNT_WATCH_DESCRIPTION;
   const row = await prisma.namedAgentProactive.findFirst({ where: { agentId, ownerId } }) as any;
   let leaseHeld = opts.leased === true;
   const release = async (data: Record<string, unknown> = {}) => {
@@ -342,20 +358,22 @@ export async function runProactivePass(
     if (isPlatformSystemMailbox(agent.owner?.email)) return 'system_mailbox';
     if (normalizeNamedAgentStatus(agent.status) !== 'active' || namedAgentsDisabled()) return 'paused';
     if (!row?.enabled) return 'off';
-    if (!agent.homeChatId) return 'no_home';
+    if (!agent.homeChatId && !isAccountWatch) return 'no_home';
     return null;
   };
   const refused = gate();
   if (refused) { await release(); return skip(refused); }
-  const chat = await prisma.crossModelChat.findFirst({ where: { id: agent.homeChatId, userId: ownerId }, select: { ghostMode: true, archivedAt: true } }) as any;
-  if (!chat || chat.archivedAt) { await release(); return skip('no_home'); }
-  if (chat.ghostMode === true) { await release({ lastPassStatus: 'skipped:ghost' }); return skip('ghost'); }
+  if (agent.homeChatId) {
+    const chat = await prisma.crossModelChat.findFirst({ where: { id: agent.homeChatId, userId: ownerId }, select: { ghostMode: true, archivedAt: true } }) as any;
+    if (!chat || chat.archivedAt) { await release(); return skip('no_home'); }
+    if (chat.ghostMode === true) { await release({ lastPassStatus: 'skipped:ghost' }); return skip('ghost'); }
+  }
   if (!leaseHeld) {
     if (!(await takePassLease(agentId, ownerId, now))) return skip('running');
     leaseHeld = true;
   }
 
-  const chatId: string = agent.homeChatId;
+  const chatId: string = agent.homeChatId || `chatless-ambient-${agentId}`;
   try {
     const settings: ProactiveSettings = normalizeProactiveSettings(row.settings);
     const { tz } = await ownerTimeZone(ownerId);
@@ -365,8 +383,10 @@ export async function runProactivePass(
     for (const s of PROACTIVE_SOURCES) if (settings.sources[s]) providers[s] = available[s];
     const actions = deps.actions ?? defaultActionDeps;
     const addresses = await ownerAddresses(ownerId, agent.owner?.email ?? null);
+    const standingRules = await loadStandingRules(agent.homeChatId ?? null, ownerId);
     const created: string[] = [];
     const createdKinds: FindingKind[] = [];
+    const createdCandidates: ScanCandidate[] = [];
     let firstTitle: string | null = null;
     let gatheredItems: ScanItem[] = [];
 
@@ -405,8 +425,58 @@ export async function runProactivePass(
           autoDraftFollowUps: settings.autoDraftFollowUps === true,
         });
         const answer = await (deps.model ?? defaultScanModel)(messages, { ownerId, agentModel, chatId, trigger: opts.trigger });
-        const candidates = parseScanAnswer(answer, gathered.items, now);
-        stats.found = candidates.length;
+        const parsedCandidates = parseScanAnswer(answer, gathered.items, now);
+        stats.found = parsedCandidates.length;
+
+        // (1) Thread direction gate: drop mail candidates whose thread the owner already replied to
+        // (across connected addresses / Send-As aliases) and auto-resolve stale open findings.
+        const ownerAll = [...new Set([
+          ...addresses,
+          ...gathered.items.filter((i): i is any => i.type === 'mail' && i.folder === 'sent' && !!i.fromAddress).map((i) => String(i.fromAddress).toLowerCase()),
+        ])];
+        const repliedKeys = ownerRepliedThreadKeys(gathered.items, ownerAll);
+        if (repliedKeys.size) {
+          const replyIds = [...repliedKeys].map((k) => k.slice(0, 300));
+          const staleOpen = await prisma.namedAgentFinding.findMany({
+            where: { ownerId, status: { in: ['open', 'snoozed'] }, sourceId: { in: replyIds } },
+            select: { id: true, agentId: true, action: true },
+          }).catch(() => []) as Array<{ id: string; agentId: string; action?: any }>;
+          const linkedQuestionIds = new Set<string>();
+          for (const st of staleOpen) {
+            const qid = st.action?.escalation?.questionId;
+            if (typeof qid === 'string' && qid.trim()) linkedQuestionIds.add(qid.trim());
+            await prisma.namedAgentFinding.updateMany({
+              where: { id: st.id, ownerId, status: { in: ['open', 'snoozed'] } },
+              data: { status: 'done', resolvedAt: now, snoozedUntil: null },
+            }).catch(() => undefined);
+          }
+          stats.autoResolved = staleOpen.length;
+          if (staleOpen.length > 0) invalidateCommitmentsCacheForUser(ownerId);
+          for (const qid of linkedQuestionIds) {
+            await prisma.ownerQuestion.updateMany({
+              where: { id: qid, userId: ownerId, status: 'open' },
+              data: { status: 'dismissed', resolvedAt: now, dismissedBy: 'system' },
+            }).catch(() => undefined);
+          }
+        }
+        const afterThread = parsedCandidates.filter((c) => {
+          if (c.item.type !== 'mail') return true;
+          if (repliedKeys.has(c.sourceId) || repliedKeys.has(c.item.threadKey)) {
+            stats.suppressedReplied += 1;
+            return false;
+          }
+          return true;
+        });
+        // (2) Standing instructions & owner rulings: drop any candidate a hold rule already forbids raising.
+        const candidates = afterThread.filter((c) => {
+          const text = [c.title, c.summary, c.decision?.question ?? '', ...(c.decision?.options ?? [])].join(' ');
+          const verdict = coveredByStandingRules(text, standingRules);
+          if (verdict.suppressed) {
+            stats.suppressedRule += 1;
+            return false;
+          }
+          return true;
+        });
 
         // Dedupe on the stable key.
         const keyed = candidates.map((c) => ({ c, key: findingKey(c.source, c.sourceId, c.kind) }));
@@ -448,6 +518,7 @@ export async function runProactivePass(
           }
           created.push(rowId);
           createdKinds.push(c.kind);
+          createdCandidates.push(c);
           firstTitle ??= c.title;
           stats.new += 1;
           if (settings.autoDraftFollowUps === true && c.kind === 'open_loop' && c.item.type === 'mail' && c.draft && c.loop) {
@@ -466,10 +537,13 @@ export async function runProactivePass(
       }
     }
 
+    if (created.length > 0) invalidateCommitmentsCacheForUser(ownerId);
+
     // Escalate decisions that wait (new or held): outside quiet hours, within the daily caps.
-    const esc = await escalatePending({ agentId, ownerId, chatId, agentName: agent.name, now, tz, quiet: stats.quiet }, actions);
+    const esc = await escalatePending({ agentId, ownerId, chatId, agentName: agent.name, now, tz, quiet: stats.quiet, standingRules }, actions);
     stats.escalated = esc.escalated;
     stats.held = esc.held;
+    stats.suppressedRule += esc.suppressed;
 
     // Reconcile open meeting commitments: silent auto-closure on sent-email/doc evidence,
     // plus overdue / Friday open-loop check strictly within daily caps & quiet hours.
@@ -487,17 +561,29 @@ export async function runProactivePass(
     stats.held += commitments.heldForQuiet + commitments.heldForCap;
 
     const available0 = PROACTIVE_SOURCES.some((s) => providers[s].length);
+    if (gatheredItems.length) {
+      await import('../../proactive/ambient-context-enricher')
+        .then((m) => m.enrichPersonalContextFromProactivePass({
+          ownerId,
+          items: gatheredItems,
+          candidates: createdCandidates,
+          ownerAddresses: addresses,
+        }))
+        .catch(() => undefined);
+    }
     await release({ lastPassAt: now, lastPassStatus: available0 ? 'ok' : 'skipped:no_sources', lastPassStats: stats as any });
     if (created.length || commitments.surfaced.length) {
-      await postPassNote(
-        chatId,
-        passNote(agent.name, createdKinds, stats, { surfaced: commitments.surfaced, fridayCheck: commitments.fridayCheck }),
-        now,
-      );
+      if (agent.homeChatId) {
+        await postPassNote(
+          agent.homeChatId,
+          passNote(agent.name, createdKinds, stats, { surfaced: commitments.surfaced, fridayCheck: commitments.fridayCheck }),
+          now,
+        );
+      }
       // SUP-8: wake the phone — a count (and, only with previews on, the first title); never in the agent's quiet hours.
       const notifyCount = created.length + commitments.surfaced.length;
       const notifyPreview = firstTitle ?? commitments.surfaced[0]?.title ?? null;
-      if (!stats.quiet) notifyMobilePushLazy(ownerId, { kind: 'finding', agentId, chatId, count: notifyCount, preview: notifyPreview });
+      if (!stats.quiet) notifyMobilePushLazy(ownerId, { kind: 'finding', agentId, chatId: agent.homeChatId ?? '', count: notifyCount, preview: notifyPreview });
       logger.info(
         `proactive: agent ${agentId} pass (${opts.trigger}) — ${stats.new} new, ${stats.seen} seen, ${stats.drafted} drafted, ${stats.escalated} escalated, ${commitments.closed.length} commitments closed, ${commitments.surfaced.length} surfaced`,
       );
@@ -532,23 +618,39 @@ async function adminSetModel(model: string, setterId: string): Promise<string | 
  * for the next pass that may send it.
  */
 export async function escalatePending(
-  input: { agentId: string; ownerId: string; chatId: string; agentName: string; now: Date; tz: string; quiet: boolean },
+  input: { agentId: string; ownerId: string; chatId: string; agentName: string; now: Date; tz: string; quiet: boolean; standingRules?: StandingRule[] },
   actions: ProactiveActionDeps = defaultActionDeps,
-): Promise<{ escalated: number; held: number }> {
+): Promise<{ escalated: number; held: number; suppressed: number }> {
   const waiting = await prisma.namedAgentFinding.findMany({
     where: { agentId: input.agentId, ownerId: input.ownerId, kind: 'decision', status: 'open', escalatedAt: null },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     take: 20,
     select: { id: true, title: true, summary: true, source: true, action: true, dueAt: true },
   }) as any[];
-  const pending = waiting.filter((w) => (w.action?.escalation?.state ?? 'pending') === 'pending');
-  if (!pending.length) return { escalated: 0, held: 0 };
+  let suppressed = 0;
+  const pending: any[] = [];
+  for (const w of waiting.filter((x) => (x.action?.escalation?.state ?? 'pending') === 'pending')) {
+    const verdict = coveredByStandingRules(
+      `${w.title ?? ''} ${w.summary ?? ''} ${w.action?.escalation?.question ?? ''} ${(Array.isArray(w.action?.escalation?.options) ? w.action.escalation.options.join(' ') : '')}`,
+      input.standingRules ?? [],
+    );
+    if (verdict.suppressed) {
+      suppressed += 1;
+      await prisma.namedAgentFinding.updateMany({
+        where: { id: w.id, agentId: input.agentId },
+        data: { action: { ...(w.action ?? {}), escalation: { ...(w.action?.escalation ?? {}), state: 'refused', reason: 'standing_rule' } } },
+      });
+      continue;
+    }
+    pending.push(w);
+  }
+  if (!pending.length) return { escalated: 0, held: 0, suppressed };
   const hold = async (w: any, reason: string) => {
     await prisma.namedAgentFinding.updateMany({ where: { id: w.id, agentId: input.agentId }, data: { action: { ...(w.action ?? {}), escalation: { ...(w.action?.escalation ?? {}), state: 'pending', reason } } } });
   };
   if (input.quiet) {
     for (const w of pending) await hold(w, 'quiet_hours');
-    return { escalated: 0, held: pending.length };
+    return { escalated: 0, held: pending.length, suppressed };
   }
   const dayStart = localDayStart(input.now, input.tz);
   const [usedByAgent, usedByOwner] = await Promise.all([
@@ -573,7 +675,30 @@ export async function escalatePending(
     });
     if (out.state === 'filed') { escalated += 1; room -= 1; } else if (out.state === 'pending') held += 1;
   }
-  return { escalated, held };
+  return { escalated, held, suppressed };
+}
+
+/** Standing rules binding a proactive pass: home-chat instructions + open owner-origin rulings. */
+async function loadStandingRules(homeChatId: string | null, ownerId: string): Promise<StandingRule[]> {
+  const rules: StandingRule[] = [];
+  try {
+    if (homeChatId) {
+      const chat = await prisma.crossModelChat.findFirst({ where: { id: homeChatId, userId: ownerId }, select: { systemPrompt: true } }) as { systemPrompt?: string | null } | null;
+      const prompt = chat?.systemPrompt ?? '';
+      if (prompt.trim()) {
+        rules.push(...standingRulesFromPrompt(prompt));
+        rules.push({ source: 'chat_instructions', text: prompt.slice(0, 2000) });
+      }
+    }
+  } catch { /* none */ }
+  try {
+    const { listOpenDirectivesForUser } = await import('../../platform/supervisor-state.service');
+    const directives = await listOpenDirectivesForUser(ownerId, Date.now() - 180 * 86_400_000);
+    for (const d of directives ?? []) {
+      if (d?.text) rules.push({ source: `directive:${d.id}`, text: String(d.text).slice(0, 600) });
+    }
+  } catch { /* none */ }
+  return rules;
 }
 
 /** The counts-only note in the home conversation (an owner-facing assistant row, like a delivered result). */

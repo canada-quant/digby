@@ -35,6 +35,7 @@
  */
 
 import { assistantGroupForTool, type AssistantToolGroupId } from '../assistants/assistant-tools';
+import { isUserCustomToolName } from '../custom-tools/custom-tool-names';
 
 /** The chat-scoped file tools a shared run gets instead of the owner's document tools. */
 export const CHAT_FILE_TOOL_NAMES = ['list_chat_files', 'read_chat_file'] as const;
@@ -92,6 +93,7 @@ export function sharedPolicyAllowsTool(name: string | null | undefined, policy: 
   if (!policy) return true;
   const n = String(name ?? '');
   if (!n) return false;
+  if (isUserCustomToolName(n)) return false;
   if (policy.names.includes(n)) return true;
   const g = assistantGroupForTool(n);
   return g !== null && policy.groups.includes(g);

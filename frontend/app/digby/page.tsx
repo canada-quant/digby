@@ -16,6 +16,7 @@ import {
   type TaskBoardConfirmationItem,
   type TaskBoardData,
   type TaskBoardFindingActionName,
+  type TaskBoardFindingItem,
 } from '@/lib/api/task-board';
 import {
   homePanelsApi,
@@ -49,9 +50,9 @@ import {
   Settings,
   Paperclip,
   Folder,
+  FolderGit2,
   FolderOpen,
   FolderPlus,
-  FolderUp,
   SquarePen,
   Share2,
   Users,
@@ -79,10 +80,12 @@ import {
   ShieldCheck,
   ArrowUp,
   LayoutTemplate,
+  ListTodo,
   NotebookPen,
   Sparkles,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
+import { greetingName } from '@/lib/home-greeting-name';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
 import { childrenApi } from '@/lib/api/children';
 import { useRouter } from 'next/navigation';
@@ -97,7 +100,15 @@ import { usePolling, isAbortError } from '@/lib/use-polling';
 import { CHAT_LIST_LIVE_ACTIVE_MS, CHAT_LIST_LIVE_IDLE_MS, CHAT_LIST_LIVE_LIMIT, mergeChatRows, newestUpdatedAt, unknownRunningIds } from '@/lib/chat-list-live';
 import { clearAllDrafts, chatDraftKey, HOME_DRAFT_KEY, setDraftOwner, syncDraftOwnerFromAuth } from '@/lib/draft-store';
 import { forgetBrowserPushLocally } from '@/lib/web-push';
-import { useChatListEvents } from '@/lib/chat-events';
+import {
+  NEW_CHAT_ATTACHMENT_KEY,
+  attachmentBucketKey,
+  dropBucketRecord,
+  mergeRestoredAttachments,
+  migrateBucketRecord,
+  updateBucketRecord,
+} from '@/lib/chat-attachments-store';
+import { dispatchChatMessageResync, useChatListEvents } from '@/lib/chat-events';
 // CHAT-14: live shared conversations — the People section, header presence, "Shared with you".
 import { ChatPeopleSection } from './components/shared-chat/ChatPeopleSection';
 import { ChatPresence } from './components/shared-chat/ChatPresence';
@@ -130,7 +141,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Textarea } from '@/components/ui/textarea';
-import { digbyApi, memoryApi, projectsApi, sharingApi, canvasApi, deepResearchApi, calendarApi, imessageApi, suggestionsApi, weatherApi, confirmationsApi, preferencesApi, DigbyChat, Project, SharedProject, DeepResearchQuota, CalendarEvent, CalendarAppleHalf, HomeWeather, PendingConfirmation, instanceSetupApi, InstanceSetup } from '@/lib/api/digby';
+import { digbyApi, chatFilesApi, memoryApi, projectsApi, sharingApi, canvasApi, deepResearchApi, calendarApi, imessageApi, suggestionsApi, weatherApi, confirmationsApi, preferencesApi, getWorktreeFile, downloadWorktreeFile, DigbyChat, Project, SharedProject, DeepResearchQuota, CalendarEvent, CalendarAppleHalf, HomeWeather, PendingConfirmation, instanceSetupApi, InstanceSetup } from '@/lib/api/digby';
+import { WORKTREE_CANVAS_PREFIX, extractRepoContext, worktreeCanvasTypeForPath, worktreeLanguageForPath } from '@/lib/unified-session';
 // Self-host setup hardening (2026-10-20): what THIS instance has configured (web search → transparency pill).
 import { webSearchUnavailable } from '@/lib/instance-setup';
 import { summarizeFolderSessions, FOLDER_SESSION_SUMMARY_TTL_MS, type FolderSessionSummary } from '@/lib/folder-session-summary';
@@ -169,7 +181,8 @@ import { ChatExportMenuItems } from './components/ChatTransferMenu';
 import type { ChatImage, CodingMessage } from '@/lib/api/coding';
 import type { ChatComposerHandle } from './components/ChatComposerTextarea';
 import { readPrefill, withoutPrefill } from '@/lib/chat-prefill';
-import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN } from './components/ChatComposer';
+import ChatComposer, { COMPOSER_TOOL_BTN } from './components/ChatComposer';
+import ComposerAttachMenu from './components/ComposerAttachMenu';
 import { weatherIconFor } from '@/lib/weather-icon';
 import {
   AttachmentChips,
@@ -200,6 +213,8 @@ import {
   sidebarCollisionDetection,
   type SidebarDragItem,
 } from './components/sidebar-dnd';
+
+const WorktreeTree = dynamic(() => import('./components/WorktreeTree'), { ssr: false });
 // SEC-10 (2026-11-20): the page's module-level helpers were split into sibling modules (pure moves):
 // sidebar-tree.tsx (folder tree constants + attention dots), chat-list-retention.ts (the retained rail
 // page and fleet-hidden ids — module state, one instance) and page-helpers.ts (composer cap, starters,
@@ -474,6 +489,34 @@ export default function DigbyPage() {
     (signal) => refreshTaskBoard(signal),
     { intervalMs: 30_000, enabled: !!user && !isKid },
   );
+
+  // Sync Home's Waiting-on-You feed & Task Board badge immediately when a finding
+  // is resolved/snoozed/dismissed from inside a focused finding chat's sticky bar.
+  useEffect(() => {
+    if (!user || isKid) return;
+    const onTaskBoardChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ findingId?: string; status?: string }>).detail;
+      if (detail?.findingId && (!detail.status || detail.status !== 'open')) {
+        setTaskBoardData((prev) => {
+          if (!prev) return prev;
+          const waitingOnYou = prev.waitingOnYou.filter(
+            (w) => !(w.itemType === 'finding' && w.id === detail.findingId),
+          );
+          return {
+            ...prev,
+            waitingOnYou,
+            counts: { ...prev.counts, waitingOnYou: waitingOnYou.length },
+          };
+        });
+      }
+      void refreshTaskBoard();
+    };
+    window.addEventListener('digby:task-board-changed', onTaskBoardChanged);
+    return () => window.removeEventListener('digby:task-board-changed', onTaskBoardChanged);
+  }, [user, isKid, refreshTaskBoard]);
+
+  const taskBoardBadgeCount =
+    (taskBoardData?.waitingOnYou.length ?? 0) + (taskBoardData?.running.length ?? 0);
 
   const handleTaskBoardConfirm = useCallback(async (item: TaskBoardConfirmationItem) => {
     setTaskBoardBusyId(item.id);
@@ -795,10 +838,17 @@ export default function DigbyPage() {
       void refreshPendingConfirmations();
     }
   }, [refreshPendingConfirmations]);
+  const openPendingConfirmationRef = useRef<((p: PendingConfirmation) => void) | null>(null);
+  const freshCreatedChatRef = useRef<{ chatId: string; sawRunning: boolean; draft: string } | null>(null);
   // Sidebar question card: one-tap option answer through the ask_user answer
   // endpoint (992c8374: {success:false} = the wait is already gone — say so,
-  // never clear the card silently).
+  // never clear the card silently). Batched multi-question cards navigate to
+  // the chat's <ClarifyingQaCard /> instead of partial 1-click submission.
   const handleAnswerPendingQuestion = useCallback(async (p: PendingConfirmation, answer: string) => {
+    if (Array.isArray(p.questions) && p.questions.length > 1) {
+      openPendingConfirmationRef.current?.(p);
+      return;
+    }
     setResolvingDecisionId(p.id);
     try {
       const res = await codingApi.answerQuestion(p.id, answer);
@@ -968,6 +1018,14 @@ export default function DigbyPage() {
     // slots either way.
     clearAllDrafts();
     setDraftOwner(null);
+    // Wave 9C (Bug 4.1): drop all per-chat attachment buckets on logout so
+    // staged files/rejections never survive an account switch.
+    attachmentsByChatRef.current = {};
+    attachBusyCountByChatRef.current.clear();
+    setAttachmentsByChat({});
+    setRejectionsByChat({});
+    setAttachBusyByChat({});
+    setUploadingByChat({});
     // AGT-1: this browser's push subscription belongs to the account signing
     // out — drop it locally so the next person here is not notified for it
     // (the server prunes the dead endpoint on its next send).
@@ -1000,18 +1058,20 @@ export default function DigbyPage() {
   // ── Copy state ────────────────────────────────────────────────────────────
   const { prefs, update } = usePreferences();
 
-  // ── Upload / attachment state ─────────────────────────────────────────────
-  const [attachments, setAttachments] = useState<AttachmentInfo[]>([]);
-  const [uploading, setUploading] = useState(false);
-  // Counted across the full read + upload lifecycle so sends stay closed
-  // while picked files are still staging.
-  const attachBusyRef = useRef(0);
-  const [attachBusy, setAttachBusy] = useState(false);
-  // Ticket 33a742c1: files that FAILED to stage, kept visible inline next to
-  // the chips. Before this a rejected file produced only a transient toast and
-  // no chip — so an attachment the composer had just shown as picked appeared
-  // to vanish after the upload, with the message still sending.
-  const [attachmentRejections, setAttachmentRejections] = useState<AttachmentRejection[]>([]);
+  // ── Upload / attachment state (Wave 9C Bug 4.1: per-chat buckets) ─────────
+  // Scoped per active conversation key (`chatId ?? '__new__'`, or
+  // `guest:<guestSessionId>` for named guest threads) so switching from Chat A
+  // to Chat B mid-upload never leaks Chat A's chips, rejections, or busy lock
+  // into Chat B's composer. Derived views (`attachments`, `attachmentRejections`,
+  // `attachBusy`, `uploading`) sit right below `activeGuestId`.
+  const [attachmentsByChat, setAttachmentsByChat] = useState<Record<string, AttachmentInfo[]>>({});
+  const attachmentsByChatRef = useRef<Record<string, AttachmentInfo[]>>({});
+  const [rejectionsByChat, setRejectionsByChat] = useState<Record<string, AttachmentRejection[]>>({});
+  const [uploadingByChat, setUploadingByChat] = useState<Record<string, boolean>>({});
+  // Counted per bucket across the full read + upload lifecycle so sends stay
+  // closed while picked files are still staging for THAT bucket.
+  const attachBusyCountByChatRef = useRef<Map<string, number>>(new Map());
+  const [attachBusyByChat, setAttachBusyByChat] = useState<Record<string, boolean>>({});
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -1218,6 +1278,10 @@ export default function DigbyPage() {
   /** P2: the chat mounted in CodeSessionView is a PLAIN chat (no satellite) —
       the view runs its plain mode (plain-session.ts). */
   const [codeChatPlain, setCodeChatPlain] = useState(false);
+  // Unified Session: when a unified (plain) chat spawns a background coding
+  // sub-session (start_coding_session), mirror its newest childChatId here so
+  // the Files tab can render a collapsible read-only WorktreeTree additively.
+  const [activeChildSessionId, setActiveChildSessionId] = useState<string | null>(null);
   // C3 (ticket 71b1fec6): chatId-less converged-view mounts. guest=true is the
   // anonymous GUEST mode (very limited features + sign-up CTAs — owner
   // directive); guest=false is the signed-in createChat-failure FALLBACK (full
@@ -1236,7 +1300,77 @@ export default function DigbyPage() {
   // the server-side cm_session context key, threaded through the chatId-less
   // stream URL so a reopened guest session keeps its 24h server-side memory.
   const [guestSessions, setGuestSessions] = useState<GuestSessionRecord[]>([]);
-  const [activeGuestId, setActiveGuestId] = useState<string | null>(null);
+  const [activeGuestId, setActiveGuestIdState] = useState<string | null>(null);
+  // Per-conversation attachment bucket views & scoped mutators (Wave 9C Bug 4.1).
+  const activeAttachmentKey = attachmentBucketKey(codeChatId, chatlessActive?.guest ? activeGuestId : null);
+  const activeAttachmentKeyRef = useRef(activeAttachmentKey);
+  activeAttachmentKeyRef.current = activeAttachmentKey;
+  const attachments = useMemo(
+    () => attachmentsByChat[activeAttachmentKey] ?? [],
+    [attachmentsByChat, activeAttachmentKey],
+  );
+  const attachmentRejections = useMemo(
+    () => rejectionsByChat[activeAttachmentKey] ?? [],
+    [rejectionsByChat, activeAttachmentKey],
+  );
+  const attachBusy = !!attachBusyByChat[activeAttachmentKey];
+  const uploading = !!uploadingByChat[activeAttachmentKey];
+
+  const setAttachmentsFor = useCallback(
+    (bucketKey: string, updater: AttachmentInfo[] | ((prev: AttachmentInfo[]) => AttachmentInfo[])) => {
+      const next = updateBucketRecord(attachmentsByChatRef.current, bucketKey, updater);
+      attachmentsByChatRef.current = next;
+      setAttachmentsByChat(next);
+    },
+    [],
+  );
+  const setAttachmentRejectionsFor = useCallback(
+    (bucketKey: string, updater: AttachmentRejection[] | ((prev: AttachmentRejection[]) => AttachmentRejection[])) => {
+      setRejectionsByChat(prev => updateBucketRecord(prev, bucketKey, updater));
+    },
+    [],
+  );
+  const setAttachments = useCallback(
+    (updater: AttachmentInfo[] | ((prev: AttachmentInfo[]) => AttachmentInfo[])) => {
+      setAttachmentsFor(activeAttachmentKeyRef.current, updater);
+    },
+    [setAttachmentsFor],
+  );
+  const setAttachmentRejections = useCallback(
+    (updater: AttachmentRejection[] | ((prev: AttachmentRejection[]) => AttachmentRejection[])) => {
+      setAttachmentRejectionsFor(activeAttachmentKeyRef.current, updater);
+    },
+    [setAttachmentRejectionsFor],
+  );
+  const beginBucketAttachBusy = useCallback((bucketKey: string) => {
+    const next = (attachBusyCountByChatRef.current.get(bucketKey) ?? 0) + 1;
+    attachBusyCountByChatRef.current.set(bucketKey, next);
+    setAttachBusyByChat(prev => (prev[bucketKey] ? prev : { ...prev, [bucketKey]: true }));
+  }, []);
+  const endBucketAttachBusy = useCallback((bucketKey: string) => {
+    const next = Math.max(0, (attachBusyCountByChatRef.current.get(bucketKey) ?? 0) - 1);
+    if (next === 0) {
+      attachBusyCountByChatRef.current.delete(bucketKey);
+      setAttachBusyByChat(prev => {
+        if (!prev[bucketKey]) return prev;
+        const copy = { ...prev };
+        delete copy[bucketKey];
+        return copy;
+      });
+    } else {
+      attachBusyCountByChatRef.current.set(bucketKey, next);
+    }
+  }, []);
+  const migrateAttachmentBucket = useCallback((fromKey: string, toKey: string) => {
+    const nextAtts = migrateBucketRecord(attachmentsByChatRef.current, fromKey, toKey);
+    attachmentsByChatRef.current = nextAtts;
+    setAttachmentsByChat(nextAtts);
+    setRejectionsByChat(prev => migrateBucketRecord(prev, fromKey, toKey));
+  }, []);
+  const setActiveGuestId = useCallback((id: string | null) => {
+    if (id) migrateAttachmentBucket(NEW_CHAT_ATTACHMENT_KEY, attachmentBucketKey(null, id));
+    setActiveGuestIdState(id);
+  }, [migrateAttachmentBucket]);
   // Ghost mode (2026-10-22): per-GUEST-SESSION flag (browser-local, alongside
   // the guest-session store pattern — localStorage is the source of truth and
   // this mirror hydrates post-mount, SSR-safe). Driving the view's send path
@@ -1450,7 +1584,9 @@ export default function DigbyPage() {
   /** Breadcrumb chain root→…→folder for a folder id (client-side, from the flat list). */
   const getFolderPath = useCallback((folderId: string | null): Project[] => {
     if (!folderId) return [];
-    const byId = new Map(ownedProjects.map((p) => [p.id, p]));
+    const byId = new Map<string, Project>();
+    for (const sp of sharedProjects) byId.set(sp.id, sp as unknown as Project);
+    for (const p of ownedProjects) byId.set(p.id, p);
     const chain: Project[] = [];
     let cur = byId.get(folderId);
     let guard = 0;
@@ -1459,7 +1595,7 @@ export default function DigbyPage() {
       cur = cur.parentId ? byId.get(cur.parentId) : undefined;
     }
     return chain;
-  }, [ownedProjects]);
+  }, [ownedProjects, sharedProjects]);
 
   // ── Sidebar drag-and-drop (P2) ────────────────────────────────────────────
   const [activeDrag, setActiveDrag] = useState<SidebarDragItem | null>(null);
@@ -1475,11 +1611,10 @@ export default function DigbyPage() {
   );
 
 
-  // Browser geolocation was REMOVED 2026-10-16 (site review): the app's own
-  // Permissions-Policy (`geolocation=()`, next.config.ts) blocks it, so both
-  // effects only logged a policy violation on every load — and a working one
-  // would have sent coordinates to OpenStreetMap, outside Canada. Guests and
-  // signed-in users get an approximate location from the server's IP lookup.
+  // Automatic background geolocation on page load remains removed (guests and
+  // signed-in users get an approximate location from the server's IP lookup;
+  // Permissions-Policy `geolocation=(self)` in next.config.ts only permits
+  // explicit user-initiated same-origin device-location requests).
 
   // Auth bootstrap (2026-10-09 Windows-shell hang fix): a transient /auth/me
   // failure used to fail SOFT (keep the token, console.warn, render the
@@ -1766,6 +1901,10 @@ export default function DigbyPage() {
     // id (deep link, dashboard row) re-renders the deleted chat's cached
     // transcript before the first GET 404s.
     purgeSessionSnapshot(chatId);
+    // Drop per-chat attachment bucket for a deleted/archived chat.
+    attachmentsByChatRef.current = dropBucketRecord(attachmentsByChatRef.current, chatId);
+    setAttachmentsByChat(prev => dropBucketRecord(prev, chatId));
+    setRejectionsByChat(prev => dropBucketRecord(prev, chatId));
   }, []);
 
   // The SSE `chat.deleted` path must not drift from the button path (the
@@ -1871,6 +2010,11 @@ export default function DigbyPage() {
         // STARTED terminal bumps the chat's updatedAt (the row returns), a
         // QUEUED send's row reconciles when the drain starts its run.
         if (chatsSinceRef.current) refreshChatChanges();
+        // Wave 9C (Bug 3.2): when a message lands in the currently open chat
+        // from another device/tab/lane, notify CodeSessionView to resync live.
+        if (notice.chatId && (codeChatIdRef.current === notice.chatId || currentChatIdRef.current === notice.chatId)) {
+          dispatchChatMessageResync(notice.chatId);
+        }
         return;
       }
       // A DELETED row never returns in any delta response (review N5) — drop
@@ -2214,9 +2358,10 @@ export default function DigbyPage() {
             }
           });
         }
-      } else if (urlProjectId && projectsResult?.owned) {
+      } else if (urlProjectId && (projectsResult?.owned || projectsResult?.shared)) {
         // Set project context for new chat (like startNewChatInProject)
-        const proj = projectsResult.owned.find((p: any) => p.id === urlProjectId);
+        const proj = projectsResult.owned?.find((p: any) => p.id === urlProjectId)
+          || projectsResult.shared?.find((p: any) => p.id === urlProjectId);
         if (proj) {
           setCurrentProjectId(proj.id);
           setCurrentProjectName(proj.name);
@@ -2285,6 +2430,7 @@ export default function DigbyPage() {
     // Clear canvas state before loading new chat
     setCanvases([]);
     setActiveCanvasId(null);
+    setActiveChildSessionId(null);
     setPanelOpen(false);
     // One-Digby C3: workspace chats render INLINE via CodeSessionView — same
     // page, same sidebar; the component owns its own load/stream/approval
@@ -2417,8 +2563,18 @@ export default function DigbyPage() {
   // outside the sidebar's loaded page is fetched by id first (deep-link
   // precedent) so the banner works for older chats too.
   const handleOpenPendingConfirmation = useCallback((p: PendingConfirmation) => {
+    const focusClarifyingCard = () => {
+      if (p.kind !== 'question' || typeof document === 'undefined') return;
+      window.setTimeout(() => {
+        const card = document.querySelector<HTMLElement>('[data-question-card]');
+        if (!card) return;
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const focusable = card.querySelector<HTMLElement>('button, input, textarea, [tabindex]:not([tabindex="-1"])');
+        focusable?.focus({ preventScroll: true });
+      }, 250);
+    };
     const existing = chats.find(c => c.id === p.chatId);
-    if (existing) { void loadChat(existing); return; }
+    if (existing) { void loadChat(existing); focusClarifyingCard(); return; }
     // messageLimit 1 (owner 2026-10-20: "click open chat or ANY linked
     // session … takes forever, almost a minute"): without a limit this was
     // the LEGACY full-transcript path — every stored row of a long-running
@@ -2435,14 +2591,41 @@ export default function DigbyPage() {
       } as DigbyChat;
       setChats(prev => (prev.find(c => c.id === p.chatId) ? prev : [row, ...prev]));
       void loadChat(row);
+      focusClarifyingCard();
     }).catch(() => toast.error(tNav('openThatChatFailed')));
   }, [chats, loadChat, tNav]);
+  openPendingConfirmationRef.current = handleOpenPendingConfirmation;
   // Inline task card (cohesive chat, 2026-09-28): a card's "Open session"
   // opens the spawned sub-session by id — the same open-by-id path the
   // pending-action rail uses (loads an unlisted chat on demand).
   const openChatById = useCallback((id: string) => {
     handleOpenPendingConfirmation({ chatId: id } as PendingConfirmation);
   }, [handleOpenPendingConfirmation]);
+
+  // Card-to-Chat: open or reuse a dedicated focused chat pre-loaded with this finding's full context.
+  const handleOpenFindingChat = useCallback(async (item: TaskBoardFindingItem) => {
+    setTaskBoardBusyId(item.id);
+    try {
+      const res = await taskBoardApi.openFindingChat(item.id);
+      if (res?.chatId) {
+        setTaskBoardData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            waitingOnYou: prev.waitingOnYou.map((w) =>
+              w.itemType === 'finding' && w.id === item.id ? { ...w, threadChatId: res.chatId } : w,
+            ),
+          };
+        });
+        openChatById(res.chatId);
+        void refreshTaskBoard();
+      }
+    } catch {
+      toast.error(tHome('taskBoardToastActionFailed'));
+    } finally {
+      setTaskBoardBusyId(null);
+    }
+  }, [openChatById, refreshTaskBoard, tHome]);
   // CHAT-14: the viewer left — or lost — a shared chat: close it if it is open.
   const handleSharedChatLeft = useCallback((chatId: string) => {
     dropDeletedChatFromView(chatId);
@@ -2460,6 +2643,7 @@ export default function DigbyPage() {
     // Clear canvas panel when starting a new chat
     setCanvases([]);
     setActiveCanvasId(null);
+    setActiveChildSessionId(null);
     setPanelOpen(false);
     // Auto-close sidebar on mobile
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -2601,7 +2785,7 @@ export default function DigbyPage() {
   // chatless guest view (new nonce) — it seeds from the record's browser-local
   // transcript via plain.initialTranscript.
   const selectGuestSession = useCallback((id: string) => {
-    setActiveGuestId(id);
+    setActiveGuestIdState(id);
     setChatless({ guest: true, nonce: Date.now() });
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setSidebarOpen(false);
@@ -2614,9 +2798,13 @@ export default function DigbyPage() {
   const deleteGuestSession = useCallback((id: string) => {
     removeGuestSession(id);
     clearGuestGhost(id); // ghost flag dies with its session
+    const guestKey = attachmentBucketKey(null, id);
+    attachmentsByChatRef.current = dropBucketRecord(attachmentsByChatRef.current, guestKey);
+    setAttachmentsByChat(prev => dropBucketRecord(prev, guestKey));
+    setRejectionsByChat(prev => dropBucketRecord(prev, guestKey));
     setGuestSessions(loadGuestSessions());
     if (id === activeGuestId) {
-      setActiveGuestId(null);
+      setActiveGuestIdState(null);
       setChatless(null);
     }
   }, [activeGuestId]);
@@ -2792,7 +2980,11 @@ export default function DigbyPage() {
           // the chat in ghost mode (ghostMode:true on POST /chats), so the
           // FIRST send already runs private; unarmed, the body is unchanged.
           const chatData = await createChatWithGhost(digbyApi.createChat, { title, projectId: currentProjectIdRef.current || undefined }, newChatGhostRef.current);
-          newChatId = chatData.data.id;
+          const createdId = chatData.data.id;
+          newChatId = createdId;
+          // Wave 9C (Bug 4.1): move staged Home ('__new__') attachments into
+          // the newly created chat's bucket before CodeSessionView mounts.
+          if (createdId) migrateAttachmentBucket(NEW_CHAT_ATTACHMENT_KEY, createdId);
           setChats(prev => [chatData.data, ...prev]);
           // Retain it too (review finding 1): otherwise the next return visit
           // first-paints a rail missing the chat just created, and with
@@ -2815,24 +3007,41 @@ export default function DigbyPage() {
         }
       }
       if (newChatId) {
-        // CHAT-7 hands-free from home: a running session carries into the new
-        // chat (same batch as setCodeChatId above, so it is parked before the
-        // home toggle unmounts) — the chat view adopts it on mount: same mic,
-        // no second permission prompt. No-op while hands-free is off.
-        homeHandsFreeRef.current?.handOff(newChatId, homeSpokenBacklogRef.current.splice(0));
-        if (!opts?.spoken) {
-          setInput('');
-          setCharCount(0);
+        try {
+          // Track freshly-created chat so if the initial first-turn stream fails
+          // pre-accept (0 persisted messages), we roll back the empty orphan cleanly.
+          freshCreatedChatRef.current = { chatId: newChatId, sawRunning: false, draft: messageText };
+          // CHAT-7 hands-free from home: a running session carries into the new
+          // chat (same batch as setCodeChatId above, so it is parked before the
+          // home toggle unmounts) — the chat view adopts it on mount: same mic,
+          // no second permission prompt. No-op while hands-free is off.
+          homeHandsFreeRef.current?.handOff(newChatId, homeSpokenBacklogRef.current.splice(0));
+          if (!opts?.spoken) {
+            setInput('');
+            setCharCount(0);
+          }
+          discardRecording();
+          // '' is a real hand-off (attachment-only send): the view's plain
+          // auto-start treats null/undefined as "nothing pending" but fires on
+          // '', letting send() build the server placeholder while the bubble
+          // shows just the chips (legacy displayContent semantics).
+          setCodeInitialMessage(messageText);
+          setCodeInitialDisplay(overrideDisplayContent ?? null);
+          setCodeInitialImages([]); // plain sends carry files via takeAttachments, not ChatImage[]
+          return;
+        } catch (handoffErr) {
+          const orphanId = newChatId;
+          freshCreatedChatRef.current = null;
+          migrateAttachmentBucket(orphanId, NEW_CHAT_ATTACHMENT_KEY);
+          setChats(prev => prev.filter(c => c.id !== orphanId));
+          if (currentChatIdRef.current === orphanId) {
+            setCodeChatId(null);
+            setCurrentChatId(null);
+            currentChatIdRef.current = null;
+          }
+          void digbyApi.deleteChat(orphanId).catch(() => {});
+          throw handoffErr;
         }
-        discardRecording();
-        // '' is a real hand-off (attachment-only send): the view's plain
-        // auto-start treats null/undefined as "nothing pending" but fires on
-        // '', letting send() build the server placeholder while the bubble
-        // shows just the chips (legacy displayContent semantics).
-        setCodeInitialMessage(messageText);
-        setCodeInitialDisplay(overrideDisplayContent ?? null);
-        setCodeInitialImages([]); // plain sends carry files via takeAttachments, not ChatImage[]
-        return;
       }
       // ── C3 FALLBACK: createChat failed twice — mount the converged view
       // chatId-less. The send rides the open /digby/stream endpoint
@@ -2864,7 +3073,7 @@ export default function DigbyPage() {
     setCodeInitialDisplay(overrideDisplayContent ?? null);
     setCodeInitialImages([]);
   },
-  [user, mode, attachments, attachBusy, discardRecording, setNewChatGhost, tComposer, fmt]
+  [user, mode, attachments, attachBusy, discardRecording, setNewChatGhost, tComposer, fmt, migrateAttachmentBucket, setActiveGuestId]
 );
   // Safety-net wrapper: ANY rejection in the send pipeline (createChat race,
   // EventSource constructor, a thrown regression) must surface and reset —
@@ -2970,32 +3179,37 @@ export default function DigbyPage() {
   // with the Management supervisor composer. onBytesReady flips the spinner
   // ONLY after every byte is in memory (a mid-read disable would revoke File
   // permission in Chrome — see the module header).
-  const processFiles = useCallback(async (fileList: FileList | File[]) => {
-    attachBusyRef.current += 1;
-    setAttachBusy(true);
+  const processFiles = useCallback(async (fileList: FileList | File[], targetBucketKey?: string) => {
+    const bucketKey = targetBucketKey ?? activeAttachmentKeyRef.current;
+    beginBucketAttachBusy(bucketKey);
     let newItems: AttachmentInfo[] = [];
     try {
       newItems = await uploadChatFiles(fileList, {
         projectId: currentProjectIdRef.current,
-        onBytesReady: () => setUploading(true),
+        onBytesReady: () => setUploadingByChat(prev => (prev[bucketKey] ? prev : { ...prev, [bucketKey]: true })),
         // Ticket 33a742c1: keep every failed file visible inline instead of
         // letting it disappear behind a transient toast.
-        onRejected: (rejections) => setAttachmentRejections(prev => [...prev, ...rejections]),
+        onRejected: (rejections) => setAttachmentRejectionsFor(bucketKey, prev => [...prev, ...rejections]),
       });
     } finally {
-      setUploading(false);
-      attachBusyRef.current = Math.max(0, attachBusyRef.current - 1);
-      if (attachBusyRef.current === 0) setAttachBusy(false);
+      setUploadingByChat(prev => {
+        if (!prev[bucketKey]) return prev;
+        const copy = { ...prev };
+        delete copy[bucketKey];
+        return copy;
+      });
+      endBucketAttachBusy(bucketKey);
     }
-    if (newItems.length) setAttachments(prev => [...prev, ...newItems]);
-  }, []);
+    if (newItems.length) setAttachmentsFor(bucketKey, prev => [...prev, ...newItems]);
+  }, [beginBucketAttachBusy, endBucketAttachBusy, setAttachmentRejectionsFor, setAttachmentsFor]);
 
   const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files?.length) {
       const input = e.target; // Capture ref before async work
+      const bucketKey = activeAttachmentKeyRef.current;
       // Clear AFTER processFiles reads the files — clearing input.value
       // before arrayBuffer() completes invalidates File references in Chrome
-      processFiles(e.target.files).finally(() => {
+      processFiles(e.target.files, bucketKey).finally(() => {
         try { input.value = ''; } catch { /* ignore */ }
       });
     }
@@ -3005,38 +3219,36 @@ export default function DigbyPage() {
     if (e.target.files?.length) {
       const input = e.target;
       const picked = Array.from(e.target.files);
+      const bucketKey = activeAttachmentKeyRef.current;
       void (async () => {
-        attachBusyRef.current += 1;
-        setAttachBusy(true);
+        beginBucketAttachBusy(bucketKey);
         try {
-          const packed = await resolvePickedFolderInput(picked, (r) => setAttachmentRejections(prev => [...prev, ...r]));
-          if (packed.length) await processFiles(packed);
+          const packed = await resolvePickedFolderInput(picked, (r) => setAttachmentRejectionsFor(bucketKey, prev => [...prev, ...r]));
+          if (packed.length) await processFiles(packed, bucketKey);
         } finally {
-          attachBusyRef.current = Math.max(0, attachBusyRef.current - 1);
-          if (attachBusyRef.current === 0) setAttachBusy(false);
+          endBucketAttachBusy(bucketKey);
           try { input.value = ''; } catch { /* ignore */ }
         }
       })();
     }
-  }, [processFiles]);
+  }, [processFiles, beginBucketAttachBusy, endBucketAttachBusy, setAttachmentRejectionsFor]);
 
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault(); e.stopPropagation();
     setDragOver(false);
+    const bucketKey = activeAttachmentKeyRef.current;
     // Synchronously initiate directory traversal before the drop event expires.
-    const dropPromise = resolveDroppedFilesAndFolders(e.dataTransfer, (r) => setAttachmentRejections(prev => [...prev, ...r]));
+    const dropPromise = resolveDroppedFilesAndFolders(e.dataTransfer, (r) => setAttachmentRejectionsFor(bucketKey, prev => [...prev, ...r]));
     void (async () => {
-      attachBusyRef.current += 1;
-      setAttachBusy(true);
+      beginBucketAttachBusy(bucketKey);
       try {
         const files = await dropPromise;
-        if (files.length > 0) await processFiles(files);
+        if (files.length > 0) await processFiles(files, bucketKey);
       } finally {
-        attachBusyRef.current = Math.max(0, attachBusyRef.current - 1);
-        if (attachBusyRef.current === 0) setAttachBusy(false);
+        endBucketAttachBusy(bucketKey);
       }
     })();
-  }, [processFiles]);
+  }, [processFiles, beginBucketAttachBusy, endBucketAttachBusy, setAttachmentRejectionsFor]);
 
   // ── Clipboard paste handler — captures images pasted via Ctrl+V ──────────
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -3254,13 +3466,21 @@ export default function DigbyPage() {
   }, [shareChatId, tNav]);
 
   // ── Start new chat inside a project ─────────────────────────────────────
-  // One-Digby: a project with a workspace IS a workspace project — "new chat"
-  // there creates a workspace-backed chat (satellite at birth) and opens it
-  // inline (CodeSessionView), instead of dropping the user on the home screen
-  // with a plain composer.
-  const startNewChatInProject = useCallback(async (project: Project) => {
+  // Unified Session: EVERY folder (plain or repo-backed) starts the same
+  // unified project-scoped chat — no eager git branch/worktree satellite is
+  // minted at birth. The unified agent already sees the folder's linked repo,
+  // spawns isolated coding sub-sessions on demand via start_coding_session,
+  // and keeps Settings → Attach a workspace available as an additive gesture.
+  const startNewChatInProject = useCallback((project: Project) => {
     setCurrentChatId(null);
     setSessionId(null);
+    setCodeChatId(null);
+    setCodeChatPlain(false);
+    setChatless(null);
+    setCanvases([]);
+    setActiveCanvasId(null);
+    setActiveChildSessionId(null);
+    setPanelOpen(false);
     setCurrentProjectId(project.id);
     setCurrentProjectName(project.name);
     // Expand this project in sidebar
@@ -3269,29 +3489,8 @@ export default function DigbyPage() {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setSidebarOpen(false);
     }
-    if (project.repoProvider) {
-      // Workspace project → the new chat is born WITH a satellite, opened inline
-      // in the coding flavor (User Space P3: the optimistic row carries
-      // hasWorkspaceState so the mount rule routes it correctly).
-      try {
-        const sess = await codingApi.createSession(project.id, { title: 'New chat' });
-        setChats(prev => [{
-          id: sess.id, title: sess.title, mode: 'code', projectId: project.id, hasWorkspaceState: true,
-          messages: [], createdAt: sess.createdAt, updatedAt: sess.updatedAt,
-        } as DigbyChat, ...prev]);
-        setCodeInitialMessage(null);
-        setCodeInitialImages([]);
-        setCodeChatPlain(false);
-        setCodeChatId(sess.id);
-        return;
-      } catch (e: any) {
-        toast.error(e?.response?.data?.error || tNav('startChatFailed'));
-        return;
-      }
-    }
-    setCodeChatId(null);
-    setCodeChatPlain(false);
     toast.info(tNav('nowChattingIn', { name: project.name }));
+    requestAnimationFrame(() => textareaRef.current?.focus());
     // tNav is stable per locale.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -3479,6 +3678,50 @@ export default function DigbyPage() {
       toast.error(e?.response?.data?.error || 'Could not save to folder');
     }
   }, []);
+
+  // Unified Session: open a read-only preview of a spawned child coding worker's
+  // worktree file right inside this unified chat's Files panel.
+  const openChildWorktreeFile = useCallback(async (childChatId: string, path: string): Promise<boolean> => {
+    const openPreview = (content: string, language: string | null, type: CanvasItem['type'] = 'code') => {
+      const item: CanvasItem = {
+        id: `${WORKTREE_CANVAS_PREFIX}${path}`,
+        title: `${WORKTREE_CANVAS_PREFIX}${path}`,
+        type,
+        language,
+        content,
+        version: 1,
+        readOnly: true,
+      };
+      setCanvases(prev => [...prev.filter(c => !c.readOnly), item]);
+      setActiveCanvasId(item.id);
+      setPanelOpen(true);
+    };
+    try {
+      const res = await getWorktreeFile(childChatId, path);
+      const resolvedPath = res.path || path;
+      openPreview(res.content, worktreeLanguageForPath(resolvedPath), worktreeCanvasTypeForPath(resolvedPath));
+      return true;
+    } catch (e: any) {
+      const status = e?.response?.status as number | undefined;
+      const serverMsg = typeof e?.response?.data?.error === 'string' ? e.response.data.error : '';
+      if (status === 413 || status === 415 || status === 400 || status === 404) {
+        const heading =
+          status === 413 ? 'File too large to preview'
+            : status === 415 ? 'Binary file'
+              : status === 404 ? 'File not found'
+                : 'Cannot preview this file';
+        openPreview(`${heading}\n\n${path}\n\n${serverMsg}`.trim(), null);
+        return true;
+      }
+      toast.error('Could not load the file — try again.');
+      return false;
+    }
+  }, []);
+
+  const downloadChildWorktreeCanvas = useCallback(async (canvas: CanvasItem): Promise<void> => {
+    if (!activeChildSessionId || !canvas.id.startsWith(WORKTREE_CANVAS_PREFIX)) return;
+    await downloadWorktreeFile(activeChildSessionId, canvas.id.slice(WORKTREE_CANVAS_PREFIX.length));
+  }, [activeChildSessionId]);
   // Keep the sidebar generating dot honest for inline coding runs.
   const handleCodeRunning = useCallback((cid: string, running: boolean) => {
     setGeneratingChatIds(prev => {
@@ -3487,9 +3730,47 @@ export default function DigbyPage() {
       else { n.delete(cid); codingRunMarkedAt.current.delete(cid); }
       return n;
     });
+    if (running && freshCreatedChatRef.current?.chatId === cid) {
+      freshCreatedChatRef.current.sawRunning = true;
+    }
     // The run is done — refetch the page-owned Files tab (uploads attached to
     // the last message + documents/images the agent created this turn).
-    if (!running) setChatFilesRefreshKey(k => k + 1);
+    if (!running) {
+      setChatFilesRefreshKey(k => k + 1);
+      // Pre-accept rollback: if a brand-new chat's initial turn finished without
+      // persisting a single message (network/4xx/5xx pre-accept failure) and has
+      // zero files, delete the empty orphan so it never lingers in the sidebar.
+      const fresh = freshCreatedChatRef.current;
+      if (fresh && fresh.chatId === cid && fresh.sawRunning) {
+        freshCreatedChatRef.current = null;
+        void Promise.all([
+          digbyApi.getChat(cid, { messageLimit: 1 }),
+          chatFilesApi.listForChat(cid),
+        ]).then(([full, files]: [any, any]) => {
+          // Fail closed: delete ONLY when BOTH messages and durable uploads are
+          // confirmed empty and no server run is active.
+          if (
+            Array.isArray(full?.messages)
+            && full.messages.length === 0
+            && full.running !== true
+            && Array.isArray(files)
+            && files.length === 0
+          ) {
+            void digbyApi.deleteChat(cid).catch(() => {});
+            setChats(prev => prev.filter(c => c.id !== cid));
+            if (currentChatIdRef.current === cid) {
+              setCodeChatId(null);
+              setCurrentChatId(null);
+              currentChatIdRef.current = null;
+              if (fresh.draft) {
+                setInput(prev => (prev ? prev : fresh.draft));
+                setCharCount(prev => (prev ? prev : fresh.draft.length));
+              }
+            }
+          }
+        }).catch(() => {});
+      }
+    }
   }, []);
 
   // Stable identities for CodeSessionView props: inline arrows re-fired its
@@ -3862,13 +4143,26 @@ export default function DigbyPage() {
               docOpen={!!activeCanvasId}
               docKey={activeCanvasId}
               filesNode={filesChatId ? (
-                <ChatFilesSection
-                  chatId={filesChatId}
-                  refreshKey={chatFilesRefreshKey}
-                  docs={canvases}
-                  onOpenDoc={setActiveCanvasId}
-                  onNewFile={user ? handleCreateCanvas : undefined}
-                />
+                <div className="flex flex-col h-full min-h-0 overflow-y-auto" data-unified-files-pane>
+                  <ChatFilesSection
+                    chatId={filesChatId}
+                    refreshKey={chatFilesRefreshKey}
+                    docs={canvases}
+                    onOpenDoc={setActiveCanvasId}
+                    onNewFile={user ? handleCreateCanvas : undefined}
+                    compactEmpty={!!activeChildSessionId}
+                    className={activeChildSessionId ? 'shrink-0' : undefined}
+                  />
+                  {user && !isKid && activeChildSessionId && (
+                    <WorktreeTree
+                      chatId={activeChildSessionId}
+                      activePath={activeCanvasId && activeCanvasId.startsWith(WORKTREE_CANVAS_PREFIX) ? activeCanvasId.slice(WORKTREE_CANVAS_PREFIX.length) : null}
+                      onOpenFile={(p) => void openChildWorktreeFile(activeChildSessionId, p)}
+                      embedded
+                      defaultExpanded={false}
+                    />
+                  )}
+                </div>
               ) : undefined}
               docNode={(
                 <CanvasPanel
@@ -3882,6 +4176,7 @@ export default function DigbyPage() {
                   onSaveToProject={currentProjectId ? saveCanvasToProject : undefined}
                   onSelectCanvas={setActiveCanvasId}
                   onCreateCanvas={user && filesChatId ? handleCreateCanvas : undefined}
+                  onDownloadReadOnly={activeChildSessionId ? downloadChildWorktreeCanvas : undefined}
                 />
               )}
             />
@@ -4078,19 +4373,10 @@ export default function DigbyPage() {
                   onClick={startNewChat}
                   title={tNav('newChatShortcut')}
                 />
-                {/* F1 (owner 2026-11-22, "everything is a chat"): the Assistants and Agents rail
-                    entries are gone — a template starts a new chat from here, and everything else is a
-                    setting of a chat (side panel → Settings). */}
-                {user && (
-                  <RailActionRow
-                    icon={<LayoutTemplate className="size-[17px]" strokeWidth={1.75} />}
-                    label={tCap('startFromTemplate')}
-                    onClick={() => setTemplatePickerOpen(true)}
-                    title={tCap('startFromTemplateTitle')}
-                  />
-                )}
                 {/* Deep search across all chats + messages (ticket 4fd1de3c) —
-                    also opens via ⌘K / Ctrl+K. Adults-only (kids get a stripped UI). */}
+                    also opens via ⌘K / Ctrl+K. Adults-only (kids get a stripped UI).
+                    Start from a template, Tasks, and Notes live in the bottom
+                    account menu so the primary rail stays uncluttered. */}
                 {!isKid && (
                   <RailActionRow
                     icon={<Search className="size-[17px]" strokeWidth={1.75} />}
@@ -4098,16 +4384,6 @@ export default function DigbyPage() {
                     hint={<span className="hidden md:inline">⌘K</span>}
                     onClick={() => setDeepSearchOpen(true)}
                     title={tNav('searchTitle')}
-                  />
-                )}
-                {/* CHAT-15 — Notes: markdown notes Digby can edit in place (/notes). Adults only
-                    (Kids has no files-like surface; every notes route refuses child accounts). */}
-                {!isKid && (
-                  <RailActionRow
-                    icon={<NotebookPen className="size-[17px]" strokeWidth={1.75} />}
-                    label={tNav('notes')}
-                    onClick={() => router.push('/notes')}
-                    title={tNav('notesTitle')}
                   />
                 )}
 
@@ -4308,6 +4584,16 @@ export default function DigbyPage() {
                                     {tNav('deny')}
                                   </button>
                                 </>
+                              ) : Array.isArray(p.questions) && p.questions.length > 1 ? (
+                                // Batched clarifying Q&A (>1 question): open the chat's
+                                // <ClarifyingQaCard /> instead of partial 1-click option submit.
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenPendingConfirmation(p)}
+                                  className="rounded-full bg-send px-3 py-1 text-[12px] font-medium text-send-ink hover:opacity-90 active:scale-[0.97] transition"
+                                >
+                                  {tNav('openChat')}
+                                </button>
                               ) : (
                                 (p.options ?? []).slice(0, 4).map((opt) => (
                                   <button
@@ -4629,8 +4915,9 @@ export default function DigbyPage() {
 
               {/* ── Footer (Digby Frontier): avatar · name · email · Settings.
                   The Settings glyph opens Account directly; the row opens the
-                  account menu that now holds the old bottom links (Files,
-                  Management + its decisions badge, Help, legal, Log out). ── */}
+                  account menu holding Start from a template, Tasks, Notes, Files,
+                  Settings, Management/Admin + its decisions badge, Help, legal,
+                  and Log out. ── */}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <RailFooter
@@ -4641,17 +4928,65 @@ export default function DigbyPage() {
                     onOpenSettings={isKid ? undefined : () => router.push('/account')}
                   />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" className="w-[240px] rounded-xl">
-                  {/* Digby Kids: no Files / Settings / Management / Admin for child accounts. */}
+                <DropdownMenuContent side="top" align="start" className="w-[244px] rounded-xl p-1.5">
+                  {/* F1 (owner 2026-11-22, "everything is a chat"): signed-in only; a Digby Kids
+                      account sees only templates its parent or an admin shared (the server narrows it). */}
+                  <DropdownMenuItem
+                    onClick={() => {
+                      if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+                      setTemplatePickerOpen(true);
+                    }}
+                    title={tCap('startFromTemplateTitle')}
+                    data-testid="account-menu-start-from-template"
+                  >
+                    <LayoutTemplate className="size-4 mr-2" strokeWidth={1.75} />
+                    {tCap('startFromTemplate')}
+                  </DropdownMenuItem>
+                  {/* Digby Kids: no Tasks / Notes / Files / Settings / Management / Admin for child accounts. */}
                   {!isKid && (
                     <>
-                      <DropdownMenuItem onClick={() => router.push('/account')}>
-                        <Settings className="size-4 mr-2" strokeWidth={1.75} />
-                        {tNav('settings')}
+                      {/* G10 — State-only User Task Board (Running · Waiting on You · Scheduled · Done). */}
+                      <DropdownMenuItem
+                        onClick={() => {
+                          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+                          setTaskBoardOpen(true);
+                          void refreshTaskBoard();
+                        }}
+                        title={tNav('tasksTitle')}
+                        data-testid="account-menu-tasks"
+                      >
+                        <ListTodo className="size-4 mr-2" strokeWidth={1.75} />
+                        <span className="flex-1">{tNav('tasks')}</span>
+                        {taskBoardBadgeCount > 0 && (
+                          <span
+                            data-testid="account-menu-task-board-badge"
+                            className="ml-auto inline-flex min-w-[18px] items-center justify-center rounded-full bg-warn/15 px-1.5 py-0.5 text-[10.5px] font-medium leading-none tabular-nums text-warn-ink"
+                          >
+                            {taskBoardBadgeCount}
+                          </span>
+                        )}
+                      </DropdownMenuItem>
+                      {/* CHAT-15 — Notes: markdown notes Digby can read and edit in place (/notes).
+                          Adults only (Kids has no files-like surface; every notes route refuses child accounts). */}
+                      <DropdownMenuItem
+                        onClick={() => {
+                          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+                          router.push('/notes');
+                        }}
+                        title={tNav('notesTitle')}
+                        data-testid="account-menu-notes"
+                      >
+                        <NotebookPen className="size-4 mr-2" strokeWidth={1.75} />
+                        {tNav('notes')}
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => router.push('/files')}>
                         <Files className="size-4 mr-2" strokeWidth={1.75} />
                         {tNav('files')}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onClick={() => router.push('/account')}>
+                        <Settings className="size-4 mr-2" strokeWidth={1.75} />
+                        {tNav('settings')}
                       </DropdownMenuItem>
                       {isAdmin ? (
                         <DropdownMenuItem onClick={() => router.push('/admin')}>
@@ -4844,7 +5179,7 @@ export default function DigbyPage() {
               // Self-host setup hardening (2026-10-20): the transparency pill must not say
               // "searched the web" on an instance whose search tools answer "not configured".
               webSearchConfigured: !webSearchUnavailable(instanceSetup),
-              onAnswerQuestion: (questionId: string, answer: string) => {
+              onAnswerQuestion: (questionId: string, answer: string | { answer?: string; answers?: Record<string, string | string[]> }) => {
                 if (!user) { toast.error('Sign in to answer questions.'); return; }
                 if (!codeChatId) return; // chatless: ask-user never fires (the server blocks it chatless)
                 void confirmationsApi.answerChatQuestion(codeChatId, questionId, answer)
@@ -4902,20 +5237,21 @@ export default function DigbyPage() {
               hasAttachments: attachments.length > 0,
               attachmentsUploading: attachBusy,
               takeAttachments: () => {
-                const s = attachments;
-                if (s.length) setAttachments([]);
+                const bucketKey = activeAttachmentKey;
+                const s = attachmentsByChatRef.current[bucketKey] ?? [];
+                if (s.length) setAttachmentsFor(bucketKey, []);
                 return s.map(a => ({ uploadId: a.uploadId, filename: a.filename, type: a.type, localPreview: a.localPreview }));
               },
-              // Send failure (audit 2026-11-10 #3): the bar was emptied above
-              // before the URL build, so a failed send puts its chips back
-              // (prepended, deduped — the user may have staged more since).
-              restoreAttachments: (atts) => setAttachments(prev => {
-                const seen = new Set(prev.map(a => a.uploadId));
-                const back = atts
-                  .filter(a => !seen.has(a.uploadId))
-                  .map(a => ({ uploadId: a.uploadId, filename: a.filename, type: a.type, preview: '', localPreview: a.localPreview }));
-                return back.length ? [...back, ...prev] : prev;
-              }),
+              // Send failure (audit 2026-11-10 #3) + Wave 9C (Bug 4.1): put
+              // failed chips back strictly into the originating chat's bucket
+              // (deduped) so switching chats mid-send never leaks into Chat B.
+              restoreAttachments: (atts, targetChatId) => {
+                const targetKey = targetChatId ? attachmentBucketKey(targetChatId) : activeAttachmentKey;
+                setAttachmentsFor(targetKey, prev => mergeRestoredAttachments(
+                  prev,
+                  atts.map(a => ({ uploadId: a.uploadId, filename: a.filename, type: a.type, preview: '', localPreview: a.localPreview })),
+                ));
+              },
               attachmentsBar: attachments.length > 0 || attachmentRejections.length > 0 ? (
                 <>
                   <AttachmentChips attachments={attachments} onRemove={(i) => setAttachments(prev => prev.filter((_, j) => j !== i))} />
@@ -4939,6 +5275,7 @@ export default function DigbyPage() {
               // in-flow panel; open state is the page-owned panelOpen passed
               // top-level above (same state coding sessions use).
               panelSections: chatlessActive?.guest ? [] : chatlessActive ? pagePanelSectionsChatless : pagePanelSections,
+              onActiveChildSessionChange: chatlessActive?.guest ? undefined : setActiveChildSessionId,
             } : undefined} />
         ) : (
         <>
@@ -4958,7 +5295,7 @@ export default function DigbyPage() {
                 (() => {
                   const hour = new Date().getHours();
                   const greeting = hour < 12 ? tHome('greetingMorning') : hour < 17 ? tHome('greetingAfternoon') : tHome('greetingEvening');
-                  const firstName = (user.firstName || '').trim();
+                  const firstName = greetingName(user);
                   const w = homeWeather;
                   // US users read °F; everyone else °C
                   const useF = w?.location?.country === 'United States';
@@ -5078,18 +5415,34 @@ export default function DigbyPage() {
                 )}
                 topContent={
                   /* Folder breadcrumb — small-text path shown whenever chatting inside a
-                      folder (2026-08-14: the folder chip + leading icon were dropped as
-                      redundant; the path alone carries the context) */
-                  currentProjectId && currentProjectName && getFolderPath(currentProjectId).length > 0 ? (
-                    <div className="flex items-center gap-1 px-3 pb-2 text-[11.5px] text-ink-3 overflow-hidden">
-                      {getFolderPath(currentProjectId).map((p, i, arr) => (
-                        <span key={p.id} className="flex items-center gap-1 min-w-0">
-                          {i > 0 && <ChevronRight className="size-2.5 flex-shrink-0 opacity-60" />}
-                          <span className={cn('truncate', i === arr.length - 1 && 'text-ink-2 font-medium')}>{p.name}</span>
-                        </span>
-                      ))}
-                    </div>
-                  ) : undefined
+                      folder, plus a subtle repo slug pill when the folder (or an ancestor)
+                      is linked to a repository (Unified Session: full repo access without
+                      eagerly minting a worktree branch). */
+                  (() => {
+                    const folderPath = currentProjectId && currentProjectName ? getFolderPath(currentProjectId) : [];
+                    if (!folderPath.length) return undefined;
+                    const repoCtx = extractRepoContext(folderPath);
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-[11.5px] text-ink-3 overflow-hidden">
+                        {folderPath.map((p, i, arr) => (
+                          <span key={p.id} className="flex items-center gap-1 min-w-0">
+                            {i > 0 && <ChevronRight className="size-2.5 flex-shrink-0 opacity-60" />}
+                            <span className={cn('truncate', i === arr.length - 1 && 'text-ink-2 font-medium')}>{p.name}</span>
+                          </span>
+                        ))}
+                        {repoCtx && (
+                          <span
+                            data-folder-repo-pill
+                            className="inline-flex items-center gap-1 rounded-full border border-line bg-bg-2 px-2 py-0.5 font-mono text-[10.5px] text-ink-3 max-w-[220px]"
+                            title={`Linked repository: ${repoCtx.label}`}
+                          >
+                            <FolderGit2 className="size-2.5 flex-shrink-0 opacity-80" />
+                            <span className="truncate">{repoCtx.label}</span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()
                 }
                 footerNote={charCount >= NEAR_LIMIT_CHAT_CHARS ? (
                   /* Live counter once the draft nears the 8,000-char cap
@@ -5107,30 +5460,17 @@ export default function DigbyPage() {
                   </p>
                 ) : undefined}
                 leftActions={<>
-                  {/* Add files — a 34px outlined circle (Digby Frontier; was the
-                      Paperclip). Ticket 625773b5: rendered for guests too — the
-                      C3 "no attachments for guests" gate is lifted (owner
-                      report); uploads go to the open /upload route. */}
-                  <button
-                    type="button"
-                    className={cn(COMPOSER_ATTACH_BTN, attachments.length > 0 && 'text-ink border-line-2')}
-                    onClick={() => fileInputRef.current?.click()}
+                  {/* Attach — ONE 34px outlined circle opening the shared
+                      attach menu (Upload files · Upload folder). Rendered for
+                      guests too; uploads go to the open /upload route. No
+                      separate folder icon in the toolbar. */}
+                  <ComposerAttachMenu
+                    onPickFiles={() => fileInputRef.current?.click()}
+                    onPickFolder={() => folderInputRef.current?.click()}
+                    busy={uploading}
                     disabled={uploading}
-                    title={tComposer('addFiles')}
-                    aria-label={tComposer('attachFiles')}
-                  >
-                    {uploading ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-[17px]" strokeWidth={1.75} />}
-                  </button>
-                  <button
-                    type="button"
-                    className={COMPOSER_TOOL_BTN}
-                    onClick={() => folderInputRef.current?.click()}
-                    disabled={uploading}
-                    title={tComposer('addFolder')}
-                    aria-label={tComposer('attachFolder')}
-                  >
-                    <FolderUp className="size-[16px]" strokeWidth={1.75} />
-                  </button>
+                    active={attachments.length > 0}
+                  />
                   {/* Ghost composer toggle (2026-10-22) — SIGNED-IN, home: ARMS
                       ghost for the chat the next send creates (createChatWithGhost
                       puts ghostMode:true on POST /chats), so the first message is
@@ -5257,6 +5597,7 @@ export default function DigbyPage() {
                   );
                 }}
                 onOpenChat={openChatById}
+                onOpenFindingChat={handleOpenFindingChat}
               />
             )}
 
@@ -5948,6 +6289,7 @@ export default function DigbyPage() {
           busyId={taskBoardBusyId}
           onRefresh={() => { void refreshTaskBoard(); }}
           onOpenChat={openChatById}
+          onOpenFindingChat={handleOpenFindingChat}
           onConfirm={handleTaskBoardConfirm}
           onReject={handleTaskBoardReject}
           onFindingAction={handleTaskBoardFindingAction}

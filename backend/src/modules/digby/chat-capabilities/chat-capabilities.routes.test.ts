@@ -89,6 +89,7 @@ jest.mock('../channel-agents/channel-bindings.service', () => mockBindings);
 const mockMeetings = {
   getMeetingSettings: jest.fn(async () => ({ enabled: false, autoJoin: false })),
   updateMeetingSettings: jest.fn(async () => ({ enabled: true })),
+  startMeeting: jest.fn(async () => ({ id: 'mtg-1' })),
 };
 jest.mock('../meetings/meetings.service', () => mockMeetings);
 const mockProactive = {
@@ -322,7 +323,7 @@ describe('availability from the instance setup table', () => {
     mockDb.crossModelChat[0].userId = ADMIN;
     const admin = await caps(ADMIN);
     expect(admin.body.data.reach.slack.details.howToSetUp).toEqual(expect.stringContaining('SLACK_BOT_TOKEN'));
-    expect(admin.body.data.reach.slack.details.setupHref).toBe('/account?tab=admin');
+    expect(admin.body.data.reach.slack.details.setupHref).toBe('/admin?tab=setup');
     // Admin in Debug mode sees the ids behind the chat; a user never does.
     expect(admin.body.data.debug).toEqual({ identityId: null, templateId: null });
     expect(user.body.data.debug).toBeUndefined();
@@ -567,5 +568,35 @@ describe('templates', () => {
     const miss = await call(ALICE, 'POST', `/chats/from-template/${MISSING}`);
     expect(miss.status).toBe(404);
     expect(miss.body.error).toBe('Template not found');
+  });
+
+  it('meeting.join rejects missing link before creating an identity and delegates valid links to meetings.startMeeting', async () => {
+    const prevEnabled = process.env.BROWSER_SERVICE_ENABLED;
+    const prevSecret = process.env.BROWSER_SERVICE_SECRET;
+    process.env.BROWSER_SERVICE_ENABLED = '1';
+    process.env.BROWSER_SERVICE_SECRET = 'placeholder-value-for-meeting-test';
+    try {
+      const noUrl = await change(ALICE, { kind: 'meeting.join' });
+      expect(noUrl.status).toBe(400);
+      expect(mockDb.namedAgent).toHaveLength(0);
+      expect(mockMeetings.startMeeting).not.toHaveBeenCalled();
+
+      const ok = await change(ALICE, {
+        kind: 'meeting.join',
+        url: 'https://meet.google.com/abc-defg-hij',
+        title: 'Sprint standup',
+      });
+      expect(ok.status).toBe(200);
+      expect(mockMeetings.startMeeting).toHaveBeenCalledWith(
+        expect.objectContaining({ id: ALICE }),
+        expect.any(String),
+        { url: 'https://meet.google.com/abc-defg-hij', title: 'Sprint standup' },
+      );
+    } finally {
+      if (prevEnabled === undefined) delete process.env.BROWSER_SERVICE_ENABLED;
+      else process.env.BROWSER_SERVICE_ENABLED = prevEnabled;
+      if (prevSecret === undefined) delete process.env.BROWSER_SERVICE_SECRET;
+      else process.env.BROWSER_SERVICE_SECRET = prevSecret;
+    }
   });
 });

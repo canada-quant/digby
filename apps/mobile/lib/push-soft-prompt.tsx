@@ -154,13 +154,13 @@ export function PushSoftPrompt(): React.JSX.Element {
           <Pressable
             style={({ pressed }) => [
               styles.primaryBtn,
-              pressed && styles.primaryBtnPressed,
+              { backgroundColor: pressed ? colors.accentPressed : colors.accent },
             ]}
             onPress={onTurnOn}
             accessibilityRole="button"
             accessibilityLabel={t('turnOn')}
           >
-            <Text style={styles.primaryBtnText}>{t('softTurnOn')}</Text>
+            <Text style={[styles.primaryBtnText, { color: colors.onAccent }]}>{t('softTurnOn')}</Text>
           </Pressable>
           <Pressable
             style={({ pressed }) => [styles.secondaryBtn, pressed && styles.secondaryBtnPressed]}
@@ -195,14 +195,14 @@ const styles = StyleSheet.create({
   title: { fontSize: 18, fontWeight: '600', color: '#0F172A' },
   body: { fontSize: 14, lineHeight: 20, color: '#64748B' },
   primaryBtn: {
-    backgroundColor: '#7C3AED',
+    backgroundColor: '#1F1F1F',
     borderRadius: 12,
     paddingVertical: 12,
     alignItems: 'center',
   },
-  primaryBtnPressed: { backgroundColor: '#6D28D9' },
+  primaryBtnPressed: { backgroundColor: '#3F3F46' },
   primaryBtnText: { color: '#fff', fontSize: 15, fontWeight: '600' },
   secondaryBtn: { paddingVertical: 8, alignItems: 'center' },
   secondaryBtnPressed: { opacity: 0.6 },
-  secondaryBtnText: { color: '#7C3AED', fontSize: 15, fontWeight: '500' },
+  secondaryBtnText: { color: '#1F1F1F', fontSize: 15, fontWeight: '500' },
 });

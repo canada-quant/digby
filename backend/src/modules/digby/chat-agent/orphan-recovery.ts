@@ -775,7 +775,7 @@ async function handleContinuationRequeueEntry(entry: DeployRequeueEntry): Promis
     const superseded = await cr.continuationSupersededByUser(entry.chatId, new Date(stash.startedAt));
     if (superseded) {
       const tc = await import('./turn-continuation');
-      await cr.settleContinuationCard(entry.chatId, stash, 'waiting_user', tc.CONTINUATION_SUPERSEDED_LINE);
+      await cr.settleContinuationCard(entry.chatId, stash, 'waiting_user', tc.localizedContinuationSupersededLine(stash.locale));
       logger.info(`chat-deploy-requeue: deploy-cut continuation round ${stash.round} of ${stash.taskId} in chat ${entry.chatId} superseded by a newer user message — card settled`);
       return 'silent';
     }

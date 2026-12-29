@@ -171,9 +171,11 @@ describe('C3 guest mode [anonymous-route decision] — limited features + sign-u
     expect(VIEW).not.toContain('<GuestBanner />');
   });
 
-  it('the view renders the paperclip for guests too (ticket 625773b5)', () => {
+  it('the view renders the attach control for guests too (ticket 625773b5)', () => {
     expect(VIEW).not.toContain('{!plain?.guest && (');
-    expect(VIEW).toContain("aria-label={tComposer('attachFiles')}>"); // SEC-8: en-CA "Attach files"
+    // Owner 2026-12-25: one shared attach control (ComposerAttachMenu) whose
+    // trigger label is a composer-catalog key (SEC-8: en-CA "Attach files or folder").
+    expect(VIEW).toContain('<ComposerAttachMenu');
   });
 });
 

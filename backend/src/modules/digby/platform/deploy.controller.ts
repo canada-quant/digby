@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import logger from '../../../utils/logger';
 import { isAdminViewer } from '../view/view-mode';
 import {
   deployEnabled,
@@ -48,7 +49,9 @@ export async function postDeploy(req: Request, res: Response) {
     });
     return res.status(202).json({ success: true, data: { queued: true, request } });
   } catch (e: any) {
-    return res.status(e?.status || 500).json({ error: e?.message || 'Failed to queue deploy' });
+    const status = e?.status || 500;
+    logger.warn(`deploy.controller: postDeploy failed (${status}): ${e?.message || e}`);
+    return res.status(status).json({ error: e?.message || 'Failed to queue deploy' });
   }
 }
 
@@ -99,6 +102,7 @@ export async function postSmartUpstreamSync(req: Request, res: Response) {
     return res.status(202).json({ success: true, data: result });
   } catch (e: any) {
     const status = e?.statusCode || e?.status || 500;
+    logger.warn(`deploy.controller: postSmartUpstreamSync failed (${status}): ${e?.message || e}`);
     return res.status(status).json({
       error: e?.message || 'Failed to start Smart Sync',
       ...(e?.sessionId ? { sessionId: e.sessionId } : {}),
@@ -124,7 +128,9 @@ export async function postProvisionFrameworkProject(req: Request, res: Response)
     });
     return res.status(data.created ? 201 : 200).json({ success: true, data });
   } catch (e: any) {
-    return res.status(e?.statusCode || e?.status || 500).json({
+    const status = e?.statusCode || e?.status || 500;
+    logger.warn(`deploy.controller: postProvisionFrameworkProject failed (${status}): ${e?.message || e}`);
+    return res.status(status).json({
       error: e?.message || 'Failed to provision Framework project',
     });
   }
@@ -151,6 +157,8 @@ export async function postMergeSmartSync(req: Request, res: Response) {
     });
     return res.json({ success: true, data: result });
   } catch (e: any) {
-    return res.status(e?.statusCode || e?.status || 500).json({ error: e?.message || 'Failed to merge Smart Sync PR' });
+    const status = e?.statusCode || e?.status || 500;
+    logger.warn(`deploy.controller: postMergeSmartSync failed (${status}): ${e?.message || e}`);
+    return res.status(status).json({ error: e?.message || 'Failed to merge Smart Sync PR' });
   }
 }

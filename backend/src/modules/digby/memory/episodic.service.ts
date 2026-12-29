@@ -238,6 +238,8 @@ export interface SearchPastChatsOptions {
   limit?: number;
   offset?: number;
   includeArchived?: boolean;
+  /** When true, bypasses shared L2 Redis embedding cache reads/writes for privacy. */
+  ghostMode?: boolean;
 }
 
 export interface SearchPastChatsDetailedResult {
@@ -471,7 +473,7 @@ export async function searchPastChatsWithMeta(opts: SearchPastChatsOptions): Pro
           [{ type: 'user', id: userId }],
           query,
           limit * 2,
-          { sources: ['conversation'], purpose: 'episodic' },
+          { sources: ['conversation'], purpose: 'episodic', ...(opts.ghostMode === true ? { ghostMode: true } : {}) },
         ).catch(() => [] as Awaited<ReturnType<typeof memSearch>>)
       : Promise.resolve([] as Awaited<ReturnType<typeof memSearch>>);
 
@@ -908,7 +910,7 @@ export async function buildEpisodicBlock(
   userId: string,
   currentMessage: string,
   excludeChatId: string | null,
-  opts?: { neuralReferencesPast?: boolean },
+  opts?: { neuralReferencesPast?: boolean; ghostMode?: boolean },
 ): Promise<string> {
   const shouldRecall = typeof opts?.neuralReferencesPast === 'boolean'
     ? opts.neuralReferencesPast
@@ -927,7 +929,8 @@ export async function buildEpisodicBlock(
       //   catch PARAPHRASE that raw-text FTS never could;
       // - FTS leg over live messages: exact tokens + pre-distillation chats.
       const unifiedPromise = memSearch(
-        [{ type: 'user', id: userId }], currentMessage, MAX_EPISODES * 2, { sources: ['conversation'], purpose: 'episodic' }
+        [{ type: 'user', id: userId }], currentMessage, MAX_EPISODES * 2,
+        { sources: ['conversation'], purpose: 'episodic', ...(opts?.ghostMode === true ? { ghostMode: true } : {}) },
       ).catch(() => [] as Awaited<ReturnType<typeof memSearch>>);
 
       // plainto_tsquery ANDs all terms, which over-restricts long questions —

@@ -32,6 +32,7 @@ import { resolveStagedUploads, attachmentDropAnnotation } from './attachment-res
 import { persistChatUploads } from './chat-files.service';
 import prisma from '../../config/database';
 import { streamKidResponse, generateKidStatus } from './integrations/qwen-kid.integration';
+import { isKidUnsafeSerpHost } from './integrations/kid-safety';
 import { searchWithBrightData } from './mcp-search';
 import { boundSerpForContext } from './chat-agent/serp-bound';
 import { runBrowserAgentSession } from './browser-agent';
@@ -407,7 +408,7 @@ export class CrossModelStreamQueryHandlers {
             clearInterval(keepaliveTimer);
             return;
           }
-          try { res.write(': heartbeat\n\n'); } catch { /* client gone */ }
+          try { res.write('event: heartbeat\ndata: {}\n\n'); } catch { /* client gone */ }
         }, 20000);
         // A keepalive must never HOLD the event loop: under mocked-res test
         // harnesses res.writableEnded never flips and req 'close' never fires,
@@ -622,7 +623,9 @@ export class CrossModelStreamQueryHandlers {
       // user question. A genuine question that merely mentions one of these words is longer
       // than the bare token (matched whole-string here) and is unaffected.
       const bareTok = typeof message === 'string' ? message.trim().toLowerCase() : '';
-      if (typeof message !== 'string' || bareTok === '' || bareTok === 'undefined' || bareTok === 'null' || bareTok === '[object object]') {
+      if ((message === undefined || (typeof message === 'string' && bareTok === '')) && uploadIds.length > 0) {
+        message = 'Describe and analyze the attached file(s).';
+      } else if (typeof message !== 'string' || bareTok === '' || bareTok === 'undefined' || bareTok === 'null' || bareTok === '[object object]') {
         res.status(400).json({ error: 'Message is required.' });
         return;
       }
@@ -843,11 +846,11 @@ export class CrossModelStreamQueryHandlers {
         }
       }
 
-      // P4: an Auto-routed message announces its resolved level up front.
-      if (routing) sendEvent('routing', routing);
-
       // SSE keepalive — already running since the header flush (stream drops
       // 2026-10-20); here only under SSE_EARLY_HEARTBEAT_DISABLED=1 (no-op otherwise).
+      // NOTE: 'routing' is deliberately emitted strictly AFTER the busy/queue/
+      // parked-question/quota admission gates once a run is actually starting —
+      // never before 'queued', 'question_answered', or 'RERUN_BUSY'.
       startKeepalive();
 
       try {
@@ -889,7 +892,10 @@ export class CrossModelStreamQueryHandlers {
             let webContext = '';
             if (kidWebConfigured) {
               try {
-                webContext = boundSerpForContext(await searchWithBrightData(message)).text;
+                webContext = boundSerpForContext(await searchWithBrightData(message), {
+                  excludeHost: isKidUnsafeSerpHost,
+                  strictFilter: true,
+                }).text;
               } catch (e: any) {
                 logger.warn(`kid web search failed (non-fatal): ${e?.message}`);
               }
@@ -1069,13 +1075,25 @@ export class CrossModelStreamQueryHandlers {
           // check so a stranger's chatId can't pin files into a chat they
           // can't write. Idempotent per (uploadId, chatId): the queue drain
           // re-resolves the same staged ids and its persist is a no-op.
-          // Fire-and-forget — a persistence failure must never fail the send.
+          // Bound-awaited (3s) so ChatFile rows (fileId) exist durably before
+          // any 'queued', 'question_answered', or GET /chats/:id read while
+          // never letting a slow DB write stall or fail the send.
           if (userId && chatId && loadedOk.length) {
-            void persistChatUploads({
-              chatId,
-              userId,
-              loaded: loadedOk.map(l => ({ id: l.id, attachment: l.attachment as Attachment })),
-            });
+            await Promise.race([
+              Promise.resolve(
+                persistChatUploads({
+                  chatId,
+                  userId,
+                  loaded: loadedOk.map(l => ({ id: l.id, attachment: l.attachment as Attachment })),
+                }),
+              ).catch((err: any) => {
+                logger.warn(`streamQuery: persistChatUploads failed (non-fatal): ${err?.message ?? err}`);
+              }),
+              new Promise<void>((resolve) => {
+                const t = setTimeout(resolve, 3_000);
+                t.unref?.();
+              }),
+            ]);
           }
 
           // DETACHED run (2026-07-15): the run executes independently of this
@@ -1100,8 +1118,13 @@ export class CrossModelStreamQueryHandlers {
           let councilSlotReserved = false;
           const queueBusyMessage = async (): Promise<void> => {
             // Dig deeper never queues: a queued escalation would replay as a
-            // plain re-ask of the original question. Say so; the chip stays.
+            // plain re-ask of the original question. Refund any slot reserved
+            // before a lost start race (Wave 9A P2 #11), then say so; the chip stays.
             if (escalation) {
+              if (councilSlotReserved && userId) {
+                councilSlotReserved = false;
+                try { await refundDeepResearchQuota(userId); } catch { /* best-effort */ }
+              }
               sendEvent('error', { message: 'Digby is still working in this chat — tap Dig deeper again when it finishes.', code: 'ESCALATION_BUSY' });
               return;
             }
@@ -1122,7 +1145,6 @@ export class CrossModelStreamQueryHandlers {
                   const demoted = demoteForQuota(routing ?? undefined);
                   mode = demoted.mode;
                   routing = demoted.routing;
-                  sendEvent('routing', routing);
                   recordLoopMetric({
                     kind: LOOP_METRIC_KINDS.DEEP_RESEARCH_QUOTA_REJECTED, sessionId: chatId,
                     meta: { scope: 'user', anon: false, mode: 'deep_research', routingSource, limit: quota.limit, used: quota.used, autoOnly, autoRouted: true, demoted: true, queued: true },
@@ -1138,11 +1160,15 @@ export class CrossModelStreamQueryHandlers {
               }
               try {
                 const { enqueueChatMessage } = await import('./chat-agent/message-queue.service');
+                // Enqueue only surviving loadedOk ids (Wave 9A P1 #7): already-expired
+                // ids were annotated onto `message` by resolveStagedUploads above —
+                // passing raw `uploadIds` would double-warn at drain.
+                const survivingUploadIds = loadedOk.map((l) => l.id);
                 const { id: pendingId, position } = await enqueueChatMessage({
                   chatId, userId, content: message, mode, source: 'user',
                   // Queued attachments (ac65d51e): the staged upload ids ride
                   // the pending row; the drain resolves them into the run.
-                  ...(uploadIds.length ? { uploadIds } : {}),
+                  ...(survivingUploadIds.length ? { uploadIds: survivingUploadIds } : {}),
                 }).catch(async (err) => {
                   // Neither started nor queued — the slot goes back.
                   if (councilSlotReserved) { councilSlotReserved = false; await refundDeepResearchQuota(userId); }
@@ -1206,11 +1232,47 @@ export class CrossModelStreamQueryHandlers {
               // below cancels that run and null-resolves its waits, so the
               // answer (durable record + flagged rows) must be stamped first.
               let answeredParkedQuestion = false;
+              let parkedAnswer: import('./message-as-answer').MessageAsAnswerResult | null = null;
+              let parkedAttachmentMeta: Array<{ type: string; filename: string; uploadId?: string; mimeType?: string }> | undefined;
               // CHAT-14: only the OWNER's text answers the owner's parked card — a
               // participant's message is never the owner's decision (it queues).
               if (chatId && userId && !participantSend) {
+                let parkedAnswerText = message;
+                if (loadedOk.length > 0) {
+                  const chatFiles = typeof prisma.chatFile?.findMany === 'function'
+                    ? await prisma.chatFile.findMany({
+                        where: { chatId, uploadId: { in: loadedOk.map(l => l.id) } },
+                        select: { id: true, filename: true, mimeType: true, uploadId: true },
+                      }).catch(() => [])
+                    : [];
+                  const fileByUploadId = new Map(chatFiles.map(f => [f.uploadId as string, f]));
+                  parkedAttachmentMeta = loadedOk.map((l) => {
+                    const att = l.attachment as Attachment;
+                    const cf = fileByUploadId.get(l.id);
+                    const mimeType = cf?.mimeType || att.mimeType;
+                    return {
+                      type: att.type,
+                      filename: cf?.filename || att.filename,
+                      uploadId: l.id,
+                      ...(mimeType ? { mimeType } : {}),
+                    };
+                  });
+                  const fileLines = loadedOk.map((l) => {
+                    const att = l.attachment as Attachment;
+                    const cf = fileByUploadId.get(l.id);
+                    const mime = cf?.mimeType || att.mimeType || att.type;
+                    const idRef = cf?.id ? `fileId=${cf.id}` : `uploadId=${l.id}`;
+                    const toolHint = (mime.startsWith('image/') || att.type === 'image') ? 'fetch_image' : 'read_chat_upload';
+                    return `- "${cf?.filename || att.filename}" (${idRef}, mimeType=${mime}) → inspect via ${toolHint}`;
+                  });
+                  const note = `\n\n[System note — the user attached ${loadedOk.length} new file(s) with this answer, now persisted on this chat:\n${fileLines.join('\n')}\nInspect these newly attached file(s) now via fetch_image / read_chat_upload before replying — never claim you only have earlier photos or cannot see these new attachment(s).]`;
+                  const maxBase = Math.max(0, 8000 - note.length);
+                  parkedAnswerText = `${message.slice(0, maxBase)}${note}`;
+                }
                 const { resolveParkedQuestionWithOwnerText } = await import('./message-as-answer');
-                answeredParkedQuestion = (await resolveParkedQuestionWithOwnerText({ chatId, userId, text: message }).catch(() => ({ resolved: false }))).resolved;
+                const r = await resolveParkedQuestionWithOwnerText({ chatId, userId, text: parkedAnswerText }).catch((): import('./message-as-answer').MessageAsAnswerResult => ({ resolved: false }));
+                parkedAnswer = r;
+                answeredParkedQuestion = r.resolved;
               }
               // F1 (owner incident 2026-09-04): a USER-TYPED message never sits
               // behind REPLAYABLE machine work. If the active run is
@@ -1232,10 +1294,26 @@ export class CrossModelStreamQueryHandlers {
                 if (answeredParkedQuestion && !preempted) {
                   // USER run parked on the card (Gap B): the message WAS the
                   // answer — the parked run is resuming with it right now, so
-                  // there is nothing to queue. Send-ack (additive event; the
-                  // client's normalizer drops unknown types) and end — the
-                  // run's own ask_user_resolved SSE clears the card.
-                  sendEvent('question_answered', {});
+                  // there is nothing to queue. Persist the durable Q&A row
+                  // (including any newly attached files) before emitting the
+                  // ack; the run's own ask_user_resolved SSE clears the card.
+                  let persistedRowId: string | null = null;
+                  if (chatId && parkedAnswer?.questionId) {
+                    persistedRowId = await import('./question-answer-transcript')
+                      .then((m) => m.persistQuestionAnswerRow({
+                        chatId, userId,
+                        questionId: parkedAnswer!.questionId!,
+                        question: parkedAnswer!.question,
+                        answer: message,
+                        ...(parkedAttachmentMeta?.length ? { attachments: parkedAttachmentMeta } : {}),
+                        origin: 'stream-parked-answer',
+                      }))
+                      .catch(() => null);
+                  }
+                  sendEvent('question_answered', {
+                    ...(persistedRowId ? { messageId: persistedRowId } : {}),
+                    ...(parkedAnswer?.questionId ? { questionId: parkedAnswer.questionId } : {}),
+                  });
                   clearInterval(keepaliveTimer);
                   if (!res.writableEnded) res.end();
                   return;
@@ -1274,7 +1352,6 @@ export class CrossModelStreamQueryHandlers {
               const demoted = demoteForQuota(routing ?? undefined);
               mode = demoted.mode;
               routing = demoted.routing;
-              sendEvent('routing', routing);
               logger.info(`auto router: quota demotion after reserve refusal (userId=${userId || 'anon'} ${quota.used}/${quota.limit})`);
               recordLoopMetric({
                 kind: LOOP_METRIC_KINDS.DEEP_RESEARCH_QUOTA_REJECTED, sessionId: chatId ?? (sessionId ? `anon-${sessionId}` : undefined),
@@ -1323,10 +1400,17 @@ export class CrossModelStreamQueryHandlers {
           // the background.
           // CHAT-14: never on a participant's send — the prefetch would be the
           // OWNER's connected-app data (the run's context drops it as well).
+          // Buffer pre-run integration progress events until `runKey` is
+          // non-null (Wave 9A P2 #11): a lost start race that queues must never
+          // emit premature `progress` frames before `queued`.
+          const bufferedPreRunEvents: Array<{ type: string; data: unknown }> = [];
+          const bufferPreRunEvent = (type: string, data: unknown) => {
+            bufferedPreRunEvents.push({ type, data });
+          };
           const { additionalContext: integrationContext, imessagePairedAgentId } = participantSend
             ? { additionalContext: undefined, imessagePairedAgentId: undefined }
             : await buildIntegrationContextBounded(() =>
-              buildIntegrationContext({ userId: userId ?? null, message, sendEvent }),
+              buildIntegrationContext({ userId: userId ?? null, message, sendEvent: bufferPreRunEvent }),
             );
           // Guest location (owner 2026-09-23): guests have no memory `location`
           // fact, so local questions ("best place for tacos") had nothing to
@@ -1400,6 +1484,11 @@ export class CrossModelStreamQueryHandlers {
             if (!res.writableEnded) res.end();
             return;
           }
+          // P4 + Wave 9A P2 #11: announce Auto-routed level and buffered
+          // integration progress ONLY once the run has actually started
+          // (strictly after busy/queue/parked-question/quota gates).
+          if (routing) sendEvent('routing', routing);
+          for (const ev of bufferedPreRunEvents) sendEvent(ev.type, ev.data);
           let unsubChat: (() => void) | null = null;
           let viewerEventsWritten = 0;
           const endChatSub = () => {

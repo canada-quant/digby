@@ -11,10 +11,12 @@ import WebKit
 final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScriptMessageHandler, NSWindowDelegate {
     private let window: NSWindow
     private let webView: WKWebView
-    private let onOpenServer: (URL) -> Void
+    private let onOpenServer: (SelfHostManager.LaunchTarget) -> Void
     private var pollTimer: Timer?
+    private var isLoaded = false
+    private var pendingHighlight: String?
 
-    init(onOpenServer: @escaping (URL) -> Void) {
+    init(onOpenServer: @escaping (SelfHostManager.LaunchTarget) -> Void) {
         self.onOpenServer = onOpenServer
 
         let config = WKWebViewConfiguration()
@@ -43,12 +45,27 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         wv.loadHTMLString(Self.setupHTML, baseURL: nil)
     }
 
-    func show(focusUpdate: Bool = false) {
+    func show(focusUpdate: Bool = false, focusAdminRecovery: Bool = false) {
+        if focusAdminRecovery {
+            pendingHighlight = "adminRecovery"
+        } else if focusUpdate {
+            pendingHighlight = "update"
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         refreshStatus()
         startDockerPollingIfNeeded()
-        if focusUpdate {
+        if isLoaded {
+            applyPendingHighlightIfNeeded()
+        }
+    }
+
+    private func applyPendingHighlightIfNeeded() {
+        guard let highlight = pendingHighlight else { return }
+        pendingHighlight = nil
+        if highlight == "adminRecovery" {
+            evalJS("window.__digbySetup && window.__digbySetup.highlightAdminRecovery && window.__digbySetup.highlightAdminRecovery();")
+        } else if highlight == "update" {
             evalJS("window.__digbySetup && window.__digbySetup.highlightUpdate && window.__digbySetup.highlightUpdate();")
         }
     }
@@ -90,7 +107,9 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isLoaded = true
         refreshStatus()
+        applyPendingHighlightIfNeeded()
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -126,19 +145,23 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         case "installOrUpdate":
             let dir = (body["installDir"] as? String) ?? DigbyServerConfig.shared.localInstallDirectory
             let email = (body["adminEmail"] as? String) ?? ""
+            let password = (body["adminPassword"] as? String) ?? ""
             let lan = (body["lanAccess"] as? Bool) ?? false
             let deployBtn = (body["enableDeployButton"] as? Bool) ?? true
             let autoUpd = (body["enableAutoUpdate"] as? Bool) ?? true
             let stt = (body["enableLocalSTT"] as? Bool) ?? false
+            let browser = (body["enableLocalBrowser"] as? Bool) ?? false
             let refreshCompose = (body["refreshCompose"] as? Bool) ?? true
 
             let opts = SelfHostManager.InstallOptions(
                 installDir: dir,
                 adminEmail: email,
+                adminPassword: password,
                 lanAccess: lan,
                 enableDeployButton: deployBtn,
                 enableAutoUpdate: autoUpd,
                 enableLocalSTT: stt,
+                enableLocalBrowser: browser,
                 refreshCompose: refreshCompose
             )
             SelfHostManager.shared.installOrUpdate(
@@ -149,12 +172,19 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
                 completion: { [weak self] result in
                     guard let self = self else { return }
                     switch result {
-                    case .success(let launchURL):
-                        self.sendToUI(type: "done", payload: ["url": launchURL.absoluteString])
-                        self.refreshStatus(installDir: dir)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-                            self?.closeWindow()
-                            self?.onOpenServer(launchURL)
+                    case .success(let launchTarget):
+                        if launchTarget.needsAdminRecovery {
+                            self.sendToUI(type: "needsAdmin", payload: [
+                                "message": "Digby is running — create or unlock your Administrator account above to open Model Setup."
+                            ])
+                            self.refreshStatus(installDir: dir)
+                        } else {
+                            self.sendToUI(type: "done", payload: ["url": launchTarget.url.absoluteString])
+                            self.refreshStatus(installDir: dir)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                                self?.closeWindow()
+                                self?.onOpenServer(launchTarget)
+                            }
                         }
                     case .failure(let err):
                         self.sendToUI(type: "error", payload: ["message": err.localizedDescription])
@@ -163,10 +193,79 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
                 }
             )
 
+        case "createLocalAdmin":
+            let dir = (body["installDir"] as? String) ?? DigbyServerConfig.shared.localInstallDirectory
+            let email = (body["email"] as? String) ?? ""
+            let password = (body["password"] as? String) ?? ""
+            SelfHostManager.shared.createLocalAdmin(installDir: dir, email: email, password: password) { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .success(let launchTarget):
+                    self.sendToUI(type: "adminReady", payload: [
+                        "message": "Administrator account ready — opening Model Setup Wizard…"
+                    ])
+                    self.refreshStatus(installDir: dir)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                        self?.closeWindow()
+                        self?.onOpenServer(launchTarget)
+                    }
+                case .failure(let err):
+                    self.sendToUI(type: "adminError", payload: ["message": err.localizedDescription])
+                    self.refreshStatus(installDir: dir)
+                }
+            }
+
+        case "promoteExistingAdmin":
+            let dir = (body["installDir"] as? String) ?? DigbyServerConfig.shared.localInstallDirectory
+            let email = (body["email"] as? String) ?? ""
+            SelfHostManager.shared.promoteExistingUserToAdmin(installDir: dir, email: email) { [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .success(let launchTarget):
+                    self.sendToUI(type: "adminReady", payload: [
+                        "message": "Administrator access unlocked — opening Setup Wizard (sign in if prompted)…"
+                    ])
+                    self.refreshStatus(installDir: dir)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                        self?.closeWindow()
+                        self?.onOpenServer(launchTarget)
+                    }
+                case .failure(let err):
+                    self.sendToUI(type: "adminError", payload: ["message": err.localizedDescription])
+                    self.refreshStatus(installDir: dir)
+                }
+            }
+
         case "controlStack":
             let cmd = (body["command"] as? String) ?? ""
             let dir = body["installDir"] as? String
             SelfHostManager.shared.controlStack(action: cmd, installDir: dir) { [weak self] result in
+                switch result {
+                case .success(let msg):
+                    self?.sendToUI(type: "toast", payload: ["message": msg, "kind": "ok"])
+                case .failure(let err):
+                    self?.sendToUI(type: "toast", payload: ["message": err.localizedDescription, "kind": "error"])
+                }
+                self?.refreshStatus(installDir: dir)
+            }
+
+        case "toggleAutoUpdate":
+            let enabled = (body["enabled"] as? Bool) ?? true
+            let dir = body["installDir"] as? String
+            SelfHostManager.shared.setAutoUpdateEnabled(enabled, installDir: dir) { [weak self] result in
+                switch result {
+                case .success(let msg):
+                    self?.sendToUI(type: "toast", payload: ["message": msg, "kind": "ok"])
+                case .failure(let err):
+                    self?.sendToUI(type: "toast", payload: ["message": err.localizedDescription, "kind": "error"])
+                }
+                self?.refreshStatus(installDir: dir)
+            }
+
+        case "toggleDeployButton":
+            let enabled = (body["enabled"] as? Bool) ?? true
+            let dir = body["installDir"] as? String
+            SelfHostManager.shared.setDeployButtonEnabled(enabled, installDir: dir) { [weak self] result in
                 switch result {
                 case .success(let msg):
                     self?.sendToUI(type: "toast", payload: ["message": msg, "kind": "ok"])
@@ -182,11 +281,20 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
 
         case "openLocal":
             let port = (body["port"] as? Int) ?? 8080
+            let adminKnown = (body["adminKnown"] as? Bool) ?? false
+            let hasAdmin = (body["hasAdmin"] as? Bool) ?? true
+            let userCount = (body["userCount"] as? Int) ?? 0
             let urlStr = "http://localhost:\(port)"
             DigbyServerConfig.shared.setServerOrigin(urlStr)
-            if let url = URL(string: "\(urlStr)/") {
+            let path: String
+            if adminKnown && !hasAdmin {
+                path = userCount > 0 ? "/setup" : "/login?signup=true&redirect=/setup"
+            } else {
+                path = "/"
+            }
+            if let url = URL(string: "\(urlStr)\(path)") {
                 closeWindow()
-                onOpenServer(url)
+                onOpenServer(SelfHostManager.LaunchTarget(url: url, session: nil))
             }
 
         case "connectRemote":
@@ -199,12 +307,12 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
                 return
             }
             closeWindow()
-            onOpenServer(DigbyServerConfig.shared.homeURL)
+            onOpenServer(SelfHostManager.LaunchTarget(url: DigbyServerConfig.shared.homeURL, session: nil))
 
         case "useCloud":
             DigbyServerConfig.shared.setServerOrigin(nil)
             closeWindow()
-            onOpenServer(DigbyServerConfig.shared.homeURL)
+            onOpenServer(SelfHostManager.LaunchTarget(url: DigbyServerConfig.shared.homeURL, session: nil))
 
         default:
             break
@@ -298,12 +406,24 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         .field { margin-top: 12px; }
         .field label { display: block; font-size: 12px; font-weight: 550; color: var(--muted); margin-bottom: 5px; }
         .input-row { display: flex; gap: 8px; }
-        input[type="text"], input[type="email"] {
+        input[type="text"], input[type="email"], input[type="password"] {
           flex: 1; min-width: 0; height: 34px; padding: 0 11px; border-radius: 9px;
           border: 1px solid var(--border); background: var(--bg); color: var(--text);
           font-size: 13px; outline: none;
         }
         input:focus { border-color: var(--text); }
+        .card.warn-card {
+          border-color: var(--warn); background: var(--warn-bg);
+        }
+        .card.warn-card h2 { color: var(--warn); }
+        .promote-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+        .promote-row {
+          display: flex; align-items: center; justify-content: space-between; gap: 10px;
+          padding: 8px 10px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+        }
+        .promote-row span { font-size: 12.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; }
+        .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+        .meta-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
         .checks { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
         .check { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; cursor: pointer; }
         .check input { margin-top: 2px; }
@@ -335,7 +455,6 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         }
         .toast.ok { display: block; background: var(--ok-bg); color: var(--ok); }
         .toast.error { display: block; background: var(--err-bg); color: var(--err); }
-        .meta-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
         .meta-box { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
         .meta-box .k { font-size: 11px; color: var(--muted); }
         .meta-box .v { font-size: 12.5px; font-weight: 600; margin-top: 2px; }
@@ -366,6 +485,31 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         </div>
       </div>
 
+      <!-- First-Admin Recovery Card (shown whenever local server is healthy with 0 admins) -->
+      <div class="card warn-card hidden" id="adminRecoveryCard">
+        <div class="row">
+          <h2>Administrator Account Needed</h2>
+          <span class="pill warn">Unlocks Model Setup</span>
+        </div>
+        <p class="muted" id="adminRecoveryDesc">Your local Digby server has no administrator account yet, so model endpoints and settings are locked. Create or unlock an Admin account below to open the Setup Wizard immediately.</p>
+
+        <div id="promoteSection" class="hidden">
+          <div class="field"><label>Unlock an existing local account as Admin</label></div>
+          <div id="promoteList" class="promote-list"></div>
+        </div>
+
+        <div class="field">
+          <label for="recoveryEmail" id="recoveryFormLabel">Create Administrator account</label>
+          <div class="field-grid">
+            <input id="recoveryEmail" type="email" placeholder="you@example.com" autocomplete="email" />
+            <input id="recoveryPassword" type="password" placeholder="Password (min 8 characters)" autocomplete="new-password" />
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn primary" id="createAdminBtn">Create Admin &amp; Set Up Models</button>
+        </div>
+      </div>
+
       <!-- Local Install / Manage Card -->
       <div class="card" id="localCard">
         <div class="row">
@@ -376,6 +520,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
 
         <div id="existingMeta" class="meta-grid hidden">
           <div class="meta-box"><div class="k">Running Build</div><div class="v" id="metaRev">—</div></div>
+          <div class="meta-box"><div class="k">Admin Account</div><div class="v" id="metaAdmin">—</div></div>
           <div class="meta-box"><div class="k">1-Click UI Updates</div><div class="v" id="metaDeployBtn">—</div></div>
           <div class="meta-box"><div class="k">Nightly Auto-Update</div><div class="v" id="metaAuto">—</div></div>
         </div>
@@ -390,8 +535,15 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         </div>
 
         <div class="field" id="emailField">
-          <label for="adminEmail">Admin email (optional on localhost — first signup becomes Admin)</label>
-          <input id="adminEmail" type="email" placeholder="you@example.com" />
+          <label for="adminEmail">Create Administrator account (recommended — unlocks Model Setup immediately)</label>
+          <div class="input-row">
+            <input id="adminEmail" type="email" placeholder="you@example.com" autocomplete="email" />
+          </div>
+          <div class="field-grid">
+            <input id="adminPassword" type="password" placeholder="Admin password (min 8 chars)" autocomplete="new-password" />
+            <input id="adminPasswordConfirm" type="password" placeholder="Confirm password" autocomplete="new-password" />
+          </div>
+          <p class="muted" style="margin-top:5px;">Leave password blank if you prefer to sign up in the app after install (first local signup becomes Admin).</p>
         </div>
 
         <div class="checks">
@@ -406,6 +558,10 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
           <label class="check" id="sttRow">
             <input type="checkbox" id="chkSTT" />
             <span id="sttLabel">Include optional local CPU Speech-to-Text (~3–4 GB Docker RAM).</span>
+          </label>
+          <label class="check" id="browserRow">
+            <input type="checkbox" id="chkBrowser" />
+            <span id="browserLabel"><strong>Include local container browser</strong> — runs a self-hosted Chromium container (<code>--profile browser</code>) for background/headless browser tasks when the Mac sidebar browser is closed.</span>
           </label>
         </div>
 
@@ -446,6 +602,8 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         const post = (msg) => window.webkit.messageHandlers.digbyLocalSetup.postMessage(msg);
         const $ = (id) => document.getElementById(id);
         let latestStatus = null;
+        let pendingFocusAdminRecovery = false;
+        let optionalChecksHydrated = false;
 
         function showToast(message, kind) {
           const t = $('toast');
@@ -504,6 +662,18 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             btns.appendChild(b1); btns.appendChild(b2);
           }
 
+          const installed = !!(s.composeInstalled && s.envInstalled);
+          if (!optionalChecksHydrated) {
+            optionalChecksHydrated = true;
+            if (s.sttEnabled) $('chkSTT').checked = true;
+            if (s.browserEnabled) $('chkBrowser').checked = true;
+          }
+          if (installed && !s.isBusy) {
+            $('chkDeployBtn').checked = !!s.deployButtonEnabled;
+            $('chkAutoUpdate').checked = !!s.autoUpdateEnabled;
+          }
+          $('chkDeployBtn').disabled = !!s.isBusy;
+          $('chkAutoUpdate').disabled = !!s.isBusy;
           if (s.dockerMemoryGB > 0 && s.dockerMemoryGB < 4) {
             $('chkSTT').checked = false;
             $('chkSTT').disabled = true;
@@ -512,7 +682,41 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             $('chkSTT').disabled = false;
           }
 
-          const installed = !!(s.composeInstalled && s.envInstalled);
+          const needsAdminRecovery = !!(s.stackHealthy && s.adminKnown && !s.hasAdmin);
+          $('adminRecoveryCard').classList.toggle('hidden', !needsAdminRecovery);
+          if (needsAdminRecovery) {
+            const list = $('promoteList');
+            list.innerHTML = '';
+            const emails = Array.isArray(s.nonAdminEmails) ? s.nonAdminEmails : [];
+            $('promoteSection').classList.toggle('hidden', emails.length === 0);
+            $('recoveryFormLabel').textContent = emails.length > 0
+              ? 'Or create a new Administrator account'
+              : 'Create your Administrator account';
+            emails.forEach((em) => {
+              const row = document.createElement('div');
+              row.className = 'promote-row';
+              const span = document.createElement('span');
+              span.textContent = em;
+              const btn = document.createElement('button');
+              btn.className = 'btn primary';
+              btn.textContent = 'Make Admin & Set Up Models';
+              btn.disabled = !!s.isBusy;
+              btn.onclick = () => {
+                clearToast();
+                btn.disabled = true;
+                post({ action: 'promoteExistingAdmin', installDir: $('installDir').value, email: em });
+              };
+              row.appendChild(span);
+              row.appendChild(btn);
+              list.appendChild(row);
+            });
+            $('createAdminBtn').disabled = !!s.isBusy;
+            if (pendingFocusAdminRecovery) {
+              pendingFocusAdminRecovery = false;
+              $('adminRecoveryCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+          }
+
           $('existingMeta').classList.toggle('hidden', !installed);
           $('emailField').classList.toggle('hidden', installed);
           $('openLocalBtn').classList.toggle('hidden', !s.stackHealthy);
@@ -523,6 +727,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             $('localHeading').textContent = 'Manage & Update Local Digby';
             $('localSubtitle').textContent = 'Existing install detected — your .env, models, and chats stay untouched.';
             $('metaRev').textContent = s.runningRevision || (s.stackRunning ? 'running' : 'stopped');
+            $('metaAdmin').textContent = !s.adminKnown ? '—' : (s.hasAdmin ? 'Configured' : 'Needed');
             $('metaDeployBtn').textContent = s.deployButtonEnabled ? 'Enabled' : 'Off';
             $('metaAuto').textContent = s.autoUpdateEnabled ? 'Nightly 04:00' : 'Off';
             $('primaryBtn').textContent = !s.deployButtonEnabled
@@ -556,23 +761,83 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
 
         $('chooseFolderBtn').onclick = () => post({ action: 'chooseFolder' });
         $('openFolderBtn').onclick = () => post({ action: 'openFolder', installDir: $('installDir').value });
+        $('chkAutoUpdate').onchange = () => {
+          const installed = !!(latestStatus && latestStatus.composeInstalled && latestStatus.envInstalled);
+          if (!installed) return;
+          clearToast();
+          $('chkAutoUpdate').disabled = true;
+          post({ action: 'toggleAutoUpdate', enabled: $('chkAutoUpdate').checked, installDir: $('installDir').value });
+        };
+        $('chkDeployBtn').onchange = () => {
+          const installed = !!(latestStatus && latestStatus.composeInstalled && latestStatus.envInstalled);
+          if (!installed) return;
+          clearToast();
+          $('chkDeployBtn').disabled = true;
+          post({ action: 'toggleDeployButton', enabled: $('chkDeployBtn').checked, installDir: $('installDir').value });
+        };
         $('primaryBtn').onclick = () => {
           clearToast();
+          const installed = !!(latestStatus && latestStatus.composeInstalled && latestStatus.envInstalled);
+          const email = installed ? '' : ($('adminEmail').value || '').trim();
+          const pw = installed ? '' : ($('adminPassword').value || '');
+          const pw2 = installed ? '' : ($('adminPasswordConfirm').value || '');
+          if (pw) {
+            if (!email || !email.includes('@')) {
+              showToast('Enter a valid administrator email address along with your password.', 'error');
+              return;
+            }
+            if (pw.length < 8) {
+              showToast('Administrator password must be at least 8 characters.', 'error');
+              return;
+            }
+            if (pw2 && pw !== pw2) {
+              showToast('Administrator passwords do not match.', 'error');
+              return;
+            }
+          }
           $('logBox').textContent = '';
           $('progressCard').classList.remove('hidden');
           $('primaryBtn').disabled = true;
           post({
             action: 'installOrUpdate',
             installDir: $('installDir').value,
-            adminEmail: $('adminEmail').value,
+            adminEmail: email,
+            adminPassword: pw,
             lanAccess: false,
             enableDeployButton: $('chkDeployBtn').checked,
             enableAutoUpdate: $('chkAutoUpdate').checked,
             enableLocalSTT: $('chkSTT').checked,
+            enableLocalBrowser: $('chkBrowser').checked,
             refreshCompose: true,
           });
         };
-        $('openLocalBtn').onclick = () => post({ action: 'openLocal', port: latestStatus ? latestStatus.port : 8080 });
+        $('createAdminBtn').onclick = () => {
+          clearToast();
+          const email = ($('recoveryEmail').value || '').trim();
+          const pw = ($('recoveryPassword').value || '');
+          if (!email || !email.includes('@')) {
+            showToast('Enter a valid administrator email address.', 'error');
+            return;
+          }
+          if (pw.length < 8) {
+            showToast('Administrator password must be at least 8 characters.', 'error');
+            return;
+          }
+          $('createAdminBtn').disabled = true;
+          post({
+            action: 'createLocalAdmin',
+            installDir: $('installDir').value,
+            email,
+            password: pw,
+          });
+        };
+        $('openLocalBtn').onclick = () => post({
+          action: 'openLocal',
+          port: latestStatus ? latestStatus.port : 8080,
+          adminKnown: latestStatus ? !!latestStatus.adminKnown : false,
+          hasAdmin: latestStatus ? !!latestStatus.hasAdmin : true,
+          userCount: latestStatus ? (latestStatus.userCount || 0) : 0,
+        });
         $('restartBtn').onclick = () => post({ action: 'controlStack', command: 'restart', installDir: $('installDir').value });
         $('stopBtn').onclick = () => post({ action: 'controlStack', command: 'stop', installDir: $('installDir').value });
         $('connectRemoteBtn').onclick = () => post({ action: 'connectRemote', url: $('remoteUrl').value });
@@ -588,15 +853,34 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
               $('progressTitle').textContent = 'Digby is ready!';
               $('progressDetail').textContent = 'Opening your local Digby workspace…';
               showToast('Digby is running and healthy!', 'ok');
+            } else if (msg.type === 'needsAdmin') {
+              document.querySelectorAll('#stepList li').forEach((li) => { li.className = 'done'; });
+              $('progressTitle').textContent = 'Digby is running — Admin setup required';
+              $('progressDetail').textContent = 'Create or unlock your Administrator account above to open the Model Setup Wizard.';
+              showToast(msg.payload.message || 'Create or unlock an Administrator account above.', 'ok');
+              window.__digbySetup.highlightAdminRecovery();
             } else if (msg.type === 'error') {
               showToast(msg.payload.message || 'Operation failed', 'error');
               $('primaryBtn').disabled = false;
+            } else if (msg.type === 'adminReady') {
+              showToast(msg.payload.message || 'Administrator account ready!', 'ok');
+            } else if (msg.type === 'adminError') {
+              showToast(msg.payload.message || 'Could not configure administrator account', 'error');
+              $('createAdminBtn').disabled = false;
             } else if (msg.type === 'toast') {
               showToast(msg.payload.message, msg.payload.kind);
             }
           },
           highlightUpdate() {
             $('localCard').scrollIntoView({ behavior: 'smooth' });
+          },
+          highlightAdminRecovery() {
+            pendingFocusAdminRecovery = true;
+            const card = $('adminRecoveryCard');
+            if (card && !card.classList.contains('hidden')) {
+              pendingFocusAdminRecovery = false;
+              card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
           },
         };
 

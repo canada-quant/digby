@@ -384,7 +384,7 @@ describe('followUpsInstruction', () => {
 
 describe('budgets (per-turn prompt cost)', () => {
   it('playbook ≤ PLAYBOOK_CHAR_BUDGET chars at worst-case inputs (uuid ids, long title, supervisor)', () => {
-    expect(PLAYBOOK_CHAR_BUDGET).toBe(15_835); // Memory Phases 2-3 + anti-tombstone forget row; measured worst case 15,222 — budget = actual +4%
+    expect(PLAYBOOK_CHAR_BUDGET).toBe(18_916); // +present_connect_card + skills + autonomous MCP/custom-tools/settings row (measured 18,188 — budget = actual +4%)
     const worst = platformPlaybookBlock({ chatId: CHAT_ID, chatTitle: LONG_TITLE, projectId: PROJECT_ID, isSupervisor: true, hasUser: true });
     expect(worst.length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
     expect(platformPlaybookBlock({ chatId: 'anon-x', chatTitle: null, projectId: null, isSupervisor: false, hasUser: false }).length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
@@ -392,7 +392,7 @@ describe('budgets (per-turn prompt cost)', () => {
 
   it('offers ≤ 1,500 chars, follow-ups line ≤ FOLLOWUPS_CHAR_BUDGET chars (both variants)', () => {
     expect(OFFERS_CHAR_BUDGET).toBe(2_425); // 2026-10-16: the watch / on-yes / quiet-run lines (see capability-doctrine.ts)
-    expect(FOLLOWUPS_CHAR_BUDGET).toBe(806); // 2026-10-15 (ambition map A4, tranche 4): the hasUser line gains the altitude follow-up clause — measured 775 this run; budget = actual +4%. Prior value 600 (hasUser measured 527 before the append).
+    expect(FOLLOWUPS_CHAR_BUDGET).toBe(887); // 806 → 887 (2026-12-26: +Digby-native anti-competitor clause; measured 852 — budget = actual +4%). Prior value 806 (measured 775).
     for (const hasUser of [true, false]) {
       for (const machine of [false, true]) {
         expect(proactiveOffersBlock({ hasUser, machine }).length).toBeLessThanOrEqual(OFFERS_CHAR_BUDGET);

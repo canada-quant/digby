@@ -78,7 +78,8 @@
  * import, fail-open) — the chat-agent run-start path loads it under thin mocks.
  */
 import { firedReplayUnsafeTool } from './tool-call-leak';
-import { CONTINUATION_LINE, continuationItemsUserClean, type ContinuationRun, type RunEndVerdict } from './turn-continuation';
+import { CONTINUATION_LINE, continuationItemsUserClean, localizedContinuationLine, type ContinuationRun, type RunEndVerdict } from './turn-continuation';
+import type { UiLocale } from '../ui-locale';
 
 export const OWNER_ANSWER_FIRST_ENV = 'SUPERVISOR_OWNER_ANSWER_FIRST';
 /** The audit's canary: the two busiest project supervisors by 7-day owner turns (41bd202a Schooltime, 99e63f86 StAnne). */
@@ -95,6 +96,11 @@ export const OWNER_ANSWER_FIRST_METRIC = 'owner_answer_first';
 export const OWNER_ANSWER_FIRST_META_KEY = 'ownerAnswerFirst';
 /** The task-card note of a round paused by an owner message. */
 export const ANSWER_FIRST_RESUME_NOTE = 'Paused for your newer message — the follow-through resumes right after it.';
+export const ANSWER_FIRST_RESUME_NOTE_FR = 'Mis en pause pour votre nouveau message — la suite reprendra juste après.';
+
+export function localizedAnswerFirstResumeNote(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? ANSWER_FIRST_RESUME_NOTE_FR : ANSWER_FIRST_RESUME_NOTE;
+}
 
 export type OwnerAnswerFirstSetting = 'off' | 'shadow' | 'canary' | 'act';
 export type OwnerAnswerFirstMode = 'off' | 'shadow' | 'act';
@@ -321,9 +327,13 @@ export function parseFollowThrough(text: string): FollowThrough {
  * leaked "send_chat_message to lane 442e4aea-…"), the line falls back to the generic clean line; the
  * full raw items still ride the background brief (answerFirstContinuationNote) and the round's stash.
  */
-export function followThroughContinuationLine(items: string | null | undefined): string {
+export function followThroughContinuationLine(items: string | null | undefined, locale?: UiLocale | null): string {
   const i = String(items ?? '').replace(/\s+/g, ' ').trim().replace(/[.;,\s]+$/, '');
-  return i && continuationItemsUserClean(i) ? `Still working on this in the background — ${i}. I will post the result here.` : CONTINUATION_LINE;
+  if (!i || !continuationItemsUserClean(i)) return localizedContinuationLine(locale);
+  if (locale === 'fr-CA') {
+    return `Je continue de travailler dessus en arrière-plan — ${i}. Je publierai le résultat ici.`;
+  }
+  return `Still working on this in the background — ${i}. I will post the result here.`;
 }
 
 /**

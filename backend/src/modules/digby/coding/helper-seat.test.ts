@@ -317,7 +317,7 @@ describe('leadSeatHttpFailure (lead seat rejected by the provider)', () => {
     expect(leadSeatHttpFailure({ errorStatus: 400, errorMessage: 'tools not supported' })).toBeNull();
     expect(leadSeatHttpFailure({ errorStatus: 401, errorMessage: 'bad key' })).toBeNull();
     expect(leadSeatHttpFailure({ errorMessage: 'connect ECONNREFUSED 1.2.3.4:443' })).toBeNull();
-    expect(LEAD_BUILTIN_FALLBACK_ORDER).toEqual(['glm-5.3', 'deepseek-flash', 'kimi-k3']);
+    expect(LEAD_BUILTIN_FALLBACK_ORDER).toEqual(['deepseek-flash', 'glm-5.3', 'kimi-k3']);
   });
 });
 

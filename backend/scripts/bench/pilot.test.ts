@@ -28,6 +28,9 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 function pilot(args: string[], envFile?: string) {
   if (envFile !== undefined) writeFileSync(path.join(dir, '.env'), envFile);
   const env = { ...process.env };
+  delete env.BASH_ENV;
+  delete env.ENV;
+  delete env.DEEPSEEK_API_KEY;
   delete env.ZAI_API_KEY;
   delete env.MOONSHOT_API_KEY;
   const r = spawnSync('bash', [SCRIPT, ...args], { cwd: dir, env, encoding: 'utf8' });

@@ -1,7 +1,7 @@
 /**
  * ── RFB CLIENT HANDSHAKE + THE ENCODING ADVERTISEMENT (ticket c468f922) ─────
  *
- * WHY THIS FILE EXISTS AT ALL — the post-merge review of PR #2341 found the
+ * WHY THIS FILE EXISTS AT ALL — the post-merge review of upstream change found the
  * backend's Windows/RFB decoder was NEVER REACHABLE, and it was right. Two
  * independent breaks, both verified at source before this file was written:
  *

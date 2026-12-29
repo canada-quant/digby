@@ -261,6 +261,8 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   x_post: 'public_post',
   slack_post_message: 'public_post',
   discord_send_message: 'public_post',
+  signal_post_group_message: 'public_post',
+  matrix_post_room_message: 'public_post',
   // calendar
   calendar_create_event: 'calendar',
   calendar_update_event: 'calendar',
@@ -296,6 +298,8 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   // CHAT-15: Digby editing one of your notes in place (each edit is a revision you can undo).
   // create_note is not rule-governed — a new note is your own new content, like create_document.
   edit_note: 'documents',
+  // Authorized local folders: writing a file inside an allowed local folder on the user's paired desktop.
+  local_write_file: 'documents',
   // SUP-7 telephony: an outbound text / call (staged card id = the tool), and a reply to someone who texted the line.
   send_sms: 'sms_send',
   sms_reply: 'sms_send',
@@ -326,6 +330,9 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   share_project: 'public_share',
   // access / account security
   set_chat_autonomy: 'account_security',
+  // chat-capability-tools.ts: letting other people reach a chat; categorizeTool refines by kind.
+  set_chat_capability: 'account_security',
+  manage_agent: 'account_security',
   create_chat_webhook: 'account_security',
   add_project_member: 'account_security',
   remove_project_member: 'account_security',
@@ -334,6 +341,9 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   gmail_manage_filter: 'account_security',
   gmail_update_vacation: 'account_security',
   gmail_manage_sharing_settings: 'account_security',
+  manage_mcp_server: 'account_security',
+  manage_custom_tool: 'account_security',
+  manage_account_settings: 'account_security',
   // deleting data (the ask-only destructive tools)
   gmail_delete_message: 'delete',
   delete_chat: 'delete',
@@ -350,6 +360,36 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
 /** AGT-4: the action id a saved-login sign-in is evaluated (and its card staged) under. */
 export const SAVED_LOGIN_REUSE_TOOL = 'browser.saved_login_reuse';
 
+/**
+ * Category of a `set_chat_capability` call by its change kind (mirrors
+ * `chat-capabilities.types.ts` `chatCapabilityDirection`, kept inline so this
+ * leaf has zero imports). Turning something off/pausing is never rule-governed
+ * (`null`); letting other people in is `account_security`; templates are
+ * `documents`; inbox watch / background resume are `schedules`.
+ */
+const CHAT_CAPABILITY_CATEGORY: Readonly<Record<string, ActionCategory | null>> = Object.freeze({
+  'template.save': 'documents',
+  'template.share': 'account_security',
+  'reach.connect': 'account_security',
+  'reach.disconnect': null,
+  'inbox_watch.enable': 'schedules',
+  'inbox_watch.disable': null,
+  'team.publish': 'account_security',
+  'team.unpublish': null,
+  'background.pause': null,
+  'background.resume': 'schedules',
+  'identity.rename': null,
+  'meeting.join': 'account_security',
+});
+
+/** The category of one `set_chat_capability` call (see `CHAT_CAPABILITY_CATEGORY`). */
+export function chatCapabilityCategory(args: any): ActionCategory | null {
+  let change = args?.change;
+  if (typeof change === 'string') { try { change = JSON.parse(change); } catch { change = null; } }
+  const kind = String(change?.kind ?? '');
+  return Object.prototype.hasOwnProperty.call(CHAT_CAPABILITY_CATEGORY, kind) ? CHAT_CAPABILITY_CATEGORY[kind] : 'account_security';
+}
+
 /** User-added MCP tool names (`mcp_<server>_<tool>`). */
 export function isUserMcpName(name: string): boolean {
   return /^mcp_[a-z0-9-]+_/i.test(name);
@@ -361,6 +401,7 @@ export function isUserMcpName(name: string): boolean {
  * action-categories.test.ts pins the two together.
  */
 const PLUGIN_TOOL_RE = /^plugin_[a-z0-9]{1,12}_[a-z][a-z0-9_]*$/;
+const CUSTOM_TOOL_RE = /^ctool_[a-z0-9][a-z0-9_]{0,47}$/;
 
 // Name heuristics for MCP tools — CONSERVATIVE: a match only ever moves a tool
 // INTO a never-auto-approvable class (more careful), never out of one.
@@ -394,6 +435,7 @@ export function categorizeTool(name: string, args?: any): ActionCategory | null 
     return /^D[A-Z0-9]{6,}$/.test(ch) ? 'messages' : 'public_post';
   }
   if (n === 'gmail_manage_draft' && args?.action === 'send') return 'email_send';
+  if (n === 'set_chat_capability' && args && typeof args === 'object') return chatCapabilityCategory(args);
   const fixed = TOOL_CATEGORY[n];
   if (fixed) return fixed;
   if (isUserMcpName(n)) {
@@ -401,6 +443,9 @@ export function categorizeTool(name: string, args?: any): ActionCategory | null 
   }
   if (PLUGIN_TOOL_RE.test(n)) {
     return sensitiveClassOf(n.replace(/^plugin_[a-z0-9]{1,12}_/, '')) ?? 'plugin_tools';
+  }
+  if (CUSTOM_TOOL_RE.test(n)) {
+    return sensitiveClassOf(n.replace(/^ctool_/, '')) ?? 'mcp_write';
   }
   return null;
 }

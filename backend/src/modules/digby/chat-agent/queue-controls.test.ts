@@ -30,7 +30,17 @@ interface Row {
   uploadIds?: string[] | null;
 }
 
+interface ChatFileRow {
+  id: string;
+  chatId: string;
+  uploadId: string;
+  filename: string;
+  mimeType: string;
+}
+
 const rows: Row[] = [];
+const chatFiles: ChatFileRow[] = [];
+const persistedMessages: Array<{ chatId: string; role: string; metadata?: any }> = [];
 let seq = 0;
 
 /** Minimal prisma surface queue-controls uses. `where` handling is explicit
@@ -115,13 +125,72 @@ jest.mock('../../../config/database', () => ({
         if (i < 0) throw new Error('record not found');
         return rows.splice(i, 1)[0];
       }),
+      deleteMany: jest.fn(async ({ where }: any) => {
+        let count = 0;
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+          if (matchWhere(rows[i], where)) {
+            rows.splice(i, 1);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
       update: jest.fn(async ({ where, data }: any) => {
         const r = rows.find(x => x.id === where.id);
-        if (!r) throw new Error('record not found');
+        if (!r) {
+          const err: any = new Error('Record to update not found');
+          err.code = 'P2025';
+          throw err;
+        }
         Object.assign(r, data);
         return r;
       }),
       count: jest.fn(async ({ where }: any) => rows.filter(r => matchWhere(r, where)).length),
+    },
+    chatFile: {
+      findMany: jest.fn(async ({ where }: any) =>
+        chatFiles.filter((f) =>
+          f.chatId === where.chatId
+          && (!where.uploadId?.in || where.uploadId.in.includes(f.uploadId))),
+      ),
+      deleteMany: jest.fn(async ({ where }: any) => {
+        let count = 0;
+        for (let i = chatFiles.length - 1; i >= 0; i -= 1) {
+          const f = chatFiles[i];
+          if (
+            f.chatId === where.chatId
+            && (!where.uploadId?.in || where.uploadId.in.includes(f.uploadId))
+          ) {
+            chatFiles.splice(i, 1);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
+    },
+    crossModelMessage: {
+      count: jest.fn(async ({ where }: any) => {
+        const matchesClause = (m: { chatId: string; role: string; metadata?: any }, clause: any): boolean => {
+          const path = clause?.metadata?.path;
+          const want = clause?.metadata?.array_contains;
+          if (Array.isArray(path) && path[0] === 'attachments' && Array.isArray(want)) {
+            const atts = m.metadata?.attachments;
+            if (!Array.isArray(atts)) return false;
+            return want.every((needle: Record<string, unknown>) =>
+              atts.some((entry: Record<string, unknown>) =>
+                Object.entries(needle).every(([k, v]) => entry?.[k] === v),
+              ),
+            );
+          }
+          return false;
+        };
+        return persistedMessages.filter((m) => {
+          if (where.chatId !== undefined && m.chatId !== where.chatId) return false;
+          if (where.role !== undefined && m.role !== where.role) return false;
+          if (Array.isArray(where.OR)) return where.OR.some((c: any) => matchesClause(m, c));
+          return matchesClause(m, where);
+        }).length;
+      }),
     },
   },
 }));
@@ -156,6 +225,7 @@ const seed = (args: { id: string; content?: string; source?: string; userId?: st
 
 beforeEach(() => {
   rows.length = 0;
+  chatFiles.length = 0;
   seq = 0;
 });
 
@@ -192,6 +262,20 @@ describe('listUserQueue (ea04454c)', () => {
     const q = await listUserQueue(CHAT, USER);
     expect(q[0].attachmentCount).toBe(2);
     expect(q[1].attachmentCount).toBe(0);
+  });
+
+  it('resolves durable ChatFile attachments alongside attachmentCount in one batched query', async () => {
+    seed({ id: 'with-img', at: 1000, uploads: ['up-img', 'up-doc'] });
+    chatFiles.push(
+      { id: 'cf-img', chatId: CHAT, uploadId: 'up-img', filename: 'photo.png', mimeType: 'image/png' },
+      { id: 'cf-doc', chatId: CHAT, uploadId: 'up-doc', filename: 'spec.pdf', mimeType: 'application/pdf' },
+    );
+    const q = await listUserQueue(CHAT, USER);
+    expect(q[0].attachmentCount).toBe(2);
+    expect(q[0].attachments).toEqual([
+      { type: 'image', filename: 'photo.png', mimeType: 'image/png', uploadId: 'up-img', fileId: 'cf-img' },
+      { type: 'file', filename: 'spec.pdf', mimeType: 'application/pdf', uploadId: 'up-doc', fileId: 'cf-doc' },
+    ]);
   });
 
   it('is empty for an idle chat', async () => {
@@ -349,5 +433,142 @@ describe('moveQueuedUserMessage (ea04454c)', () => {
     const res = await moveQueuedUserMessage(CHAT, USER, 'theirs', 'up');
     expect(res.ok).toBe(false);
     expect(res.refusal).toBe('not_owned');
+  });
+});
+
+describe('Wave 9A P0 #2 & P2 #12 — cancel/update races, shared-chat bounds & near-now move(down)', () => {
+  const prismaMod = require('../../../config/database').default;
+  const mockRefund = jest.fn(async () => {});
+  beforeEach(() => {
+    jest.resetModules();
+    mockRefund.mockClear();
+  });
+
+  it('P0 #2: cancelQueuedUserMessage returns not_found (no HTTP 500, no refund) when row was concurrently consumed before deleteMany', async () => {
+    rows.push({
+      id: 'dr-1',
+      chatId: CHAT,
+      userId: USER,
+      content: 'deep q',
+      mode: 'deep_research',
+      source: 'user',
+      createdAt: new Date(1_700_000_001_000),
+      uploadIds: null,
+    });
+    // Simulate drainChatQueue deleting the row between loadControllable and deleteMany
+    prismaMod.pendingChatMessage.deleteMany.mockResolvedValueOnce({ count: 0 });
+    const res = await cancelQueuedUserMessage(CHAT, USER, 'dr-1');
+    expect(res.ok).toBe(false);
+    expect(res.refusal).toBe('not_found');
+  });
+
+  it('P0 #2: promote & move catch Prisma P2025 on update and return not_found cleanly instead of throwing HTTP 500', async () => {
+    seed({ id: 'a', at: 1000 });
+    seed({ id: 'b', at: 2000 });
+    const p2025: any = new Error('Record not found');
+    p2025.code = 'P2025';
+    prismaMod.pendingChatMessage.update.mockRejectedValueOnce(p2025);
+    const pRes = await promoteQueuedUserMessage(CHAT, USER, 'b');
+    expect(pRes.ok).toBe(false);
+    expect(pRes.refusal).toBe('not_found');
+
+    prismaMod.pendingChatMessage.update.mockRejectedValueOnce(p2025);
+    const mRes = await moveQueuedUserMessage(CHAT, USER, 'b', 'up');
+    expect(mRes.ok).toBe(false);
+    expect(mRes.refusal).toBe('not_found');
+  });
+
+  it('P2 #12: shared chat — promote & move(up) NEVER jump ahead of another user\'s earlier queued row (tight gap & zero gap)', async () => {
+    // Tight 5ms gap: User B at 1000, User A at 1005 and 2000 (old -10ms stamped 995 < 1000!)
+    seed({ id: 'b1', userId: 'user-2', at: 1000 });
+    seed({ id: 'a1', userId: USER, at: 1005 });
+    seed({ id: 'a2', userId: USER, at: 2000 });
+
+    const r1 = await promoteQueuedUserMessage(CHAT, USER, 'a2');
+    expect(r1.ok).toBe(true);
+    const ord1 = sortRows(rows, [{ createdAt: 'asc' }, { id: 'asc' }]).map((r) => r.id);
+    expect(ord1).toEqual(['b1', 'a2', 'a1']); // b1 stayed strictly first!
+    expect((await peekOldest(CHAT))?.id).toBe('b1');
+
+    // Now test move('up') on a1 with 1ms gap after b1
+    rows.length = 0;
+    seed({ id: 'b1', userId: 'user-2', at: 1000 });
+    seed({ id: 'a1', userId: USER, at: 1001 });
+    seed({ id: 'a2', userId: USER, at: 2000 });
+    const r2 = await moveQueuedUserMessage(CHAT, USER, 'a2', 'up');
+    expect(r2.ok).toBe(true);
+    const ord2 = sortRows(rows, [{ createdAt: 'asc' }, { id: 'asc' }]).map((r) => r.id);
+    expect(ord2).toEqual(['b1', 'a2', 'a1']); // b1 STILL strictly first!
+    expect((await peekOldest(CHAT))?.id).toBe('b1');
+
+    // Interleaved [A1, B1, A2]: promoting A2 is blocked by B1 in front of it
+    rows.length = 0;
+    seed({ id: 'a1', userId: USER, at: 1000 });
+    seed({ id: 'b1', userId: 'user-2', at: 2000 });
+    seed({ id: 'a2', userId: USER, at: 3000 });
+    const r3 = await promoteQueuedUserMessage(CHAT, USER, 'a2');
+    expect(r3.ok).toBe(false);
+    expect(r3.refusal).toBe('blocked');
+  });
+
+  it('cancelling a queued message purges ONLY its orphaned ChatFile rows while preserving uploads referenced by other queued or persisted messages (including non-user rows, fileId-only refs, and >200-row history)', async () => {
+    chatFiles.length = 0;
+    persistedMessages.length = 0;
+    seed({ id: 'q1', at: 1000, uploads: ['up-red', 'up-shared-q'] });
+    seed({ id: 'q2', at: 2000, uploads: ['up-green', 'up-shared-q', 'up-shared-msg', 'up-asst-msg', 'up-old-msg', 'up-fileid-only'] });
+    chatFiles.push(
+      { id: 'f-red', chatId: CHAT, uploadId: 'up-red', filename: 'red.png', mimeType: 'image/png' },
+      { id: 'f-green', chatId: CHAT, uploadId: 'up-green', filename: 'green.png', mimeType: 'image/png' },
+      { id: 'f-sq', chatId: CHAT, uploadId: 'up-shared-q', filename: 'shared-q.png', mimeType: 'image/png' },
+      { id: 'f-sm', chatId: CHAT, uploadId: 'up-shared-msg', filename: 'shared-msg.png', mimeType: 'image/png' },
+      { id: 'f-asst', chatId: CHAT, uploadId: 'up-asst-msg', filename: 'asst.png', mimeType: 'image/png' },
+      { id: 'f-old', chatId: CHAT, uploadId: 'up-old-msg', filename: 'old.png', mimeType: 'image/png' },
+      { id: 'f-fid', chatId: CHAT, uploadId: 'up-fileid-only', filename: 'fid.png', mimeType: 'image/png' },
+    );
+    // Ancient message beyond a 200-row window
+    persistedMessages.push({
+      chatId: CHAT,
+      role: 'user',
+      metadata: { attachments: [{ uploadId: 'up-old-msg', fileId: 'f-old' }] },
+    });
+    for (let i = 0; i < 250; i += 1) {
+      persistedMessages.push({ chatId: CHAT, role: 'user', metadata: {} });
+    }
+    persistedMessages.push(
+      {
+        chatId: CHAT,
+        role: 'user',
+        metadata: { attachments: [{ uploadId: 'up-shared-msg', fileId: 'f-sm' }] },
+      },
+      {
+        chatId: CHAT,
+        role: 'assistant',
+        metadata: { attachments: [{ uploadId: 'up-asst-msg', fileId: 'f-asst' }] },
+      },
+      {
+        chatId: CHAT,
+        role: 'user',
+        metadata: { attachments: [{ fileId: 'f-fid' }] },
+      },
+    );
+
+    const res = await cancelQueuedUserMessage(CHAT, USER, 'q2');
+    expect(res.ok).toBe(true);
+    expect(chatFiles.map((f) => f.id).sort()).toEqual(['f-asst', 'f-fid', 'f-old', 'f-red', 'f-sm', 'f-sq']);
+    persistedMessages.length = 0;
+  });
+
+  it('P2 #12: move(down) near Date.now() re-spaces cleanly forward instead of jumping backward', async () => {
+    const now = Date.now();
+    rows.push(
+      { id: 'q0', chatId: CHAT, userId: USER, content: 'q0', mode: null, source: 'user', createdAt: new Date(now - 50), uploadIds: null },
+      { id: 'q1', chatId: CHAT, userId: USER, content: 'q1', mode: null, source: 'user', createdAt: new Date(now - 2), uploadIds: null },
+      { id: 'q2', chatId: CHAT, userId: USER, content: 'q2', mode: null, source: 'user', createdAt: new Date(now), uploadIds: null },
+    );
+    const res = await moveQueuedUserMessage(CHAT, USER, 'q1', 'down');
+    expect(res.ok).toBe(true);
+    const ord = sortRows(rows, [{ createdAt: 'asc' }, { id: 'asc' }]).map((r) => r.id);
+    expect(ord).toEqual(['q0', 'q2', 'q1']); // q1 moved AFTER q2, did NOT stay ahead or jump past q0!
+    expect(rows.find((r) => r.id === 'q1')!.createdAt.getTime()).toBeLessThanOrEqual(Date.now());
   });
 });

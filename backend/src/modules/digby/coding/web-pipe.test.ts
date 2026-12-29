@@ -868,7 +868,7 @@ describe('unparseable SERP — one retry, bounded in wall-clock time, before the
     expect(r.ok).toBe(true);
     const calls = mockMcp.mock.calls.filter(c => c[0] === 'search_engine');
     expect(calls).toHaveLength(2);
-    expect(calls[1][2]).toBe(30_000);
+    expect(calls[1][2]).toBe(10_000);
     expect(typeof calls[1][3]?.onSerpProviderError).toBe('function');
     expect(r.timing).toMatchObject({ serpRetry: 'retried_ok', serpShape: { json: true, organicKey: true } });
     expect(typeof r.timing!.retryMs).toBe('number');
@@ -1228,6 +1228,22 @@ describe('provider-independent HTML fallback (2026-11-05)', () => {
     expect(mockGet).toHaveBeenCalledTimes(1);
   });
 
+  test('a 2.5 s fast-path timeout still gets the 10 s direct fallback when BrightData also returns null', async () => {
+    mockMcp.mockResolvedValue(null);
+    mockGet
+      .mockRejectedValueOnce(Object.assign(new Error('timeout of 2500ms exceeded'), { code: 'ECONNABORTED' }))
+      .mockResolvedValueOnce({
+        status: 200,
+        data: `<!doctype html><html><body><p>${'Slow public host article content recovered on the 10 s fallback. '.repeat(12)}</p></body></html>`,
+        headers: { 'content-type': 'text/html' },
+      });
+    const r = await runWebPipe('sess-slow-public', { urls: ['https://slow-host.example/article'] }, undefined, { sameHostGapMs: 0 });
+    expect(r.ok).toBe(true);
+    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(r.sources[0].note).toBe(HTML_DIRECT_NOTE);
+    expect(r.sources[0].chars).toBeGreaterThan(200);
+  });
+
   test('a bot-challenge / interstitial page is reported BLOCKED — never converted into content', async () => {
     mockMcp.mockResolvedValue(null);
     mockGet.mockResolvedValue({
@@ -1445,5 +1461,193 @@ describe('provider-independent HTML fallback (2026-11-05)', () => {
     expect(r.summary).toContain('could not read any of the 1 source(s)');
     // The per-source note lines survive into the summary.
     expect(r.summary).toContain('https://example.com/');
+  });
+});
+
+describe('web_pipe fast-fail attribution across post-unwrap filters', () => {
+  const savedEnv: Record<string, string | undefined> = {};
+  const ENV_KEYS = ['ANSWER_KEY_GUARD', 'ANSWER_KEY_GUARD_DISABLED', 'ANSWER_KEY_DENY_PATTERNS', 'YOUTUBE_ESCALATION_DISABLED'];
+
+  beforeEach(() => {
+    for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
+    delete process.env.ANSWER_KEY_GUARD_DISABLED;
+    delete process.env.YOUTUBE_ESCALATION_DISABLED;
+  });
+
+  afterEach(() => {
+    for (const k of ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  });
+
+  test('answer-key drop before a fast-failed YouTube URL does not shift fast-fail onto the real target or crash', async () => {
+    process.env.ANSWER_KEY_GUARD = '1';
+    process.env.ANSWER_KEY_DENY_PATTERNS = 'deny\\.example';
+    mockMcp.mockImplementation(async (tool: string, args: any) => {
+      if (tool === 'scrape_as_markdown') return `Article prose from ${args.url}. `.repeat(30);
+      return null;
+    });
+
+    const r = await runWebPipe(
+      'sess-ak-shift',
+      { urls: ['https://deny.example/a', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://good.example/b'] },
+      undefined,
+      { sameHostGapMs: 0 },
+    );
+    expect(r.ok).toBe(true);
+    const scrapedUrls = mockMcp.mock.calls.filter(c => c[0] === 'scrape_as_markdown').map(c => c[1]?.url);
+    expect(scrapedUrls).toEqual(['https://good.example/b']);
+    expect(r.sources).toHaveLength(2);
+    expect(r.sources[0]).toMatchObject({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      chars: 0,
+      stored: false,
+      note: expect.stringMatching(/youtube_pipe/i),
+    });
+    expect(r.sources[1]).toMatchObject({
+      url: 'https://good.example/b',
+      stored: true,
+      note: undefined,
+    });
+  });
+
+  test('answer-key drop of the fast-failed URL itself does not fast-fail the surviving target', async () => {
+    process.env.ANSWER_KEY_GUARD = '1';
+    process.env.ANSWER_KEY_DENY_PATTERNS = 'youtube\\.com';
+    mockMcp.mockImplementation(async (tool: string, args: any) => {
+      if (tool === 'scrape_as_markdown') return `Clean prose from ${args.url}. `.repeat(30);
+      return null;
+    });
+
+    const r = await runWebPipe(
+      'sess-ak-drop-ff',
+      { urls: ['https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://good.example/b'] },
+      undefined,
+      { sameHostGapMs: 0 },
+    );
+    expect(r.ok).toBe(true);
+    const scrapedUrls = mockMcp.mock.calls.filter(c => c[0] === 'scrape_as_markdown').map(c => c[1]?.url);
+    expect(scrapedUrls).toEqual(['https://good.example/b']);
+    expect(r.sources).toHaveLength(1);
+    expect(r.sources[0]).toMatchObject({
+      url: 'https://good.example/b',
+      stored: true,
+      note: undefined,
+    });
+  });
+
+  test('all caller-given URLs fast-failed reports the accurate source count and performs zero scrapes', async () => {
+    const r = await runWebPipe(
+      'sess-all-ff',
+      { urls: ['https://www.youtube.com/watch?v=dQw4w9WgXcQ'] },
+      undefined,
+      { sameHostGapMs: 0 },
+    );
+    expect(r.ok).toBe(false);
+    expect(r.summary).toContain('could not read any of the 1 source(s)');
+    expect(r.sources).toHaveLength(1);
+    expect(r.sources[0].note).toMatch(/youtube_pipe/i);
+    expect(mockMcp).not.toHaveBeenCalled();
+  });
+});
+
+describe('Wave 9B Class 4.1 & 4.2 — shared HostGate across standalone calls & abort on straggler/deadline cut', () => {
+  test('4 parallel standalone runWebPipe calls targeting the same host serialize on the shared HostGate', async () => {
+    let activeOnSameHost = 0;
+    let maxActiveOnSameHost = 0;
+    mockMcp.mockImplementation(async (tool: string, args: any) => {
+      if (tool !== 'scrape_as_markdown') return null;
+      activeOnSameHost += 1;
+      maxActiveOnSameHost = Math.max(maxActiveOnSameHost, activeOnSameHost);
+      await new Promise((r) => setTimeout(r, 25));
+      activeOnSameHost -= 1;
+      return `Body for ${args.url}. `.repeat(30);
+    });
+
+    const results = await Promise.all([
+      runWebPipe('sess-shared-gate', { urls: ['https://shared-politeness.example/p1'] }, undefined, { sameHostGapMs: 0 }),
+      runWebPipe('sess-shared-gate', { urls: ['https://shared-politeness.example/p2'] }, undefined, { sameHostGapMs: 0 }),
+      runWebPipe('sess-shared-gate', { urls: ['https://shared-politeness.example/p3'] }, undefined, { sameHostGapMs: 0 }),
+      runWebPipe('sess-shared-gate', { urls: ['https://shared-politeness.example/p4'] }, undefined, { sameHostGapMs: 0 }),
+    ]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(maxActiveOnSameHost).toBe(1);
+  });
+
+  test('straggler cut immediately aborts losing in-flight scrapeOne via AbortSignal and releases the shared HostGate', async () => {
+    let slowSignal: AbortSignal | undefined;
+    mockMcp.mockImplementation(async (tool: string, args: any, _timeout: number, opts?: { signal?: AbortSignal }) => {
+      if (tool === 'search_engine') {
+        return JSON.stringify({
+          organic: [
+            { link: 'https://fast1.example/a', title: 'Fast 1' },
+            { link: 'https://fast2.example/b', title: 'Fast 2' },
+            { link: 'https://slow-straggler.example/c', title: 'Slow Straggler' },
+          ],
+        });
+      }
+      if (tool === 'scrape_as_markdown') {
+        if (String(args.url).includes('slow-straggler.example')) {
+          slowSignal = opts?.signal;
+          return new Promise<string | null>((resolve) => {
+            opts?.signal?.addEventListener('abort', () => resolve(null), { once: true });
+          });
+        }
+        return `Rich article body for ${args.url}. `.repeat(40);
+      }
+      return null;
+    });
+
+    const r = await runWebPipe('sess-cut-abort', { query: 'test cut abort' }, undefined, {
+      sameHostGapMs: 0,
+      stragglerGraceMs: 10,
+      stragglerMinInflightMs: 10,
+      protectedMinInflightMs: 10,
+    });
+    expect(r.ok).toBe(true);
+    expect(slowSignal).toBeDefined();
+    expect(slowSignal!.aborted).toBe(true);
+
+    // HostGate must be released immediately so a follow-up scrape of the same host proceeds without hanging
+    mockMcp.mockImplementationOnce(async () => 'Follow-up recovered body. '.repeat(30));
+    const followUp = await runWebPipe(
+      'sess-cut-abort-2',
+      { urls: ['https://slow-straggler.example/d'] },
+      undefined,
+      { sameHostGapMs: 0 },
+    );
+    expect(followUp.ok).toBe(true);
+  });
+
+  test('bounds qwenSummarize HTTP timeout to remaining deadline (clamped to [5s, 60s])', async () => {
+    mockMcp.mockImplementation(async () => 'Substantive page content for digest timeout test. '.repeat(30));
+    mockPost.mockClear();
+    const deadlineMs = Date.now() + 12_000;
+    await runWebPipe('sess-dl-digest-timeout', { urls: ['https://fast1.example/a'] }, undefined, {
+      sameHostGapMs: 0,
+      deadlineMs,
+      deadlineReserveMs: 100,
+    });
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    const reqOpts = mockPost.mock.calls[0][2];
+    expect(reqOpts?.timeout).toBeGreaterThanOrEqual(5_000);
+    expect(reqOpts?.timeout).toBeLessThanOrEqual(12_000);
+  });
+
+  test('skips the 3s SERP provider-error backoff retry when < 5s remains on deadline', async () => {
+    const rateLimitBody = 'BrightData SERP failed: HTTP 429 x-brd-error-code: sr_rate_limit https://docs.brightdata.com/errors';
+    mockMcp.mockReset();
+    mockMcp.mockResolvedValue(rateLimitBody);
+    const t0 = Date.now();
+    const r = await runWebPipe('sess-dl-serp-retry-skip', { query: 'test query' }, undefined, {
+      sameHostGapMs: 0,
+      serpRetryMs: 3_000,
+      deadlineMs: Date.now() + 3_500,
+      deadlineReserveMs: 100,
+    });
+    expect(r.ok).toBe(false);
+    expect(mockMcp).toHaveBeenCalledTimes(1); // retry skipped because remaining < 5s
+    expect(Date.now() - t0).toBeLessThan(1_500);
   });
 });

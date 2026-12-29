@@ -4,6 +4,7 @@
  * Leaf module, no mocks needed.
  */
 import { extractReceipt, extractShellPrReceipt, receiptHeads, receiptMatchesClaim, RECEIPT_HEAD_CHARS, RECEIPT_TOOLS, sha256, CONTROL_COORD_RECEIPT_TOOLS, RECORD_WRITE_RECEIPT_TOOLS } from './run-receipts';
+import { verifyClaimsBlock } from './claims-block';
 import { answerKeyBlockedMessage } from './answer-key-guard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -659,8 +660,11 @@ describe('extractReceipt — web-probe tools (ticket 66007a6e)', () => {
       ids: { prAction: 'merge', prNumber: 412, repo: 'exampleorg/example-repo', url: 'https://github.com/exampleorg/example-repo/pull/412' },
     });
 
-    // Read-only PR inspection and failed commands never mint PR open/merge receipts.
+    // Read-only PR inspection, bare shell utilities like `echo submit`, and failed commands never mint PR open/merge receipts.
     expect(extractShellPrReceipt('gh pr view 412 --repo exampleorg/example-repo', 'https://github.com/exampleorg/example-repo/pull/412')).toBeNull();
+    expect(extractShellPrReceipt('echo submit; echo https://github.com/exampleorg/example-repo/pull/999', 'submit\nhttps://github.com/exampleorg/example-repo/pull/999')).toBeNull();
+    expect(extractShellPrReceipt('printf submit https://github.com/exampleorg/example-repo/pull/999', 'https://github.com/exampleorg/example-repo/pull/999')).toBeNull();
+    expect(extractShellPrReceipt('bash tools/cli.sh submit item-3', 'https://github.com/exampleorg/example-repo/pull/414')).toMatchObject({ prAction: 'open', prNumber: 414 });
     const failed = extractReceipt(
       'run_command',
       { command: 'gh pr create --repo exampleorg/example-repo --title "x" --body "y"' },
@@ -669,5 +673,73 @@ describe('extractReceipt — web-probe tools (ticket 66007a6e)', () => {
     );
     expect(failed?.ok).toBe(false);
     expect((failed?.ids as any)?.prNumber).toBeUndefined();
+
+    // Producer -> consumer end-to-end (keyless leaf): extracted shell PR receipts verify claims-block claims.
+    const openRow = { ...opened!, id: '1111aaaa-1111-4111-8111-111111111111', chatId: 'c1', runId: 'r1' };
+    const mergeRow = { ...merged!, id: '2222bbbb-2222-4222-8222-222222222222', chatId: 'c1', runId: 'r1' };
+    expect(verifyClaimsBlock([{ type: 'pr', ref: '412' }, { type: 'merge', ref: '#412' }], [openRow, mergeRow]).verified).toHaveLength(2);
+  });
+
+  it('await_condition mints ok:true with outcome:met/registered:false on CONDITION MET, outcome:registered/registered:true on wake registration, and ok:false on errors', () => {
+    const args = { condition: 'deploy', repo: 'exampleorg/example-repo', sha: 'b100c529973c' };
+
+    const met = extractReceipt(
+      'await_condition',
+      args,
+      'CONDITION MET (deploy of exampleorg/example-repo@b100c529973c concluded; waited 120s harness-side, deadline-shielded): Deploy run concluded SUCCESS.',
+      NOW,
+    );
+    expect(met).toMatchObject({
+      tool: 'await_condition',
+      ok: true,
+      ids: { condition: 'deploy', repo: 'exampleorg/example-repo', sha: 'b100c529973c', outcome: 'met', registered: false },
+    });
+
+    const registered = extractReceipt(
+      'await_condition',
+      args,
+      'CONDITION NOT MET after 600s — Registered a CONDITION WAKE: the harness re-checks every 15 min.',
+      NOW,
+    );
+    expect(registered).toMatchObject({
+      tool: 'await_condition',
+      ok: true,
+      ids: { condition: 'deploy', repo: 'exampleorg/example-repo', sha: 'b100c529973c', outcome: 'registered', registered: true },
+    });
+
+    const disabled = extractReceipt(
+      'await_condition',
+      args,
+      'await_condition is disabled (AWAIT_CONDITION_DISABLED=1) — read the state once.',
+      NOW,
+    );
+    expect(disabled).toMatchObject({
+      tool: 'await_condition',
+      ok: false,
+      ids: { condition: 'deploy', repo: 'exampleorg/example-repo', sha: 'b100c529973c', outcome: 'error', registered: false },
+    });
+
+    const aborted = extractReceipt('await_condition', args, 'Tool await_condition failed: GitHub API 502', NOW);
+    expect(aborted).toMatchObject({ tool: 'await_condition', ok: false, ids: {} });
+  });
+
+  it('merge_pull_request MERGE QUEUED keeps ok:false for claim-evidence safety while stamping ids.queued:true + repo/prNumber', () => {
+    const queued = extractReceipt(
+      'merge_pull_request',
+      { pullNumber: 412, repo: 'exampleorg/example-repo' },
+      'MERGE QUEUED (gate ci: CI still running) — the harness now holds a merge intent for exampleorg/example-repo#412 on head abc1234: do not poll.',
+      NOW,
+    );
+    expect(queued).toMatchObject({
+      tool: 'merge_pull_request',
+      ok: false,
+      ids: { repo: 'exampleorg/example-repo', prNumber: 412, queued: true },
+    });
+    expect(
+      receiptMatchesClaim(
+        { kind: 'pr_merged', prNumber: 412 },
+        [{ ...(queued as any), id: 'rq1', chatId: 'c1', runId: 'r1' }],
+      ),
+    ).toBe(false);
   });
 });

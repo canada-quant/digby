@@ -18,9 +18,37 @@
  * injection and the L2 pre-step.
  */
 
-import axios from 'axios';
 import logger from '../../../utils/logger';
 import { callMcpTool, extractPdfTextFromUrl } from '../mcp-search';
+// Shared SSRF-safe plain-HTTP reader + parallel fast path (re-exported below
+// so every historical web-pipe symbol import stays 100% compatible).
+import {
+  JS_SHELL_NOTE,
+  looksLikeJsShell,
+  HTML_DIRECT_NOTE,
+  HTML_CHALLENGE_NOTE,
+  directFetchBlockedReason,
+  isPrivateAddress,
+  directFetchResolveBlockedReason,
+  htmlToText,
+  looksLikeHtmlBody,
+  directFetchReadableText,
+  directFetchText,
+  isScrapeErrorResult,
+  scrapeWithPlainHttpFastPath,
+} from '../plain-http-scrape';
+export {
+  JS_SHELL_NOTE,
+  looksLikeJsShell,
+  HTML_DIRECT_NOTE,
+  HTML_CHALLENGE_NOTE,
+  directFetchBlockedReason,
+  isPrivateAddress,
+  directFetchResolveBlockedReason,
+  htmlToText,
+  looksLikeHtmlBody,
+  isScrapeErrorResult,
+};
 // Web-search not-configured signal (ticket 6f4d42f2): pure import-free leaf —
 // safe under the partial-mock rule above (search-config-state imports nothing,
 // so a jest.mock of ../mcp-search or ../platform/... never breaks it).
@@ -28,23 +56,10 @@ import { SEARCH_NOT_CONFIGURED_MSG, lastSearchConfigState } from '../platform/se
 import { unwrapSerpLinks, isSerpRedirectWrapper } from '../serp-redirects';
 import { isYoutubeVideoUrl, youtubeEscalationEnabled } from './youtube-retrieval';
 import { isProviderSourceUrl, serpProviderErrorDetail, serpBackendFailedSummary, serpCarriesOrganic, type SerpProviderError } from '../serp-provider-guard';
-import { storeFindings } from './coding-retrieval.service';
+import { storeFindings, registerSessionStoreFlusher } from './coding-retrieval.service';
 import { pageRecallKey, pageRecallTtlSec, pageRecallDisabled, recallPageKeys, rememberPageKeys, pageRecallStoreIsShared } from './web-pipe-page-recall';
 import { runHelperSeatCompletion } from './helper-seat';
 import { answerKeyGuardEnabled, answerKeyDenyMatch, answerKeyCanaryMatch, answerKeyBlockedMessage, type AnswerKeyBlock } from './answer-key-guard';
-// Shared guarded-fetch leaf (release-audit L3, finding F1). The rules that used
-// to be defined HERE now live in one place because the untrusted PDF path
-// (`mcp-search.ts` extractPdfTextFromUrl) needed the SAME policy and could not
-// import this module without a cycle. Imported under `safeFetch*` aliases so the
-// historical `directFetch*` / `isPrivateAddress` names stay exported unchanged.
-import {
-  safeFetchBlockedReason,
-  isPrivateAddress as safeFetchAddressIsPrivate,
-  safeFetchResolveBlockedReason,
-  guardedLookup,
-  guardedHttpAgent,
-  guardedHttpsAgent,
-} from '../safe-fetch';
 // Pure leaf (not ../mcp-search, which test suites mock with a partial factory): is a
 // search backend configured on this instance at all? Read only AFTER a null result.
 import { webSearchStatus, WEB_PIPE_UNCONFIGURED_NOTE, webSearchProblemSuffix } from '../platform/instance-setup';
@@ -102,13 +117,6 @@ const MIN_GOOD_CHARS = 200;
 const SAME_HOST_GAP_MS = 1500;
 const SAME_HOST_GAP_CAP_MS = 6000;
 const SAME_HOST_JITTER_MS = 700;
-// Direct-fetch fallback (ticket 41631647): the one-shot scrape marks trivially
-// fetchable text sources (raw.githubusercontent.com YAML, api.github.com JSON)
-// "unreadable", so text-like URLs get one bounded plain HTTPS fetch before we
-// give up. Also the ONE alternate tried for JS-shell pages (some SPAs serve
-// SSR to a plain fetch).
-const DIRECT_FETCH_MAX_BYTES = 500_000;
-const DIRECT_FETCH_TIMEOUT_MS = 10_000;
 
 // ── Latency (2026-10-20 real-user audit, probe WPL1020: web_pipe p50 69 s / p90 120 s over 34 prod calls in 12 h) ──
 // STRAGGLER CUT: the pipe waited for the SLOWEST of its 4 scrapes, and a scrape whose direct AND gateway tiers both time
@@ -123,11 +131,124 @@ const DIRECT_FETCH_TIMEOUT_MS = 10_000;
 // every scrape again.
 const EARLY_EXIT_MIN_GOOD = 2;
 const EARLY_EXIT_COUNT_MIN_CHARS = 1_500;
-const STRAGGLER_GRACE_MS = 8_000;
-const STRAGGLER_MIN_INFLIGHT_MS = 25_000;
-// A latency choice (one scrape-timeout's worth), not a PDF bound: a scanned PDF still in OCR can run longer and is cut.
-const PROTECTED_MIN_INFLIGHT_MS = SCRAPE_TIMEOUT_MS;
+export const STRAGGLER_GRACE_MS = 3_500;
+export const STRAGGLER_MIN_INFLIGHT_MS = 9_000;
+export const PROTECTED_MIN_INFLIGHT_MS = 12_000;
+const SCRAPE_WALL_SKIP_DIRECT_MS = 10_000;
 const CUT_POLL_MS = 250;
+
+// ── Bounded async page-recall storage ───────────────────────────────────────
+export const WEB_PIPE_STORE_MAX_CONCURRENT = 12;
+export const WEB_PIPE_STORE_MAX_QUEUE = 64;
+export const WEB_PIPE_STORE_GRACE_MS = 250;
+
+let webPipeActiveStores = 0;
+const webPipeStoreQueue: Array<() => void> = [];
+const webPipePendingBySession = new Map<string, Set<Promise<void>>>();
+
+function trackWebPipeBg<T>(p: Promise<T>, label: string): Promise<T> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const mod = require('../../../utils/background-tasks') as { trackBackground?: <U>(q: Promise<U>, l?: string) => Promise<U> };
+    if (typeof mod?.trackBackground === 'function') return mod.trackBackground(p, label);
+  } catch {
+    /* optional background-tasks tracking */
+  }
+  return p;
+}
+
+function enqueueBoundedWebPipeStore(
+  sessionId: string,
+  task: () => Promise<number>,
+): { accepted: true; promise: Promise<number> } | { accepted: false } {
+  if (webPipeActiveStores >= WEB_PIPE_STORE_MAX_CONCURRENT && webPipeStoreQueue.length >= WEB_PIPE_STORE_MAX_QUEUE) {
+    return { accepted: false };
+  }
+  let resolveOuter!: (n: number) => void;
+  const promise = new Promise<number>((resolve) => { resolveOuter = resolve; });
+
+  const run = async (): Promise<void> => {
+    webPipeActiveStores += 1;
+    let n = 0;
+    try {
+      try {
+        n = await task();
+      } catch {
+        n = 0;
+      }
+      resolveOuter(n);
+    } finally {
+      webPipeActiveStores = Math.max(0, webPipeActiveStores - 1);
+      const next = webPipeStoreQueue.shift();
+      if (next) next();
+    }
+  };
+
+  if (webPipeActiveStores < WEB_PIPE_STORE_MAX_CONCURRENT) {
+    void run();
+  } else {
+    webPipeStoreQueue.push(() => { void run(); });
+  }
+
+  const done = promise.then(() => undefined, () => undefined);
+  let set = webPipePendingBySession.get(sessionId);
+  if (!set) {
+    set = new Set();
+    webPipePendingBySession.set(sessionId, set);
+  }
+  set.add(done);
+  void done.then(() => {
+    const cur = webPipePendingBySession.get(sessionId);
+    if (cur) {
+      cur.delete(done);
+      if (cur.size === 0) webPipePendingBySession.delete(sessionId);
+    }
+  });
+  trackWebPipeBg(done, 'web_pipe_store');
+
+  return { accepted: true, promise };
+}
+
+/**
+ * Flush any background `web_pipe` session stores still in-flight for `sessionId`
+ * (read-your-writes consistency before `searchMemory` / `readStoredPageForSession`).
+ * Fail-open after `timeoutMs`; never throws.
+ */
+export async function flushPendingSessionStores(sessionId: string, timeoutMs = 3000): Promise<void> {
+  if (!sessionId) return;
+  const set = webPipePendingBySession.get(sessionId);
+  if (!set || set.size === 0) return;
+  const all = Promise.allSettled([...set]).then(() => undefined);
+  if (timeoutMs <= 0) {
+    await all;
+    return;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      all,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        (timer as { unref?: () => void })?.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function __webPipeStoreQueueStatsForTests(): { active: number; queued: number; sessions: number } {
+  return { active: webPipeActiveStores, queued: webPipeStoreQueue.length, sessions: webPipePendingBySession.size };
+}
+export function __resetWebPipeStoreQueueForTests(): void {
+  webPipeActiveStores = 0;
+  webPipeStoreQueue.length = 0;
+  webPipePendingBySession.clear();
+}
+
+if (typeof registerSessionStoreFlusher === 'function') {
+  registerSessionStoreFlusher(flushPendingSessionStores);
+}
 export const STRAGGLER_NOTE = 'skipped — still loading after the other sources were read (web_pipe straggler cut)';
 export const NOT_STARTED_NOTE = 'not read — queued behind a slow page on the same site when the other sources were already in (web_pipe straggler cut)';
 
@@ -181,7 +302,7 @@ function looksLikePdfUrl(url: string): boolean {
 // turn re-searching and narrated a "throttled" search. One bounded retry inside the pipe instead.
 // The retry is bounded at SERP_EMPTY_RETRY_TIMEOUT_MS of WALL-CLOCK time (the callMcpTool timeout is per tier attempt).
 // WEB_PIPE_SERP_EMPTY_RETRY_DISABLED=1 restores the immediate zero-source answer.
-const SERP_EMPTY_RETRY_TIMEOUT_MS = 30_000;
+const SERP_EMPTY_RETRY_TIMEOUT_MS = 10_000;
 // D3 resume-after-throttle budget for the pipe's OWN search call (goal
 // 9ecd595e, 2026-10-31). web_pipe is the long-budget research path — the run
 // that produced the Polk defect — so unlike an interactive single lookup it can
@@ -291,7 +412,7 @@ export interface WebPipeTiming {
   searchMs?: number;
   serpRetry?: 'retried_ok' | 'retried_empty' | 'retried_provider_error';
   retryMs?: number;
-  serpShape?: { chars: number; json: boolean; organicKey: boolean };
+  serpShape?: { chars: number; json: boolean; organicKey: boolean; bodyClass?: string };
   scrapeMs?: number;
   targets?: number;
   good?: number;
@@ -303,6 +424,7 @@ export interface WebPipeTiming {
   deadlineMs?: number;
   deadlineCut?: boolean;
   storeMs?: number;
+  storeAsync?: boolean;
   digestMs?: number;
   digestChars?: number;
   fastDigest?: boolean;
@@ -374,11 +496,30 @@ function serpTargets(serpText: string, limit: number = MAX_SOURCES): { targets: 
   return { targets, nonJson: true, providerOnly: !targets.length && before > 0 };
 }
 
+function classifySerpBodyClass(text: string): 'empty' | 'json_no_links' | 'json_malformed' | 'html' | 'text' {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return 'empty';
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try { JSON.parse(trimmed); return 'json_no_links'; } catch { return 'json_malformed'; }
+  }
+  if (/<!doctype html|<html[\s>]/i.test(trimmed)) return 'html';
+  return 'text';
+}
+
+function serpRetryVariant(query: string, engine: 'google' | 'bing' = 'google'): { query: string; engine: 'google' | 'bing' } {
+  const nextEngine: 'google' | 'bing' = engine === 'bing' ? 'google' : 'bing';
+  const trimmed = String(query ?? '').trim();
+  if (!trimmed) return { query: trimmed, engine: nextEngine };
+  const unquoted = trimmed.replace(/["“”]/g, '').replace(/\s+/g, ' ').trim();
+  const variant = /^".*"$/.test(trimmed) || trimmed.includes('"') ? unquoted : `"${unquoted}"`;
+  return { query: variant, engine: nextEngine };
+}
+
 /** The shape of a SERP that parsed to nothing — counts + booleans only (never its text) for the timing row. */
-function serpShapeOf(serpText: string): { chars: number; json: boolean; organicKey: boolean } {
+function serpShapeOf(serpText: string): { chars: number; json: boolean; organicKey: boolean; bodyClass: string } {
   let json = false;
   try { JSON.parse(serpText); json = true; } catch { /* not JSON */ }
-  return { chars: serpText.length, json, organicKey: /"organic"\s*:/.test(serpText) };
+  return { chars: serpText.length, json, organicKey: /"organic"\s*:/.test(serpText), bodyClass: classifySerpBodyClass(serpText) };
 }
 
 export interface WebPipeResult {
@@ -386,6 +527,7 @@ export interface WebPipeResult {
   summary: string;
   sources: Array<{ url: string; title?: string; chars: number; stored: boolean; note?: string; status?: number; query?: string; recalled?: boolean }>;
   storedChunks: number;
+  storePending?: boolean;
   /** True when all page scrapes failed/were blocked and the digest fell back to
    *  organic `search_engine` snippets instead of returning an empty failure. */
   snippetFallback?: boolean;
@@ -467,301 +609,8 @@ export function isTextLikeUrl(url: string): boolean {
   }
 }
 
-// JS-shell heuristic (ticket 7f236c00): a pre-render SPA shell ("Loading..."
-// placeholder, "enable JavaScript" notice, empty root div) is SHORT and content-
-// free — storing it as a good scrape poisons the digest with confident nothing.
-const JS_SHELL_MAX_CHARS = 6000;
-const JS_SHELL_MARKERS = [
-  /you need to enable javascript/i,
-  /enable javascript to (run|view|use|continue)/i,
-  /<div[^>]*\bid=["'](root|app|__next)["'][^>]*>\s*<\/div>/i, // empty SPA mount point
-  /\bloading\b\s*(\.{3}|…)/i,                                 // "Loading..." placeholder
-  /^[\s#*_>-]*loading[\s.…]*$/im,                             // a line that is ONLY "Loading"
-];
-export const JS_SHELL_NOTE = 'JS-rendered page — content unavailable';
-
-/** Short body + an SPA-shell marker → the scrape got the pre-JS shell, not content. */
-export function looksLikeJsShell(text: string): boolean {
-  if (!text || text.length > JS_SHELL_MAX_CHARS) return false;
-  return JS_SHELL_MARKERS.some(re => re.test(text));
-}
-
-// ── Provider-independent HTML fallback (2026-11-05, digby.example.test web_pipe report) ──────────
-// THE DEFECT: `scrapeOne` only ever escalated to a direct fetch on TWO shapes — a
-// text-like URL (raw .yaml/.json/.md, ticket 41631647) or a JS-shell page (ticket
-// 7f236c00). An ORDINARY HTML page whose provider scrape came back null/thin
-// therefore got no alternate at all, so when the scrape tier was degraded (a
-// self-hosted Edge with a store-only Bright Data key, a gateway hiccup, a host
-// Bright Data refuses by policy) EVERY normal page read as "no usable content" —
-// `web_pipe({urls:['https://example.com/']})` failed while `scrape_as_markdown`
-// on the same URL succeeded. This block closes that: ONE bounded plain-HTTPS
-// fetch, converted to TEXT (raw markup is never stored or digested).
-//
-// Bounds and refusals, all deliberate (this is a network call we did not need
-// before, so it must be narrower than the scrape it stands in for):
-//   - public http(s) hosts only — no loopback/private/.local/.internal name, no
-//     IP literal, no credentials in the URL, ports 80/443 only, and the same
-//     guard is re-applied to every redirect hop (max 3);
-//   - no auth, no cookies: a plain Accept header only (a page behind a login
-//     must stay unreadable, never harvested);
-//   - bounded time (DIRECT_FETCH_TIMEOUT_MS) and size (DIRECT_FETCH_MAX_BYTES);
-//   - an HTTP error status, a bot-challenge/interstitial page, or a non-HTML
-//     content type is NOT converted into "content" — it stays an honest note;
-//   - ONE attempt per URL, only after the provider scrape already failed, so no
-//     retry storm and no extra load on a host that just blocked us;
-//   (The WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED kill switch that restored the
-//   previous behaviour was retired 2026-11-25, round-4 S1 tranche 2 — the
-//   HTML direct fallback is permanent.)
-/** Note on a source read through the HTML fallback — says HOW it was read, so an
- *  operator never mistakes it for a provider scrape and a model never presents
- *  it as the same evidence class. */
 export function webPipeHtmlDirectFallbackDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED === '1';
-}
-
-export const HTML_DIRECT_NOTE = 'read via direct fetch — provider scrape returned nothing, page HTML converted to text';
-
-/** Note when the direct fetch got a bot challenge / block interstitial instead of content. */
-export const HTML_CHALLENGE_NOTE = 'blocked — the host answered the direct fetch with a bot-challenge/interstitial page (no content read; nothing to bypass)';
-
-const MAX_REDIRECTS = 3;
-const HTML_CONTENT_TYPE_RE = /^\s*(?:text\/html|application\/xhtml\+xml)/i;
-const HTML_DOC_RE = /^\s*(?:<!doctype\s+html|<html[\s>])/i;
-// A challenge/interstitial is SHORT by construction. Gating on length keeps a
-// real article ABOUT captchas (long, has the word) from being misread as one.
-const CHALLENGE_MAX_CHARS = 8_000;
-const CHALLENGE_HTML_RE = /(?:cf-browser-verification|cf-challenge|challenge-platform|g-recaptcha|hcaptcha|captcha-delivery|are you a robot|unusual traffic|verify you are (?:a )?human|checking your browser|attention required|access denied|too many requests|rate limit exceeded|request (?:was )?blocked|enable (?:javascript|) ?cookies)/i;
-const HTML_TEXT_MAX_CHARS = 200_000;
-
-/** Why a plain direct fetch must NOT be made to this URL, or null when it is a
- *  public http(s) target.
- *
- *  L3 (release audit 2026-11-10, finding F1): this rule set MOVED to the shared
- *  `safe-fetch` leaf and is re-exported here under its historical names. It was
- *  already the same policy the untrusted PDF path needed — but only THIS copy
- *  was ever enforced on a real fetch, so the PDF fetch ran unguarded. One
- *  implementation, imported by both, is what stops them drifting apart again.
- *  Mirrors the policy the scrape tier refuses on
- *  (brightdata-direct classifyUnfetchableTarget) so a host the provider will not
- *  serve is not silently fetched by us either — but WITHOUT that module's
- *  provider-refusal memo, which records Bright Data's own policy decisions. */
-export const directFetchBlockedReason = safeFetchBlockedReason;
-
-/** True when an IP address is NOT a public internet address. Pure. Re-exported
- *  from the shared `safe-fetch` leaf (see above).
- *
- *  REVIEW FINDING 2026-11-06: `directFetchBlockedReason` above is NAME-SHAPE
- *  only — it refuses IP literals and `.local`-ish names but never resolves, so
- *  any public hostname that points somewhere private passes it. Repro on the
- *  shipped code: `http://localtest.me/` → ::1, `http://10.0.0.1.nip.io/` →
- *  10.0.0.1, `http://foo.127.0.0.1.nip.io/` → 127.0.0.1 were ALL allowed. This
- *  classifier is the missing half: it judges the RESOLVED address, and it is
- *  applied both before the fetch and by the connection-level `lookup` guard
- *  (which runs per socket, so every redirect hop is covered too). */
-export const isPrivateAddress = safeFetchAddressIsPrivate;
-
-/** Resolve `raw`'s host and refuse when ANY answer is non-public. Not pure (DNS).
- *  Re-exported from the shared `safe-fetch` leaf (see above). FAIL-CLOSED: only
- *  a name that genuinely does not exist (`ENOTFOUND`/`ENODATA`) is fail-open —
- *  it cannot be connected to at all. Every other lookup failure refuses, because
- *  the name may resolve on the next attempt and a silent pass would downgrade
- *  this check to a no-op. (The earlier text here claimed a lookup failure was
- *  never a refusal; that stopped being true in the 2026-11-11 remediation and
- *  the comment was the last place still asserting it.) */
-export const directFetchResolveBlockedReason = safeFetchResolveBlockedReason;
-
-/** Decode the entity set that shows up in real page text. Bounded: a numeric
- *  entity is only decoded in the Unicode scalar range, so a hostile `&#99999999;`
- *  is left alone rather than throwing. Pure. */
-function decodeHtmlEntities(s: string): string {
-  const named: Record<string, string> = {
-    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—',
-    hellip: '…', rsquo: '’', lsquo: '‘', ldquo: '“', rdquo: '”', middot: '·', bull: '•', copy: '©', reg: '®', trade: '™',
-  };
-  return s
-    .replace(/&#(\d{1,7});/g, (_m, d: string) => {
-      const code = Number(d);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _m;
-    })
-    .replace(/&#x([0-9a-f]{1,6});/gi, (_m, h: string) => {
-      const code = parseInt(h, 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _m;
-    })
-    .replace(/&([a-z]{2,8});/gi, (m, name: string) => named[name.toLowerCase()] ?? m);
-}
-
-/** A residual markup SHAPE — a tag with a letter-led name, or an HTML comment.
- *  Deliberately narrow: a bare `<` in prose ("5 < 3", "a < b") has no letter
- *  immediately after the `<` or `/`, so it never matches. */
-const RESIDUAL_COMMENT_RE = /<!--[\s\S]*?-->/g;
-const RESIDUAL_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^<>]*)?\/?>/g;
-
-/** Convert an HTML document to readable TEXT — script/style/noscript/svg/
- *  iframe/template bodies and every tag are dropped, block boundaries become
- *  newlines, entities are decoded, whitespace is collapsed. The result is what
- *  the pipe stores in session RAG and feeds the digest; raw markup NEVER
- *  survives this function's output. Pure + exported for unit tests. */
-export function htmlToText(html: string): string {
-  if (!html) return '';
-  let s = html.slice(0, DIRECT_FETCH_MAX_BYTES);
-  s = s.replace(RESIDUAL_COMMENT_RE, ' ');
-  s = s.replace(/<(script|style|noscript|template|svg|iframe|object|canvas|form|select|button)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
-  // An UNCLOSED script/style (truncated body) would otherwise leak its source into the text.
-  s = s.replace(/<(script|style)\b[^>]*>[\s\S]*$/gi, ' ');
-  s = s.replace(/<\/?(?:p|div|section|article|header|footer|main|aside|nav|h[1-6]|ul|ol|li|tr|td|th|table|thead|tbody|blockquote|pre|hr|br|figure|figcaption|dl|dt|dd|title|body|html)\b[^>]*>/gi, '\n');
-  s = s.replace(/<[^>]*>/g, ' ');
-  s = decodeHtmlEntities(s);
-  // SECOND strip pass — the one that makes "no raw markup" actually TRUE.
-  // Decoding runs after the first strip, so markup that the SOURCE carried
-  // entity-escaped (`&lt;!-- … --&gt;`, `&lt;ref&gt;` — routine in Wikipedia
-  // template/lua source shown as text, and in any page documenting HTML)
-  // re-materialises as literal markup in the decoded string. Found by running
-  // the extractor on two real pages it was never tuned on (IANA 6.7 KB and
-  // Wikipedia 119 KB): 10 markup-shaped strings survived. Stripping again after
-  // decode is what closes it; a single pre-decode pass cannot, by construction.
-  // Trade-off, accepted deliberately: prose containing a tag-shaped run
-  // ("x <y and y> z") loses that fragment. Losing a rare fragment is strictly
-  // better than storing markup, which the pipe's contract forbids.
-  s = s.replace(RESIDUAL_COMMENT_RE, ' ').replace(RESIDUAL_TAG_RE, ' ');
-  s = s
-    .replace(/[ \t\f\v\u00a0\u200b]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  return s.slice(0, HTML_TEXT_MAX_CHARS);
-}
-
-/** Does this response body look like an HTML document? Content type wins when it
- *  names one; otherwise the first bytes decide (many hosts mislabel or omit it).
- *  A JSON/text body is never treated as HTML. Pure. */
-export function looksLikeHtmlBody(body: string, contentType?: string): boolean {
-  const ct = (contentType || '').trim();
-  if (ct) {
-    if (HTML_CONTENT_TYPE_RE.test(ct)) return true;
-    // An explicitly non-text type (json/xml/plain/pdf/binary) is NOT html.
-    if (/^text\/|json|xml|javascript|csv/i.test(ct)) return false;
-  }
-  return HTML_DOC_RE.test(body.slice(0, 512));
-}
-
-interface DirectFetchResult { body: string; status?: number; contentType?: string }
-
-/** ONE bounded plain-HTTP GET. Public targets only (directFetchBlockedReason,
- *  re-applied to every redirect hop); no auth, no cookies. Returns null on
- *  failure, an HTTP error status, or an empty/PDF body. `diag` (optional
- *  out-param, ticket e72d9def) records the status for per-URL classification.
- *
- *  The `guardedLookup` + guarded agents used below are imported from the shared
- *  `safe-fetch` leaf (L3, release audit 2026-11-10 — see the import note above).
- *  They run per SOCKET CONNECTION, including each redirect hop, which is what
- *  makes the guard hold against a hostname→private-IP rebind or a 30x to an
- *  internal host. */
-async function directFetchRaw(url: string, diag?: { status?: number }): Promise<DirectFetchResult | null> {
-  // Name-shape refusal first (cheap, pure), then the RESOLVED-address refusal:
-  // a public hostname that points at loopback/RFC1918/link-local is refused too
-  // (review finding 2026-11-06 — the shape test alone allowed localtest.me).
-  const blocked = directFetchBlockedReason(url) || (await directFetchResolveBlockedReason(url));
-  if (blocked) {
-    logger.info(`web_pipe: direct fetch refused for "${url.slice(0, 60)}" — ${blocked}`);
-    return null;
-  }
-  try {
-    const r = await axios.get(url, {
-      timeout: DIRECT_FETCH_TIMEOUT_MS,
-      responseType: 'text',
-      transformResponse: [(d: any) => d],
-      maxContentLength: DIRECT_FETCH_MAX_BYTES,
-      maxBodyLength: DIRECT_FETCH_MAX_BYTES,
-      maxRedirects: MAX_REDIRECTS,
-      // Two DIFFERENT checks per hop, and they are not the same test:
-      //   - `beforeRedirect` below is the NAME-SHAPE rule only (pure and
-      //     SYNCHRONOUS): it refuses an IP literal, `localhost`, a bad scheme or
-      //     a non-80/443 port. follow-redirects calls it synchronously, so an
-      //     async lookup here would be silently discarded — do NOT add one.
-      //   - the agents' guarded `lookup` judges the ADDRESS of every socket,
-      //     including each redirect hop. That is the half that actually holds
-      //     against a hostname→private-IP rebind or a public-looking name whose
-      //     answer is RFC1918 (`10.0.0.1.nip.io`).
-      httpAgent: guardedHttpAgent,
-      httpsAgent: guardedHttpsAgent,
-      // Every hop is held to the same public-target rule: a redirect to
-      // localhost/RFC1918/an IP literal is refused rather than followed.
-      beforeRedirect: (opts: any) => {
-        const next = typeof opts?.href === 'string'
-          ? opts.href
-          : `${opts?.protocol || 'https:'}//${opts?.hostname || ''}${opts?.path || ''}`;
-        const why = directFetchBlockedReason(next);
-        if (why) throw new Error(`blocked redirect to a non-public target (${why})`);
-      },
-      headers: { Accept: 'text/html, text/plain, application/xhtml+xml, application/json;q=0.8, */*;q=0.5' },
-    });
-    if (diag) diag.status = r.status;
-    // Never convert an error page into content — that is how a 403 wall becomes
-    // a "source". (axios only rejects on 4xx/5xx; this is the validateStatus seam.)
-    if (typeof r.status === 'number' && r.status >= 400) return null;
-    const body = (typeof r.data === 'string' ? r.data : JSON.stringify(r.data ?? '')) || '';
-    if (!body.trim() || body.trimStart().startsWith('%PDF-')) return null;
-    return { body, status: r.status, contentType: String(r.headers?.['content-type'] || '') };
-  } catch (err: any) {
-    if (diag) diag.status = err?.response?.status;
-    logger.info(`web_pipe: direct fetch failed for "${url.slice(0, 60)}" (${err?.message || err})`);
-    return null;
-  }
-}
-
-/** The outcome of ONE bounded plain-HTTP read, as TEXT — never raw markup. */
-type DirectRead =
-  | { kind: 'text'; text: string; html: boolean }
-  | { kind: 'blocked' }  // a bot-challenge / interstitial: the host refused
-  | { kind: 'none' };    // failed / empty / PDF / non-public target
-
-/** ONE bounded plain-HTTP read converted to TEXT. An HTML body goes through
- *  htmlToText (so raw markup is never stored or digested); a challenge or an
- *  interstitial is reported as `blocked`, never converted into content. */
-async function directFetchReadableText(url: string, diag?: { status?: number }): Promise<DirectRead> {
-  const r = await directFetchRaw(url, diag);
-  if (!r) return { kind: 'none' };
-  if (!looksLikeHtmlBody(r.body, r.contentType)) {
-    const body = r.body.trim();
-    return body ? { kind: 'text', text: body.slice(0, DIRECT_FETCH_MAX_BYTES), html: false } : { kind: 'none' };
-  }
-  // An explicit challenge / interstitial is a REFUSAL, not content: the host said
-  // no. There is nothing to bypass and nothing to store.
-  // The length test MUST be on the WHOLE body: a challenge page is short by
-  // construction, while a real article (an HTTP-429 reference, a security
-  // write-up, a privacy policy) is long and merely MENTIONS these phrases.
-  // Testing a pre-sliced `head` makes the length guard always true and misreads
-  // every such article as a refusal (review finding, 2026-11-06).
-  if (r.body.length <= CHALLENGE_MAX_CHARS && CHALLENGE_HTML_RE.test(r.body)) {
-    logger.info(`web_pipe: direct fetch got a challenge/interstitial page for "${url.slice(0, 60)}" — reporting blocked`);
-    return { kind: 'blocked' };
-  }
-  const text = htmlToText(r.body);
-  if (!text) return { kind: 'none' };
-  logger.info(`web_pipe: direct fetch read "${url.slice(0, 60)}" as HTML → ${text.length} chars of text from ${r.body.length} bytes`);
-  return { kind: 'text', text, html: true };
-}
-
-/** The raw-text shape used by the text-like and JS-shell alternates: the body as
- *  text. An HTML document is converted to text here too (the SSR-body alternate
- *  used to store raw markup); a challenge or a non-public target yields null. */
-async function directFetchText(url: string, diag?: { status?: number }): Promise<string | null> {
-  const r = await directFetchReadableText(url, diag);
-  if (r.kind !== 'text') return null;
-  logger.info(`web_pipe: direct fetch fallback ok for "${url.slice(0, 60)}" (${r.text.length} chars)`);
-  return r.text;
-}
-
-/** True when a scrape result is actually a structured unfetchable/error message
- *  rather than real page content — regardless of length (unfetchable/premium
- *  guidance strings routinely exceed MIN_GOOD_CHARS = 200 chars). Pure. */
-export function isScrapeErrorResult(text: string): boolean {
-  const trimmed = String(text || '').trimStart();
-  if (!trimmed) return false;
-  if (/^\[unfetchable target\]/i.test(trimmed)) return true;
-  if (/^\[scrape failed\b/i.test(trimmed)) return true;
-  if (/^\[error\b/i.test(trimmed) && !/^\[[^\]]+\]\(/.test(trimmed)) return true;
-  return false;
 }
 
 /** One organic SERP snippet preserved from `search_engine` so `web_pipe` can
@@ -892,7 +741,189 @@ async function qwenSummarize(prompt: string, timeoutMs = 60_000, sessionId?: str
   return { text: r.text, model: r.model, attribution: r.attribution };
 }
 
-const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((r) => {
+  if (signal?.aborted || ms <= 0) { r(); return; }
+  const onAbort = () => { clearTimeout(t); r(); };
+  const t = setTimeout(() => {
+    signal?.removeEventListener('abort', onAbort);
+    r();
+  }, ms);
+  (t as any).unref?.();
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
+
+/**
+ * Abort-aware shared per-host gate (Wave 9B Class 4.1 & 4.2).
+ * Shared process-wide across standalone AND batched `web_pipe` calls so 6
+ * parallel `web_pipe` tool invocations in one turn still serialize same-host
+ * scrapes politely, and aborted waiters (straggler/deadline cut) exit
+ * immediately without holding or leaking host slots.
+ */
+interface HostGateWaiter {
+  resolve: () => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+  aborted: boolean;
+}
+
+class SharedHostGate {
+  private readonly active = new Set<string>();
+  private readonly queues = new Map<string, HostGateWaiter[]>();
+  private readonly lastEndByHost = new Map<string, number>();
+  private readonly lastEndBySessionHost = new Map<string, number>();
+
+  async acquire(host: string, minGapMs = 0, signal?: AbortSignal, sessionKey?: string | null): Promise<(() => void) | null> {
+    if (signal?.aborted) return null;
+    let wasQueued = false;
+    if (this.active.has(host)) {
+      wasQueued = true;
+      const granted = await new Promise<boolean>((resolve) => {
+        const waiter: HostGateWaiter = {
+          resolve: () => resolve(true),
+          signal,
+          aborted: false,
+        };
+        if (signal) {
+          const onAbort = () => {
+            waiter.aborted = true;
+            const q = this.queues.get(host);
+            if (q) {
+              const idx = q.indexOf(waiter);
+              if (idx >= 0) q.splice(idx, 1);
+              if (q.length === 0) this.queues.delete(host);
+            }
+            resolve(false);
+          };
+          waiter.onAbort = onAbort;
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        const q = this.queues.get(host) ?? [];
+        q.push(waiter);
+        this.queues.set(host, q);
+      });
+      if (!granted || signal?.aborted) {
+        if (granted) this.releaseHost(host, false, sessionKey);
+        return null;
+      }
+    } else {
+      this.active.add(host);
+    }
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.releaseHost(host, true, sessionKey);
+    };
+
+    const sessHostKey = sessionKey ? `${sessionKey}\0${host}` : null;
+    const lastEnded = wasQueued
+      ? (this.lastEndByHost.get(host) ?? 0)
+      : (sessHostKey ? (this.lastEndBySessionHost.get(sessHostKey) ?? 0) : 0);
+    const earliest = lastEnded + Math.max(0, minGapMs);
+    const wait = earliest - Date.now();
+    if (wait > 0) {
+      await sleep(wait, signal);
+      if (signal?.aborted) {
+        released = true;
+        this.releaseHost(host, false, sessionKey);
+        return null;
+      }
+    }
+    return release;
+  }
+
+  private releaseHost(host: string, updateLastEnd: boolean, sessionKey?: string | null): void {
+    if (updateLastEnd) {
+      const now = Date.now();
+      this.lastEndByHost.set(host, now);
+      if (sessionKey) {
+        this.lastEndBySessionHost.set(`${sessionKey}\0${host}`, now);
+        if (this.lastEndBySessionHost.size > 1024) {
+          const oldest = this.lastEndBySessionHost.keys().next().value;
+          if (oldest !== undefined) this.lastEndBySessionHost.delete(oldest);
+        }
+      }
+    }
+    const q = this.queues.get(host);
+    while (q && q.length > 0) {
+      const next = q.shift()!;
+      if (next.signal && next.onAbort) {
+        next.signal.removeEventListener('abort', next.onAbort);
+      }
+      if (next.aborted || next.signal?.aborted) continue;
+      if (q.length === 0) this.queues.delete(host);
+      next.resolve();
+      return;
+    }
+    if (q && q.length === 0) this.queues.delete(host);
+    this.active.delete(host);
+    if (this.lastEndByHost.size > 1024) {
+      const oldest = this.lastEndByHost.keys().next().value;
+      if (oldest !== undefined) this.lastEndByHost.delete(oldest);
+    }
+  }
+
+  reset(): void {
+    this.active.clear();
+    this.queues.clear();
+    this.lastEndByHost.clear();
+    this.lastEndBySessionHost.clear();
+  }
+}
+
+const sharedWebPipeHostGate = new SharedHostGate();
+
+/** Test seam: reset the process-wide web_pipe host politeness gate. */
+export function __resetSharedWebPipeHostGateForTest(): void {
+  sharedWebPipeHostGate.reset();
+}
+
+function linkAbortSignals(a: AbortSignal, b?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
+  if (!b) return { signal: a, cleanup: () => {} };
+  const ctrl = new AbortController();
+  const abort = () => { if (!ctrl.signal.aborted) ctrl.abort(); };
+  if (a.aborted || b.aborted) {
+    ctrl.abort();
+    return { signal: ctrl.signal, cleanup: () => {} };
+  }
+  a.addEventListener('abort', abort, { once: true });
+  b.addEventListener('abort', abort, { once: true });
+  return {
+    signal: ctrl.signal,
+    cleanup: () => {
+      a.removeEventListener('abort', abort);
+      b.removeEventListener('abort', abort);
+    },
+  };
+}
+
+function raceWithAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<{ aborted: true } | { aborted: false; value: T }> {
+  if (!signal) return work.then((value) => ({ aborted: false as const, value }));
+  if (signal.aborted) {
+    work.catch(() => {});
+    return Promise.resolve({ aborted: true as const });
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<{ aborted: true }>((resolve) => {
+    onAbort = () => resolve({ aborted: true as const });
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([
+    work.then((value) => ({ aborted: false as const, value })),
+    abortPromise,
+  ]).then(
+    (res) => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+      if (res.aborted) work.catch(() => {});
+      return res;
+    },
+    (err) => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+      throw err;
+    },
+  );
+}
 
 /** Next same-host gap after a scrape (ticket e72d9def): double (to the cap)
  *  on a thin/failed scrape — the host is signalling — reset to base on a good
@@ -902,95 +933,146 @@ export function nextSameHostGap(currentGapMs: number, scrapedChars: number, base
 }
 
 /** Scrape ONE target: MCP scrape → PDF extraction → raw-text direct-fetch
- *  fallback → JS-shell detection → per-URL failure classification. */
-async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSource> {
+ *  fallback → JS-shell detection → per-URL failure classification. Honors
+ *  `signal` so straggler/deadline cuts abort losing scrapes cleanly and release
+ *  the shared HostGate immediately. */
+async function scrapeOne(t: { url: string; title?: string }, signal?: AbortSignal): Promise<ScrapedSource> {
+  if (signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
   const diag: { status?: number } = {};
-  const md = await callMcpTool('scrape_as_markdown', { url: t.url }, SCRAPE_TIMEOUT_MS).catch(() => null);
-  let text = typeof md === 'string' ? md : '';
+  const htmlFallbackOff = webPipeHtmlDirectFallbackDisabled();
+  const fastRace = await raceWithAbort(
+    scrapeWithPlainHttpFastPath(
+      t.url,
+      (bdSignal) => {
+        const linked = linkAbortSignals(bdSignal, signal);
+        const p = callMcpTool('scrape_as_markdown', { url: t.url }, SCRAPE_TIMEOUT_MS, { signal: linked.signal }).catch(() => null);
+        if (p && typeof (p as Promise<unknown>).then === 'function') {
+          void (p as Promise<unknown>).then(linked.cleanup, linked.cleanup);
+        } else {
+          linked.cleanup();
+        }
+        return p;
+      },
+      {
+        minBrightDataUsableChars: MIN_GOOD_CHARS + 1,
+        minFallbackChars: MIN_GOOD_CHARS + 1,
+        disabled: htmlFallbackOff,
+      },
+    ),
+    signal,
+  );
+  if (fastRace.aborted || signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
+  const fast = fastRace.value;
+  if (fast.plainHttpStatus !== undefined) diag.status = fast.plainHttpStatus;
+  const md = fast.brightDataRaw;
+  const mcpElapsedMs = fast.brightDataElapsedMs;
+  let text = '';
   let note: string | undefined;
   let providerNote: string | undefined;
-  let triedDirect = false;
+  // A short 2.5 s fast-path timeout is NOT a terminal rejection — let slow
+  // (2.5–10 s) public hosts still take the 10 s direct fallback if BrightData
+  // also fails, while preserving at-most-one GET on completed / rejected reads.
+  let triedDirect = fast.plainHttpTerminalReject === true || (fast.plainHttpAttempted && !fast.plainHttpTimedOut);
 
-  // Structured unfetchable/error results (`[unfetchable target]`, `[scrape failed`,
-  // `[error`) are NEVER page content — even when the guidance exceeds MIN_GOOD_CHARS
-  // (e.g. BrightData premium-domain guidance or raw-IP sandbox curl hints are ~220–400 chars).
-  // Preserve providerNote, but allow web_pipe's own bounded plain-HTTPS fallback
-  // to run for public hosts the scraping provider refused by policy/tier (skipping
-  // direct fetch only when the guidance already identifies a non-public/sandbox target).
-  if (text && isScrapeErrorResult(text)) {
-    const trimmedErr = text.trim().slice(0, 300);
-    if (/\brun_command:\s*curl\b|public hostnames on ports 80\/443/i.test(trimmedErr)) {
-      note = trimmedErr;
-    } else {
-      providerNote = trimmedErr;
+  if (fast.winner === 'plain_http' && fast.text) {
+    text = fast.text;
+    const bdWasJsShell = typeof md === 'string' && looksLikeJsShell(md);
+    if (!bdWasJsShell && fast.brightDataEmpty && fast.plainHttpHtml && !isTextLikeUrl(t.url)) {
+      note = HTML_DIRECT_NOTE;
     }
-    text = '';
-  }
+  } else {
+    text = typeof md === 'string' ? md : '';
 
-  // PDF bytes (ticket bf4e0629): callMcpTool extracts PDFs itself, but a raw
-  // %PDF- body can still slip through (gateway tier) — extract, never store binary.
-  if (text.trimStart().startsWith('%PDF-')) {
-    text = (await extractPdfTextFromUrl(t.url).catch(() => null)) || '';
-    if (!text) note = 'PDF — text extraction failed';
-  }
-
-  // Raw-text fallback (ticket 41631647): text-like URLs are trivially fetchable —
-  // use the verbatim body instead of marking them unreadable.
-  if (!note && text.length <= MIN_GOOD_CHARS && isTextLikeUrl(t.url)) {
-    triedDirect = true;
-    const direct = await directFetchText(t.url, diag);
-    if (direct && !isScrapeErrorResult(direct)) {
-      text = direct;
-      note = undefined;
-    }
-  }
-
-  // JS-shell detection (ticket 7f236c00): don't pass a "Loading..." shell off as
-  // content. ONE alternate — the direct fetch (some SPAs serve SSR to plain
-  // fetch) — else report the page honestly unavailable.
-  if (text && looksLikeJsShell(text)) {
-    if (!triedDirect) {
+    if (mcpElapsedMs >= SCRAPE_WALL_SKIP_DIRECT_MS && (!md || text.length <= MIN_GOOD_CHARS || isScrapeErrorResult(text))) {
       triedDirect = true;
-      const direct = await directFetchText(t.url, diag);
-      if (direct && direct.length > MIN_GOOD_CHARS && !looksLikeJsShell(direct)) {
+      note = isScrapeErrorResult(text)
+        ? text.trim().slice(0, 300)
+        : 'unreadable — scrape timed out after wall limit (host slow or unresponsive)';
+      text = '';
+    }
+
+    if (text && isScrapeErrorResult(text)) {
+      const trimmedErr = text.trim().slice(0, 300);
+      if (/\brun_command:\s*curl\b|public hostnames on ports 80\/443/i.test(trimmedErr)) {
+        note = trimmedErr;
+      } else {
+        providerNote = trimmedErr;
+      }
+      text = '';
+    }
+
+    // PDF bytes (ticket bf4e0629): callMcpTool extracts PDFs itself, but a raw
+    // %PDF- body can still slip through (gateway tier) — extract, never store binary.
+    if (text.trimStart().startsWith('%PDF-') && !signal?.aborted) {
+      const pdfRace = await raceWithAbort(extractPdfTextFromUrl(t.url).catch(() => null), signal);
+      if (pdfRace.aborted || signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
+      text = pdfRace.value || '';
+      if (!text) note = 'PDF — text extraction failed';
+    }
+
+    // Reuse the plain-HTTP outcome already observed during the parallel race so
+    // we never issue a duplicate GET for the same URL.
+    if (!note && triedDirect && fast.plainHttpRead) {
+      if (text && looksLikeJsShell(text)) {
+        if (fast.plainHttpRead.kind === 'text' && fast.plainHttpRead.text.length > MIN_GOOD_CHARS && !looksLikeJsShell(fast.plainHttpRead.text)) {
+          text = fast.plainHttpRead.text;
+        } else {
+          text = '';
+          note = JS_SHELL_NOTE;
+        }
+      } else if (text.length <= MIN_GOOD_CHARS) {
+        if (fast.plainHttpRead.kind === 'blocked' && !text.trim()) {
+          note = HTML_CHALLENGE_NOTE;
+        } else if (fast.plainHttpRead.kind === 'text' && fast.plainHttpRead.text.length > text.length && !isScrapeErrorResult(fast.plainHttpRead.text)) {
+          text = fast.plainHttpRead.text;
+          if (!isTextLikeUrl(t.url) && fast.plainHttpRead.html && fast.plainHttpRead.text.length > MIN_GOOD_CHARS) {
+            note = HTML_DIRECT_NOTE;
+          }
+        }
+      }
+    }
+
+    // Raw-text fallback (ticket 41631647): text-like URLs when plain-HTTP wasn't yet tried.
+    if (!note && !triedDirect && !signal?.aborted && text.length <= MIN_GOOD_CHARS && isTextLikeUrl(t.url)) {
+      triedDirect = true;
+      const direct = await directFetchText(t.url, diag, signal ? { signal } : undefined);
+      if (signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
+      if (direct && !isScrapeErrorResult(direct)) {
         text = direct;
+        note = undefined;
+      }
+    }
+
+    // JS-shell detection (ticket 7f236c00): ONE alternate direct fetch if not yet tried.
+    if (text && looksLikeJsShell(text)) {
+      if (!triedDirect && !signal?.aborted) {
+        triedDirect = true;
+        const direct = await directFetchText(t.url, diag, signal ? { signal } : undefined);
+        if (signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
+        if (direct && direct.length > MIN_GOOD_CHARS && !looksLikeJsShell(direct)) {
+          text = direct;
+        } else {
+          text = '';
+          note = JS_SHELL_NOTE;
+        }
       } else {
         text = '';
         note = JS_SHELL_NOTE;
       }
-    } else {
-      text = '';
-      note = JS_SHELL_NOTE;
     }
-  }
 
-  // ── Provider-independent HTML fallback (2026-11-05) ─────────────────────────
-  // THE GAP THIS CLOSES: the two alternates above fire only on a TEXT-LIKE url or
-  // a JS-shell body. An ORDINARY HTML page whose provider scrape came back
-  // null/thin (a degraded scrape tier, a store-only Edge key, a host the provider
-  // refuses by policy) therefore had NO alternate and read as "no usable
-  // content" — `web_pipe({urls:['https://example.com/']})` failed on a page
-  // `scrape_as_markdown` reads fine. ONE bounded direct read, HTML converted to
-  // TEXT (htmlToText — raw markup is never stored or digested), guarded by
-  // directFetchBlockedReason + the redirect re-check + the challenge refusal.
-  // `triedDirect` keeps it to at most ONE direct attempt per URL (no storm), and
-  // a host that answered with a challenge/interstitial is reported as BLOCKED,
-  // never converted into content.
-  if (!note && !triedDirect && text.length <= MIN_GOOD_CHARS && !webPipeHtmlDirectFallbackDisabled()) {
-    triedDirect = true;
-    const read = await directFetchReadableText(t.url, diag);
-    if (read.kind === 'text' && read.text.length > text.length) {
-      text = read.text;
-      // Attribution, not a warning — and ONLY when the read actually cleared the
-      // same usability floor every other source is held to. A page whose full
-      // text is thinner than MIN_GOOD_CHARS (the real https://example.com/ is
-      // 172 chars of boilerplate) is NOT a success: claiming "read via direct
-      // fetch" there while the pipe still counts the source unreadable is the
-      // same class of dishonesty as calling a 403 wall content. Leave the note
-      // unset so the failure classification below reports it truthfully.
-      note = read.html && read.text.length > MIN_GOOD_CHARS ? HTML_DIRECT_NOTE : undefined;
-    } else if (read.kind === 'blocked' && !text.trim()) {
-      note = HTML_CHALLENGE_NOTE;
+    // Provider-independent HTML fallback (2026-11-05): when plain-HTTP wasn't yet tried,
+    // allow one bounded fallback read unless disabled by WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED=1.
+    if (!note && !triedDirect && !signal?.aborted && text.length <= MIN_GOOD_CHARS && !htmlFallbackOff) {
+      triedDirect = true;
+      const read = await directFetchReadableText(t.url, diag, signal ? { signal } : undefined);
+      if (signal?.aborted) return { ...t, text: '', chars: 0, note: STRAGGLER_NOTE };
+      if (read.kind === 'text' && read.text.length > text.length) {
+        text = read.text;
+        note = read.html && read.text.length > MIN_GOOD_CHARS ? HTML_DIRECT_NOTE : undefined;
+      } else if (read.kind === 'blocked' && !text.trim()) {
+        note = HTML_CHALLENGE_NOTE;
+      }
     }
   }
 
@@ -1040,6 +1122,8 @@ type WebPipeOpts = {
   maxSources?: number;
   /** Optional cap on queries executed in a `queries` batch (1..MAX_BATCH_QUERIES; default 8). */
   maxBatchQueries?: number;
+  /** Post-digest grace race (ms) before handing storeFindings off to background (default 250 ms). */
+  storeGraceMs?: number;
 };
 
 /** Run a `queries` batch: K independent sub-pipes under one call (ticket b2cdf1a6).
@@ -1383,21 +1467,26 @@ async function runWebPipeInner(
     let providerError = serp ? serpProviderErrorDetail(String(serp)) : null;
     if (providerError && providerError.retryable) {
       const retryMs = opts?.serpRetryMs ?? serpErrRetryMs();
+      const remainingBeforeRetryMs = opts?.deadlineMs != null && Number.isFinite(opts.deadlineMs)
+        ? opts.deadlineMs - Date.now()
+        : Infinity;
       // Stated-wait respect (review MINOR-2): for the query-ban codes the
       // vendor documents a 15 s floor ("banned for 15 seconds and immediate
       // retries fail as well") and x-brd-rate-limit-period-ms carries the
       // period on rate-limit responses — an in-band retry before that wait
       // just re-burns a request against a limit the provider already refused.
-      // Skip the in-band retry then (the failure text below names the wait);
-      // otherwise one bounded backoff retry.
-      if ((providerError.minWaitMs ?? 0) > retryMs) {
+      // Also skip the 3 s retry when less than 5 s remains on the caller's deadline.
+      if (remainingBeforeRetryMs < 5_000) {
+        logger.warn(`web_pipe: SERP provider error (x-brd-error-code=${providerError.code ?? 'unknown'}${providerError.status ? `, HTTP ${providerError.status}` : ''}) — remaining deadline ${Math.max(0, Math.round(remainingBeforeRetryMs))}ms < 5000ms; skipping in-band retry`);
+      } else if ((providerError.minWaitMs ?? 0) > retryMs) {
         logger.warn(`web_pipe: SERP provider error (x-brd-error-code=${providerError.code ?? 'unknown'}${providerError.status ? `, HTTP ${providerError.status}` : ''}) — provider states a ${Math.round((providerError.minWaitMs ?? 0) / 1000)} s minimum wait; skipping the in-band retry (ticket 9b944f30): ${providerError.snippet}`);
       } else {
         logger.warn(`web_pipe: SERP provider error (x-brd-error-code=${providerError.code ?? 'unknown'}${providerError.status ? `, HTTP ${providerError.status}` : ''}${providerError.reqId ? `, req_id=${providerError.reqId}` : ''}) — one backoff retry (ticket 9b944f30): ${providerError.snippet}`);
         onProgress?.(`Search backend error (${providerError.code ?? 'unknown'}) — retrying after backoff…`);
         const firstError = providerError; // review NIT: keep attempt-1's code — a null retry (gateway/circuit) must not lose it
         if (retryMs > 0) await sleep(retryMs);
-        serp = await callMcpTool('search_engine', { query: args.query.slice(0, 200), engine: 'google' });
+        const retryPlan = serpRetryVariant(args.query, 'google');
+        serp = await callMcpTool('search_engine', { query: retryPlan.query.slice(0, 200), engine: retryPlan.engine });
         if (!serp && firstError.code) {
           // The retry itself died (gateway unreachable / circuit open) — the
           // provider code from attempt 1 is still the truthful diagnosis.
@@ -1438,15 +1527,24 @@ async function runWebPipeInner(
         logger.info(`web_pipe: search answered but parsed to no links (${timing.serpShape.chars} chars, json=${timing.serpShape.json}, organic key=${timing.serpShape.organicKey}) — one retry`);
         onProgress?.('Search came back unreadable — trying once more…');
         const tRetry = Date.now();
-        const retryBoundMs = Math.max(0, opts?.serpEmptyRetryTimeoutMs ?? SERP_EMPTY_RETRY_TIMEOUT_MS);
+        const baseRetryBoundMs = Math.max(0, opts?.serpEmptyRetryTimeoutMs ?? SERP_EMPTY_RETRY_TIMEOUT_MS);
+        const deadlineRemMs = typeof opts?.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs)
+          ? Math.max(0, opts.deadlineMs - Date.now() - 4_000)
+          : baseRetryBoundMs;
+        const retryBoundMs = Math.min(baseRetryBoundMs, deadlineRemMs);
         const retryErr: { d: SerpProviderError | null } = { d: null };
         let retryTimer: NodeJS.Timeout | undefined;
-        const again = await Promise.race([
-          callMcpTool('search_engine', { query: args.query.slice(0, 200), engine: 'google' }, retryBoundMs, {
-            onSerpProviderError: (d) => { if (!retryErr.d) retryErr.d = d; },
-          }).catch(() => null),
-          new Promise<null>((resolve) => { retryTimer = setTimeout(() => resolve(null), retryBoundMs); }),
-        ]);
+        const retryPlan = serpRetryVariant(args.query, 'google');
+        // Skip retry when remaining foreground budget is below 1 s so we never
+        // pass timeout=0 (unbounded) into axios/MCP.
+        const again = retryBoundMs >= 1_000
+          ? await Promise.race([
+              callMcpTool('search_engine', { query: retryPlan.query.slice(0, 200), engine: retryPlan.engine }, retryBoundMs, {
+                onSerpProviderError: (d) => { if (!retryErr.d) retryErr.d = d; },
+              }).catch(() => null),
+              new Promise<null>((resolve) => { retryTimer = setTimeout(() => resolve(null), retryBoundMs); }),
+            ])
+          : null;
         if (retryTimer) clearTimeout(retryTimer);
         timing.retryMs = Date.now() - tRetry;
         const againText = again ? String(again) : '';
@@ -1529,7 +1627,10 @@ async function runWebPipeInner(
   // slots immediately with an actionable note.
   let skippedVideoCount = 0;
   let skippedWrapperCount = 0;
-  const givenFastFailByIdx = new Map<number, string>();
+  // Keyed by target object identity (not pre-filter array index) so later
+  // post-unwrap filters (provider-host drop, answer-key guard) can remove
+  // targets without shifting fast-fail attribution onto unrelated URLs.
+  const fastFailByTarget = new Map<(typeof targets)[number], string>();
   const ytFilterOn = youtubeEscalationEnabled();
   if (!givenUrls.length) {
     const filtered: typeof targets = [];
@@ -1558,25 +1659,25 @@ async function runWebPipeInner(
           : `web_pipe found no readable links (${skippedWrapperCount} unresolved search redirect wrapper(s)) — retry with a different query or use search_engine directly.`;
         return { ok: false, summary: msg, sources: [], storedChunks: 0 };
       }
-      // Keep the raw targets empty-scrape-skipped below via givenFastFailByIdx
+      // Keep the raw targets empty-scrape-skipped below via fastFailByTarget
       // so the existing SERP snippet digest fallback renders cleanly.
       targets = targets.slice(0, effectiveMaxSources);
-      targets.forEach((t, i) => {
-        givenFastFailByIdx.set(i, isSerpRedirectWrapper(t.url) ? UNRESOLVED_WRAPPER_NOTE : VIDEO_URL_SKIP_NOTE);
-      });
+      for (const t of targets) {
+        fastFailByTarget.set(t, isSerpRedirectWrapper(t.url) ? UNRESOLVED_WRAPPER_NOTE : VIDEO_URL_SKIP_NOTE);
+      }
     } else {
       targets = filtered;
     }
   } else {
-    targets.forEach((t, i) => {
+    for (const t of targets) {
       if (isSerpRedirectWrapper(t.url)) {
         skippedWrapperCount += 1;
-        givenFastFailByIdx.set(i, UNRESOLVED_WRAPPER_NOTE);
+        fastFailByTarget.set(t, UNRESOLVED_WRAPPER_NOTE);
       } else if (ytFilterOn && isYoutubeVideoUrl(t.url)) {
         skippedVideoCount += 1;
-        givenFastFailByIdx.set(i, VIDEO_URL_SKIP_NOTE);
+        fastFailByTarget.set(t, VIDEO_URL_SKIP_NOTE);
       }
-    });
+    }
   }
 
   // ── 1b'. Provider-host filter, POST-unwrap (ticket 9b944f30 review) ────────
@@ -1622,11 +1723,14 @@ async function runWebPipeInner(
 
   // Fast-failed slots (caller-given YouTube/video URLs or unresolved redirect
   // wrappers): exclude from page-recall and scraping, then re-join at their
-  // original index so 0 ms are burned on doomed scrapes.
+  // original post-filter slot so 0 ms are burned on doomed scrapes.
   const targetsBeforeFastFail = targets;
   const preFastFailCount = targets.length;
-  if (givenFastFailByIdx.size > 0) {
-    targets = targets.filter((_, i) => !givenFastFailByIdx.has(i));
+  const fastFailCount = fastFailByTarget.size > 0
+    ? targets.reduce((n, t) => n + (fastFailByTarget.has(t) ? 1 : 0), 0)
+    : 0;
+  if (fastFailCount > 0) {
+    targets = targets.filter((t) => !fastFailByTarget.has(t));
   }
 
   // ── 1d. SESSION PAGE-RECALL (owner latency audit 2026-11-13) ───────────────
@@ -1696,6 +1800,7 @@ async function runWebPipeInner(
   const queueState = groups.map(() => ({ inflightSince: undefined as number | undefined, inflightProtected: false, finished: false }));
   let goodSoFar = 0;
   let cut = false;
+  const scrapeAbort = new AbortController();
   let enoughResolve: () => void = () => {};
   const enough = new Promise<void>((resolve) => { enoughResolve = resolve; });
   const countsTowardEnough = (src: ScrapedSource): boolean =>
@@ -1704,34 +1809,48 @@ async function runWebPipeInner(
     const q = queueState[g];
     let gap = baseGap;
     for (let k = 0; k < group.length; k++) {
-      if (cut) return;
+      if (cut || scrapeAbort.signal.aborted) return;
       // Polite gap before same-host scrape #k (k>0); gap 0 skips the sleep
       // entirely (tests inject 0) — never sleep on jitter alone.
-      if (k > 0 && gap > 0) await sleep(gap + Math.floor(Math.random() * SAME_HOST_JITTER_MS));
-      if (cut) return;
+      if (k > 0 && gap > 0) await sleep(gap + Math.floor(Math.random() * SAME_HOST_JITTER_MS), scrapeAbort.signal);
+      if (cut || scrapeAbort.signal.aborted) return;
       const target = group[k];
-      // Batch gate (ticket b2cdf1a6): one scrape per hostname across the WHOLE
-      // batch — acquire before scrapeOne, release after it settles (in finally,
-      // so a thrown scrape can never wedge the queue). Same-host gap above is
-      // the IN-pipe politeness; this is the cross-sub-pipe floor, at least as
-      // wide as the in-pipe base gap. started/inflightSince are set only AFTER
-      // the gate grants the turn (review finding N1): a page merely QUEUED
-      // behind another sub-pipe's same-host scrape is waiting on US, not
-      // loading — it must not look in-flight to the straggler cut, and a cut
-      // must label it not-started, never a straggler.
-      const gateRelease = batchGate ? await batchGate.acquire(host, Math.max(gap, 0)) : undefined;
+      // Shared per-host politeness gate across BOTH standalone and batched
+      // `web_pipe` calls (Wave 9B Class 4.1 + ticket b2cdf1a6): never two
+      // concurrent scrapes on the same hostname across parallel tool calls.
+      const sharedRelease = await sharedWebPipeHostGate.acquire(host, Math.max(gap, 0), scrapeAbort.signal, sessionId);
+      if (!sharedRelease || cut || scrapeAbort.signal.aborted) {
+        sharedRelease?.();
+        return;
+      }
+      let batchRelease: (() => void) | undefined;
+      if (batchGate) {
+        const batchAcquireP = batchGate.acquire(host, Math.max(gap, 0));
+        const batchAcquire = await raceWithAbort(batchAcquireP, scrapeAbort.signal);
+        if (batchAcquire.aborted || cut || scrapeAbort.signal.aborted) {
+          sharedRelease();
+          if (!batchAcquire.aborted) batchAcquire.value();
+          else void batchAcquireP.then((rel) => rel(), () => {});
+          return;
+        }
+        batchRelease = batchAcquire.value;
+      }
+      const gateRelease = () => {
+        batchRelease?.();
+        sharedRelease();
+      };
       started[target.i] = true;
       q.inflightSince = Date.now();
       // The top search result and PDFs (slower by nature, often the primary source) get the longer in-flight floor.
       q.inflightProtected = target.i === 0 || looksLikePdfUrl(target.url);
       let s: ScrapedSource;
       try {
-        s = await scrapeOne(target);
+        s = await scrapeOne(target, scrapeAbort.signal);
       } finally {
-        gateRelease?.();
+        gateRelease();
       }
       q.inflightSince = undefined;
-      if (cut) return; // the pipe already moved on — never write into a snapshot it is digesting
+      if (cut || scrapeAbort.signal.aborted) return; // the pipe already moved on — never write into a snapshot it is digesting
       scraped[target.i] = s; // write by ORIGINAL index — order survives grouping
       gap = nextSameHostGap(gap, s.chars, baseGap);
       if (countsTowardEnough(s) && ++goodSoFar >= EARLY_EXIT_MIN_GOOD) enoughResolve();
@@ -1760,8 +1879,8 @@ async function runWebPipeInner(
     while (!allDone) {
       const now = Date.now();
       // Foreground deadline: the ABSOLUTE bound — no straggler precondition, no grace wait, GIVEN urls included.
-      if (deadlineBounded && now >= scrapeCutAt) { cut = true; deadlineCut = true; break; }
-      if (cutEligible && cutDue(now)) { cut = true; break; }
+      if (deadlineBounded && now >= scrapeCutAt) { cut = true; deadlineCut = true; scrapeAbort.abort(); break; }
+      if (cutEligible && cutDue(now)) { cut = true; scrapeAbort.abort(); break; }
       let pollTimer: NodeJS.Timeout | undefined;
       const poll = new Promise<void>((resolve) => { pollTimer = setTimeout(resolve, CUT_POLL_MS); });
       await Promise.race(enoughFired ? [allScraped, poll] : [allScraped, poll, enough]);
@@ -1791,13 +1910,13 @@ async function runWebPipeInner(
     results.length = 0;
     results.push(...merged);
   }
-  if (givenFastFailByIdx.size > 0 && results.length < preFastFailCount) {
+  if (fastFailCount > 0 && results.length < preFastFailCount) {
     const merged: ScrapedSource[] = new Array(preFastFailCount);
     let next = 0;
     for (let i = 0; i < preFastFailCount; i++) {
-      const failNote = givenFastFailByIdx.get(i);
+      const t = targetsBeforeFastFail[i];
+      const failNote = fastFailByTarget.get(t);
       if (failNote) {
-        const t = targetsBeforeFastFail[i];
         merged[i] = { url: t.url, title: t.title, text: '', chars: 0, note: failNote };
       } else {
         merged[i] = results[next++];
@@ -1860,10 +1979,13 @@ async function runWebPipeInner(
       if (!pastDigestDeadline) {
         onProgress?.('Digesting search snippets…');
         const tDigest = Date.now();
+        const snippetDigestTimeoutMs = opts?.deadlineMs != null && Number.isFinite(opts.deadlineMs)
+          ? Math.max(5_000, Math.min(60_000, opts.deadlineMs - Date.now() - 1_000))
+          : undefined;
         try {
           const digest = await qwenSummarize(
             `Full page scrapes were blocked or unreadable for these results. Digest ONLY the facts, prices, and figures explicitly present in these search engine snippets in at most ${DIGEST_WORD_TARGET} words:\n1. A tight summary of the key facts/figures from the snippets (cite which source URL).\n2. Do NOT claim the full pages were read.${focusLine}\n\n${snippetCorpus}`,
-            undefined,
+            snippetDigestTimeoutMs,
             sessionId,
             fastDigest ? FAST_DIGEST_MAX_TOKENS : undefined,
           );
@@ -1895,34 +2017,42 @@ async function runWebPipeInner(
     const noteLines = results.filter(s => s.note).map(s => `- ${s.url}: ${s.note}`);
     return {
       ok: false,
-      summary: `web_pipe could not read any of the ${targets.length} source(s).${!webSearchStatus().configured ? ' Web page fetching is NOT configured on this Digby instance (no BrightData token or MCP gateway), so no URL can be read here — do not retry; an admin enables web search in Account → Admin → Setup.' : ''}${noteLines.length ? `\n${noteLines.join('\n')}` : ''}`,
+      summary: `web_pipe could not read any of the ${results.length} source(s).${!webSearchStatus().configured ? ' Web page fetching is NOT configured on this Digby instance (no BrightData token or MCP gateway), so no URL can be read here — do not retry; an admin enables web search in Account → Admin → Setup.' : ''}${noteLines.length ? `\n${noteLines.join('\n')}` : ''}`,
       sources: results.map(s => ({ url: s.url, title: s.title, chars: s.chars, stored: false, note: s.note, status: s.status })),
       storedChunks: 0,
     };
   }
 
   // ── 3. Embed to session RAG (the store search_memory reads) ────────────────
-  // Fast digest: the store runs IN PARALLEL with the digest (awaited before the return); otherwise first, as before.
+  // Fast digest: the store runs IN PARALLEL with the digest behind the bounded global semaphore; otherwise first, as before.
   const fastDigest = !webPipeFastDigestDisabled();
   timing.fastDigest = fastDigest;
   const tStore = Date.now();
-  const storePromise: Promise<number> = (sessionId
-    ? storeFindings(sessionId, 'web_pipe',
+  let storeAccepted = false;
+  let storePromise: Promise<number> = Promise.resolve(0);
+  if (sessionId) {
+    const enq = enqueueBoundedWebPipeStore(sessionId, () =>
+      storeFindings(
+        sessionId,
+        'web_pipe',
         good.map(s => ({ ref: s.title ? `${s.title} — ${s.url}` : s.url, content: s.text.slice(0, 24_000) })),
-      ).catch(() => 0)
-    : Promise.resolve(0)).then((n) => {
-      timing.storeMs = Date.now() - tStore;
-      // Session page-recall (2026-11-13): remember the urls whose content just
-      // landed (or was already there — both mean it is in memory) so the next
-      // web_pipe for the same url inside the TTL skips the scrape. A store that
-      // returned 0 remembered nothing (precision rule: a remembered url must
-      // mean "verifiably in session memory"). Fire-and-forget by contract.
-      if (n > 0 && recallOn) {
-        void rememberPageKeys(good.map(s => pageRecallKey(sessionId!, s.url)), recallTtlSec);
-      }
-      return n;
-    });
+      ),
+    );
+    if (enq.accepted) {
+      storeAccepted = true;
+      storePromise = enq.promise.then((n) => {
+        timing.storeMs = Date.now() - tStore;
+        if (n > 0 && recallOn) {
+          void rememberPageKeys(good.map(s => pageRecallKey(sessionId!, s.url)), recallTtlSec);
+        }
+        return n;
+      });
+    } else {
+      logger.warn('web_pipe: bounded store queue full — skipping session RAG store and stripping search_memory hints');
+    }
+  }
   let stored = fastDigest ? 0 : await storePromise;
+  let storePending = false;
 
   // ── 4. ONE summarize call (Qwen) — digest + RAG directions ─────────────────
   onProgress?.('Digesting…');
@@ -1951,11 +2081,14 @@ async function runWebPipeInner(
     const ragItem = fastDigest
       ? (ragHintsAsked ? `\n3. Last, a line "${RAG_QUERIES_MARKER}" followed by 2-3 suggested search_memory queries for retrieving stored detail.` : '')
       : (stored > 0 ? '\n3. 2-3 suggested search_memory queries for retrieving stored detail.' : '');
+    const mainDigestTimeoutMs = opts?.deadlineMs != null && Number.isFinite(opts.deadlineMs)
+      ? Math.max(5_000, Math.min(60_000, opts.deadlineMs - Date.now() - 1_000))
+      : undefined;
     const digest = await qwenSummarize(
       fastDigest
         ? `Digest these web sources in at most ${DIGEST_WORD_TARGET} words in total:\n1. A tight summary of the key facts/figures (cite which source).\n2. One short line per source: what it contains.${ragItem}${focusLine}\n\n${corpus}`
         : `Digest these web sources into:\n1. A tight summary of the key facts/figures (cite which source).\n2. One line per source: what it contains.${ragItem}${focusLine}\n\n${corpus}`,
-      undefined,
+      mainDigestTimeoutMs,
       sessionId,
       fastDigest ? FAST_DIGEST_MAX_TOKENS : undefined,
     );
@@ -1968,19 +2101,35 @@ async function runWebPipeInner(
     logger.warn(`web_pipe: summarize failed (${err.message}) — returning index only`);
   }
   timing.digestMs = Date.now() - tDigest;
-  if (fastDigest) stored = await storePromise;
-  // Hints only where they were asked for and only when the store landed (stripping the TEXT, never the attribution).
-  const body = digestText !== null && ragHintsAsked && stored === 0 ? stripRagQueries(digestText) : digestText;
-  // VERIFIED-SIDE GUARD (goal ddfbd589, Polk probe arm b / firing 30): a hedged
-  // digest with no verified side is never published bare while readable sources
-  // exist — the composer appends the verified half itself (append-only: the
-  // model's refusal text stays verbatim). See digestIsBareHedge above.
+  if (fastDigest) {
+    if (sessionId && storeAccepted) {
+      const graceMs = Math.max(0, opts?.storeGraceMs ?? WEB_PIPE_STORE_GRACE_MS);
+      let graceTimer: NodeJS.Timeout | undefined;
+      const race = await Promise.race([
+        storePromise.then((n) => ({ settled: true as const, n })),
+        new Promise<{ settled: false }>((resolve) => {
+          graceTimer = setTimeout(() => resolve({ settled: false }), graceMs);
+          (graceTimer as { unref?: () => void })?.unref?.();
+        }),
+      ]);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (race.settled) {
+        stored = race.n;
+        storePending = false;
+      } else {
+        stored = 0;
+        storePending = true;
+        timing.storeAsync = true;
+      }
+    } else {
+      stored = 0;
+      storePending = false;
+    }
+  }
+  // Hints only where they were asked for and only when the store landed or is pending in the bounded queue.
+  const body = digestText !== null && ragHintsAsked && stored === 0 && !storePending ? stripRagQueries(digestText) : digestText;
   const guardedBody = body && digestIsBareHedge(body) ? appendVerifiedSide(body, good, stored) : body;
-  // Helper-seat health fallback (owner 2026-09-14): when the custom seat
-  // failed and the built-in wrote the digest, say so IN the digest — the
-  // model relays it and the owner learns the seat is unhealthy instead of
-  // reading a silently re-seated answer.
-  const text = guardedBody || good.map((s, i) => `${i + 1}. ${s.title || s.url} — ${s.url} (${s.chars} chars ${stored > 0 ? 'stored' : 'read'})`).join('\n');
+  const text = guardedBody || good.map((s, i) => `${i + 1}. ${s.title || s.url} — ${s.url} (${s.chars} chars ${stored > 0 ? 'stored' : storePending ? 'storing' : 'read'})`).join('\n');
   const summary = !digestAttribution ? text
     : body ? `${text}\n\n[${digestAttribution}]`
     : `${text}\n\n[${digestAttribution} — that digest held only search_memory hints, dropped because nothing was stored]`;
@@ -1992,6 +2141,7 @@ async function runWebPipeInner(
     summary,
     sources: results.map(s => ({ url: s.url, title: s.title, chars: s.chars, stored: s.chars > MIN_GOOD_CHARS && !isScrapeErrorResult(s.text), note: s.note, status: s.status, ...(s.recalled ? { recalled: true } : {}) })),
     storedChunks: stored,
+    ...(storePending ? { storePending: true } : {}),
     ...(digestModel ? { model: digestModel } : {}),
   };
 }

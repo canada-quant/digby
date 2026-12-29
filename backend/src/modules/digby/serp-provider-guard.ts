@@ -207,6 +207,8 @@ export interface SerpCallOpts {
    * briefing has always been its Google SERP). Absent = 'web'.
    */
   vertical?: 'web' | 'news';
+  /** Optional caller abort signal (e.g. plain-HTTP fast-path win aborting the losing BrightData leg). */
+  signal?: AbortSignal;
 }
 
 /** Known catalog codes. unexpected_q is the only DETERMINISTIC one (query

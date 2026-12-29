@@ -237,23 +237,25 @@ describe('Q&A — ask_user card + owner questions (Frontier sweep 2026-10-06, ow
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const fs = require('node:fs') as typeof import('node:fs');
   const VIEW = fs.readFileSync(new URL('./CodeSessionView.tsx', import.meta.url), 'utf8');
-  const card = VIEW.slice(VIEW.indexOf('<div data-question-card'), VIEW.indexOf('{/* Sponsored slot'));
+  const CARD = fs.readFileSync(new URL('./ClarifyingQaCard.tsx', import.meta.url), 'utf8');
 
-  it('the live question renders as markdown in the chat typography, not a pre-wrapped wall of text', () => {
-    expect(card).toContain('<CodeTranscriptMarkdown text={live.pendingQuestion.question} sizes={plainSizes} />');
-    expect(card).not.toContain('whitespace-pre-wrap');
+  it('CodeSessionView mounts ClarifyingQaCard and renders questions as markdown, not a pre-wrapped wall of text', () => {
+    expect(VIEW).toContain('<ClarifyingQaCard');
+    expect(CARD).toContain('<CodeTranscriptMarkdown text={singleQuestionText} sizes={sizes} />');
+    expect(CARD).toContain('<CodeTranscriptMarkdown text={item.question} sizes={sizes} />');
+    expect(CARD).not.toContain('whitespace-pre-wrap');
   });
 
   it('the countdown is quiet ink-3 (destructive only in the last minute) — no raw amber/red', () => {
-    expect(card).toContain("questionRemainMs <= 60_000 ? 'text-destructive' : 'text-ink-3'");
-    expect(card).not.toMatch(/amber|red-\d/);
+    expect(CARD).toContain("remainMs <= 60_000 ? 'text-destructive' : 'text-ink-3'");
+    expect(CARD).not.toMatch(/amber|red-\d/);
   });
 
-  it('the answer box is the composer language: a growing textarea + the send circle, Enter sends / Shift+Enter breaks', () => {
-    expect(card).toContain('<textarea');
-    expect(card).toContain("e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing");
-    expect(card).toContain("className={cn(SEND_BTN, 'size-8')}");
-    expect(card).toContain('aria-label="Send answer"');
+  it('the answer box is the composer language: a growing textarea + the send circle, Enter sends / Shift+Enter breaks, localized aria-label', () => {
+    expect(CARD).toContain('<textarea');
+    expect(CARD).toContain("e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing");
+    expect(CARD).toContain("className={cn(SEND_BTN, 'size-8')}");
+    expect(CARD).toContain("aria-label={t('askUserSendAria')}");
   });
 
   it('owner-question previews strip markdown marks; the expanded body renders markdown', async () => {

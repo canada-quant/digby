@@ -75,20 +75,27 @@ import { execFile } from 'child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { requestCalendarAccessOnce } from './calendar-request';
-import { readConsentEpisode } from './calendar-consent';
+import { requestCalendarAccessOnce, pendingCalendarRequest } from './calendar-request';
+import { readConsentEpisode, isStaleConsentEpisode } from './calendar-consent';
+import { listEventsViaAppBridge, queryAppCalendarStatus, ensureAppBridgeReady } from './calendar-bridge';
 
 /** The consent observation as it rides the read payload (2026-11-06).
  *  Structurally a CalendarConsentEpisode — re-declared here so the wire
  *  contract of the READ is the thing documented next to the read. Older
  *  backends ignore the whole field. */
 export interface CalendarConsentSummary {
-  state: 'dialog-open' | 'dispatched' | 'granted' | 'denied' | 'bridge-failed' | 'request-failed';
+  state: 'dialog-open' | 'dispatched' | 'granted' | 'denied' | 'bridge-failed' | 'request-failed' | 'app-missing';
   at: string;
   observedTier: number | null;
   idiom: string;
-  requestExit: 'ok' | 'timeout' | 'error' | 'staging-failed';
+  requestExit: 'ok' | 'timeout' | 'error' | 'staging-failed' | 'app-missing';
   version: string;
+  /** 79eb19de: the Digby.app bundle version that answered the request
+   *  (absent when the app predates 0.2.5). */
+  appVersion?: string;
+  /** 79eb19de: true when the episode is a pre-0.9.30 relic (deleted request
+   *  idiom) — the backend must never read it as the current agent's state. */
+  stale?: boolean;
 }
 
 /** Clamp the requested window — the backend clamps too, but the agent is the
@@ -185,7 +192,49 @@ function unavailable(reason: CalendarUnavailableReason): CalendarReadResult {
  */
 function withConsent(result: CalendarReadResult): CalendarReadResult {
   const episode = readConsentEpisode();
-  return episode ? { ...result, consent: episode } : result;
+  if (!episode) return result;
+  // 79eb19de: a stored episode recorded by DELETED pre-0.9.30 machinery
+  // (swift-full-access / none / …) is a relic, not a live report — flag it so
+  // the backend never tells the owner of an already-upgraded Mac to "install
+  // a fixed agent" or to trust an idiom that no longer exists. The field is
+  // additive and absent when false.
+  if (isStaleConsentEpisode(episode)) return { ...result, consent: { ...episode, stale: true } };
+  return { ...result, consent: episode };
+}
+
+/** 79eb19de: how long a tier-0 read waits for the just-fired consent request
+ *  before resolving (ms). The request settles in milliseconds whenever the
+ *  app answers immediately (the old wedged-app case, and the honest
+ *  alreadyInFlight case); the modal case legitimately outlives this bound and
+ *  the read then carries the previous (persisted) episode — honest either
+ *  way. Bounded to stay well inside the backend's 30 s read dispatch budget
+ *  (the osascript gate + the bridge round-trip already consume part of it).
+ *  Review MINOR-2: the worst-case chain (slow osascript + hung-app bridge
+ *  list 8 s + launch wait ≤12 s + retry list 8 s + settle 8 s) can exceed
+ *  that 30 s in a pathological tail — the read then degrades to the honest
+ *  `calendar-unreachable` (a timeout shape), never a hang; the settle cap
+ *  keeps the COMMON tier-0 path (fast osascript denial + live socket) at
+ *  ~1 s + settle. DIGBY_CALENDAR_SETTLE_WAIT_MS is the test seam. */
+const TIER0_SETTLE_WAIT_DEFAULT_MS = 8_000;
+
+function tier0SettleWaitMs(): number {
+  const raw = Number(process.env.DIGBY_CALENDAR_SETTLE_WAIT_MS);
+  if (!Number.isFinite(raw)) return TIER0_SETTLE_WAIT_DEFAULT_MS;
+  return Math.max(0, Math.min(raw, 15_000));
+}
+
+/** Bound-wait the in-flight consent request (79eb19de) so the read payload
+ *  carries the FRESH episode whenever the request settles quickly — the read
+ *  used to attach a pre-request episode and present it as the current state. */
+async function awaitFreshConsentRequest(): Promise<void> {
+  const pending = pendingCalendarRequest();
+  if (!pending) return;
+  const wait = tier0SettleWaitMs();
+  if (wait <= 0) return;
+  await Promise.race([
+    pending,
+    new Promise<void>((resolve) => setTimeout(resolve, wait)),
+  ]);
 }
 
 /**
@@ -351,14 +400,25 @@ export function calendarAuthStatus(): Promise<boolean | null> {
     }
     execFile('osascript', [scriptPath], { timeout: 15_000 }, (err, _stdout, _stderr) => {
       try { rmSync(dirname(scriptPath), { recursive: true, force: true }); } catch { /* best-effort */ }
-      if (err) return resolve(null);
-      const tier = parseInt(String(_stdout || '').trim(), 10);
-      if (!Number.isFinite(tier)) return resolve(null);
-      // 3 = authorized (full read), 5 = defensive future full-access tier.
-      // 4 = write-only (the silent-zero trap), 0 = not-determined, 1/2 =
-      // denied/restricted — every non-readable tier reads "the read will
-      // deny" (the LIST_EVENTS_SCRIPT gate's own contract).
-      resolve(tier === 3 || tier === 5);
+      let direct: boolean | null = null;
+      if (!err) {
+        const tier = parseInt(String(_stdout || '').trim(), 10);
+        if (Number.isFinite(tier)) {
+          // 3 = authorized (full read), 5 = defensive future full-access tier.
+          // 4 = write-only (the silent-zero trap), 0 = not-determined, 1/2 =
+          // denied/restricted — every non-readable tier reads "the read will
+          // deny" (the LIST_EVENTS_SCRIPT gate's own contract).
+          direct = tier === 3 || tier === 5;
+        }
+      }
+      if (direct === true) return resolve(true);
+      // If the bare Node helper isn't authorized directly, check Digby.app's
+      // native EventKit bridge (non-requesting) so an authorized Digby.app
+      // reports Calendars granted honestly.
+      void queryAppCalendarStatus().then((appStatus) => {
+        if (appStatus?.granted) return resolve(true);
+        resolve(direct);
+      });
     });
   });
 }
@@ -427,6 +487,24 @@ function toEvent(raw: unknown): CalendarEvent | null {
  * classification additionally fires the one-shot consent request
  * (daf8706a) before resolving.
  */
+function normalizeBridgeEvent(raw: unknown): CalendarEvent | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' ? r.id : null;
+  if (!id) return null;
+  const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+  return {
+    id,
+    calendar: str(r.calendar) ?? '',
+    title: str(r.title),
+    startDate: str(r.startDate),
+    endDate: str(r.endDate),
+    location: str(r.location),
+    allDay: r.allDay === true,
+    notes: str(r.notes),
+  };
+}
+
 export function listEvents(days: number = 7): Promise<CalendarReadResult> {
   return new Promise((resolve) => {
     const windowDays = Math.min(Math.max(1, Math.floor(Number(days) || 7)), MAX_DAYS);
@@ -449,20 +527,85 @@ export function listEvents(days: number = 7): Promise<CalendarReadResult> {
       'osascript',
       [scriptPath, String(windowDays)],
       { timeout: 30_000 },
-      (err, stdout, stderr) => {
+      async (err, stdout, stderr) => {
         rmSync(dirname(scriptPath), { recursive: true, force: true });
         if (err) {
-          if (isNoAccount(String(stderr))) return resolve(withConsent(unavailable('no-calendar-account')));
-          if (isNeverRequested(String(stderr))) {
-            // daf8706a: the client that asks has no TCC row yet. Fire the
-            // consent request once (fire-and-forget), then surface the
-            // dedicated reason — the backend copy tells the user the
-            // dialog is on its way / which binary to grant.
-            requestCalendarAccessOnce();
-            return resolve(withConsent(unavailable('calendar-never-requested')));
+          const fallbackToDirect = async (): Promise<CalendarReadResult> => {
+            if (isNoAccount(String(stderr))) return withConsent(unavailable('no-calendar-account'));
+            if (isNeverRequested(String(stderr))) {
+              // daf8706a: the client that asks has no TCC row yet. Fire the
+              // consent request once (fire-and-forget), then surface the
+              // dedicated reason — the backend copy tells the user the
+              // dialog is on its way / which client to enable.
+              requestCalendarAccessOnce();
+              // 79eb19de: bound-wait the request we just fired so the payload
+              // carries the FRESH observation when it settles quickly — the
+              // read used to attach a pre-request episode (possibly a stale
+              // pre-0.9.30 relic) and present it as the current state.
+              await awaitFreshConsentRequest();
+              return withConsent(unavailable('calendar-never-requested'));
+            }
+            if (isDenied(String(stderr))) return withConsent(unavailable('calendar-denied'));
+            return withConsent(unavailable('calendar-unreachable'));
+          };
+
+          // When the bare Node agent doesn't hold EventKit access directly,
+          // transparently delegate to Digby.app's native EventKit bridge if
+          // Digby.app is running on this Mac. Honor Digby.app's real TCC verdict
+          // (calendar-never-requested / calendar-denied / no-calendar-account)
+          // and bundle client instead of overwriting them with bare-Node stderr.
+          if (!isNoAccount(String(stderr))) {
+            const handleBridgeVerdict = async (
+              res: Awaited<ReturnType<typeof listEventsViaAppBridge>>,
+            ): Promise<CalendarReadResult | null> => {
+              if (!res) return null;
+              if (res.ok && Array.isArray(res.events)) {
+                const events = res.events
+                  .map(normalizeBridgeEvent)
+                  .filter((e): e is CalendarEvent => e !== null)
+                  .slice(0, MAX_EVENTS);
+                return { events };
+              }
+              if (res.reason === 'no-calendar-account') {
+                return withConsent(unavailable('no-calendar-account'));
+              }
+              if (res.reason === 'calendar-never-requested') {
+                requestCalendarAccessOnce();
+                await awaitFreshConsentRequest();
+                return withConsent({
+                  ...unavailable('calendar-never-requested'),
+                  ...(res.client ? { client: res.client } : {}),
+                });
+              }
+              if (res.reason === 'calendar-denied') {
+                return withConsent({
+                  ...unavailable('calendar-denied'),
+                  ...(res.client ? { client: res.client } : {}),
+                });
+              }
+              return null;
+            };
+
+            void listEventsViaAppBridge(windowDays).then(async (bridgeRes) => {
+              const directVerdict = await handleBridgeVerdict(bridgeRes);
+              if (directVerdict) return resolve(directVerdict);
+              // 6f19803c: bridgeRes === null means the bridge did not answer
+              // — most commonly because the socket is absent (Digby.app is not
+              // running), or a stale socket / hung app. Launch Digby.app if
+              // installed and retry the read through its signed EventKit identity.
+              if (bridgeRes === null) {
+                const ready = await ensureAppBridgeReady();
+                if (ready.ok) {
+                  const retry = await listEventsViaAppBridge(windowDays);
+                  const retryVerdict = await handleBridgeVerdict(retry);
+                  if (retryVerdict) return resolve(retryVerdict);
+                }
+              }
+              resolve(await fallbackToDirect());
+            });
+            return;
           }
-          if (isDenied(String(stderr))) return resolve(withConsent(unavailable('calendar-denied')));
-          return resolve(withConsent(unavailable('calendar-unreachable')));
+          return resolve(await fallbackToDirect());
         }
         try {
           const parsed = JSON.parse(String(stdout || '').trim() || '[]');

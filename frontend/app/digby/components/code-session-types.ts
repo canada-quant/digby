@@ -73,7 +73,10 @@ export interface PlainSessionProps {
   /** The page knows a run is already live for this chat at mount — attach immediately. */
   attachOnLoad?: boolean;
   /** Plain ask_user answers go through the page's endpoint, not codingApi. */
-  onAnswerQuestion?: (questionId: string, answer: string) => void;
+  onAnswerQuestion?(
+    questionId: string,
+    answerOrPayload: string | { answer?: string; answers?: Record<string, string | string[]> },
+  ): void;
   /** Canvas events are a page-level feature (canvas panel) — forwarded. */
   onCanvas?: (data: any) => void;
   /** Digby Frontier: the chat's canvases (page-owned) — each renders as an
@@ -113,13 +116,16 @@ export interface PlainSessionProps {
   /** Re-stage attachments a FAILED send already snapshotted (audit 2026-11-10
       #3): takeAttachments empties the page's bar before the URL build, so a
       throw has to put the chips back — otherwise the retry is text-only. */
-  restoreAttachments?: (atts: PlainAttachmentRef[]) => void;
+  restoreAttachments?: (atts: PlainAttachmentRef[], targetChatId?: string | null) => void;
   attachmentsBar?: React.ReactNode;
   onAttachFiles?: (files: File[]) => void;
   /** bg-ES handoff: the view opened its own SSE for this chat — the page must
       close any page-level EventSource it still holds for it (agent attach pipe
       or a backgrounded foreground stream), so exactly one consumer remains. */
   onStreamClaim?: (chatId: string) => void;
+  /** Unified Session: notify page of the newest spawned coding sub-session id
+   *  in this unified chat so the Files tab can render its WorktreeTree additively. */
+  onActiveChildSessionChange?: (childChatId: string | null) => void;
   /** C3 (ticket 71b1fec6): ANONYMOUS GUEST mode — the owner's limited-guest
       directive ("very limited features and push cta to sign up for that
       access"). Guests always mount chatId-less (chatId null): no transcript

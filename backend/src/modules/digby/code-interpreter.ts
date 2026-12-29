@@ -30,16 +30,30 @@
  * GHOST CHATS: the tool works, its outputs are delivered (and are deleted with
  * the chat), and the sandbox is removed at the end of the turn
  * (settleChatPythonTurn, from chat-agent.service runChatAgentTurn).
+ *
+ * PRODUCTION (port 2026-11-20 of public b0e2d93 / #106): the web boxes that run
+ * chat turns have NO Docker by design, so "the container runtime answers" means
+ * box C's worker advertises a ready sandbox host (coding/chat-python-remote.ts).
+ * A process WITH Docker (dev, self-host, box C itself) runs the sandbox in
+ * place; a process without it hands the WHOLE call to that host over Redis —
+ * the host re-applies every gate below, resolves the input files and stores
+ * the outputs itself, and returns the result text plus the saved image ids.
+ * Code never runs on the web box, and nothing falls back to the host.
  */
 
 import logger from '../../utils/logger';
 import prisma from '../../config/database';
+import { getUserIsChildCached } from './platform/user-child-flag';
 import { loadAttachment } from './upload.controller';
 import { markGhostPythonTurn, takeGhostPythonTurn, __resetGhostPythonTurnsForTest, PYTHON_OUTPUT_MARKER } from './code-interpreter-turns';
 import {
   ensureChatPythonContainer, chatPythonExec, chatPythonContainerGone, chatPythonContainerRunning, chatPythonSandboxAvailable,
   removeChatPythonSandbox, noteChatPythonUse, CHAT_PYTHON_LIMITS, CHAT_PYTHON_IDLE_MS,
 } from './coding/chat-python-sandbox';
+import {
+  remotePythonHostAvailable, requestRemotePythonRun, requestRemotePythonRemove,
+  type RemoteRunResult, type RemoteRunImage,
+} from './coding/chat-python-remote';
 
 export const RUN_PYTHON_TOOL = 'run_python';
 
@@ -51,6 +65,9 @@ export const RUN_PYTHON_MAX_CODE_CHARS = 100_000;
 export const RUN_PYTHON_MAX_INPUT_FILES = 10;
 /** Total bytes copied into /work/input by one call (the tmpfs /work is 1 GB). */
 export const RUN_PYTHON_MAX_INPUT_BYTES = 256 * 1024 * 1024;
+/** Recent chat uploads auto-mounted into /work/input when the caller didn't list them explicitly. */
+export const RUN_PYTHON_AUTO_MOUNT_WINDOW_MS = 15 * 60_000;
+export const RUN_PYTHON_AUTO_MOUNT_MAX_BYTES = 50 * 1024 * 1024;
 export const RUN_PYTHON_MAX_OUTPUT_FILES = 10;
 export const RUN_PYTHON_MAX_OUTPUT_FILE_BYTES = 20 * 1024 * 1024;
 export const RUN_PYTHON_MAX_OUTPUT_TOTAL_BYTES = 50 * 1024 * 1024;
@@ -93,6 +110,7 @@ export const RUN_PYTHON_MSG = Object.freeze({
   noChat: 'The code interpreter runs inside a chat, and this run has no chat, so there is no sandbox for it. The code was NOT run — answer without it.',
   noSandbox: 'The code interpreter needs its sandbox (the container runtime), which is not available on this server right now. The code was NOT run and will never be run on the server itself — answer without running it, say so, and do not retry this turn.',
   capacity: 'The code interpreter is at capacity on this server (too many sandboxes are running). The code was NOT run — tell the user to try again in a few minutes; do not retry this turn.',
+  remoteLost: 'The code interpreter\'s sandbox host stopped answering before this run finished, so its result is unknown — the program may or may not have completed (any file it saved is on the Files page). Tell the user; do not retry this turn.',
 });
 
 // ── When the tool is offered ─────────────────────────────────────────────────
@@ -109,12 +127,7 @@ function isGuestUserId(userId: string | null | undefined): boolean {
 
 /** Digby Kids account? null when the lookup failed (callers fail closed). */
 async function isChildAccount(userId: string): Promise<boolean | null> {
-  try {
-    const row = await (prisma as any).user.findUnique({ where: { id: userId }, select: { isChild: true } });
-    return row?.isChild === true;
-  } catch {
-    return null;
-  }
+  return getUserIsChildCached(userId, prisma as any);
 }
 
 /**
@@ -127,7 +140,9 @@ export async function codeInterpreterOffer(input: { userId?: string | null; sess
     if (codeInterpreterDisabled()) return { offered: false, reason: 'disabled' };
     if (isGuestUserId(input.userId) || String(input.sessionId ?? '').startsWith('anon-')) return { offered: false, reason: 'guest' };
     if (input.role && !input.peerResearch) return { offered: false, reason: 'worker' };
-    if (!(await chatPythonSandboxAvailable())) return { offered: false, reason: 'no_sandbox' };
+    // Production: this process (a web box) has no Docker — the tool is offered only while
+    // a sandbox host (box C's worker, capability-probed) advertises itself.
+    if (!(await chatPythonSandboxAvailable()) && !(await remotePythonHostAvailable())) return { offered: false, reason: 'no_sandbox' };
     const child = await isChildAccount(String(input.userId));
     if (child === null) return { offered: false, reason: 'lookup_failed' };
     if (child) return { offered: false, reason: 'child_account' };
@@ -158,7 +173,22 @@ async function chatIsGhost(chatId: string): Promise<boolean> {
  */
 export async function settleChatPythonTurn(chatId: string | null | undefined): Promise<void> {
   if (!takeGhostPythonTurn(chatId)) return;
-  await removeChatPythonSandbox(String(chatId)).catch(() => false);
+  await removeChatPythonSandboxAnywhere(String(chatId)).catch(() => false);
+}
+
+/**
+ * Remove a chat's sandbox wherever it lives: in place when this process has
+ * Docker, else on the sandbox host (chat-python-remote). Never throws; false =
+ * nothing removed (or nobody answered — the host's idle reaper and its
+ * "chat deleted" check remove it within CHAT_PYTHON_REAP_INTERVAL_MS anyway).
+ */
+export async function removeChatPythonSandboxAnywhere(chatId: string): Promise<boolean> {
+  try {
+    if (await chatPythonSandboxAvailable()) return await removeChatPythonSandbox(chatId);
+    return (await requestRemotePythonRemove(chatId)) === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Test seam. */
@@ -365,6 +395,15 @@ export interface RunPythonDeps {
   storeOutput(file: { filename: string; format: string; mimeType: string; bytes: Buffer; textContent: string }): Promise<{ ok: true; id: string } | { ok: false; message: string }>;
   /** Queue a saved PNG/JPEG for the inline image part under the tool card. */
   attachImage(img: { mediaType: string; data: string; name: string; fileId: string }): void;
+  /**
+   * eefc1c60 (cb8f86ba doctrine): whether the ORIGINATING run's tool set can
+   * execute delete_document. The ToolCache passes its quotaRemedy flag; the
+   * remote hand-off rides it to the sandbox host (chat-python-remote's request)
+   * so the HOST's store-time quota refusal names only a remedy the run that
+   * CALLED it can execute. Undefined (an old web box, a caller that cannot
+   * know) keeps the historical message.
+   */
+  deleteDocumentExecutable?: boolean;
 }
 
 /** One run_python call at a time per chat (they share /work). */
@@ -410,29 +449,126 @@ function sniffInline(bytes: Buffer, mimeType: string): boolean {
  * expected condition — every refusal is one plain sentence).
  */
 export async function runPythonTool(args: Record<string, any>, deps: RunPythonDeps): Promise<string> {
-  if (codeInterpreterDisabled()) return RUN_PYTHON_MSG.disabled;
-  if (isGuestUserId(deps.userId)) return RUN_PYTHON_MSG.signIn;
-  if (!deps.chatId) return RUN_PYTHON_MSG.noChat;
-  const parsed = validateRunPythonArgs(args);
-  if (!parsed.ok) return parsed.message;
-  const child = await isChildAccount(deps.userId);
-  if (child !== false) return RUN_PYTHON_MSG.child;
-  if (!(await chatPythonSandboxAvailable())) return RUN_PYTHON_MSG.noSandbox;
-  const chatId = deps.chatId;
-  return withChatLock(chatId, () => runLocked(chatId, parsed.value, deps));
+  const gate = await runPythonGate(args, deps);
+  if (!gate.ok) return gate.message;
+  const chatId = deps.chatId as string;
+  const out = await (await chatPythonSandboxAvailable()
+    ? withChatLock(chatId, () => runLocked(chatId, gate.value, deps, { markGhost: true }))
+    : withChatLock(chatId, () => runOnSandboxHost(chatId, gate.value, deps)));
+  return out;
 }
 
-async function runLocked(chatId: string, a: RunPythonArgs, deps: RunPythonDeps): Promise<string> {
+/** The gates every run passes, wherever it executes (the remote host re-applies them). */
+async function runPythonGate(args: Record<string, any>, deps: Pick<RunPythonDeps, 'userId' | 'chatId'>): Promise<{ ok: true; value: RunPythonArgs } | { ok: false; message: string }> {
+  if (codeInterpreterDisabled()) return { ok: false, message: RUN_PYTHON_MSG.disabled };
+  if (isGuestUserId(deps.userId)) return { ok: false, message: RUN_PYTHON_MSG.signIn };
+  if (!deps.chatId) return { ok: false, message: RUN_PYTHON_MSG.noChat };
+  const parsed = validateRunPythonArgs(args);
+  if (!parsed.ok) return parsed;
+  const child = await isChildAccount(deps.userId);
+  if (child !== false) return { ok: false, message: RUN_PYTHON_MSG.child };
+  return parsed;
+}
+
+/** The web box's wait for one remote run: the program's own limit plus input copy, output collection and a container start. */
+export function remoteRunBudgetMs(timeoutSec: number): number {
+  return timeoutSec * 1000 + 150_000;
+}
+
+/** Hand one call to the sandbox host (coding/chat-python-remote.ts) and lend its result to this run. */
+async function runOnSandboxHost(chatId: string, a: RunPythonArgs, deps: RunPythonDeps): Promise<string> {
+  // eefc1c60: the run's remedy flag rides the request — the host's store-time
+  // quota refusal must match the run that called it, not the host's own shape.
+  // OMITTED entirely when unset (the requester's spread-omit wire idiom,
+  // expressed at call arity): a flagless caller keeps the historical
+  // 4-argument call shape byte-identical — pinned by the remote-run arity
+  // tests in code-interpreter.chat10.test.ts.
+  const outcome = deps.deleteDocumentExecutable === undefined
+    ? await requestRemotePythonRun(deps.userId, chatId, { code: a.code, files: a.files, timeoutSec: a.timeoutSec }, remoteRunBudgetMs(a.timeoutSec))
+    : await requestRemotePythonRun(deps.userId, chatId, { code: a.code, files: a.files, timeoutSec: a.timeoutSec }, remoteRunBudgetMs(a.timeoutSec), { deleteDocumentExecutable: deps.deleteDocumentExecutable });
+  if (outcome.kind === 'unavailable') return RUN_PYTHON_MSG.noSandbox;
+  if (outcome.kind === 'lost') return RUN_PYTHON_MSG.remoteLost;
+  const { result } = outcome;
+  // The host ran in a ghost chat: this process owns the turn, so it settles the sandbox at turn end.
+  if (result.ghost) markGhostPythonTurn(chatId);
+  await attachRemoteImages(deps, result.images);
+  return result.text;
+}
+
+/** Inline images the host saved: their bytes are read back from generated_files, scoped to the caller. */
+async function attachRemoteImages(deps: RunPythonDeps, images: RemoteRunImage[]): Promise<void> {
+  for (const img of images.slice(0, RUN_PYTHON_MAX_OUTPUT_FILES)) {
+    if (img.mediaType !== 'image/png' && img.mediaType !== 'image/jpeg') continue;
+    const row: any = await prisma.generatedFile.findFirst({ where: { id: img.fileId, userId: deps.userId }, select: { data: true } }).catch(() => null);
+    if (row && typeof row.data === 'string' && row.data) deps.attachImage({ mediaType: img.mediaType, data: row.data, name: img.name, fileId: img.fileId });
+  }
+}
+
+/**
+ * The SANDBOX HOST's side of a remote call (chat-python-remote's responder):
+ * the same gates, then the run in this process's own Docker. Outputs are
+ * stored here through the tool executor's generated-file seam; images come
+ * back as ids. Never throws for an expected condition.
+ */
+export async function serveRemotePythonRun(req: { userId: string; chatId: string; args: Record<string, any>; deleteDocumentExecutable?: boolean }): Promise<RemoteRunResult> {
+  const images: RemoteRunImage[] = [];
+  let ghost = false;
+  const te: any = await import('./tool-executor');
+  const deps: RunPythonDeps = {
+    userId: req.userId,
+    chatId: req.chatId,
+    // eefc1c60: the ORIGINATING run's remedy flag, off the pyexec request —
+    // the refusal this host mints must be honest for the run that CALLED it.
+    deleteDocumentExecutable: req.deleteDocumentExecutable,
+    storeOutput: async (file) => {
+      if (typeof te.storeRunPythonOutput === 'function') {
+        return te.storeRunPythonOutput(req.userId, req.chatId, file, { deleteDocumentExecutable: req.deleteDocumentExecutable });
+      }
+      try {
+        const quotaErr = await te.generatedFileQuotaError(req.userId, file.bytes.length, {
+          newRow: true,
+          ...(req.deleteDocumentExecutable !== undefined ? { deleteDocumentExecutable: req.deleteDocumentExecutable } : {}),
+        });
+        if (quotaErr) return { ok: false as const, message: quotaErr };
+        const record = await te.createGeneratedFileRow({
+          userId: req.userId,
+          chatId: req.chatId,
+          filename: file.filename,
+          format: file.format,
+          mimeType: file.mimeType,
+          size: file.bytes.length,
+          data: file.bytes.toString('base64'),
+          textContent: file.textContent,
+        });
+        return { ok: true as const, id: record.id };
+      } catch (err: any) {
+        if (err?.code === 'owner_unresolved' || (typeof te.GeneratedFileOwnerError === 'function' && err instanceof te.GeneratedFileOwnerError)) {
+          return { ok: false as const, message: 'file storage is unavailable for this session (its account could not be resolved) — signing in again fixes it' };
+        }
+        return { ok: false as const, message: err?.message ?? 'failed to save generated file' };
+      }
+    },
+    attachImage: (img) => { images.push({ mediaType: img.mediaType, name: img.name, fileId: img.fileId }); },
+  };
+  const gate = await runPythonGate(req.args, deps);
+  if (!gate.ok) return { text: gate.message, ghost, images };
+  if (!(await chatPythonSandboxAvailable())) return { text: RUN_PYTHON_MSG.noSandbox, ghost, images };
+  const text = await withChatLock(req.chatId, () => runLocked(req.chatId, gate.value, deps, { markGhost: false, onGhost: () => { ghost = true; } }));
+  return { text, ghost, images };
+}
+
+/** Where a run's ghost-turn mark goes: this process (it owns the turn) or the requester (a remote call). */
+interface RunHostOptions { markGhost: boolean; onGhost?: () => void }
+
+async function runLocked(chatId: string, a: RunPythonArgs, deps: RunPythonDeps, host: RunHostOptions): Promise<string> {
   const ghost = await chatIsGhost(chatId);
-  // Resolve every input BEFORE touching the sandbox: a bad id costs nothing.
+  // Resolve every explicit input BEFORE touching the sandbox: a bad id costs nothing.
   const inputs: Array<{ name: string; bytes: Buffer }> = [];
   let budget = RUN_PYTHON_MAX_INPUT_BYTES;
   const taken = new Set<string>();
-  for (const ref of a.files) {
-    const r = await resolveRunPythonInput(deps.userId, chatId, ref, budget);
-    if (!r.ok) return `run_python: ${r.message} The code was NOT run.`;
-    budget -= r.bytes.length;
-    let name = sandboxFileName(r.filename, `file-${inputs.length + 1}`);
+  const resolvedRefs = new Set<string>(a.files.map((f) => f.toLowerCase()));
+  const addInput = (filename: string, bytes: Buffer) => {
+    let name = sandboxFileName(filename, `file-${inputs.length + 1}`);
     if (taken.has(name.toLowerCase())) {
       const dot = name.lastIndexOf('.');
       const stem = dot > 0 ? name.slice(0, dot) : name;
@@ -442,13 +578,60 @@ async function runLocked(chatId: string, a: RunPythonArgs, deps: RunPythonDeps):
       name = `${stem} (${n})${ext}`;
     }
     taken.add(name.toLowerCase());
-    inputs.push({ name, bytes: r.bytes });
+    inputs.push({ name, bytes });
+  };
+  for (const ref of a.files) {
+    const r = await resolveRunPythonInput(deps.userId, chatId, ref, budget);
+    if (!r.ok) return `run_python: ${r.message} The code was NOT run.`;
+    budget -= r.bytes.length;
+    addInput(r.filename, r.bytes);
+  }
+  // Auto-mount recent chat uploads (last 15 min) that weren't explicitly named
+  // in `files` so dropping an .xlsx/.csv/.pdf into chat works on the very first
+  // run_python call without a wasted missing-file roundtrip. Best-effort &
+  // fail-open: skips oversized/duplicate files and never aborts the run.
+  if (
+    chatId &&
+    inputs.length < RUN_PYTHON_MAX_INPUT_FILES &&
+    typeof (prisma.chatFile as any)?.findMany === 'function'
+  ) {
+    try {
+      if (await canReadChat(chatId, deps.userId)) {
+        const since = new Date(Date.now() - RUN_PYTHON_AUTO_MOUNT_WINDOW_MS);
+        const recent: Array<{ id: string; uploadId?: string | null; filename: string; sizeBytes: number }> = await (prisma.chatFile as any).findMany({
+          where: { chatId, createdAt: { gte: since } },
+          orderBy: { createdAt: 'desc' },
+          take: RUN_PYTHON_MAX_INPUT_FILES,
+          select: { id: true, uploadId: true, filename: true, sizeBytes: true },
+        });
+        let autoBudget = Math.min(budget, RUN_PYTHON_AUTO_MOUNT_MAX_BYTES);
+        for (const meta of recent) {
+          if (inputs.length >= RUN_PYTHON_MAX_INPUT_FILES) break;
+          const idLow = String(meta.id || '').toLowerCase();
+          const upLow = meta.uploadId ? String(meta.uploadId).toLowerCase() : '';
+          const safeLow = sandboxFileName(meta.filename, '').toLowerCase();
+          if (resolvedRefs.has(idLow) || (upLow && resolvedRefs.has(upLow)) || (safeLow && taken.has(safeLow))) continue;
+          if (!Number.isFinite(meta.sizeBytes) || meta.sizeBytes <= 0 || meta.sizeBytes > autoBudget) continue;
+          const row: any = await prisma.chatFile.findUnique({ where: { id: meta.id }, select: { data: true } }).catch(() => null);
+          if (!row?.data) continue;
+          const bytes = Buffer.from(row.data);
+          if (bytes.length > autoBudget) continue;
+          autoBudget -= bytes.length;
+          budget -= bytes.length;
+          resolvedRefs.add(idLow);
+          addInput(meta.filename, bytes);
+        }
+      }
+    } catch { /* best-effort auto-mount never fails the run */ }
   }
 
   const notes: string[] = [];
   let ensured = await ensureChatPythonContainer(chatId);
   if (!ensured.ok) return sandboxRefusal(ensured);
-  if (ghost) markGhostPythonTurn(chatId);
+  if (ghost) {
+    if (host.markGhost) markGhostPythonTurn(chatId);
+    host.onGhost?.();
+  }
 
   // One bounded retry when the container vanished under the call (reaped / removed): the code provably never ran.
   for (let attempt = 0; attempt < 2; attempt++) {

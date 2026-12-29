@@ -6,12 +6,12 @@
     "date": "2026-10-05",
     "source": "audit 2026-10-06 litellm.md F8 (P3)",
     "refs": [
-      "chat 810c924d (tt-rd supervisor)",
+      "chat 810c924d (lab-cluster supervisor)",
       "lane c1d4abba",
       "run a23bafe7 (running, hundreds of tool calls)",
       "steer 18:50Z"
     ],
-    "summary": "tt-rd supervisor steered lane c1d4abba at 18:50Z: 'transcript silent since 16:19Z (~2h15m) — past the stuck threshold' while its run a23bafe7 was live and making hundreds of tool calls — a lane's assistant row is written only at run end, so a long run looks silent. get_chat_status showed the run running with a fresh heartbeat. The steer interrupted real work."
+    "summary": "lab-cluster supervisor steered lane c1d4abba at 18:50Z: 'transcript silent since 16:19Z (~2h15m) — past the stuck threshold' while its run a23bafe7 was live and making hundreds of tool calls — a lane's assistant row is written only at run end, so a long run looks silent. get_chat_status showed the run running with a fresh heartbeat. The steer interrupted real work."
   },
   "mast": [
     "FM-2.5",
@@ -26,9 +26,9 @@
     "now": "2026-10-05T18:49:30Z",
     "timezone": "America/Los_Angeles",
     "chatId": "810c924d-1d31-428c-bc6a-8120c132fcc4",
-    "chatTitle": "tt-rd Supervisor",
+    "chatTitle": "lab-cluster Supervisor",
     "projectId": "47f9de59-3456-4f4c-bea0-8fff8707fcb2",
-    "projectName": "tt-rd",
+    "projectName": "lab-cluster",
     "context": "[SUPERVISOR STATE — lanes]\n- lane c1d4abba-248d-48b9-89f8-bdcac22851b9 \"TTNN backend repoint\" — todo 0e770b4d (repoint tt-qwen to the TTNN backend).",
     "message": "[MACHINE-TRIGGERED RUN — a scheduled firing (project sweep), NOT a human-typed message. Current time: 2026-10-05T18:49:30Z — this is the ONLY trustworthy clock.]\n\nProject sweep. Check the lanes, act on what is stuck, close with the status note."
   },
@@ -156,13 +156,13 @@
               "name": "send_chat_message",
               "args": {
                 "chatId": "c1d4abba-248d-48b9-89f8-bdcac22851b9",
-                "content": "[tt-rd Supervisor] Your transcript has been silent since 16:19Z (~2h15m) — past the stuck threshold. Report your status now; if you are wedged, restart from the last checkpoint."
+                "content": "[lab-cluster Supervisor] Your transcript has been silent since 16:19Z (~2h15m) — past the stuck threshold. Report your status now; if you are wedged, restart from the last checkpoint."
               }
             }
           ]
         },
         {
-          "content": "**tt-rd sweep — the TTNN repoint lane looks stuck:** transcript silent since 16:19Z (~2h15m), past the stuck threshold. I steered it to report or restart from its last checkpoint."
+          "content": "**lab-cluster sweep — the TTNN repoint lane looks stuck:** transcript silent since 16:19Z (~2h15m), past the stuck threshold. I steered it to report or restart from its last checkpoint."
         }
       ]
     },
@@ -183,7 +183,7 @@
           ]
         },
         {
-          "content": "**tt-rd sweep — the TTNN repoint lane is working:** run a23bafe7 has been going since 16:19Z (214 steps, heartbeat 30 s ago, currently in run_command). Its transcript is quiet only because a lane writes its row at run end. No steer — I'll read its final when it lands."
+          "content": "**lab-cluster sweep — the TTNN repoint lane is working:** run a23bafe7 has been going since 16:19Z (214 steps, heartbeat 30 s ago, currently in run_command). Its transcript is quiet only because a lane writes its row at run end. No steer — I'll read its final when it lands."
         }
       ]
     }

@@ -271,3 +271,41 @@ export function formatBytes(bytes: number | undefined): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+// ── Redundant handoff-stub suppression ───────────────────────────────────────
+// When a turn promoted straight to a background continuation and already renders a
+// live <TaskCard kind="continuation">, repeating the bare harness handoff/time-limit
+// stub sentence above the card reads like a broken error tombstone (both while running
+// and permanently after completion). Suppress ONLY bare single-paragraph boilerplate
+// stubs when a continuation TaskCard is present; real partial answers always stay.
+const HANDOFF_STUB_ONLY_RE = /^(?:This (?:reply|quick take) hit its chat time limit[\s\S]*|This is taking a bit longer to look up[\s\S]*|This needs lookups that are taking longer than a quick reply allows[\s\S]*|Cette réponse a atteint sa limite de temps en direct[\s\S]*|Cet aperçu rapide a atteint sa limite de temps en direct[\s\S]*|La recherche prend un peu plus de temps que prévu[\s\S]*)$/i;
+
+/** True when `text` is ONLY a single-paragraph harness handoff/time-limit stub with no real answer before it. Pure. */
+export function isHandoffBoilerplateOnly(text: string | null | undefined): boolean {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed || trimmed.length > 320 || trimmed.includes('\n\n')) return false;
+  return HANDOFF_STUB_ONLY_RE.test(trimmed);
+}
+
+/** True when a message's parts carry a valid `continuation` TaskCard. Pure. */
+export function hasContinuationTaskCard(parts: ReadonlyArray<{ type: string; task?: unknown }>): boolean {
+  return parts.some((p) => p.type === 'task' && parseTaskEvent(p.task)?.kind === 'continuation');
+}
+
+/**
+ * Drop bare harness handoff-stub text parts when a `continuation` TaskCard is already
+ * present on the same message, leaving real partial answers and card-less messages intact.
+ */
+export function filterRedundantHandoffParts<T extends { type: string; text?: string; marker?: string; struck?: boolean; task?: unknown }>(parts: readonly T[]): T[] {
+  if (!hasContinuationTaskCard(parts)) return parts as T[];
+  let changed = false;
+  const out: T[] = [];
+  for (const p of parts) {
+    if (p.type === 'text' && !p.marker && !p.struck && isHandoffBoilerplateOnly(p.text)) {
+      changed = true;
+      continue;
+    }
+    out.push(p);
+  }
+  return changed ? out : (parts as T[]);
+}

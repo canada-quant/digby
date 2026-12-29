@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import { toast } from 'sonner';
-import { ArrowLeft, Loader2, Zap } from 'lucide-react';
+import { ArrowLeft, Brain, Clock, FileText, Folder, GitPullRequest, Loader2, Sparkles, Wrench, Zap, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BrandLogo } from '@/components/ui/custom/BrandLogo';
 import { useBranding } from '@/app/branding/BrandingProvider';
@@ -35,14 +35,14 @@ type Tab = 'login' | 'signup';
  * features on a login page.
  */
 // SEC-8: the card copy lives in the auth catalog (lib/i18n/catalogs/*/auth.ts).
-const LOGIN_FEATURES: { icon: string; title: MessageKey<'auth'>; desc: MessageKey<'auth'>; wide?: boolean }[] = [
-  { icon: '🧠', title: 'featureCouncilTitle', desc: 'featureCouncilDesc' },
-  { icon: '🎭', title: 'featureMemoryTitle', desc: 'featureMemoryDesc' },
-  { icon: '📋', title: 'featureCanvasTitle', desc: 'featureCanvasDesc' },
-  { icon: '📁', title: 'featureProjectsTitle', desc: 'featureProjectsDesc' },
-  { icon: '🚀', title: 'featureCodingTitle', desc: 'featureCodingDesc' },
-  { icon: '⏰', title: 'featureFleetTitle', desc: 'featureFleetDesc' },
-  { icon: '🛠️', title: 'featureToolsTitle', wide: true, desc: 'featureToolsDesc' },
+const LOGIN_FEATURES: { icon: LucideIcon; title: MessageKey<'auth'>; desc: MessageKey<'auth'>; wide?: boolean }[] = [
+  { icon: Sparkles, title: 'featureCouncilTitle', desc: 'featureCouncilDesc' },
+  { icon: Brain, title: 'featureMemoryTitle', desc: 'featureMemoryDesc' },
+  { icon: FileText, title: 'featureCanvasTitle', desc: 'featureCanvasDesc' },
+  { icon: Folder, title: 'featureProjectsTitle', desc: 'featureProjectsDesc' },
+  { icon: GitPullRequest, title: 'featureCodingTitle', desc: 'featureCodingDesc' },
+  { icon: Clock, title: 'featureFleetTitle', desc: 'featureFleetDesc' },
+  { icon: Wrench, title: 'featureToolsTitle', wide: true, desc: 'featureToolsDesc' },
 ];
 
 function LoginContent() {
@@ -233,33 +233,33 @@ function LoginContent() {
         </div>
 
         <div className="relative z-10 flex-1 min-h-0 overflow-y-auto">
-        <div className="flex min-h-full flex-col items-center justify-center p-12">
+        <div className="flex min-h-full flex-col items-center justify-center px-10 pt-10 pb-24">
         <div className="max-w-md text-center">
           {/* Logo */}
-          <div className="size-24 rounded-3xl overflow-hidden mx-auto mb-8 shadow-2xl border border-white/30">
-            <BrandLogo size={96} priority className="w-full h-full object-cover" />
+          <div className="size-20 rounded-2xl overflow-hidden mx-auto mb-5 shadow-2xl border border-white/25">
+            <BrandLogo size={80} priority className="w-full h-full object-cover" />
           </div>
 
-          <h1 className="font-serif text-[44px] font-normal tracking-[-0.015em] mb-3">{branding.name}</h1>
-          <p className="text-xl text-white/80 mb-2 leading-relaxed">
+          <h1 className="font-serif text-[40px] font-normal tracking-[-0.015em] mb-2">{branding.name}</h1>
+          <p className="text-lg text-white/85 mb-2 leading-relaxed">
             {branding.tagline}
           </p>
-          <p className="text-sm text-white/60 mb-8 leading-relaxed">
+          <p className="text-sm text-white/60 mb-6 leading-relaxed">
             {t('panelPitch')}
           </p>
 
-          <Separator className="bg-white/20 mb-8" />
+          <Separator className="bg-white/15 mb-6" />
 
           {/* Feature highlights */}
           <div className="grid grid-cols-2 gap-3 text-left">
-            {LOGIN_FEATURES.map(({ icon, title, desc, wide }) => (
+            {LOGIN_FEATURES.map(({ icon: Icon, title, desc, wide }) => (
               <div
                 key={title}
                 className={`rounded-xl bg-white/5 border border-white/10 p-3${wide ? ' col-span-2' : ''}`}
               >
-                <div className="flex items-center gap-2 mb-1.5">
-                  <span className="text-xl flex-shrink-0" aria-hidden>{icon}</span>
-                  <p className="font-semibold text-white text-sm leading-tight">{t(title)}</p>
+                <div className="flex items-center gap-2 mb-1">
+                  <Icon className="size-4 shrink-0 text-white/80" aria-hidden />
+                  <p className="font-semibold text-white text-[13px] leading-tight tracking-[-0.01em] whitespace-nowrap">{t(title)}</p>
                 </div>
                 <p className="text-xs text-white/70 leading-relaxed">{t(desc)}</p>
               </div>
@@ -272,7 +272,7 @@ function LoginContent() {
               licensed" (false — the repo is AGPL-3.0) and named digby.ai on
               every self-host, where it is both wrong and not the operator's
               claim to make. It now states only what is true of ANY instance. */}
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-white/50">
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-white/55">
             <span>{t('trustSelfHost')}</span>
             <span aria-hidden>·</span>
             <span>{t('trustModels')}</span>

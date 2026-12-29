@@ -4448,3 +4448,68 @@ describe('framework surface guards (ticket 9471d338)', () => {
     expect(tree.owned.find((p: any) => p.id === FW)).toBeUndefined();
   });
 });
+
+describe('filterStaleOrphanChats (defensive 0-message orphan filter)', () => {
+  const NOW = Date.parse('2026-12-26T12:00:00Z');
+  const STALE = new Date(NOW - 15 * 60 * 1000).toISOString();
+  const FRESH = new Date(NOW - 2 * 60 * 1000).toISOString();
+
+  beforeEach(() => {
+    (mockPrisma as any).chatFile = { findMany: jest.fn().mockResolvedValue([]) };
+    mockPrisma.chatSchedule.findMany.mockReset().mockResolvedValue([]);
+    mockPrisma.chatCodingState.findMany.mockReset().mockResolvedValue([]);
+  });
+
+  it('hides only stale (>10m) 0-message plain chats with zero files, zero schedules, no coding state, and no active run', async () => {
+    (mockPrisma as any).chatFile.findMany.mockResolvedValueOnce([{ chatId: 'c-with-file' }]);
+    mockPrisma.chatSchedule.findMany.mockResolvedValueOnce([{ sessionId: 'c-with-sched' }]);
+    mockPrisma.chatCodingState.findMany.mockResolvedValueOnce([{ id: 'c-coding-row' }]);
+
+    const rows = [
+      { id: 'c-orphan', messageCount: 0, updatedAt: STALE, running: false, isSupervisor: false, isProjectSupervisor: false, hasWorkspaceState: false },
+      { id: 'c-fresh', messageCount: 0, updatedAt: FRESH, running: false, isSupervisor: false, isProjectSupervisor: false, hasWorkspaceState: false },
+      { id: 'c-has-msg', messageCount: 1, updatedAt: STALE, running: false, isSupervisor: false, isProjectSupervisor: false, hasWorkspaceState: false },
+      { id: 'c-running', messageCount: 0, updatedAt: STALE, running: true, isSupervisor: false, isProjectSupervisor: false, hasWorkspaceState: false },
+      { id: 'c-sup', messageCount: 0, updatedAt: STALE, running: false, isSupervisor: true, isProjectSupervisor: false, hasWorkspaceState: false },
+      { id: 'c-projsup', messageCount: 0, updatedAt: STALE, running: false, isSupervisor: false, isProjectSupervisor: true, hasWorkspaceState: false },
+      { id: 'c-workspace', messageCount: 0, updatedAt: STALE, running: false, isSupervisor: false, isProjectSupervisor: false, hasWorkspaceState: true },
+      { id: 'c-with-file', messageCount: 0, updatedAt: STALE, running: false, isSupervisor: false, isProjectSupervisor: false, hasWorkspaceState: false },
+      { id: 'c-with-sched', messageCount: 0, updatedAt: STALE, running: false, isSupervisor: false, isProjectSupervisor: false, hasWorkspaceState: false },
+      { id: 'c-coding-row', messageCount: 0, updatedAt: STALE, running: false, isSupervisor: false, isProjectSupervisor: false, hasWorkspaceState: false },
+    ];
+
+    const kept = await platform.filterStaleOrphanChats(rows, { nowMs: NOW });
+    const ids = kept.map((r) => r.id);
+    expect(ids).not.toContain('c-orphan');
+    expect(ids).toEqual([
+      'c-fresh',
+      'c-has-msg',
+      'c-running',
+      'c-sup',
+      'c-projsup',
+      'c-workspace',
+      'c-with-file',
+      'c-with-sched',
+      'c-coding-row',
+    ]);
+
+    // Schema regression pin: ChatSchedule uses `sessionId` (never `chatId`).
+    const candidateIds = ['c-orphan', 'c-with-file', 'c-with-sched', 'c-coding-row'];
+    expect(mockPrisma.chatSchedule.findMany).toHaveBeenCalledTimes(1);
+    const schedQuery = mockPrisma.chatSchedule.findMany.mock.calls[0][0];
+    expect(schedQuery).toEqual({
+      where: { sessionId: { in: candidateIds } },
+      select: { sessionId: true },
+    });
+    expect(schedQuery.where).not.toHaveProperty('chatId');
+    expect(schedQuery.select).not.toHaveProperty('chatId');
+    expect((mockPrisma as any).chatFile.findMany).toHaveBeenCalledWith({
+      where: { chatId: { in: candidateIds } },
+      select: { chatId: true },
+    });
+    expect(mockPrisma.chatCodingState.findMany).toHaveBeenCalledWith({
+      where: { id: { in: candidateIds } },
+      select: { id: true },
+    });
+  });
+});

@@ -29,6 +29,7 @@
 import axios from 'axios';
 import logger from '../../../../utils/logger';
 import type { InboundMessage } from '../inbound.types';
+import { discordGatewayConfig, discordGatewayReply } from './discord-gateway';
 import { splitForChannel } from './slack';
 
 export const DISCORD_API = 'https://discord.com/api/v10';
@@ -151,11 +152,14 @@ export const DISCORD_USAGE = 'Use /digby prompt:<your question>, or /digby pair:
 
 const noPings = { parse: [] as string[] };
 
-/** Edit the deferred response, then follow up for the overflow. Falls back to the bot (discord-mcp) once the token is past its 15 minutes. */
+/** Edit the deferred response, then follow up for the overflow. Falls back to the Gateway bot token or discord-mcp once the token is past its 15 minutes (or for Gateway-origin messages). */
 export async function discordReply(
-  target: { applicationId: string; interactionToken: string; channelId: string; tokenExpiresAt: number },
+  target: { applicationId: string; interactionToken: string; channelId: string; tokenExpiresAt: number; gatewayMode?: boolean; messageId?: string },
   text: string,
 ): Promise<boolean> {
+  if (target.gatewayMode) {
+    return discordGatewayReply({ channelId: target.channelId, messageId: target.messageId }, text);
+  }
   const chunks = splitForChannel(String(text ?? ''), DISCORD_CHUNK);
   if (Date.now() < target.tokenExpiresAt - 5_000 && target.interactionToken) {
     const hook = `${DISCORD_API}/webhooks/${encodeURIComponent(target.applicationId)}/${encodeURIComponent(target.interactionToken)}`;
@@ -168,6 +172,10 @@ export async function discordReply(
     } catch (err: any) {
       logger.warn(`inbound discord: interaction follow-up failed (${err?.response?.status ?? err?.message ?? err}) — trying the bot`);
     }
+  }
+  if (discordGatewayConfig().botToken) {
+    const ok = await discordGatewayReply({ channelId: target.channelId, messageId: target.messageId }, text);
+    if (ok) return true;
   }
   try {
     const { sendMessage } = await import('../../discord/discord-mcp');
