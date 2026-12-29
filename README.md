@@ -2,9 +2,9 @@
 
 > Open, sovereign, model-agnostic agentic harness & multi-agent orchestration runtime.
 
-**Digby AI** is a full-stack agentic harness — not just a chat UI. It combines **isolated autonomous coding workspaces**, **durable Fleet & Project Supervisors**, **25 live-swappable model seats** (`MODEL_PROFILE=sovereign` by default), **full protocol interoperability** (OpenAI `/v1`, **MCP 2026**, **A2A v0.3**, **ACP v1**), and **enterprise governance** (SSO/SCIM/LDAP, RBAC, spend caps, fail-closed DLP, ACL-aware Work Sync) across Web/PWA, Terminal CLI, Zed/JetBrains, macOS, Windows, and iOS/Android.
+**Digby AI** is a full-stack agentic harness — not just a chat UI. It combines **isolated autonomous coding workspaces**, **durable Fleet & Project Supervisors**, **21 active live-swappable model seats** (`MODEL_PROFILE=sovereign` by default), **full protocol interoperability** (OpenAI `/v1`, **MCP 2026**, **A2A v0.3**, **ACP v1**), and **enterprise governance** (SSO/SCIM/LDAP, RBAC, spend caps, fail-closed DLP, ACL-aware Work Sync) across Web/PWA, Terminal CLI, Zed/JetBrains, macOS, Windows, and iOS/Android.
 
-> **Model-agnostic by design.** No model or vendor is hard-wired. Run 100% locally on **a single chat model** (Ollama, vLLM, LM Studio, LiteLLM — embeddings and rerankers are optional via PostgreSQL GIN full-text search + PageIndex-style document outlines) or compose a multi-model fleet across 25 admin-assignable seats live in **Account → Admin → Models & endpoints** or the guided `/setup` wizard. With **`MODEL_PROFILE=sovereign`** (default for new self-host and Digby Lite installs), outbound calls to hosted model APIs are blocked at boot so every inference stays on infrastructure you control — see [`docs/SELF_HOST.md § Sovereign profile`](docs/SELF_HOST.md#sovereign-profile-the-default-for-new-installs).
+> **Model-agnostic by design.** No model or vendor is hard-wired. Run 100% locally on **a single chat model** (Ollama, vLLM, LM Studio, LiteLLM — embeddings and rerankers are optional via PostgreSQL GIN full-text search + PageIndex-style document outlines) or compose a multi-model fleet across 21 active admin-assignable seats live in **Account → Admin → Models & endpoints** or the guided `/setup` wizard. With **`MODEL_PROFILE=sovereign`** (default for new self-host and Digby Lite installs), outbound calls to hosted model APIs are blocked at boot so every inference stays on infrastructure you control — see [`docs/SELF_HOST.md § Sovereign profile`](docs/SELF_HOST.md#sovereign-profile-the-default-for-new-installs).
 
 Live cloud edition: **[digby.ai](https://digby.ai)**
 
@@ -24,7 +24,7 @@ Most open-source AI projects are either thin chat wrappers or single-agent CLI s
 |---|---|
 | **Autonomous Coding (`Digby Code`)** | Isolated per-session git worktrees + Docker / Kubernetes / SSH / local OS-sandboxed workspaces (Linux `bwrap`, macOS Seatbelt `sandbox-exec`), durable checkpointed background runs, specialized subagent roles (`.digby/roles/`), receipt-verified completion & cheapest-first `typecheck → lint → test` verify loop, `/rewind` filesystem checkpoints, opt-in `.digby/hooks.json` lifecycle hooks, and native **ACP v1** (`digby acp`) for Zed and JetBrains. |
 | **Fleet & Project Supervisors** | Multi-agent supervision with wildcard event hooks, cron & `deltaGate` schedules, async **Management Inbox** + human-in-the-loop approval/Q&A cards, direct agent-to-agent messaging, and an automated **Feedback → Triage → Child Coding Lane → Verified PR** loop. |
-| **25-Seat Model-Agnostic Control Plane** | Hot-swap any of 25 named seats live without restarting; automatic prompt caching (`cache_control` + `prompt_cache_key`), BM25 lazy MCP tool discovery (`load_tools` keeping 50–200+ connected tools lean), autonomous **Checker models** pool (`consult_checkers`), 1-step parallel **Deep Research** (`Dig deeper`), and zero-embedding single-model fallback. |
+| **21-Seat Model-Agnostic Control Plane** | Hot-swap any of 21 active named seats live without restarting; automatic prompt caching (`cache_control` + `prompt_cache_key`), BM25 lazy MCP tool discovery (`load_tools` keeping 50–200+ connected tools lean), autonomous **Checker models** pool (`consult_checkers`), 1-step parallel **Deep Research** (`Dig deeper`), and zero-embedding single-model fallback. |
 | **Open Protocol Gateway** | OpenAI-compatible `/v1/chat/completions`, `/v1/responses` & `/v1/models` gateway (route Cursor, Cline, Continue, or Python/Node SDKs through Digby's SSO/RBAC/audit trail), full **MCP 2026** client & server parity (`tools`, `resources`, `prompts`, `elicitation`, sandboxed `ui://` Apps, OAuth 2.1), external **A2A v0.3** (`/.well-known/agent-card.json`, `POST /a2a`), and native **n8n**, **Activepieces**, & **Node-RED** bridges. |
 | **Enterprise Governance & Knowledge** | ACL-aware **Work Sync** across Google Drive, Microsoft 365/SharePoint, **Jira, Confluence, Notion, and Linear**; indirect prompt-injection defense on untrusted tool/MCP outputs; org/team/member daily & monthly USD hard spend caps + CSV/JSON chargeback; fail-closed PII/secret egress DLP (`/v1/*` & `/a2a`); SAML 2.0 / OIDC SSO, SCIM 2.0, LDAPS, SIEM audit export, and air-gap Compose + Helm bundles. |
 | **Every Surface (Web, CLI, Desktop, Mobile)** | Answer-first streaming Web/PWA with side-panel **Canvas** (self-hosted sandboxed HTML + React/JSX live preview, revisions, `< 1 / 2 >` message branching), `@digby/cli` terminal REPL, native macOS & Windows apps with runtime **Change Server URL** switching (no rebuild needed for self-hosters), native Expo mobile app, browser & unattended desktop automation, and full-duplex realtime voice. |
@@ -76,7 +76,6 @@ Run the exact same harness against **your own local or cloud model seats** with 
 ### Supervisors, Fleet Orchestration & Async Workflows
 - **🛰️ Fleet & Project Supervisors** — A steerable **Fleet Supervisor** monitors chats and coding sessions via wildcard event hooks and periodic sweeps, while **Project Supervisors** oversee individual projects — spawning ephemeral child coding lanes, triaging tickets, and migrating externally blocked watches to lightweight `deltaGate` schedules
 - **📥 Async Q&A, Approvals & Management Inbox** — Runs needing human input raise inline confirmation/question cards or park decisions in `/digby/management` with web push notifications ([`docs/APPROVALS.md`](docs/APPROVALS.md)); agents also coordinate directly via agent-to-agent messaging
-- **🧮 Typed Decision Gate** — Optional dedicated **Decision gate** seat for structured harness judgments (routing, wake gating, verification) with automatic fail-open to deterministic rules
 - **🔁 Feedback → Shipped Code** — Users and agents file deduplicated bug reports and feature requests into a shared triage queue that supervisors can dispatch to child coding sessions
 
 ### Adaptive Multi-Model Chat, Memory & Knowledge
@@ -94,15 +93,15 @@ Run the exact same harness against **your own local or cloud model seats** with 
 
 ---
 
-## 🎛️ Model-Agnostic Architecture (25 Configurable Seats)
+## 🎛️ Model-Agnostic Architecture (21 Active Configurable Seats)
 
 Digby never hard-wires a model to a feature. Every inference call in the platform routes through a **named seat** in a single registry (`backend/src/modules/digby/model-endpoints/model-roles.service.ts`), editable live in **Account → Admin → Models & endpoints → Model roles** without rebuilding or restarting.
 
 | Domain | Seats | Purpose |
 |---|---|---|
-| **Chat & Research** | `chat_orchestrator`, `chat_quick`, `double_checker`, `triple_checker`, `kids` | Primary lead & synthesizer, fast lookup lane, autonomous Checker models pool / Deep Research researchers, and child-safe chats |
-| **Supervision & Routing** | `supervisor`, `project_supervisor`, `decision` | Fleet-wide and per-project supervisor chats, plus typed harness decision gating (fails open to deterministic rules when unset) |
-| **Coding & Workers** | `coding_default`, `coding_helper`, `coding_reviewer`, `coding_architect`, `coding_explorer` | Default coding session seat, fast helper/verifier/digest tier, independent reviewer worker, planner/architect worker, and explorer/researcher worker |
+| **Chat, Coding Lead & Research** | `chat_orchestrator`, `chat_quick`, `kids` (+ Checker models pool) | Unified primary lead for chats & coding workspaces, fast lookup lane, autonomous Checker models pool / Deep Research researchers (legacy `double_checker` / `triple_checker` kept as deprecated fallback seats), and child-safe chats |
+| **Supervision** | `supervisor`, `project_supervisor` | Fleet-wide and per-project supervisor chats |
+| **Coding Workers** | `coding_helper`, `coding_reviewer`, `coding_architect`, `coding_explorer` | Fast helper/verifier/digest tier, independent reviewer worker, planner/architect worker, and explorer/researcher worker (legacy `coding_default` inherits `chat_orchestrator` automatically when unset) |
 | **Retrieval & Utility** | `utility`, `embeddings`, `rerank` | Background titles, follow-ups, and memory extraction; optional 1536-dim RAG/memory embeddings; optional search/memory reranking (RRF fallback) |
 | **Vision, Browser & Desktop** | `vision_describe`, `pdf_ocr`, `browser_agent`, `computer_vision`, `grounding` | Image description for text-only peers, layout-preserving PDF OCR, autonomous browser agent, desktop screenshot reasoning, and UI element grounding |
 | **Voice & Media** | `asr`, `tts`, `image_generate`, `video_generate` | Speech-to-text (bundled local STT or seat), text-to-speech, image generation, and video generation |
@@ -117,7 +116,7 @@ Digby never hard-wires a model to a feature. Every inference call in the platfor
 
 ## 📦 Editions — Self-Hosted and Cloud
 
-**Two editions, one core.** The distinction is **who operates it**, not which features are unlocked: both run the same agentic harness, the same 25 admin-assignable model seats, and the same configurable-branding core.
+**Two editions, one core.** The distinction is **who operates it**, not which features are unlocked: both run the same agentic harness, the same 21 active admin-assignable model seats, and the same configurable-branding core.
 
 | | **Self-Hosted** (open source) | **Cloud** (hosted) |
 |---|---|---|

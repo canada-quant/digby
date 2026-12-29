@@ -3050,29 +3050,6 @@ export interface ApiCostModelRow {
   /** true for custom Edge endpoints ('<label>:<modelId>') — tokens real, dollars at generic list price */
   custom: boolean;
   listCostUsd: number;
-  /** 2026-09-28: 'decision' = the decision gate's own calls (Jev / Laya / the DeepSeek readout), pivoted
-   *  apart from the chat / coding rows of the same vendor and priced by the decision price table. */
-  profile?: 'decision';
-  /** decision rows: where the $ came from — 'list' | 'env' | 'registry' | 'self_hosted' | 'unpriced'. */
-  priceSource?: string;
-  /** decision rows: true when the $ is 0 because nothing prices it (self-hosted / unpriced) — the panel says so. */
-  unpriced?: boolean;
-  priceNote?: string;
-}
-
-/** The API-costs "Decision gate" block (GET /admin/api-costs → decisionGate; 2026-09-28). */
-export interface DecisionGateCostBlock {
-  windowDays: number;
-  since: string;
-  totals: { calls: number; pricedCalls: number; memoHits: number; inputTokens: number; usd: number };
-  byBackend: Array<{ backend: string; model: string | null; calls: number; pricedCalls: number; inputTokens: number; usd: number; p50Ms: number | null; priceSource: string | null; unpriced: boolean }>;
-  byPurpose: Array<{ purpose: string; calls: number; pricedCalls: number; inputTokens: number; usd: number; p50Ms: number | null }>;
-  replaced: Array<{ purpose: string; unit: string; avoided: number; meanRunUsd: number | null; runsSampled: number; estimateUsd: number | null; basis: string }>;
-  pricing: {
-    typesafe: { usdPerMTokIn: number; usdPerMTokOut: number; source: string; note: string; url: string };
-    envIn: string;
-    envOut: string;
-  };
 }
 
 export interface ApiCostUserRow {
@@ -3090,12 +3067,10 @@ export interface ApiCostData {
   spendRecordedSince: string;
   /** recorded spend (Σ run_spend) — the authoritative total */
   totalSpendUsd: number;
-  surfaceSpend: { coding: number; chat: number; chatResearch: number; decision?: number };
-  triggerSpend: { user: number; machine: number; schedule: number; hook: number; decision?: number };
+  surfaceSpend: { coding: number; chat: number; chatResearch: number };
+  triggerSpend: { user: number; machine: number; schedule: number; hook: number };
   models: ApiCostModelRow[];
   perUser: ApiCostUserRow[];
-  /** 2026-09-28: the decision gate's own spend (null when the backend could not read it; absent on an older backend). */
-  decisionGate?: DecisionGateCostBlock | null;
   /** Seats govern sessions (2026-09-28): what GOVERNED each coding run's model in the spend window
    *  (run_spend meta.modelSource — explicit | project | preference | seat | stamp; 'unstamped' =
    *  rows older than the change). Absent on a pre-change backend. */

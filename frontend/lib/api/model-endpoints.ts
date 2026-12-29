@@ -11,8 +11,8 @@ import apiClient, { API_TIMEOUT_MS } from '../api-client';
 /** What a registry model IS (2026-09-27). Only 'chat' models are selectable for
  *  the chat / agent / coding seats — "coding is a seat choice, not a model
  *  capability" (owner). Mirrors backend EndpointModelKind. */
-export type EndpointModelKind = 'chat' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'image' | 'video' | 'decision';
-export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'video', 'decision'];
+export type EndpointModelKind = 'chat' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'image' | 'video';
+export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'video'];
 /** Provider family behind a custom endpoint (drives the default tool cap: openai → 128). */
 export type ProviderClass = 'openai' | 'anthropic' | 'google' | 'moonshot' | 'deepseek' | 'zai' | 'dashscope' | 'other';
 export const PROVIDER_CLASSES: readonly ProviderClass[] = ['openai', 'anthropic', 'google', 'moonshot', 'deepseek', 'zai', 'dashscope', 'other'];
@@ -24,12 +24,8 @@ export const REASONING_EFFORT_SUPPORTS: readonly ReasoningEffortSupport[] = ['su
 /** The capability-detection suite (backend capability-detect.ts), one result row each. */
 export type DetectCapability =
   | 'chat_stream' | 'tool_calling' | 'max_tools' | 'reasoning_effort' | 'thinking_default'
-  | 'vision' | 'embeddings' | 'rerank' | 'typed_decisions' | 'image_generation' | 'video_generation' | 'context_window'
-  /** 2026-09-28: the ONLY probe a typed-decision model gets (the same call Verify makes) — chat
-   *  capabilities are not applicable to it and are never probed. */
-  | 'decision';
+  | 'vision' | 'embeddings' | 'rerank' | 'image_generation' | 'video_generation' | 'context_window';
 export const DETECT_CAPABILITY_LABELS: Record<DetectCapability, string> = {
-  decision: 'Typed decision (the Verify probe)',
   chat_stream: 'Chat streaming (JSON chunks vs raw text)',
   tool_calling: 'Tool calling',
   max_tools: 'Max tools per request',
@@ -38,7 +34,6 @@ export const DETECT_CAPABILITY_LABELS: Record<DetectCapability, string> = {
   vision: 'Vision (image input)',
   embeddings: 'Embeddings (dims)',
   rerank: 'Rerank (/rerank)',
-  typed_decisions: 'Typed decisions (questions body)',
   image_generation: 'Image generation',
   video_generation: 'Video generation',
   context_window: 'Context window (tokens)',
@@ -105,9 +100,8 @@ export interface RegisterFrontierProviderResult {
  *  endpoint that carries no per-model cap (a proxy fronting one provider family). */
 export interface EndpointSettings {
   maxTools?: number;
-  /** 2026-09-28 (decision-gate spend rows): endpoint-wide price, USD per 1M
-   *  input / output tokens, for every model without its own. Unset = $0 badged
-   *  "self-hosted" in Account → Admin → API costs. */
+  /** Endpoint-wide price, USD per 1M input / output tokens, for every model
+   *  without its own override. */
   usdPerMTokIn?: number;
   usdPerMTokOut?: number;
   /** 2026-11-30: allowlisted server env var holding a frontier vendor API key. */
@@ -135,8 +129,8 @@ export interface EndpointModel {
   reasoningEffort?: ReasoningEffortSupport;
   /** Provider family behind the endpoint (admin override of the id heuristic). */
   providerClass?: ProviderClass;
-  /** What the model is. Unset = derived (legacy [coding] / [image] / [typed
-   *  decisions] flags, then the last detection, then an id heuristic, else chat). */
+  /** What the model is. Unset = derived (legacy [coding] / [image] / [video]
+   *  flags, then the last detection, then an id heuristic, else chat). */
   kind?: EndpointModelKind;
   /** Context window in TOKENS (from /models metadata when published). */
   contextWindow?: number;
@@ -180,29 +174,10 @@ export interface EndpointModel {
   /** 'off' = Digby sends the thinking-disable directive on every call — for
    *  default-thinking models (Qwen3…) on the non-streaming Helper/Utility seats. */
   thinking?: 'default' | 'off';
-  /** Decision backends (2026-09-26): the admin ASSERTS this model's server
-   *  returns calibrated probabilities (TypeSafe Jev, JevK5 with its server-side
-   *  temperature). Unset = uncalibrated until the readiness job fits a
-   *  temperature for it, so an act purpose it answers is downgraded to shadow
-   *  (Laya ships over-confident — leave it unset). */
-  calibrated?: boolean;
-  /** Decision backends (2026-09-26): the gate truncates the STATE to this many
-   *  characters before calling the model and stamps meta.stateTruncated (Laya's
-   *  512-token context ≈ 1,200 chars; JevK5 / openjev / NeoHorse take 16k tokens;
-   *  Laya behind LiteLLM cuts at 1,024 input tokens — set ≈ 3,800). */
-  maxStateChars?: number;
-  /** 2026-09-28 (decision-gate spend rows): what THIS model bills at, USD per
-   *  1M input / output tokens (0 = free). Unset = the endpoint's settings price,
-   *  else $0 badged "self-hosted" in API costs — never a silent list-price guess. */
+  /** Per-model price override, USD per 1M input / output tokens (0 = free).
+   *  Unset = the endpoint's settings price. */
   usdPerMTokIn?: number;
   usdPerMTokOut?: number;
-  /** THIS model on an OpenAI-compatible endpoint is a
-   *  TYPED-DECISION model served through /chat/completions (e.g. a LiteLLM
-   *  gateway fronting a typed-decision model). The decision gate
-   *  then calls it with the systemone_chat transport (questions in the body, the
-   *  JSON answers envelope in the message content) instead of the logprob
-   *  readout, which that proxy refuses. Never flag a chat model. */
-  decision?: 'systemone_chat';
   /** 2026-10-06 (f90 follow-up): RETIRED — listed for provenance, never served
    *  (the gateway route was torn down; every call 400s "Invalid model name").
    *  The spec stops resolving (seats fall back to their built-in and badge
@@ -244,7 +219,6 @@ const KIND_ID_HEURISTICS: Array<[RegExp, EndpointModelKind]> = [
   // Public c8f80ec / #57: video ids BEFORE the image rule (both carry `wan2`).
   [/t2v|i2v|text-to-video|image-to-video|cogvideo|\bveo\b|\bsora\b|kling|vidu|hunyuan-video|wan2\.[0-9]+-video/i, 'video'],
   [/dall-e|flux|stable-diffusion|sdxl|cogview|imagen|z-image|wan2|qwen-image|\bimage\b/i, 'image'],
-  [/\bjev\b|\blaya\b|systemone|neohorse|\bkev\b/i, 'decision'],
 ];
 
 /** The kind a model id suggests, or null (chat is the default elsewhere). Pure. */
@@ -255,7 +229,7 @@ export function heuristicModelKind(id: string | undefined | null): EndpointModel
   return null;
 }
 
-/** True when the id looks like a non-chat model (embeddings / rerank / asr / tts / image / decision). Pure. */
+/** True when the id looks like a non-chat model (embeddings / rerank / asr / tts / image / video). Pure. */
 export function looksNonChatModelId(id: string | undefined | null): boolean {
   return heuristicModelKind(id) !== null;
 }
@@ -265,7 +239,6 @@ export function detectedModelKind(caps: DetectedCapabilities | undefined | null)
   if (!caps || !Array.isArray(caps.results)) return null;
   const get = (c: DetectCapability) => caps.results.find(r => r.capability === c && r.ok && !r.skipped);
   if (get('chat_stream')?.value || get('tool_calling')?.value === true) return 'chat';
-  if (get('typed_decisions')?.value === true) return 'decision';
   if (get('image_generation')?.value === true) return 'image';
   if (get('video_generation')?.value === true) return 'video';
   if (typeof get('embeddings')?.value === 'number') return 'embeddings';
@@ -275,39 +248,27 @@ export function detectedModelKind(caps: DetectedCapabilities | undefined | null)
 
 /**
  * What the model IS: an explicit `kind` wins; the legacy [coding] flag asserts
- * chat; [image] / [typed decisions] assert their kinds; then the last
+ * chat; [image] / [video] assert their kinds; then the last
  * detection; then the id heuristic; else 'chat'. Pure — mirrors the backend.
  */
-export function modelKindOf(m: Pick<EndpointModel, 'id' | 'kind' | 'coding' | 'image' | 'video' | 'decision' | 'capabilities'> | null | undefined): EndpointModelKind {
+export function modelKindOf(m: Pick<EndpointModel, 'id' | 'kind' | 'coding' | 'image' | 'video' | 'capabilities'> | null | undefined): EndpointModelKind {
   if (!m) return 'chat';
   if (m.kind && (ENDPOINT_MODEL_KINDS as readonly string[]).includes(m.kind)) return m.kind;
   if (m.coding === true) return 'chat';
   if (m.image === true) return 'image';
   if (m.video === true) return 'video';
-  if (m.decision === 'systemone_chat') return 'decision';
   return detectedModelKind(m.capabilities) ?? heuristicModelKind(m.id) ?? 'chat';
 }
 
 /** Selectable for the chat / agent / coding seats and Account → Coding. Pure. */
-export function isChatCapableModel(m: Pick<EndpointModel, 'id' | 'kind' | 'coding' | 'image' | 'video' | 'decision' | 'capabilities'> | null | undefined): boolean {
+export function isChatCapableModel(m: Pick<EndpointModel, 'id' | 'kind' | 'coding' | 'image' | 'video' | 'capabilities'> | null | undefined): boolean {
   return modelKindOf(m) === 'chat';
 }
 
 export interface ModelEndpointInput {
   label: string;
-  /** 'openai_chat' (default) — OpenAI-compatible /chat/completions server;
-   *  'systemone' — TypeSafe-compatible DECISION server (POST /systemone):
-   *  TypeSafe Jev, or a self-hosted open-weight server — Laya (`laya-serve`),
-   *  openjev (vLLM; CC BY-NC, testing only), JevK5 (`jevk5-serve`),
-   *  NeoHorse-Jev (`neohorse-decision serve`) or Kev. Assignable only to the
-   *  Decision gate seat (as its model, its fallback, or a per-purpose
-   *  primary / challenger — see decisionBackendsApi);
-   *  'systemone_chat' (2026-09-26) — a proxy that serves ONLY typed-decision
-   *  models through POST /chat/completions with a `questions` map (LiteLLM
-   *  fronting a typed-decision model). For a proxy that ALSO serves chat models
-   *  keep 'openai_chat' and flag the decision model
-   *  `decision: 'systemone_chat'` instead — the documented way. */
-  providerShape?: 'openai_chat' | 'systemone' | 'systemone_chat';
+  /** 'openai_chat' (default) — OpenAI-compatible /chat/completions server. */
+  providerShape?: 'openai_chat';
   baseUrl: string;
   apiKey?: string;
   models: EndpointModel[];
@@ -353,16 +314,12 @@ export interface EndpointTestResult {
    * server's list order hides a dead/slow route.
    */
   probedModel?: string;
-  /**
-   * Human detail from a successful probe (ticket 2df5ed65): the typed-decision
-   * shape note when the endpoint's decision model answered the decision-shaped
-   * probe (a plain chat probe is the wrong shape for it, not a broken endpoint).
-   */
+  /** Optional human detail from a successful probe. */
   detail?: string;
 }
 
 export interface EndpointModelVerifyShapeResult {
-  shape: 'chat_stream' | 'utility' | 'embeddings' | 'rerank' | 'decision';
+  shape: 'chat_stream' | 'utility' | 'embeddings' | 'rerank';
   ok: boolean;
   latencyMs: number;
   detail?: string;
@@ -466,7 +423,7 @@ export const modelEndpointsApi = {
    * Detect capabilities (2026-09-27): a bounded probe suite against EVERY model
    * of a SAVED endpoint (≤4 models at a time, ~20 s per probe) — chat streaming
    * shape, tool calling, max tools, reasoning_effort, thinking-by-default,
-   * vision, embeddings dims, rerank, typed decisions, image generation (image
+   * vision, embeddings dims, rerank, image generation (image
    * ids only), context window. The backend SETS the model flags with evidence
    * (never a flag in `manualFlags`) and persists them; the report carries each
    * model's entry after the run.
@@ -663,363 +620,6 @@ export function roleTestWaitMs(role: string, model?: string): number {
   if (role === 'video_generate') return VIDEO_TEST_WAIT_MS;
   return typeof model === 'string' && model.includes(':') ? ROLE_TEST_CUSTOM_WAIT_MS : ROLE_TEST_WAIT_MS;
 }
-
-/** One gated purpose of the decision gate with its stored (fleet-wide),
- *  env-only and effective mode (WI-S, 2026-09-25). */
-export interface DecisionModeView {
-  purpose: string;
-  label: string;
-  description: string;
-  /** The stored fleet-wide mode, or null when the purpose runs its env/default mode. */
-  storeMode: 'off' | 'shadow' | 'act' | null;
-  /** What env alone gives on the answering backend process. */
-  envMode: 'off' | 'shadow' | 'act';
-  /** What the answering process runs right now. */
-  effective: 'off' | 'shadow' | 'act';
-  effectiveSource: 'disabled' | 'store' | 'env_purpose' | 'env_default' | 'default' | 'registry_cap' | 'retired_default';
-  /** E12 (2026-09-25): the flip-readiness stamp the report wrote for this
-   *  purpose (null = never stamped) and whether a PUT of `act` would be
-   *  admitted right now. Absent on pre-E12 backends. */
-  readiness?: { ready: boolean; at: string | null; metrics: Record<string, unknown>; reasons?: string[]; stale: boolean } | null;
-  admission?: { admitted: boolean; reason?: string };
-}
-
-export interface DecisionModeConfig {
-  purposes: DecisionModeView[];
-  /** DECISION_GATE_DISABLED is set on the answering process — every purpose is off there. */
-  gateDisabled: boolean;
-  /** E12: DECISION_GATE_ADMISSION_DISABLED is set on the answering process — act is admitted without a readiness stamp. */
-  admissionDisabled?: boolean;
-}
-
-/** Decision-gate modes: ONE stored row, read by every box (web A/B + worker C)
- *  within a 30 s cache — a flip is one PUT, fleet-wide, no env staging, no
- *  redeploy. GET /admin/model-roles/decision-modes; PUT { modes }. */
-export const decisionGateApi = {
-  listModes: async (): Promise<DecisionModeConfig> => {
-    const response = await apiClient.get('/digby/admin/model-roles/decision-modes');
-    return response.data.data;
-  },
-  /** { <purpose>: 'off' | 'shadow' | 'act' | '' } — '' clears the stored mode (env/default applies again). */
-  updateModes: async (modes: Record<string, string>): Promise<DecisionModeConfig> => {
-    const response = await apiClient.put('/digby/admin/model-roles/decision-modes', { modes });
-    return response.data.data;
-  },
-  /** The latest flip-readiness stamp per purpose (E1 2026-09-25) — written by
-   *  `npm run decision-gate:fit -- --stamp`; `purposes` null = never stamped. */
-  readiness: async (): Promise<DecisionReadinessView> => {
-    const response = await apiClient.get('/digby/admin/model-roles/decision-readiness');
-    return response.data.data;
-  },
-  /** The decision-role REGISTRY (rollout self-governance, 2026-09-27): every
-   *  purpose with its tier, what it decides, the consumer site, what act does,
-   *  the harness label, bars, caps and kill switches — joined with the live
-   *  modes and the rollout automaton's view. */
-  registry: async (): Promise<DecisionRegistryView> => {
-    const response = await apiClient.get('/digby/admin/model-roles/decision-registry');
-    return response.data.data;
-  },
-  /** The rollout automaton's switch (SystemSetting decision_gate_auto_rollout) + ledger. */
-  rollout: async (): Promise<DecisionRolloutView> => {
-    const response = await apiClient.get('/digby/admin/model-roles/decision-rollout');
-    return response.data.data;
-  },
-  /** Flip the automaton on / off (idempotent, audited with the admin's identity). */
-  setRollout: async (enabled: boolean): Promise<DecisionRolloutView> => {
-    const response = await apiClient.put('/digby/admin/model-roles/decision-rollout', { enabled });
-    return response.data.data;
-  },
-};
-
-/** One decision-role registry row (rollout self-governance, 2026-09-27) with the live modes joined. */
-export interface DecisionRegistryRow {
-  purpose: string;
-  label: string;
-  description: string;
-  decides: string;
-  consumerSite: string;
-  consumer: string;
-  actDoes: string;
-  harnessLabel: string;
-  question: string;
-  questionShape: string;
-  defaultThreshold: number;
-  killSwitches: string[];
-  ownerLock: string | null;
-  /** 1 = flips to act automatically on a measured READY stamp; 2 = reported ready to the owner; 3 = never auto. */
-  tier: 1 | 2 | 3;
-  tierWhy: string;
-  bars: { minLabels: number; minDays: number; minActBandN: number; minActBandPrecision: number; minAuroc: number; minCoverageAt5: number; controlGated: boolean };
-  actCap: { since: string; why: string; liftEnv: string; active: boolean } | null;
-  /** backlog E13 / 2026-12-07: fully retired purpose — bare default is off and act is refused. Absent on an older backend. */
-  retired?: { since: string; why: string; liftEnv: string; active: boolean } | null;
-  /** backlog E13: explicit registry lifecycle verdict when a purpose does not simply wait for READY. Absent on an older backend. */
-  lifecycle?: { decision: 'retire' | 'shadow_review' | 'shadow'; reviewBy?: string; bar?: string; why: string };
-  /** roster 2026-10-06 B-2: the purpose is no longer ASKED on human turns (machine turns still ask). Absent on an older backend. */
-  retiredOnHumanTurns?: { since: string; why: string; sites: string; liftEnv: string; globalLiftEnv: string; active: boolean } | null;
-  effective: 'off' | 'shadow' | 'act' | null;
-  effectiveSource: string | null;
-  storeMode: 'off' | 'shadow' | 'act' | null;
-  readiness: { ready: boolean; at: string | null; stale: boolean; reasons?: string[] } | null;
-  admission: { admitted: boolean; reason?: string } | null;
-  primarySpec: string | null;
-  parked: boolean;
-  /** 2026-09-28 (owner: "add jev to api costs"): answered backend calls (memo hits excluded) and the USD the
-   *  run_spend rows recorded for this purpose over the last 24 h; `pricedCalls24h` < `calls24h` = history the
-   *  backfill has not minted yet. Absent on a pre-2026-09-28 backend. */
-  calls24h?: number;
-  costUsd24h?: number;
-  pricedCalls24h?: number;
-}
-
-export interface DecisionRolloutAction { at: string; purpose: string; from: string; to: string; reason: string; bars?: Record<string, unknown>; by?: string }
-
-export interface DecisionRolloutView {
-  switch: { enabled: boolean; bootDefault: boolean; dryRun: boolean; jobDisabled: boolean; intervalMin: number; since: string | null; updatedBy: string | null };
-  state: {
-    lastRunAt: string | null;
-    lastReadinessComputedAt: string | null;
-    lastSummary: string | null;
-    parked: Record<string, { until: string; reason: string; demotedAt: string[] }>;
-    actions: DecisionRolloutAction[];
-    ownerAsks: Record<string, { questionId: string; at: string; tier: 2 | 3 }>;
-    inconsistencies: string[];
-  };
-  tierRule: string;
-  recentDemotes: Array<{ purpose: string; at: string; precision: number | null; n: number | null; outcome: string }>;
-}
-
-export interface DecisionRegistryView {
-  registry: DecisionRegistryRow[];
-  rollout: DecisionRolloutView;
-  tierRule: string;
-  modes: { gateDisabled: boolean; admissionDisabled: boolean };
-}
-
-/** One purpose's flip-readiness verdict (E1): READY only when every §6 bar is met. */
-export interface PurposeReadiness {
-  ready: boolean;
-  /** ISO time of the report that produced it. */
-  at: string;
-  backend: string;
-  /** 2026-09-26: the SPEC the stamp was measured on — act is admitted only
-   *  while it equals the purpose's effective primary. Absent on older stamps. */
-  backendSpec?: string;
-  /** Every bar missed, named (empty when ready). */
-  reasons: string[];
-  windowDays: number;
-  partition: string;
-  /** Per-purpose silent-degradation counters over the window (2026-09-26 audit; absent on older stamps):
-   *  `downgraded` > 0 on an act purpose means asks ran the pre-gate path while the row said act. */
-  health?: { calls: number; fails: number; downgraded: number; fellThrough: number; latched: number };
-  metrics: {
-    n: number;
-    days: number;
-    accuracy: number;
-    brier: number;
-    ece: number;
-    auroc: number;
-    coverageAt5: { coverage: number; threshold: number | null; n: number; errors: number };
-    actBand: { n: number; correct: number; precision: number; coverage: number; threshold: number };
-    positives: number;
-    negatives: number;
-    deduped: number;
-    undedupable: number;
-  };
-}
-
-/** One (purpose, backend) entry of the readiness job's stored report — the
- *  comparison table's row (2026-09-26 per-purpose backends + challengers).
- *  The numbers live under `metrics` on today's backend; a future flat shape is
- *  tolerated by `readinessEntryMetrics` (lib/decision-backends.ts). Every
- *  2026-09-26 field (backendSpec, role, calls, failRate, p50Ms, p95Ms) is
- *  OPTIONAL — pre-challenger reports omit them. */
-export interface DecisionReadinessEntryMetrics {
-  n: number;
-  days?: number;
-  /** Agreement with the outcome label (accuracy at the purpose's act cutoff). */
-  accuracy: number;
-  brier: number;
-  ece: number;
-  auroc: number;
-  coverageAt5: { coverage: number; threshold: number | null; n: number; errors: number };
-  actBand: { n: number; correct: number; precision: number; coverage: number; threshold: number };
-  positives?: number;
-  negatives?: number;
-  /** Decision rows this backend answered in the window (ok + failed, challenger rows included). */
-  calls?: number;
-  /** Share of `calls` that errored / timed out (challenger_timeout counts). */
-  failRate?: number;
-  p50Ms?: number;
-  p95Ms?: number;
-}
-
-export interface DecisionReadinessEntry {
-  purpose: string;
-  /** The backend LABEL as the row recorded it (e.g. "TypeSafe Jev (systemone)"). */
-  backend: string;
-  /** The backend SPEC (`jev`, `deepseek-flash`, `<label>:<modelId>`) — what the per-purpose config stores. Absent on pre-2026-09-26 reports. */
-  backendSpec?: string;
-  /** The backend's seat in the purpose's chain when the report ran. Absent on older reports — the page derives it from the stored config. */
-  role?: 'primary' | 'challenger' | 'fallback';
-  /** 2026-09-26 (audit): set ⇒ this entry holds only a NON-HUMAN segment's rows ('machine' | 'supervisor') — reported for visibility, never the stamp, never READY. */
-  segment?: string;
-  calibrated?: boolean;
-  metrics?: DecisionReadinessEntryMetrics;
-  ready: boolean;
-  reasons?: string[];
-}
-
-export interface DecisionReadinessReport {
-  computedAt: string;
-  windowDays?: number;
-  rows?: number;
-  entries: DecisionReadinessEntry[];
-}
-
-export interface DecisionReadinessView {
-  /** { <purpose>: PurposeReadiness }, or null when neither the worker job nor the fit script has stamped. */
-  purposes: Record<string, PurposeReadiness> | null;
-  stampedAt: string | null;
-  /** ISO time of the worker's decision-gate-readiness job's latest STORED report (E1 job, 2026-09-25), or null; absent on older backends. */
-  computedAt?: string | null;
-  /** The job's latest stored report — every (purpose, backend) entry, the
-   *  comparison table's source (2026-09-26). null / absent = the job has
-   *  never run on this backend. */
-  report?: DecisionReadinessReport | null;
-  /** The job's cadence / window / kill switch as the backend reads its env; absent on older backends. */
-  job?: { id: string; intervalMin: number; windowDays: number; disabled: boolean };
-  bars: { minLabels: number; minDays: number; minActBandPrecision: number; minActBandN: number; minAuroc: number; minCoverageAt5: number; imessageMinPositives: number };
-  stampDisabled: boolean;
-  howTo: string;
-  /** DOI-17 (2026-09-28): the 401/403 auth-latch state of the ANSWERING backend process (per process — the
-   *  worker keeps its own map). null = DECISION_GATE_LATCH_VIEW_DISABLED on that backend; absent = older backend. */
-  latches?: DecisionLatchView | null;
-}
-
-/** One latched decision backend (a 401/403 answer parks it for a cooldown; one probe ask per cooldown). */
-export interface DecisionLatchEntry {
-  key: string;
-  spec: string;
-  backend: string;
-  status: number;
-  since: string;
-  at: string;
-  until: string;
-  /** true while the cooldown holds (or a half-open probe is in flight) — asks skip this backend. */
-  holding: boolean;
-  probing: boolean;
-  relatches: number;
-  remainingMs: number;
-}
-
-export interface DecisionLatchView {
-  latches: DecisionLatchEntry[];
-  cooldownMs: number;
-  scope: 'process';
-  at: string;
-}
-
-// ── Decision backends — per-purpose primary + challengers (2026-09-26, owner:
-//    "support the open weight version of jev for testing different decision
-//    models … we are self hosting laya now") ──
-
-/** One backend the decision gate can call: a built-in (`jev`, `deepseek-flash`)
- *  or a registered endpoint model (`<label>:<modelId>`). */
-export interface DecisionBackendCandidate {
-  spec: string;
-  /** 'systemone' = a TypeSafe-compatible POST /systemone server (Jev, Laya, JevK5, NeoHorse, openjev); 'logit' = a logprob readout on a chat server;
-   *  'systemone_chat' = a typed-decision model reached through /chat/completions (a `systemone_chat` endpoint, or a model
-   *  flagged [typed decisions] on an OpenAI-compatible endpoint). */
-  kind: 'systemone' | 'logit' | 'systemone_chat';
-  label: string;
-  /** Calibrated by construction / admin assertion (or a fitted temperature) — an uncalibrated backend's answer is downgraded to shadow on an act purpose. */
-  calibrated: boolean;
-  servable: boolean;
-  unservableReason?: string;
-}
-
-/** The stored per-purpose backend config (store row ['instance','decision-gate']/backends). */
-export interface DecisionBackendsConfig {
-  /** { <purpose>: { primary?: spec, challengers?: spec[] } } — a purpose with no entry runs the seat chain.
-   *  `challengers` STORED as `[]` = explicitly NONE (overrides defaultChallengers); ABSENT = inherit the defaults
-   *  (backend platform/decision-gate-backends.ts `configuredChallengerSpecs`: `own ?? defaultChallengers`). */
-  purposes: Record<string, { primary?: string; challengers?: string[] }>;
-  /** Challengers for every purpose that names none of its own. */
-  defaultChallengers?: string[];
-  /** Per-(backend, purpose) fitted temperature `'<spec>|<purpose>'` — written by the readiness job (plan item A), read-only here. */
-  temps?: Record<string, number>;
-  updatedBy?: string | null;
-  updatedAt?: string | null;
-}
-
-/** One purpose as the backend's admin view reports it (platform/decision-gate-backends.ts
- *  DecisionBackendPurposeView): what is stored AND what actually runs. */
-export interface DecisionBackendPurposeView {
-  purpose: string;
-  label: string;
-  /** Stored per-purpose primary / challengers (null = unset → seat model / defaultChallengers). */
-  primary: string | null;
-  challengers: string[] | null;
-  /** What runs: the configured primary, else the seat model. */
-  effectivePrimary: string;
-  /** The challengers that would run (before the answering-leg subtraction / cap). */
-  effectiveChallengers: string[];
-  /** The full chain spec order for the purpose (servability not applied). */
-  chain: string[];
-  /** The fleet-effective mode (store row, else env) — what a primary change would demote from. */
-  mode: string;
-}
-
-/** GET (and PUT — the backend returns the same fresh view) /admin/model-roles/decision-backends.
- *  Every field but `config` / `candidates` / `purposes` is optional: the panel
- *  tolerates a backend that returns less (lib/decision-backends.ts
- *  `isDecisionBackendsView` / `coerceBackendsView`). */
-export interface DecisionBackendsView {
-  config: DecisionBackendsConfig;
-  candidates: DecisionBackendCandidate[];
-  /** Every gated purpose in registry order — the backend sends VIEW OBJECTS; a
-   *  bare string[] (an older contract) is tolerated by lib/decision-backends.ts `purposeKeys`. */
-  purposes: Array<DecisionBackendPurposeView | string>;
-  /** The Decision gate seat's model / custom fallback as the backend resolved them. */
-  seatModel?: string;
-  seatFallback?: string;
-  challengerMax?: number;
-  challengerGraceMs?: number;
-  /** 2026-09-26 (Laya follow-up): a detached challenger's own deadline from t0, and whether challengers are detached (zero added latency) on that process. */
-  challengerTimeoutMs?: number;
-  challengerDetached?: boolean;
-}
-
-/** PUT body: only the keys present change. Per purpose: `primary: ''` clears
- *  its primary (back to the seat chain); `challengers: null` clears its OWN
- *  list (the default challengers apply again); `challengers: []` = explicitly
- *  NONE (overrides the defaults); an absent key leaves that field untouched.
- *  `defaultChallengers: []` clears the defaults. Mirrors the backend's
- *  updateDecisionBackends (platform/decision-gate-backends.ts). */
-export interface DecisionBackendsPatch {
-  purposes?: Record<string, { primary?: string; challengers?: string[] | null }>;
-  defaultChallengers?: string[];
-}
-
-/** Per-purpose primary + challengers: ONE stored row read by every box within
- *  30 s. GET/PUT /admin/model-roles/decision-backends. A primary change on an
- *  act purpose drops that purpose to shadow until the readiness job re-stamps
- *  the new backend (≤ 6 h). Challengers only ever ADD telemetry rows (their
- *  answers never act). Test a backend with modelRolesApi.test('decision', spec).
- *  `update` resolves to whatever the PUT returned — the backend sends the same
- *  view as GET, but callers must coerce (lib/decision-backends.ts
- *  `coerceBackendsView`) or re-GET rather than trust the shape. */
-export const decisionBackendsApi = {
-  get: async (): Promise<DecisionBackendsView> => {
-    const response = await apiClient.get('/digby/admin/model-roles/decision-backends');
-    return response.data.data;
-  },
-  update: async (patch: DecisionBackendsPatch): Promise<Partial<DecisionBackendsView> | null | undefined> => {
-    const response = await apiClient.put('/digby/admin/model-roles/decision-backends', patch);
-    return response.data?.data;
-  },
-};
 
 export const modelRolesApi = {
   /** Roles + which provider .env keys are set on this instance (providerKeys

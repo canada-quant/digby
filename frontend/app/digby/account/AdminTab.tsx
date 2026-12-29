@@ -91,7 +91,7 @@ import {
 } from 'lucide-react';
 
 type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'workspaces' | 'licence' | 'phone' | 'work-sources';
-type EndpointsSubTab = 'endpoints' | 'roles' | 'plans' | 'decision';
+type EndpointsSubTab = 'endpoints' | 'roles' | 'plans';
 export type { AdminSection };
 
 export interface AdminTabProps {
@@ -940,10 +940,8 @@ export function AdminTab({
               Per-Model Breakdown (recorded tokens, {apiCosts.spendWindowDays}d)
             </h3>
             {(() => {
-              // Decision-gate rows (profile 'decision') render in their own group: same vendor id, different seat, different price table.
-              const builtIn = apiCosts.models.filter(m => !m.custom && m.profile !== 'decision');
-              const custom = apiCosts.models.filter(m => m.custom && m.profile !== 'decision');
-              const decision = apiCosts.models.filter(m => m.profile === 'decision');
+              const builtIn = apiCosts.models.filter(m => !m.custom);
+              const custom = apiCosts.models.filter(m => m.custom);
               const totalList = apiCosts.models.reduce((s, m) => s + m.listCostUsd, 0);
               const fmtTok = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n);
               const renderRow = (m: typeof apiCosts.models[number]) => {
@@ -955,11 +953,9 @@ export function AdminTab({
                         <div className={cn('size-2.5 rounded-full', MODEL_COLORS[m.model] || 'bg-ink-3')} />
                         <span className="font-medium">{MODEL_LABELS[m.model] || m.model}</span>
                         {m.estimated && <span className="text-[9px] text-muted-foreground">(some turns estimated)</span>}
-                        {m.profile === 'decision' && <span className="text-[9px] text-muted-foreground" title={m.priceNote}>decision gate{m.priceSource ? ` · ${m.priceSource === 'self_hosted' ? 'self-hosted' : m.priceSource === 'env' ? 'env price' : m.priceSource === 'registry' ? 'registry price' : m.priceSource}` : ''}</span>}
-                        {m.unpriced && <span className="text-[9px] text-warning" title={m.priceNote}>{m.priceSource === 'self_hosted' ? 'self-hosted — no registry price set' : 'unpriced'}</span>}
                       </div>
                       <div className="flex items-center gap-3 tabular-nums">
-                        <span className="text-muted-foreground">{m.runs.toLocaleString()} runs · {fmtTok(m.inTokens)} in / {fmtTok(m.outTokens)} out{typeof m.cacheHitPct === 'number' && m.profile !== 'decision' ? ` · cache ${m.cacheHitPct.toFixed(1)}%` : ''}</span>
+                        <span className="text-muted-foreground">{m.runs.toLocaleString()} runs · {fmtTok(m.inTokens)} in / {fmtTok(m.outTokens)} out{typeof m.cacheHitPct === 'number' ? ` · cache ${m.cacheHitPct.toFixed(1)}%` : ''}</span>
                         <span className="font-medium text-success">${m.listCostUsd.toFixed(2)}</span>
                       </div>
                     </div>
@@ -976,17 +972,9 @@ export function AdminTab({
                   {custom.length > 0 && (
                     <div className="space-y-2 pt-2 border-t">
                       <div className="text-[10px] text-muted-foreground">
-                        Custom endpoints — tokens recorded across your own providers; exact $ is tracked on your provider's bill (list-price estimate shown).
+                        Custom endpoints — tokens recorded across your own providers; exact $ is tracked on your provider&apos;s bill (list-price estimate shown).
                       </div>
                       {custom.map(renderRow)}
-                    </div>
-                  )}
-                  {decision.length > 0 && (
-                    <div className="space-y-2 pt-2 border-t" data-testid="api-costs-decision-models">
-                      <div className="text-[10px] text-muted-foreground">
-                        Decision gate backends — the harness's own typed decisions (TypeSafe Jev at its list price, a self-hosted decision model at its registry price, the DeepSeek logprob readout at list). One "run" = one decision call.
-                      </div>
-                      {decision.map(renderRow)}
                     </div>
                   )}
                   {apiCosts.models.length === 0 && (
@@ -996,103 +984,6 @@ export function AdminTab({
               );
             })()}
           </div>
-
-          {/* Decision gate — the harness's own typed decisions (owner 2026-09-28: "did you make sure to add jev to api costs as well") */}
-          {apiCosts.decisionGate && (() => {
-            const dg = apiCosts.decisionGate;
-            const fmtTok = (n: number) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}K` : String(n);
-            const fmtUsd = (n: number) => n >= 1 ? `$${n.toFixed(2)}` : n > 0 ? `$${n.toFixed(4)}` : '$0';
-            const unpricedBackends = dg.byBackend.filter(b => b.unpriced);
-            const unbackfilled = dg.totals.calls - dg.totals.pricedCalls;
-            const replacedTotal = dg.replaced.reduce((s, r) => s + (r.estimateUsd ?? 0), 0);
-            return (
-              <div className="rounded-lg border bg-card p-5 space-y-3" data-testid="api-costs-decision-gate">
-                <h3 className="text-sm font-semibold flex items-center gap-2">
-                  <DollarSign className="size-4 text-ink-2" />
-                  Decision gate ({dg.windowDays}d)
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-                  <div className="rounded-md bg-muted/40 p-3 text-center">
-                    <div className="text-lg font-bold tabular-nums">{dg.totals.calls.toLocaleString()}</div>
-                    <div className="text-[10px] text-muted-foreground">Decision calls{dg.totals.memoHits > 0 ? ` (+${dg.totals.memoHits.toLocaleString()} memo hits, free)` : ''}</div>
-                  </div>
-                  <div className="rounded-md bg-muted/40 p-3 text-center">
-                    <div className="text-lg font-bold tabular-nums">{fmtTok(dg.totals.inputTokens)}</div>
-                    <div className="text-[10px] text-muted-foreground">Input tokens</div>
-                  </div>
-                  <div className="rounded-md bg-muted/40 p-3 text-center">
-                    <div className="text-lg font-bold tabular-nums text-success">{fmtUsd(dg.totals.usd)}</div>
-                    <div className="text-[10px] text-muted-foreground">Recorded spend{unbackfilled > 0 ? ` (${dg.totals.pricedCalls.toLocaleString()} of ${dg.totals.calls.toLocaleString()} calls priced)` : ''}</div>
-                  </div>
-                  <div className="rounded-md bg-muted/40 p-3 text-center">
-                    <div className="text-lg font-bold tabular-nums">{dg.replaced.length ? `≈ ${fmtUsd(replacedTotal)}` : '—'}</div>
-                    <div className="text-[10px] text-muted-foreground">What it replaced (estimate)</div>
-                  </div>
-                </div>
-                {unpricedBackends.length > 0 && (
-                  <div className="text-[11px] text-warning">
-                    {unpricedBackends.map(b => b.backend).join(', ')}: {unpricedBackends.some(b => b.priceSource === 'self_hosted') ? 'self-hosted — $0 until a registry price (usdPerMTokIn / usdPerMTokOut on the model or the endpoint) is set' : `unpriced — set ${dg.pricing.envIn}`}.
-                  </div>
-                )}
-                {unbackfilled > 0 && (
-                  <div className="text-[11px] text-muted-foreground">{unbackfilled.toLocaleString()} historical decision calls in this window predate spend tracking and are excluded from the dollar total.</div>
-                )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <div className="text-[11px] font-medium mb-1">Per backend</div>
-                    <table className="w-full text-[11px]">
-                      <thead><tr className="text-left text-muted-foreground"><th className="py-0.5 pr-2 font-medium">Backend</th><th className="py-0.5 pr-2 font-medium text-right">Calls</th><th className="py-0.5 pr-2 font-medium text-right">Input</th><th className="py-0.5 pr-2 font-medium text-right">p50</th><th className="py-0.5 font-medium text-right">$</th></tr></thead>
-                      <tbody>
-                        {dg.byBackend.map(b => (
-                          <tr key={b.backend} className="border-t border-dashed" data-testid={`api-costs-decision-backend-${b.backend}`}>
-                            <td className="py-0.5 pr-2">{b.backend}{b.model ? <code className="ml-1 font-mono text-[10px] text-muted-foreground">{b.model}</code> : null}{b.unpriced && <span className="ml-1 text-[9px] text-warning">{b.priceSource === 'self_hosted' ? 'self-hosted' : 'unpriced'}</span>}</td>
-                            <td className="py-0.5 pr-2 text-right tabular-nums">{b.calls.toLocaleString()}</td>
-                            <td className="py-0.5 pr-2 text-right tabular-nums">{fmtTok(b.inputTokens)}</td>
-                            <td className="py-0.5 pr-2 text-right tabular-nums">{b.p50Ms === null ? '—' : `${b.p50Ms} ms`}</td>
-                            <td className="py-0.5 text-right tabular-nums font-medium">{fmtUsd(b.usd)}</td>
-                          </tr>
-                        ))}
-                        {dg.byBackend.length === 0 && <tr><td colSpan={5} className="py-1 text-muted-foreground">No decision calls in this window.</td></tr>}
-                      </tbody>
-                    </table>
-                  </div>
-                  <div>
-                    <div className="text-[11px] font-medium mb-1">Per purpose</div>
-                    <div className="max-h-52 overflow-y-auto">
-                      <table className="w-full text-[11px]">
-                        <thead><tr className="text-left text-muted-foreground"><th className="py-0.5 pr-2 font-medium">Purpose</th><th className="py-0.5 pr-2 font-medium text-right">Calls</th><th className="py-0.5 pr-2 font-medium text-right">Input</th><th className="py-0.5 pr-2 font-medium text-right">p50</th><th className="py-0.5 font-medium text-right">$</th></tr></thead>
-                        <tbody>
-                          {dg.byPurpose.map(p => (
-                            <tr key={p.purpose} className="border-t border-dashed">
-                              <td className="py-0.5 pr-2"><code className="font-mono">{p.purpose}</code></td>
-                              <td className="py-0.5 pr-2 text-right tabular-nums">{p.calls.toLocaleString()}</td>
-                              <td className="py-0.5 pr-2 text-right tabular-nums">{fmtTok(p.inputTokens)}</td>
-                              <td className="py-0.5 pr-2 text-right tabular-nums">{p.p50Ms === null ? '—' : `${p.p50Ms} ms`}</td>
-                              <td className="py-0.5 text-right tabular-nums font-medium">{fmtUsd(p.usd)}</td>
-                            </tr>
-                          ))}
-                          {dg.byPurpose.length === 0 && <tr><td colSpan={5} className="py-1 text-muted-foreground">—</td></tr>}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </div>
-                {dg.replaced.length > 0 && (
-                  <div className="rounded-md border border-dashed p-2 text-[11px] space-y-0.5" data-testid="api-costs-decision-replaced">
-                    <div className="font-medium">What it replaced — an ESTIMATE, not a saving claim</div>
-                    {dg.replaced.map(r => (
-                      <div key={r.purpose} className="text-muted-foreground" title={r.basis}>
-                        <code className="font-mono">{r.purpose}</code>: {r.avoided.toLocaleString()} {r.unit}{r.avoided === 1 ? '' : 's'} × {r.meanRunUsd === null ? 'no comparable runs in the window' : `${fmtUsd(r.meanRunUsd)} mean run (n=${r.runsSampled})`} {r.estimateUsd === null ? '' : `≈ ${fmtUsd(r.estimateUsd)}`}
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <p className="text-[10px] text-muted-foreground">
-                  TypeSafe Jev priced at ${dg.pricing.typesafe.usdPerMTokIn}/M input, ${dg.pricing.typesafe.usdPerMTokOut}/M output ({dg.pricing.typesafe.source === 'env' ? `${dg.pricing.envIn} override` : <a className="underline" href={dg.pricing.typesafe.url} target="_blank" rel="noreferrer">vendor list price</a>}); the DeepSeek readout at its list rate; a self-hosted decision model at the registry price you set on the endpoint. Memo hits cost nothing and are not counted as calls. Spend attributes to the chat the decision served, else to the synthetic <code className="font-mono">decision-gate</code> session (excluded from per-user rows).
-                </p>
-              </div>
-            );
-          })()}
 
           {/* Per-user spend — who is spending what, and on which surface */}
           <div className="rounded-lg border bg-card p-5 space-y-3">
@@ -1129,7 +1020,7 @@ export function AdminTab({
             <p className="text-[10px] text-muted-foreground">
               Recorded spend since {apiCosts.spendRecordedSince}; telemetry retention 30d (spend window clamps at {apiCosts.spendWindowDays}d).
               Per-model $ is a list-price estimate from recorded tokens; the headline total is recorded spend.
-              Machine-triggered runs: ${apiCosts.triggerSpend.machine.toFixed(2)} · scheduled: ${apiCosts.triggerSpend.schedule.toFixed(2)} · hook wakes: ${apiCosts.triggerSpend.hook.toFixed(2)} · user-triggered: ${apiCosts.triggerSpend.user.toFixed(2)}{typeof apiCosts.triggerSpend.decision === 'number' ? ` · decision gate: $${apiCosts.triggerSpend.decision.toFixed(4)}` : ''}.
+              Machine-triggered runs: ${apiCosts.triggerSpend.machine.toFixed(2)} · scheduled: ${apiCosts.triggerSpend.schedule.toFixed(2)} · hook wakes: ${apiCosts.triggerSpend.hook.toFixed(2)} · user-triggered: ${apiCosts.triggerSpend.user.toFixed(2)}.
               Utility/background calls (titles, digests) are unmetered.
             </p>
           </div>
@@ -1186,7 +1077,7 @@ export function AdminTab({
 
       {/* MODEL ENDPOINTS (Digby Edge — custom OpenAI-compatible registry)
           + MODEL ROLES (which model serves each named seat of the experience)
-          + AI SERVING PLANS + DECISION GATE (advanced) */}
+          + AI SERVING PLANS */}
       {section === 'endpoints' && (
         <div className="space-y-6">
           <div
@@ -1199,7 +1090,6 @@ export function AdminTab({
               { id: 'endpoints' as const, label: 'Endpoints', icon: Cable },
               { id: 'roles' as const, label: 'Model roles', icon: Layers },
               { id: 'plans' as const, label: 'Serving plans', icon: KeyRound },
-              { id: 'decision' as const, label: 'Decision gate', icon: ShieldCheck, badge: 'Advanced' },
             ]).map(tab => {
               const Icon = tab.icon;
               const active = endpointsTab === tab.id;
@@ -1220,19 +1110,13 @@ export function AdminTab({
                 >
                   <Icon className="size-3.5 shrink-0" />
                   <span>{tab.label}</span>
-                  {tab.badge && (
-                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-normal">
-                      {tab.badge}
-                    </Badge>
-                  )}
                 </button>
               );
             })}
           </div>
           {endpointsTab === 'endpoints' && <ModelEndpointsSection />}
-          {endpointsTab === 'roles' && <ModelRolesSection mode="roles" onOpenDecisionGate={() => setEndpointsTab('decision')} />}
+          {endpointsTab === 'roles' && <ModelRolesSection />}
           {endpointsTab === 'plans' && <ServingPlansPanel />}
-          {endpointsTab === 'decision' && <ModelRolesSection mode="decision" />}
         </div>
       )}
 

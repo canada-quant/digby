@@ -42,8 +42,8 @@ cloud model that the admin did not designate.
 
 Ghost mode overrides how deeply Digby thinks: a ghost conversation gets
 exactly **one** answer from the designated model. It does not run a Double
-Checker, an ensemble or a research council, whatever depth the composer,
-Auto routing or the decision gate would otherwise pick — a second model would
+Checker, an ensemble or a research council, whatever depth the composer or
+Auto routing would otherwise pick — a second model would
 mean a second inference on a posture whose whole point is one private answer
 (and, before 2026-11-03, a "Double Checker is researching alongside…" banner
 that promised a comparison the privacy rule never intended to make). Ghost

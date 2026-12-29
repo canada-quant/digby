@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-29T06:50:30.310Z",
+  "generatedAt": "2026-12-29T13:13:00.467Z",
   "docs": [
     {
       "slug": "self-host",
@@ -168,11 +168,6 @@
           "depth": 3,
           "text": "Hosted profile",
           "id": "hosted-profile"
-        },
-        {
-          "depth": 3,
-          "text": "Decision gate (typed judgments, optional)",
-          "id": "decision-gate-typed-judgments-optional"
         },
         {
           "depth": 2,

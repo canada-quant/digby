@@ -171,7 +171,7 @@ export const SETUP_PRESETS: readonly SetupPreset[] = [
     defaultDetectCapabilities: true,
     highlights: [
       'Smart multi-model seat & checker pool mapping',
-      'Auto-wires embeddings, reranker, ASR, TTS & decision models',
+      'Auto-wires embeddings, reranker, ASR & TTS models',
       'Live streaming & tool-calling probe before launch',
     ],
     quickChips: [
@@ -389,7 +389,7 @@ function scoreLeadCandidate(m: ClassifiedModel): number {
   if (!m.fast) score += 15;
   if (m.vision) score += 5;
   // Deprioritize tiny utility-named models as Lead when stronger models exist
-  if (/utility|helper|decision/i.test(m.id)) score -= 30;
+  if (/utility|helper/i.test(m.id)) score -= 30;
   return score;
 }
 
@@ -399,14 +399,13 @@ function scoreFastCandidate(m: ClassifiedModel, leadId: string): number {
   if (/utility|helper|nano|1\.5b|3b|4b/i.test(m.id)) score += 25;
   else if (/mini|flash|7b|8b|dart/i.test(m.id)) score += 15;
   if (m.id !== leadId) score += 5;
-  if (/decision/i.test(m.id)) score -= 25;
   return score;
 }
 
 /**
  * Given an endpoint label and its selected models, compute a complete, ready-to-serve
- * seat blueprint across chat, coding, checkers, vision, embeddings, rerank, audio,
- * and typed decisions. Works gracefully from 1 model up to full multi-model clusters.
+ * seat blueprint across chat, coding, checkers, vision, embeddings, rerank, and audio.
+ * Works gracefully from 1 model up to full multi-model clusters.
  */
 export function computeAutoSeatPlan(
   endpointLabel: string,
@@ -421,7 +420,6 @@ export function computeAutoSeatPlan(
   const rerankers = classified.filter((m) => m.kind === 'rerank');
   const asrs = classified.filter((m) => m.kind === 'asr');
   const ttss = classified.filter((m) => m.kind === 'tts');
-  const decisions = classified.filter((m) => m.kind === 'decision');
   const images = classified.filter((m) => m.kind === 'image');
   const videos = classified.filter((m) => m.kind === 'video');
 
@@ -435,7 +433,7 @@ export function computeAutoSeatPlan(
     const lead = sortedLead[0];
 
     // Prefer a distinct family for Checker & Code Reviewer
-    const nonUtilityChats = sortedLead.filter((m) => !/utility|decision/i.test(m.id));
+    const nonUtilityChats = sortedLead.filter((m) => !/utility/i.test(m.id));
     const distinctChecker =
       nonUtilityChats.find((m) => m.id !== lead.id && m.family !== lead.family) ??
       nonUtilityChats.find((m) => m.id !== lead.id) ??
@@ -456,7 +454,7 @@ export function computeAutoSeatPlan(
       nonUtilityChats.find((m) => m.fast && m.id !== lead.id) ??
       fast;
 
-    const visionCandidates = chats.filter((m) => m.vision && !/utility|decision/i.test(m.id));
+    const visionCandidates = chats.filter((m) => m.vision && !/utility/i.test(m.id));
     const primaryVision =
       visionCandidates.find((m) => m.fast) ??
       visionCandidates[0] ??
@@ -464,11 +462,10 @@ export function computeAutoSeatPlan(
     const fallbackVision =
       visionCandidates.find((m) => m.id !== primaryVision?.id) ?? null;
 
-    // Core lead & coding seats
+    // Unified primary Lead (chats & coding workspaces) + supervisors & architect
     roles.chat_orchestrator = spec(lead.id);
     roles.supervisor = spec(lead.id);
     roles.project_supervisor = spec(lead.id);
-    roles.coding_default = spec(lead.id);
     roles.coding_architect = spec(lead.id);
 
     // Quick, utility, explorer & helper
@@ -486,7 +483,6 @@ export function computeAutoSeatPlan(
       fallbacks.chat_orchestrator = spec(distinctChecker.id);
       fallbacks.supervisor = spec(distinctChecker.id);
       fallbacks.project_supervisor = spec(distinctChecker.id);
-      fallbacks.coding_default = spec(distinctChecker.id);
       fallbacks.coding_architect = spec(distinctChecker.id);
       if (secondChecker) {
         roles.triple_checker = spec(secondChecker.id);
@@ -550,10 +546,6 @@ export function computeAutoSeatPlan(
     roles.tts = spec(ttss[0].id);
     notes.push(`Mapped ${ttss[0].id} to Text-to-Speech.`);
   }
-  if (decisions.length > 0) {
-    roles.decision = spec(decisions[0].id);
-    notes.push(`Mapped ${decisions[0].id} to Decision Gate.`);
-  }
   if (images.length > 0) {
     roles.image_generate = spec(images[0].id);
   }
@@ -567,12 +559,12 @@ export function computeAutoSeatPlan(
 const VISION_SEAT_KEYS = new Set(['vision_describe', 'pdf_ocr', 'computer_vision', 'grounding']);
 const IMAGE_SEAT_KEYS = new Set(['image_generate']);
 const VIDEO_SEAT_KEYS = new Set(['video_generate']);
-const NON_CHAT_SEAT_KEYS = new Set(['embeddings', 'rerank', 'asr', 'tts', 'decision']);
+const NON_CHAT_SEAT_KEYS = new Set(['embeddings', 'rerank', 'asr', 'tts']);
 
 function isSavedModelChatCapable(m: EndpointModel): boolean {
   if (m.unservable === true) return false;
   if (m.kind) return m.kind === 'chat';
-  if (m.image === true || m.video === true || Boolean(m.decision)) return false;
+  if (m.image === true || m.video === true) return false;
   return m.coding !== false;
 }
 
@@ -881,21 +873,14 @@ export interface WizardSeatCardMeta {
   label: string;
   description: string;
   group: 'primary' | 'advanced';
-  kindFilter: 'chat' | 'vision' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'decision';
+  kindFilter: 'chat' | 'vision' | 'embeddings' | 'rerank' | 'asr' | 'tts';
 }
 
 export const WIZARD_SEAT_CARDS: readonly WizardSeatCardMeta[] = [
   {
     key: 'chat_orchestrator',
     label: 'Digby Lead',
-    description: 'Primary conversational & reasoning model for every chat.',
-    group: 'primary',
-    kindFilter: 'chat',
-  },
-  {
-    key: 'coding_default',
-    label: 'Coding Agent',
-    description: 'Writes code, runs tests, and manages repository sessions.',
+    description: 'Unified primary model for chats, reasoning, and coding workspaces.',
     group: 'primary',
     kindFilter: 'chat',
   },
@@ -954,13 +939,6 @@ export const WIZARD_SEAT_CARDS: readonly WizardSeatCardMeta[] = [
     description: 'Reads assistant replies aloud.',
     group: 'advanced',
     kindFilter: 'tts',
-  },
-  {
-    key: 'decision',
-    label: 'Decision Gate',
-    description: 'Typed-decision model for fast structured routing.',
-    group: 'advanced',
-    kindFilter: 'decision',
   },
   {
     key: 'coding_reviewer',

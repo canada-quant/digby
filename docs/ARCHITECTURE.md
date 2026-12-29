@@ -40,8 +40,7 @@ a Dockerfile in this repository.
    - ensemble with a cross-check (`thinking`);
    - research council (`deep_research`).
 
-   The decision comes from a deterministic router (`platform/auto-router.ts`) and,
-   where enabled, the decision gate.
+   The decision comes from a deterministic router (`platform/auto-router.ts`).
 2. The turn becomes an **agent run**. The lead seat (`chat_orchestrator`) drives a
    tool loop: web search and scrape, memory and RAG, files, canvases, connectors,
    computer and browser tasks, delegation to helper workers.
@@ -60,7 +59,7 @@ Every model call goes through one of **24 seats**, defined in
 `backend/src/modules/digby/model-endpoints/model-roles.service.ts`. Examples:
 lead, Quick lane, supervisors, the two checkers, coding roles, utility,
 embeddings, rerank, ASR, TTS, image reader, PDF OCR, browser agent, computer-use
-vision, kids, decision, image generation and video generation.
+vision, kids, image generation and video generation.
 
 - A seat runs a **built-in** model (a hosted open-model vendor), or a
   **registry** model `<label>:<modelId>` on any OpenAI-compatible endpoint an

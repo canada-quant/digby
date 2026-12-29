@@ -43,14 +43,13 @@ describe('setup-wizard pure engine', () => {
     expect(slugifyEndpointLabel('a'.repeat(45)).length).toBeLessThanOrEqual(32);
   });
 
-  it('classifies chat, vision, embeddings, rerank, asr, tts, and decision models accurately', () => {
+  it('classifies chat, vision, embeddings, rerank, asr, and tts models accurately', () => {
     expect(classifyDiscoveredModel('Digby-Dart-1')).toMatchObject({ kind: 'chat', vision: true, family: 'digby' });
     expect(classifyDiscoveredModel('Muse-Glimmer-1.5-30B')).toMatchObject({ kind: 'chat', vision: true, family: 'glimmer' });
     expect(classifyDiscoveredModel('Qwen3-Embedding-8B')).toMatchObject({ kind: 'embeddings', matryoshka: true });
     expect(classifyDiscoveredModel('Qwen3-Reranker-8B')).toMatchObject({ kind: 'rerank' });
     expect(classifyDiscoveredModel('Qwen/Qwen3-ASR-1.7B')).toMatchObject({ kind: 'asr' });
     expect(classifyDiscoveredModel('gradium/phonon-31m-en-tts')).toMatchObject({ kind: 'tts' });
-    expect(classifyDiscoveredModel('lab-laya')).toMatchObject({ kind: 'decision' });
     expect(inferModelFamily('DeepSeek-V4.1-Flash-1214')).toBe('deepseek');
   });
 
@@ -64,12 +63,12 @@ describe('setup-wizard pure engine', () => {
       'Qwen3-Reranker-8B',
       'Qwen3-ASR-1.7B',
       'phonon-tts',
-      'lab-laya',
     ]);
     const plan = computeAutoSeatPlan('lab-gateway', models);
 
     expect(plan.roles.chat_orchestrator).toBe('lab-gateway:DeepSeek-V4.1-Flash-1214');
-    expect(plan.roles.coding_default).toBe('lab-gateway:DeepSeek-V4.1-Flash-1214');
+    // Deprecated legacy coding_default stays unset so coding workspaces inherit chat_orchestrator automatically
+    expect(plan.roles.coding_default).toBeUndefined();
     // Distinct family chosen for independent Checker & Code Reviewer
     expect(plan.roles.double_checker).not.toBe(plan.roles.chat_orchestrator);
     expect(plan.roles.coding_reviewer).toBe(plan.roles.double_checker);
@@ -84,14 +83,13 @@ describe('setup-wizard pure engine', () => {
     expect(plan.roles.rerank).toBe('lab-gateway:Qwen3-Reranker-8B');
     expect(plan.roles.asr).toBe('lab-gateway:Qwen3-ASR-1.7B');
     expect(plan.roles.tts).toBe('lab-gateway:phonon-tts');
-    expect(plan.roles.decision).toBe('lab-gateway:lab-laya');
   });
 
   it('gracefully wires a single-model local Ollama install across all chat and coding seats', () => {
     const models = buildEndpointModelsPayload(['llama3.3:70b']);
     const plan = computeAutoSeatPlan('ollama', models);
     expect(plan.roles.chat_orchestrator).toBe('ollama:llama3.3:70b');
-    expect(plan.roles.coding_default).toBe('ollama:llama3.3:70b');
+    expect(plan.roles.coding_default).toBeUndefined();
     expect(plan.roles.chat_quick).toBe('ollama:llama3.3:70b');
     expect(plan.roles.utility).toBe('ollama:llama3.3:70b');
     expect(plan.roles.embeddings).toBeUndefined();

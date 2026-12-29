@@ -128,7 +128,7 @@ reach a chat, memory writes) owner-session-only.
 |---|---|---|---|
 | Instance setup (Account → Admin → Setup) | **NEW** get_instance_setup | **NEW** GET /setup (account:read) | **NEW** get_instance_setup |
 | Telemetry export status (admin — Observability card) | **NEW** get_instance_setup (admin) | **NEW** GET /setup (admin) | **NEW** get_instance_setup (admin) |
-| Model seats, decision gate, fleet telemetry, feedback triage, plugins, registry keys (admin) | `yes` (admin-gated tools) | **no** (§ admin) | **no** (§ admin) |
+| Model seats, fleet telemetry, feedback triage, plugins, registry keys (admin) | `yes` (admin-gated tools) | **no** (§ admin) | **no** (§ admin) |
 
 ### Chat capabilities — templates, who can reach a chat, inbox watching, team sharing, background
 

@@ -74,9 +74,8 @@ below are from `SEAT_RULES` in `instance-setup.ts:298-`.
 | **Double Checker** | Optional — `instance-setup.ts:300` | Answer arrives unchecked, with a user-visible progress line (`chat-agent.service.ts:3869-3877`) |
 | **Triple Checker (council)** | Optional — `instance-setup.ts:301` | Deep Research councils "run short one colleague" |
 | **Utility** (titles, follow-ups, memory) | Optional — `instance-setup.ts:302` | Titles, follow-up chips and memory extraction are skipped |
-| **Coding model** | Optional — `instance-setup.ts:305` | Coding sessions have no servable model |
+| **Workspace default (legacy, `coding_default`)** | Optional (deprecated) — `instance-setup.ts:305` | Follows the primary **Digby** (`chat_orchestrator`) lead seat automatically when unset |
 | **The Helper** (digests, verifier) | Optional — `instance-setup.ts:306` | Web/YouTube digests and helper workers fall back to the lead |
-| **Decision gate** | Optional — `instance-setup.ts:307` | Every harness judgment runs its pre-gate behaviour (nothing is removed) |
 
 ### Embeddings
 

@@ -11,18 +11,12 @@
  * one of the ways a model reads as chat-capable).
  *
  * The dialog auto-discovers models via POST …/model-endpoints/probe (the
- * server's GET /models); vision / image / MRL / no-think / typed decisions /
- * calibrated are per-row toggle chips; the 2026-09-27 seat/provider limits
+ * server's GET /models); vision / image / video / MRL / no-think are per-row
+ * toggle chips; the 2026-09-27 seat/provider limits
  * (max tools, reasoning-effort support, provider class, kind, context window)
  * are per-row controls; and "Detect capabilities" (POST …/:id/detect[/:modelId])
  * runs a bounded probe suite that SETS those flags with evidence — a flag the
  * admin set by hand (`manualFlags`) is never overwritten by a re-detect.
- *
- * Decision servers (providerShape 'systemone'; 2026-09-26 open-weight support):
- * TypeSafe Jev or a self-hosted Laya / JevK5 / NeoHorse-Jev / openjev. Their
- * models carry two extra fields for the decision gate — the [calibrated]
- * assertion chip and a "max state chars" cap (Laya's 512-token context) —
- * and the Test button runs a typed /systemone probe instead of the chat probe.
  *
  * Layout contract (owner screenshot 2026-09-27 — the edit dialog clipped its
  * intro, label hint, flag chips and legend past the right edge, with a
@@ -35,7 +29,6 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { strippedDecisionFields } from '@/lib/decision-backends';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -61,7 +54,7 @@ import { Cable, Loader2, Pencil, Plus, Trash2, PlugZap, Check, X, RefreshCw, Shi
 interface DraftState {
   id: string | null; // null = create
   label: string;
-  providerShape: 'openai_chat' | 'systemone' | 'systemone_chat';
+  providerShape: 'openai_chat';
   baseUrl: string;
   apiKey: string;    // write-only; '' on edit = unchanged until typed (see save)
   clearKey: boolean;
@@ -91,7 +84,6 @@ const VERIFY_SHAPE_LABELS: Record<EndpointModelVerifyShapeResult['shape'], strin
   utility: 'Utility completion (non-streaming)',
   embeddings: 'Embeddings (1536-dim)',
   rerank: 'Rerank (Cohere shape)',
-  decision: 'Typed decision (/systemone)',
 };
 
 /** Which model flag a detected capability writes — highlights the report row when `changed` names it. */
@@ -102,24 +94,15 @@ const CAPABILITY_FLAG: Record<string, string[]> = {
   vision: ['vision'],
   embeddings: ['matryoshka', 'kind'],
   rerank: ['kind'],
-  typed_decisions: ['decision', 'kind'],
   image_generation: ['image', 'kind'],
   video_generation: ['video', 'kind'],
   context_window: ['contextWindow'],
   tool_calling: ['kind'],
   chat_stream: ['kind'],
-  // 2026-09-28: a typed-decision model's ONLY probe (the Verify call) — pins kind: decision.
-  decision: ['kind'],
 };
 
-/** 2026-09-28: true when a detection report is a typed-decision model's (the decision probe ran —
- *  the chat probes were not applicable and were never sent). Pure. */
-export function isDecisionModelReport(report: Pick<DetectedModelReport, 'results'>): boolean {
-  return report.results.some(r => r.capability === 'decision');
-}
-
 /** The flags the admin may set by hand — each manual change is remembered in `manualFlags`. */
-type ManualFlag = 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated' | 'thinking' | 'decision' | 'maxStateChars' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs' | 'edits' | 'videoTimeoutMs' | 'animate';
+type ManualFlag = 'vision' | 'image' | 'video' | 'matryoshka' | 'thinking' | 'maxTools' | 'reasoningEffort' | 'providerClass' | 'kind' | 'contextWindow' | 'usdPerMTokIn' | 'usdPerMTokOut' | 'unservable' | 'imageTimeoutMs' | 'edits' | 'videoTimeoutMs' | 'animate';
 
 /** A non-negative USD/M price from an input (blank / garbage / negative → unset). */
 function priceOrUndefined(raw: string): number | undefined {
@@ -238,7 +221,7 @@ export function ModelLimitControls({ m, onChange }: { m: EndpointModel; onChange
           className="h-6 w-16 rounded-md border bg-background px-1.5 text-[10px] font-mono"
         />
       </label>
-      <label className="flex items-center gap-1" title="What this model bills at, USD per 1M INPUT tokens (0 = free). Read by the decision gate's spend rows (Account → Admin → API costs): unset = the endpoint's default price, else $0 badged self-hosted.">
+      <label className="flex items-center gap-1" title="What this model bills at, USD per 1M INPUT tokens (0 = free). Unset = the endpoint's default price.">
         <span className="text-muted-foreground">$/M in{star('usdPerMTokIn')}</span>
         <input
           type="number"
@@ -330,11 +313,6 @@ export function DetectReportTable({ report, open, onToggle }: { report: Detected
           {report.changed.length ? <span className="text-warn-ink"> · changed: {report.changed.join(', ')}</span> : ' · nothing changed'}
         </span>
       </button>
-      {isDecisionModelReport(report) && (
-        <p className="mt-1 text-muted-foreground break-words" data-testid="detect-decision-note">
-          Typed-decision model — chat capabilities not applicable. Only the typed-decision probe ran (the same call Verify makes); the streaming / tools / vision probes were never sent.
-        </p>
-      )}
       {open && (
         <div className="mt-1 overflow-x-auto">
           <table className="w-full text-left text-[11px]">
@@ -362,14 +340,13 @@ export function DetectReportTable({ report, open, onToggle }: { report: Detected
 export function EndpointDialogLegend() {
   return (
     <div className={LEGEND_CLASS} data-testid="endpoint-legend">
-      <p>kind = what the model is (chat / embeddings / rerank / asr / tts / image / video / decision). Any chat-capable model (kind: chat) can serve the chat, agent and coding seats — coding is a seat choice, not a model capability.</p>
+      <p>kind = what the model is (chat / embeddings / rerank / asr / tts / image / video). Any chat-capable model (kind: chat) can serve the chat, agent and coding seats — coding is a seat choice, not a model capability.</p>
       <p>max tools = the largest tools array the server accepts; OpenAI-like models accept at most 128 tools — Digby trims the long tail automatically (core + doctrine tools first); set max tools when the server says otherwise (per model, or the endpoint default above). Kill switch TOOL_LIMIT_TRIM_DISABLED=1 keeps the cap but trims first-N instead.</p>
       <p>effort = whether the model accepts reasoning_effort with tools on /chat/completions; custom endpoints do NOT receive reasoning_effort unless flagged supported. OpenAI reasoning models behind LiteLLM reject reasoning_effort with tools on /chat/completions: add `reasoning_effort: none` under litellm_params for that model group, or route it via /v1/responses. A deterministic 400 (tools over the cap, effort refused, unsupported parameter, model not found, context too long) moves the seat to its fallback and latches it for 30 min (SEAT_INVALID_REQUEST_FALLBACK_DISABLED=1 turns that off).</p>
       <p>class = provider family behind the proxy (sets the default tool cap) · ctx = context window in tokens (sizes the transcript budget).</p>
       <p>vision = accepts image input · image = generates pictures via an OpenAI-shaped /images/generations route (assignable to the Image generator seat) · MRL = Matryoshka embedding model, truncated to 1536 client-side · no-think = disable thinking on every call (default-thinking models on the Helper / Utility seats).</p>
-      <p>image timeout (ms) = the per-model image-generation wait: slow local backends (Qwen-Image behind LiteLLM, 5-10 min/generation) die at the shipped 120 s cap — set 300000-600000 (clamped 30000-720000); the whole-call budget scales up with it, and the seat's Test button probes at this raised budget too. Instance-wide default: the IMAGE_CUSTOM_TIMEOUT_MS env; a per-model value wins.</p>
+      <p>image timeout (ms) = the per-model image-generation wait: slow local backends (Qwen-Image behind LiteLLM, 5-10 min/generation) die at the shipped 120 s cap — set 300000-600000 (clamped 30000-720000); the whole-call budget scales up with it, and the seat&apos;s Test button probes at this raised budget too. Instance-wide default: the IMAGE_CUSTOM_TIMEOUT_MS env; a per-model value wins.</p>
       <p>video = generates short clips via an OpenAI-compatible POST /videos/generations route (assignable to the Video generator seat) · animate = that model also turns a reference still into video (image-to-video). video timeout (ms) = the per-model video-generation wait (clamped 60000-720000; default 300 s, or the VIDEO_CUSTOM_TIMEOUT_MS env); every provider is async, so the seat polls the job inside a whole-call budget that scales up with this value.</p>
-      <p>calibrated = a DECISION backend whose probabilities you assert are calibrated (an act purpose may act on them without a fitted temperature; never for Laya) · typed decisions = a DECISION model behind an OpenAI-compatible proxy (LiteLLM → Laya, e.g. laya): the gate calls it through /chat/completions with a questions map instead of the logprob readout · max state chars = the decision gate truncates the state to this many characters for the model (Laya ≈ 1200; Laya behind LiteLLM ≈ 3800; blank = no cap).</p>
       <p>Detect capabilities probes each model (≤4 at a time, ~20 s per probe) and sets these flags with evidence; a flag you set by hand (marked *) is kept.</p>
     </div>
   );
@@ -397,8 +374,7 @@ export function ModelEndpointsSection() {
   const [detecting, setDetecting] = useState<string | null>(null);
   const [reports, setReports] = useState<Record<string, DetectedModelReport>>({});
   const [openReports, setOpenReports] = useState<Record<string, boolean>>({});
-  // Advanced dialog disclosures: keep decision-model flags and the field guide collapsed unless needed.
-  const [showDecisionOptions, setShowDecisionOptions] = useState(false);
+  // Keep the field guide collapsed unless needed.
   const [legendOpen, setLegendOpen] = useState(false);
 
   const load = useCallback(async () => {
@@ -421,42 +397,19 @@ export function ModelEndpointsSection() {
     setDetecting(null);
     setReports({});
     setOpenReports({});
-    setShowDecisionOptions(Boolean(
-      d && (
-        d.providerShape !== 'openai_chat'
-        || d.models.some(m => m.decision === 'systemone_chat' || m.calibrated || m.maxStateChars !== undefined)
-      ),
-    ));
     setLegendOpen(false);
   };
 
   const openEdit = (ep: ModelEndpoint) => openDraft({
     id: ep.id,
     label: ep.label,
-    providerShape: ep.providerShape === 'systemone' ? 'systemone' : ep.providerShape === 'systemone_chat' ? 'systemone_chat' : 'openai_chat',
+    providerShape: 'openai_chat',
     baseUrl: ep.baseUrl,
     apiKey: '',
     clearKey: false,
     models: ep.models.map(m => ({ ...m })),
     settings: { ...(ep.settings ?? {}) },
   });
-
-  /**
-   * The decision-backend model fields ([calibrated], max state chars; 2026-09-26)
-   * are stored only by a backend that carries plan item A's schema + whitelist —
-   * an older one strips them SILENTLY on save (zod z.object drops unknown keys;
-   * the service normalizer whitelists flags). Compare what was sent with what
-   * came back and say so, instead of "Endpoint updated" followed by the chip
-   * being gone after a reload (reviewer finding 2026-09-26).
-   * bd51693b review F2: the echo can differ because it was DROPPED (older
-   * backend) or CLAMPED to a bound (the value the backend stored) — the copy
-   * covers both so a clamp is never told to "set it again" (which is a no-op).
-   */
-  const warnStrippedDecisionFields = (sent: EndpointModel[], saved: ModelEndpoint | null | undefined) => {
-    const stripped = strippedDecisionFields(sent, saved?.models);
-    if (!stripped.length) return;
-    toast.warning(`This backend did not keep ${stripped.join(' / ')} as saved — the value was dropped (an older backend) or clamped to a stored bound. Reload to see the stored value; if it was dropped, deploy the backend half first and set it again.`, { duration: 10000 });
-  };
 
   const save = async () => {
     if (!draft) return;
@@ -469,7 +422,7 @@ export function ModelEndpointsSection() {
       if (draft.id) {
         const patch: Record<string, unknown> = {
           label: draft.label.trim(),
-          providerShape: draft.providerShape,
+          providerShape: 'openai_chat',
           baseUrl: draft.baseUrl.trim(),
           models,
           settings: draft.settings,
@@ -477,20 +430,18 @@ export function ModelEndpointsSection() {
         // apiKey patch semantics: typed value = replace; "clear" = ''; untouched = omit.
         if (draft.apiKey.trim()) patch.apiKey = draft.apiKey.trim();
         else if (draft.clearKey) patch.apiKey = '';
-        const saved = await modelEndpointsApi.update(draft.id, patch);
+        await modelEndpointsApi.update(draft.id, patch);
         toast.success('Endpoint updated');
-        warnStrippedDecisionFields(models, saved);
       } else {
-        const saved = await modelEndpointsApi.create({
+        await modelEndpointsApi.create({
           label: draft.label.trim(),
-          providerShape: draft.providerShape,
+          providerShape: 'openai_chat',
           baseUrl: draft.baseUrl.trim(),
           apiKey: draft.apiKey.trim() || undefined,
           models,
           settings: draft.settings,
         });
         toast.success('Endpoint added');
-        warnStrippedDecisionFields(models, saved);
       }
       openDraft(null);
       await load();
@@ -507,7 +458,7 @@ export function ModelEndpointsSection() {
     setDraft(d => d ? { ...d, models: d.models.map((m, j) => j === idx ? fn(m) : m) } : d);
 
   // Every hand toggle is remembered in `manualFlags` so Detect capabilities never overwrites it.
-  const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated') =>
+  const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'video' | 'matryoshka') =>
     patchModel(idx, m => withManualFlag({ ...m, [flag]: !m[flag] }, flag));
 
   // 'edits' chip (ticket 521417cc, 2026-11-12): the [image] model also serves a native
@@ -520,12 +471,6 @@ export function ModelEndpointsSection() {
   // 'no-think' chip: thinking 'off' ⇄ unset (the server default).
   const toggleThinking = (idx: number) =>
     patchModel(idx, m => withManualFlag({ ...m, thinking: m.thinking === 'off' ? undefined : 'off' }, 'thinking'));
-
-  // 'typed decisions' chip (Laya follow-up, 2026-09-26): decision 'systemone_chat' ⇄ unset — the model on an
-  // OpenAI-compatible endpoint is a typed-decision model behind a proxy (LiteLLM → Laya); the gate uses the
-  // systemone_chat transport for it instead of the logprob readout.
-  const toggleTypedDecisions = (idx: number) =>
-    patchModel(idx, m => withManualFlag({ ...m, decision: m.decision === 'systemone_chat' ? undefined : 'systemone_chat' }, 'decision'));
 
   // 'retired' chip (f90 follow-up, 2026-10-06): unservable ⇄ unset — the entry stays listed for
   // provenance but stops resolving (the gateway route was torn down; every call 400s "Invalid
@@ -540,10 +485,6 @@ export function ModelEndpointsSection() {
   // when [video] is unset; a wrong flag fails every reference call on this leg.
   const toggleAnimate = (idx: number) =>
     patchModel(idx, m => withManualFlag({ ...m, animate: m.animate === true ? undefined : true }, 'animate'));
-
-  // 'max state chars' (decision backends, 2026-09-26): a positive integer or unset.
-  const setMaxStateChars = (idx: number, raw: string) =>
-    patchModel(idx, m => withManualFlag({ ...m, maxStateChars: positiveIntOrUndefined(raw) }, 'maxStateChars'));
 
   // 'image timeout ms' (04c8ffd1, 2026-10-23): per-model image-generation wait for
   // [image]-flagged registry models — slow local backends (Qwen-Image behind LiteLLM,
@@ -564,26 +505,16 @@ export function ModelEndpointsSection() {
   /** Chip catalog — label, whether it is on, how to flip it, and the tooltip. */
   const modelChips = (m: EndpointModel, i: number): ModelChip[] => {
     const manual = new Set(m.manualFlags ?? []);
-    const decisionOptionsVisible = showDecisionOptions
-      || draft?.providerShape !== 'openai_chat'
-      || m.decision === 'systemone_chat'
-      || !!m.calibrated
-      || m.maxStateChars !== undefined;
-    const allChips: ModelChip[] = [
+    return [
       { key: 'vision', label: 'vision', on: !!m.vision, flip: () => toggleFlag(i, 'vision'), title: 'Accepts image input', manual: manual.has('vision') },
       { key: 'image', label: 'image', on: !!m.image, flip: () => toggleFlag(i, 'image'), title: 'Image GENERATION model served on an OpenAI-shaped POST /images/generations route (b64_json) — the only registry models the Image generator seat accepts. Distinct from vision (image INPUT).', manual: manual.has('image') },
       { key: 'matryoshka', label: 'MRL', on: !!m.matryoshka, flip: () => toggleFlag(i, 'matryoshka'), title: 'Matryoshka-trained EMBEDDING model (Qwen3-Embedding, text-embedding-3, nomic v1.5…): when it returns more than 1536 dimensions Digby truncates to 1536 + renormalizes client-side. Only for MRL models — truncating anything else corrupts retrieval.', manual: manual.has('matryoshka') },
       { key: 'no-think', label: 'no-think', on: m.thinking === 'off', flip: () => toggleThinking(i), title: 'Send the thinking-disable directive (chat_template_kwargs.enable_thinking=false) on every call. Use for default-thinking models (Qwen3…) on the Helper / Utility seats — those are called non-streaming and a thinking model spends the whole budget reasoning, returning nothing.', manual: manual.has('thinking') },
-      { key: 'typed-decisions', label: 'typed decisions', on: m.decision === 'systemone_chat', flip: () => toggleTypedDecisions(i), title: 'DECISION backends behind an OpenAI-compatible PROXY (LiteLLM fronting Laya): this model answers typed decisions through POST /chat/completions with a questions map and a JSON answers envelope in the message content. The Decision gate then calls it with the systemone_chat transport instead of the logprob readout (which such a proxy refuses: "a typed-decision model, not a chat model"). Set max state chars ≈ 3800 next to it (the proxy silently cuts the state at 1,024 input tokens). Never flag a chat model.', manual: manual.has('decision') },
-      { key: 'calibrated', label: 'calibrated', on: !!m.calibrated, flip: () => toggleFlag(i, 'calibrated'), title: 'DECISION backends only: you assert this server returns CALIBRATED probabilities (TypeSafe Jev; JevK5 applies its fitted temperature server-side). Unset = uncalibrated — an act purpose it answers is downgraded to shadow until the readiness job fits a temperature for it on Digby\'s own labels. Laya ships over-confident (ECE ≈ 0.3–0.5 raw): leave it unset.', manual: manual.has('calibrated') },
       { key: 'edits', label: 'edits', on: m.edits === true, flip: () => toggleEdits(i), disabled: !m.image, title: 'This image GENERATION model also serves a native POST /images/edits route (OpenAI-shaped multipart: image file + model/prompt/size/n/response_format). With it ON, a reference upload takes the pixel-conditioned EDIT path (referenceMode native) instead of the Image reader describing the reference into the prompt. Leave it OFF for a text-only backend: a wrong flag 404s every reference request on this leg. Only meaningful next to [image] — the save drops it otherwise, so the chip is disabled until [image] is on.', manual: manual.has('edits') },
       { key: 'video', label: 'video', on: !!m.video, flip: () => toggleFlag(i, 'video'), title: 'Video GENERATION model served on an OpenAI-compatible POST /videos/generations route (a finished clip in data[0].b64_json / url, or a job id Digby polls) — the only registry models the Video generator seat accepts. Distinct from vision (image INPUT) and image (still GENERATION).', manual: manual.has('video') },
       { key: 'animate', label: 'animate', on: m.animate === true, flip: () => toggleAnimate(i), disabled: !m.video, title: 'This video GENERATION model also turns a reference STILL into video (image-to-video: the still is the first frame). Only meaningful next to [video] — the save drops it otherwise. A wrong flag fails every reference call on this leg.', manual: manual.has('animate') },
       { key: 'retired', label: 'retired', on: m.unservable === true, flip: () => toggleRetired(i), title: 'RETIRED: listed for provenance but never served — the gateway route behind this model was torn down, so every call 400s "Invalid model name" (a deterministic rejection retries cannot fix). The spec stops resolving (seats fall back and badge resolves:false), the catalog card goes servable:false, and no automatic pick ever routes here. Un-retiring is a human decision.', manual: manual.has('unservable') },
     ];
-    return decisionOptionsVisible
-      ? allChips
-      : allChips.filter(c => c.key !== 'typed-decisions' && c.key !== 'calibrated');
   };
 
   const removeModel = (idx: number) =>
@@ -795,11 +726,7 @@ export function ModelEndpointsSection() {
                   onClick={() => runTest(ep)}
                   disabled={testingId === ep.id}
                   className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
-                  title={ep.providerShape === 'systemone'
-                    ? 'Test connectivity (GET /models — a 404 is tolerated when models are listed here — then one typed decision through POST /systemone; checks the answer parses, not calibration)'
-                    : ep.providerShape === 'systemone_chat'
-                      ? 'Test connectivity (GET /models must answer, then one typed decision through POST /chat/completions on the first listed model; checks the answer parses, not calibration)'
-                      : 'Test connectivity (GET /models, then a 1-token POST /chat/completions auth probe when a key is set). Typed-decision models — flagged [typed decisions], kind "decision", or a Laya decision id — are probed with a typed decision here too (a plain chat probe is the wrong shape for them and is never a failure by itself); a model that answers the chat probe with its typed-decision usage guide is re-probed with the decision shape.'}
+                  title="Test connectivity (GET /models, then a 1-token POST /chat/completions auth probe when a key is set)."
                 >
                   {testingId === ep.id ? <Loader2 className="size-3.5 animate-spin" /> : <PlugZap className="size-3.5" />}
                   Test
@@ -839,10 +766,7 @@ export function ModelEndpointsSection() {
                         {m.video && m.videoTimeoutMs ? ` · timeout ${Math.round(m.videoTimeoutMs / 1000)}s` : ''}
                         {m.matryoshka && ' · MRL'}
                         {m.thinking === 'off' && ' · no-think'}
-                        {m.calibrated && ' · calibrated'}
                         {m.unservable === true && ' · retired'}
-                        {m.decision === 'systemone_chat' && ' · typed decisions'}
-                        {m.maxStateChars ? ` · ≤${m.maxStateChars} state chars` : ''}
                         {m.maxTools ? ` · ≤${m.maxTools} tools` : ''}
                         {m.reasoningEffort && m.reasoningEffort !== 'auto' ? ` · effort ${m.reasoningEffort}` : ''}
                         {m.contextWindow ? ` · ctx ${m.contextWindow}` : ''}
@@ -934,11 +858,7 @@ export function ModelEndpointsSection() {
           <DialogHeader className="min-w-0">
             <DialogTitle>{draft?.id ? 'Edit endpoint' : 'Add endpoint'}</DialogTitle>
             <DialogDescription className="break-words">
-              {draft?.providerShape === 'systemone'
-                ? 'A TypeSafe-compatible decision server (POST <base URL>/systemone): TypeSafe Jev (https://api.typesafe.ai/v1) or a self-hosted open-weight server — Laya (laya-serve, http://host:8000/v1; model ids english / multilingual / typed-decisions; 512-token context, set max state chars ≈ 1200), openjev (vLLM; CC BY-NC 4.0 — non-commercial testing only), JevK5 (jevk5-serve --port 8090, http://host:8090/v1) or NeoHorse-Jev (neohorse-decision serve --port 8080). Test = GET /models (a 404 is tolerated when models are listed below) then one typed noul + choice through POST /systemone — it checks the answer parses, not that it is calibrated; flag a model [calibrated] only when its probabilities are. Assignable to the Decision gate seat only (as its model, fallback, or a per-purpose primary / challenger).'
-                : draft?.providerShape === 'systemone_chat'
-                  ? 'A proxy that serves ONLY typed-decision models through POST <base URL>/chat/completions with a questions map — LiteLLM fronting Laya (e.g. https://proxy.example.com/v1, model id laya): the request is { model, messages:[{ role:"user", content:<state> }], questions } and the answers come back as a JSON envelope in the message content. Set max state chars ≈ 3800 on each model (the proxy silently truncates the state at 1,024 input tokens). Test = GET /models (must answer; the first listed model below is probed) then one typed noul + choice through the chat route — it checks the answer parses, not that it is calibrated. If the same proxy ALSO serves chat models (the usual LiteLLM case), register it as an OpenAI-compatible chat endpoint instead and flag the decision model [typed decisions] — that is the documented way. Assignable to the Decision gate seat only.'
-                  : 'Any OpenAI-compatible /chat/completions server. Base URL usually ends in /v1 (Ollama: http://host:11434/v1). OpenAI-like models accept at most 128 tools (Digby trims the long tail automatically) and custom endpoints never receive reasoning_effort unless a model is flagged effort: supported — OpenAI reasoning models behind LiteLLM reject reasoning_effort with tools on /chat/completions: add `reasoning_effort: none` under litellm_params for that model group, or route it via /v1/responses. A typed-decision model served by the same proxy (LiteLLM → Laya) gets the [typed decisions] flag + max state chars ≈ 3800 below; the Decision gate then reaches it through the chat route.'}
+              Any OpenAI-compatible /chat/completions server. Base URL usually ends in /v1 (Ollama: http://host:11434/v1). OpenAI-like models accept at most 128 tools (Digby trims the long tail automatically) and custom endpoints never receive reasoning_effort unless a model is flagged effort: supported — OpenAI reasoning models behind LiteLLM reject reasoning_effort with tools on /chat/completions: add `reasoning_effort: none` under litellm_params for that model group, or route it via /v1/responses.
             </DialogDescription>
           </DialogHeader>
           {draft && (
@@ -954,26 +874,12 @@ export function ModelEndpointsSection() {
                 <p className="text-[11px] text-muted-foreground mt-1 break-words">Lowercase letters, digits, dashes (auto-formatted as you type). Models are addressed as label:model-id.</p>
               </div>
               <div>
-                <Label htmlFor="me-shape">Server type</Label>
-                <select
-                  id="me-shape"
-                  className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm"
-                  value={draft.providerShape}
-                  // Round-trips all three shapes (the old handler folded systemone_chat back to openai_chat, so "Typed-decision proxy" never stuck).
-                  onChange={e => setDraft({ ...draft, providerShape: e.target.value === 'systemone' ? 'systemone' : e.target.value === 'systemone_chat' ? 'systemone_chat' : 'openai_chat' })}
-                >
-                  <option value="openai_chat">OpenAI-compatible chat (/chat/completions)</option>
-                  <option value="systemone">Decision model (TypeSafe-compatible /systemone)</option>
-                  <option value="systemone_chat">Typed-decision proxy (LiteLLM /chat/completions + questions — decision models only)</option>
-                </select>
-              </div>
-              <div>
                 <Label htmlFor="me-url">Base URL</Label>
                 <Input
                   id="me-url"
                   value={draft.baseUrl}
                   onChange={e => setDraft({ ...draft, baseUrl: e.target.value })}
-                  placeholder={draft.providerShape === 'systemone' ? 'https://api.typesafe.ai/v1' : draft.providerShape === 'systemone_chat' ? 'https://proxy.example.com/v1' : 'http://192.168.1.50:11434/v1'}
+                  placeholder="http://192.168.1.50:11434/v1"
                 />
               </div>
               <div>
@@ -997,22 +903,20 @@ export function ModelEndpointsSection() {
                   </label>
                 )}
               </div>
-              {draft.providerShape === 'openai_chat' && (
-                <div>
-                  <Label htmlFor="me-max-tools">Max tools (endpoint default)</Label>
-                  <Input
-                    id="me-max-tools"
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={draft.settings.maxTools ?? ''}
-                    onChange={e => setDraft({ ...draft, settings: { ...draft.settings, maxTools: positiveIntOrUndefined(e.target.value) } })}
-                    placeholder="blank = per model / provider class (OpenAI-like ids: 128)"
-                    className="font-mono"
-                  />
-                  <p className="text-[11px] text-muted-foreground mt-1 break-words">The largest tools array every model on this endpoint accepts unless the model sets its own max tools. Digby trims its tool list to the cap (core + doctrine tools first) instead of getting a 400.</p>
-                </div>
-              )}
+              <div>
+                <Label htmlFor="me-max-tools">Max tools (endpoint default)</Label>
+                <Input
+                  id="me-max-tools"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={draft.settings.maxTools ?? ''}
+                  onChange={e => setDraft({ ...draft, settings: { ...draft.settings, maxTools: positiveIntOrUndefined(e.target.value) } })}
+                  placeholder="blank = per model / provider class (OpenAI-like ids: 128)"
+                  className="font-mono"
+                />
+                <p className="text-[11px] text-muted-foreground mt-1 break-words">The largest tools array every model on this endpoint accepts unless the model sets its own max tools. Digby trims its tool list to the cap (core + doctrine tools first) instead of getting a 400.</p>
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <Label htmlFor="me-usd-in">Price — $ per 1M input tokens (endpoint default)</Label>
@@ -1040,7 +944,7 @@ export function ModelEndpointsSection() {
                     className="font-mono"
                   />
                 </div>
-                <p className="col-span-2 text-[11px] text-muted-foreground break-words">What every model on this endpoint bills at unless the model sets its own price. Today the decision gate's spend rows read it (Account → Admin → API costs); a self-hosted endpoint with no price shows $0 with a "self-hosted" badge, never a guessed list price.</p>
+                <p className="col-span-2 text-[11px] text-muted-foreground break-words">What every model on this endpoint bills at unless the model sets its own price. Unset defaults to $0 (self-hosted).</p>
               </div>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1063,24 +967,12 @@ export function ModelEndpointsSection() {
                       data-testid="detect-capabilities"
                       className="flex items-center gap-1 text-xs text-brand-text hover:underline disabled:opacity-50 disabled:no-underline"
                       title={draft.id
-                        ? 'Probe every model (≤4 at a time, ~20 s per probe): chat streaming shape, tool calling, max tools, reasoning_effort, thinking-by-default, vision, embeddings dims, rerank, typed decisions, image generation (image ids only), video generation (video ids only — a clip costs more than a still), context window — and set the flags with evidence. Flags you set by hand are kept.'
+                        ? 'Probe every model (≤4 at a time, ~20 s per probe): chat streaming shape, tool calling, max tools, reasoning_effort, thinking-by-default, vision, embeddings dims, rerank, image generation (image ids only), video generation (video ids only — a clip costs more than a still), context window — and set the flags with evidence. Flags you set by hand are kept.'
                         : 'Save the endpoint first — detection probes the saved endpoint with its stored key'}
                     >
                       {detecting === '*' ? <Loader2 className="size-3 animate-spin" /> : <Radar className="size-3" />}
                       Detect capabilities
                     </button>
-                    {draft.providerShape === 'openai_chat' && (
-                      <button
-                        type="button"
-                        onClick={() => setShowDecisionOptions(v => !v)}
-                        data-testid="toggle-decision-options"
-                        aria-expanded={showDecisionOptions}
-                        className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                        title="Show advanced Decision gate model flags ([typed decisions], [calibrated]) for proxies that also serve decision models"
-                      >
-                        {showDecisionOptions ? 'Hide decision flags' : 'Decision flags'}
-                      </button>
-                    )}
                   </div>
                 </div>
                 {detecting && (
@@ -1119,22 +1011,7 @@ export function ModelEndpointsSection() {
                           </button>
                         </span>
                         <ModelFlagChips chips={modelChips(m, i)} />
-                        {draft.providerShape === 'openai_chat' && (
-                          <ModelLimitControls m={m} onChange={(patch, flag) => setLimit(i, patch, flag)} />
-                        )}
-                        {(draft.providerShape === 'systemone' || draft.providerShape === 'systemone_chat' || m.decision === 'systemone_chat' || m.maxStateChars !== undefined) && (
-                          <input
-                            type="number"
-                            min={1}
-                            step={100}
-                            value={m.maxStateChars ?? ''}
-                            onChange={e => setMaxStateChars(i, e.target.value)}
-                            placeholder="max state chars"
-                            aria-label={`${m.id} max state chars`}
-                            title="Decision backends: the gate truncates the STATE to this many characters for this model (stamped meta.stateTruncated). Laya's 512-token context ≈ 1200; Laya behind LiteLLM cuts at 1,024 input tokens ≈ 3800; JevK5 / openjev / NeoHorse take 16k tokens — leave blank for no cap."
-                            className="h-6 w-28 rounded-md border bg-background px-1.5 text-[10px] font-mono"
-                          />
-                        )}
+                        <ModelLimitControls m={m} onChange={(patch, flag) => setLimit(i, patch, flag)} />
                         {m.image === true && (
                           <label className="flex items-center gap-1" title="Per-request wait for this model's image generation (30 s – 720 s; default 120 s; slow local backends need 300 000 – 600 000). A value here wins over the instance IMAGE_CUSTOM_TIMEOUT_MS env, raises the Image generator seat's whole-call budget with it, and makes the seat's Test button probe at this raised budget.">
                             <span className="text-muted-foreground">image timeout (ms)</span>
