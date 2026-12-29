@@ -36,7 +36,6 @@ import { HARNESS_ACTIONS_HEADER, supervisorHarnessReceiptsDisabled } from './har
 export const CORE_SECTION_ANCHORS = {
   standing: '## Standing owner directives',
   scope: '## Directive scope',
-  gate: '## Decision-gate outcomes',
   evidence: '## Evidence rules',
 } as const;
 
@@ -108,8 +107,7 @@ export const CORE_SCOPE_RULE =
 // Incident lineage: supervisors read gate-parked wakes as lost wakes and
 // "repaired" them by re-sending / re-arming / ticketing (FRAMEWORK_LESSONS.md).
 export const CORE_GATE_OUTCOME_RULE =
-  `## Decision-gate outcomes (rule gate.outcome)
-- A machine turn the harness PARKED, DELAYED or SKIPPED (a late hook wake, a sweep tick that did not fire, a waited agent-message batch) is a decision-gate outcome BY DESIGN — never a lost wake, a stopped cadence or a deaf lane; never re-send, re-arm, nudge or ticket to "fix" one. The harness-facts block below names which purposes act today; every other purpose is shadow.
+  `## Harness rails & gate outcomes (rule gate.outcome)
 - A wake that ran WITHOUT a cross-checker or council is the standing rule for machine turns, never a misconfigured lane; never "fix" a chat's mode back to a level.
 - (rule gate.owner-only-class) An owner-only class question is answered only by the owner — never by a supervisor citing a generic standing directive; the answer is refused at execution.
 - (rule asks.console-action-inline) An owner card asking for an external-console action carries the paste-ready payload in a copyable block, numbered steps with the console URL, a what-and-why-safe line, and typed saved/error/defer options — harness-composed, never summarized.

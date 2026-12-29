@@ -86,11 +86,6 @@ export function struckNoteRepeatDisabled(env: NodeJS.ProcessEnv = process.env): 
   return env.STRUCK_NOTE_REPEAT_DISABLED === '1';
 }
 
-/** PRIOR_NOTE_STRUCK_BLOCK_DISABLED=1 — the next machine turn gets no [PRIOR NOTE STRUCK] block. */
-export function priorNoteStruckBlockDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.PRIOR_NOTE_STRUCK_BLOCK_DISABLED === '1';
-}
-
 /**
  * COMPUTER_TASK_CLAIM_ANNOTATE_ENABLED=1 — the computer_task claim check (chat-agent/computer-task-claims) annotates
  * an unbacked note and its annotation is a [PRIOR NOTE STRUCK] strike. Default OFF (round 4): the check only records

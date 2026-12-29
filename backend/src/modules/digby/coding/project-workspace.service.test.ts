@@ -798,7 +798,6 @@ describe('reaper per-session live re-check + kept-dir counts (2026-10-20)', () =
   });
   const dirent = (name: string) => ({ name, isDirectory: () => true, isSymbolicLink: () => false });
   const stats = (): ReapPassStats => ({ keptUnknown: 0, keptUnsaved: 0, keptLive: 0 });
-  const prevKs = process.env.WORKTREE_REAP_LIVE_RECHECK_DISABLED;
 
   beforeEach(() => {
     mockRecordLoopMetric.mockClear();
@@ -814,10 +813,6 @@ describe('reaper per-session live re-check + kept-dir counts (2026-10-20)', () =
     wsMock().isWorkspaceVolumeOwner.mockReset().mockReturnValue(true);
     wsMock().removeWorktree.mockClear();
     wsMock().git.mockReset().mockImplementation(async () => ({ stdout: '', stderr: '' }));
-  });
-  afterEach(() => {
-    if (prevKs === undefined) delete process.env.WORKTREE_REAP_LIVE_RECHECK_DISABLED;
-    else process.env.WORKTREE_REAP_LIVE_RECHECK_DISABLED = prevKs;
   });
 
   it('sessionBusyForReap: live run, running bg process, lookup error (fail closed), idle', async () => {
@@ -856,14 +851,6 @@ describe('reaper per-session live re-check + kept-dir counts (2026-10-20)', () =
     mockProcessSnapshot.mockImplementation((id: string) => (id === 's-bg' ? [{ handle: 'dev', status: 'running' }] : []));
     expect(await reapIdleWorktrees()).toBe(0);
     expect(wsMock().removeWorktree).not.toHaveBeenCalled();
-  });
-
-  it('WORKTREE_REAP_LIVE_RECHECK_DISABLED=1 restores the batch-only behaviour', async () => {
-    process.env.WORKTREE_REAP_LIVE_RECHECK_DISABLED = '1';
-    prismaMock().chatCodingState.findMany.mockResolvedValueOnce([row('s-ks')]);
-    mockProcessSnapshot.mockReturnValue([{ handle: 'dev', status: 'running' }]);
-    expect(await reapIdleWorktrees()).toBe(1);
-    expect(prismaMock().agentRun.findMany).not.toHaveBeenCalled();
   });
 
   it('kept-unknown and kept-unsaved dirs are counted, never deleted', async () => {

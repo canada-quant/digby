@@ -48,11 +48,6 @@ import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.se
 import type { ExecutionPosture } from './intent-steering';
 import type { ProviderConfig } from '../coding/coding-model';
 
-/** Kill switch (env read lazily so tests can flip it per case). */
-export function followupBackstopDisabled(): boolean {
-  return process.env.FOLLOWUP_BACKSTOP_DISABLED === '1';
-}
-
 /** The bounded race budget. Default 8 s (post-stream, non-blocking); capped at 60 s. */
 export function followupBackstopTimeoutMs(): number {
   const raw = Number(process.env.FOLLOWUP_BACKSTOP_TIMEOUT_MS);

@@ -1,7 +1,6 @@
 /**
  * Session topology policy — dedicated vs shared lanes (SESSION_TITLES_TOPOLOGY
- * design §B, 2026-09-27; shipped OBSERVE-ONLY with the `session_topology`
- * decision-gate purpose in SHADOW).
+ * design §B, 2026-09-27; shipped OBSERVE-ONLY).
  *
  * WHY: nothing anywhere asked "does a lane for this goal exist?" before a
  * start_coding_session — every guard was a volume bound. Verified 2026-09-27:
@@ -47,13 +46,13 @@
  *                   scan (session-topology-outcomes) hands candidates to
  *                   lane-retire.ts, which archives only a PROVEN machine-spawned
  *                   lane idle ≥ 7 d (LANE_IDLE_RETIRE_DISABLED=1 = observe-only).
- *   R7 ambiguous  — overlap in the grey band (or two rules fire) ⇒ the
- *                   decision-gate purpose `session_topology`; shadow ⇒ spawn.
+ *   R7 ambiguous  — overlap in the grey band (or two rules fire) ⇒ defaults to
+ *                   spawn (advisory).
  *
  * ENFORCEMENT: SESSION_TOPOLOGY_ENFORCE=0 (default) = observe-only: every
  * decision is logged (loop_metrics `session_topology`) and the spawn proceeds
  * with an advisory line. `=1` makes R1 / R4 REFUSE with the alternative named;
- * R2 / R3 / R5 / R6 stay advisory until the gate acts. Fail-open on every read
+ * R2 / R3 / R5 / R6 stay advisory. Fail-open on every read
  * (a partial index is used, a thrown anything ⇒ spawn as before).
  *
  * Kill switches: SESSION_TOPOLOGY_DISABLED=1 (no pre-check at all),
@@ -61,7 +60,7 @@
  * LANE_IDLE_RETIRE_DISABLED=1 (R6 keys on the charter STAMP again — a lane
  * whose charter todo is done is never a candidate — and nothing archives).
  *
- * LEAF: prisma / logger / loop-metrics / decision-gate statically; the plan
+ * LEAF: prisma / logger / loop-metrics statically; the plan
  * store dynamically (coding/* → platform/* would cycle).
  */
 
@@ -69,20 +68,15 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { killSwitchOn } from '../../../utils/kill-switch';
 import { LOOP_METRIC_KINDS, recordLoopMetric } from './loop-metrics.service';
-import { decide, decisionMode, decisionThreshold, stashDecision, type DecisionQuestion, type DecisionStash } from './decision-gate';
 import { PLATFORM_MUTATING_TOOLS } from './platform-tool-names';
 import { lookupCharterRow, type SharedProjectRole } from './shared-project-access';
 
 // ── Tunables ─────────────────────────────────────────────────────────────────
 
-export const SESSION_TOPOLOGY_PURPOSE = 'session_topology' as const;
-export const SESSION_TOPOLOGY_QUESTION = 'placement';
-export const SESSION_TOPOLOGY_DEFAULT_THRESHOLD = 0.85;
-export const SESSION_TOPOLOGY_TIMEOUT_MS = 2500;
 /** Index read deadline — past it the pre-check fails open with whatever landed. */
 export const SESSION_TOPOLOGY_INDEX_TIMEOUT_MS = 2500;
 export const SESSION_TOPOLOGY_DEFAULT_OVERLAP_MIN = 0.6;
-/** R7 grey band: overlap ≥ this fraction of OVERLAP_MIN (but below it) asks the gate. */
+/** R7 grey band: overlap ≥ this fraction of OVERLAP_MIN (but below it) flags ambiguous. */
 export const SESSION_TOPOLOGY_GREY_FRACTION = 0.5;
 export const SESSION_TOPOLOGY_R2_BUSY_SKIPS = 20;
 export const SESSION_TOPOLOGY_R2_COMPACTIONS_PER_RUN = 0.1;
@@ -93,7 +87,6 @@ export const SESSION_TOPOLOGY_R5_MAX_PROMPT_CHARS = 400;
 export const SESSION_TOPOLOGY_R6_IDLE_MS = 6 * 3600_000;
 export const SESSION_TOPOLOGY_MAX_LANES = 200;
 export const SESSION_TOPOLOGY_MAX_PLAN_READS = 40;
-export const SESSION_TOPOLOGY_STATE_MAX_CHARS = 4000;
 export const SESSION_TOPOLOGY_DISABLED_ENV = 'SESSION_TOPOLOGY_DISABLED';
 export const SESSION_TOPOLOGY_ENFORCE_ENV = 'SESSION_TOPOLOGY_ENFORCE';
 export const SESSION_TOPOLOGY_OVERLAP_MIN_ENV = 'SESSION_TOPOLOGY_OVERLAP_MIN';
@@ -469,47 +462,6 @@ export async function buildLaneIndex(projectId: string, userId: string, opts: { 
   return { lanes, goalTitles, partial };
 }
 
-// ── Gate (R7) ────────────────────────────────────────────────────────────────
-
-const SESSION_TOPOLOGY_QUESTIONS: Record<string, DecisionQuestion> = {
-  [SESSION_TOPOLOGY_QUESTION]: {
-    type: 'choice',
-    instructions: 'A supervisor is about to start a coding lane for the REQUEST below inside a project whose live lanes are listed with their charter goal, plan goal and load signals. Choose the placement that reaches a first mutating receipt fastest WITHOUT creating a duplicate owner for a goal another lane already holds: spawn a dedicated lane (independent goal, or the nearest lane is busy), reuse the nearest lane (same goal or one critical path — the lane id is given), merge the request into the caller lane as a todo (a short one-run satellite), or retire (the request is moot and the nearest lane should be archived).',
-    criteria: {
-      spawn: 'an independent goal, or the nearest lane is busy / compacting / over-scheduled — a dedicated lane with its own worktree wins',
-      reuse: 'the nearest lane already works this goal or holds the todo this depends on — route the request to it',
-      merge: 'a short goal-less follow-up the idle caller lane should just do as a todo',
-      retire: 'the request is moot and the nearest lane has no open charter, no schedule and no recent receipt',
-    },
-  },
-};
-
-const hash8 = (s: string): string => {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  return (h >>> 0).toString(16).padStart(8, '0');
-};
-
-/** The gate state: the index rows (ids hashed, ≤ SESSION_TOPOLOGY_STATE_MAX_CHARS) + the request head. Pure. */
-export function buildTopologyState(decision: TopologyDecision, input: Pick<TopologyInput, 'goalText' | 'prompt' | 'goalId' | 'todoId' | 'hasSchedule'>, lanes: LaneIndexRow[], goalTitles: Record<string, string>): string {
-  const head = [
-    `REQUEST: ${String(input.goalText ?? '').slice(0, 200) || '(no goal text)'}${input.goalId ? ' [has goalId]' : ''}${input.todoId ? ' [has todoId]' : ''}${input.hasSchedule ? ' [schedule]' : ''}`,
-    `PROMPT HEAD: ${String(input.prompt ?? '').replace(/\s+/g, ' ').slice(0, 300) || '(none)'}`,
-    `RULE: ${decision.rule} ${decision.reason.slice(0, 200)}`,
-    `NEAREST: ${decision.target ? hash8(decision.target) : 'none'} overlap ${String(decision.signals.overlap ?? '?')}`,
-    'LANES (id · goal · plan · runs14d · running · schedules · busySkips24h · compactions/run · goals · lastReceiptAge):',
-  ];
-  const rows = placementLanes(lanes).slice(0, 25).map((l) => `- ${hash8(l.laneId)} · ${(l.charterGoalId && goalTitles[l.charterGoalId]) ? goalTitles[l.charterGoalId].slice(0, 50) : l.title.slice(0, 50)} · ${(l.planGoal ?? '-').slice(0, 50)} · ${l.runs14d} · ${l.running ? 'yes' : 'no'} · ${l.enabledSchedules} · ${l.busySkips24h} · ${l.compactionsPerRun.toFixed(2)} · ${l.goalsHeld} · ${l.lastMutatingReceiptAgeSec == null ? 'none' : `${Math.round(l.lastMutatingReceiptAgeSec / 60)}m`}`);
-  let out = [...head, ...rows].join('\n');
-  if (out.length > SESSION_TOPOLOGY_STATE_MAX_CHARS) out = out.slice(0, SESSION_TOPOLOGY_STATE_MAX_CHARS);
-  return out;
-}
-
-export function sessionTopologyGateConsulted(): boolean {
-  if (sessionTopologyDisabled()) return false;
-  try { return decisionMode(SESSION_TOPOLOGY_PURPOSE) !== 'off'; } catch { return false; }
-}
-
 // ── Evaluate (DB + telemetry) ────────────────────────────────────────────────
 
 export interface TopologyEvaluation {
@@ -519,9 +471,6 @@ export interface TopologyEvaluation {
   refusal: string | null;
   /** One advisory line for the tool result (observe-only). */
   advisory: string;
-  decisionId: string | null;
-  stash: DecisionStash | null;
-  gateChoice: string | null;
   /** The `session_topology` row body (absent on a fail-open evaluation) — written by recordTopologyDecision. */
   telemetry?: Record<string, unknown> & { callerChatId: string | null };
 }
@@ -564,7 +513,7 @@ export async function evaluateTopology(opts: EvaluateTopologyOpts): Promise<Topo
   const now = opts.now ?? new Date();
   const fallback = (reason: string): TopologyEvaluation => ({
     decision: { verdict: 'spawn', rule: 'R2', reason, signals: { failOpen: true } },
-    index: { lanes: [], goalTitles: {}, partial: true }, refusal: null, advisory: '', decisionId: null, stash: null, gateChoice: null,
+    index: { lanes: [], goalTitles: {}, partial: true }, refusal: null, advisory: '',
   });
   if (sessionTopologyDisabled()) return fallback('topology pre-check disabled');
   try {
@@ -606,33 +555,7 @@ export async function evaluateTopology(opts: EvaluateTopologyOpts): Promise<Topo
       callerChatId: opts.callerChatId ?? null, dependsOnTodoIds, lanes: index.lanes, overlapMin: sessionTopologyOverlapMin(),
     };
     const decision = decideTopology(input, index.goalTitles);
-
-    // R7 — the gate (shadow-first; act designed: a confident reuse/merge/retire REPLACES the fail-open spawn).
-    let decisionId: string | null = null; let stash: DecisionStash | null = null; let gateChoice: string | null = null; let source: 'rule' | 'gate' = 'rule';
-    if (decision.ambiguous && sessionTopologyGateConsulted()) {
-      try {
-        const state = buildTopologyState(decision, input, index.lanes, index.goalTitles);
-        const result = await decide(state, SESSION_TOPOLOGY_QUESTIONS, {
-          purpose: SESSION_TOPOLOGY_PURPOSE, timeoutMs: SESSION_TOPOLOGY_TIMEOUT_MS, sessionId: opts.callerChatId ?? undefined, segment: 'machine',
-          meta: { site: opts.site, rule: decision.rule, projectId: opts.projectId },
-        });
-        if (result) {
-          decisionId = result.id;
-          stash = stashDecision(result, SESSION_TOPOLOGY_PURPOSE, { extra: { site: opts.site, rule: decision.rule, ruleVerdict: decision.verdict, target: decision.target ?? null } });
-          const a = result.answers[SESSION_TOPOLOGY_QUESTION];
-          if (a && a.type === 'choice') {
-            gateChoice = a.choice;
-            const threshold = decisionThreshold(SESSION_TOPOLOGY_PURPOSE, SESSION_TOPOLOGY_DEFAULT_THRESHOLD);
-            if (result.mode === 'act' && a.confidence >= threshold && (a.choice === 'reuse' || a.choice === 'merge' || a.choice === 'retire')) {
-              decision.verdict = a.choice; source = 'gate';
-              decision.reason = `${decision.reason}; the decision gate chose ${a.choice} (${a.confidence.toFixed(2)})`;
-            }
-          }
-        }
-      } catch (err: any) {
-        logger.warn(`session-topology: gate ask failed (fail-open): ${err?.message ?? err}`);
-      }
-    }
+    const source = 'rule' as const;
 
     const enforce = sessionTopologyEnforce();
     const enforced = enforce && (decision.rule === 'R1' || decision.rule === 'R4');
@@ -649,10 +572,9 @@ export async function evaluateTopology(opts: EvaluateTopologyOpts): Promise<Topo
     const telemetry = {
       site: opts.site, rule: decision.rule, verdict: decision.verdict, targetChatId: decision.target ?? null, goalId: opts.goalId ?? null, todoId: opts.todoId ?? null,
       projectId: opts.projectId, callerChatId: opts.callerChatId ?? null, signals: decision.signals, source, enforced, refused: !!refusal, partialIndex: index.partial, lanes: index.lanes.length,
-      ...(decisionId ? { decisionId, gateChoice } : {}), ...(stash ? { stash } : {}),
       goalText: goalText.slice(0, 120),
     };
-    return { decision, index, refusal, advisory, decisionId, stash, gateChoice, telemetry };
+    return { decision, index, refusal, advisory, telemetry };
   } catch (err: any) {
     logger.warn(`session-topology: pre-check failed open: ${err?.message ?? err}`);
     return fallback(`topology pre-check failed open (${String(err?.message ?? err).slice(0, 80)})`);

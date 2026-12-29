@@ -109,10 +109,6 @@ import {
 } from '../coding/schedule.service';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from './loop-metrics.service';
 import { noteChatRunEvent } from './delegation-tasks'; // build 2026-10-08 D-1 (SHADOW ledger)
-import {
-  decide, decisionMode, decisionThreshold, recordDecisionOutcome,
-  stashDecision, reconstructDecision, type DecisionStash,
-} from './decision-gate';
 import { noteFleetEventEmitted, noteFleetEventDelivered } from './fleet-event-rollup.service';
 import { isRetiring } from '../coding/retiring';
 // Supervisor OFF switch (owner 2026-09-26): a wake aimed at a switched-off
@@ -134,25 +130,16 @@ import {
   decideChildResultOwnershipWake, HOOK_STATUS_OWNERSHIP_MOVED,
   type ChildOwnershipWakeDecision,
 } from './child-ownership-wake';
-import {
-  WAKE_TRIAGE_LANE_LOOKUP_MAX, WAKE_TRIAGE_RUN_LABELLED_QUESTIONS, buildWakeTriageRequest, wakeTriageAnsweredKeys,
-  wakeTriageCodeLabels, wakeTriageSourceIds, wakeTriageV2Note, type WakeSourceLaneFacts,
-  drawWakeTriageControl, WAKE_TRIAGE_CONTROL_EXTRA, wakeTriageCodeFlags,
-} from './wake-triage-request';
 // audit 2026-10-06 T3-3: hook summaries are redacted with the shared scanner (leaf, no imports).
 import { redactSecrets } from './secret-scan';
 // audit 2026-10-08 W6-2: the deterministic material-change wake gate for supervisor targets.
-import { closeStashesForGateSkip, materialGateForHook, readInflightMachineWakeStart, readWakeHighWaterMark, recordMaterialGateAgreement, type MaterialGateResult } from './supervisor-wake-ledger';
+import { materialGateForHook, readInflightMachineWakeStart, readWakeHighWaterMark, type MaterialGateResult } from './supervisor-wake-ledger';
 // SAA-1.1 PHASE 1 (todo eb328629): deterministic trigger admission BEFORE any model call.
-import { decideHookSourcePolicy, hookBatchKey, hookSourcePolicyMetricMeta } from './hook-source-policy';
+import { decideHookSourcePolicy, hookBatchContentFlags, hookBatchKey, hookSourcePolicyMetricMeta } from './hook-source-policy';
 // SAA-1.2 PHASE 1 (todo c0b8b8cf): thread pass-through — resolve the lane that
 // OWNS the thread. OBSERVE-ONLY: the fire site still uses hook.targetChatId.
 import { hookThreadPassthroughDisabled, planThreadPassthrough, threadPassthroughMetricMeta, distinctGroupSourceChatIds, groupSpansMultipleThreads } from './hook-thread-passthrough';
-// SAA-1.1 PHASE 1 (2026-11-03): the SAME "did the run do real work" definition
-// the harness's later wakeActed() label uses, so the policy and the label that
-// grades it agree on what a mutation is (leaf import; no cycle back here).
-import { isRealActionTool } from './decision-outcome-labels';
-import { PLATFORM_MUTATING_TOOLS } from './platform-tool-names';
+import { isRealActionTool, PLATFORM_MUTATING_TOOLS } from './platform-tool-names';
 import { HOOK_STATUS_NO_MATERIAL_CHANGE, HOOK_STATUS_PROGRESS_SELF_DRIVING } from './wake-material-rule';
 import { quietAlarmCause } from './alarm-cause';
 import { archivedTargetRetireDisabled } from './archived-target-retire';
@@ -451,79 +438,6 @@ export const DIGEST_MAX_LINES = 40;
 export const DIGEST_LINE_CHARS = 240;
 /** Busy-target TTL-park backoff (v1#1): non-alarm rows re-sweep after this. */
 export const BUSY_PARK_MS = 3 * 60 * 1000;
-/** Decision-gate wake triage (2026-09-24): how long an ACT-mode "no action
- *  needed now" batch waits before it delivers on its own (it rides any earlier
- *  wake). DECISION_GATE_WAKE_TRIAGE_DEFER_MIN, default 30, clamped 5–105.
- *  Ceiling (WI-R, 2026-09-25): the old 180-min cap exceeded the 2 h
- *  STALE_QUIET_EVENT_MS bound below — a triaged row is quiet by construction,
- *  so a park of ≥120 min would have been CONSUMED as stale at delivery with no
- *  wake, making the "nothing is lost" promise false. The cap now sits 15 min
- *  under the stale bound (WAKE_TRIAGE_DEFER_MAX_MIN); the stale guard also
- *  exempts triaged rows (see deliverHookGroup) for the park + busy-streak case. */
-export const WAKE_TRIAGE_DEFER_MAX_MIN = 105;
-export function WAKE_TRIAGE_DEFER_MS(): number {
-  const raw = Number(process.env.DECISION_GATE_WAKE_TRIAGE_DEFER_MIN);
-  const min = Number.isFinite(raw) && raw > 0 ? Math.min(WAKE_TRIAGE_DEFER_MAX_MIN, Math.max(5, raw)) : 30;
-  return min * 60 * 1000;
-}
-
-/**
- * PARKED WAKES RIDE, NEVER START ONE ON THEIR OWN (audit 2026-10-06 T3-1).
- * Prod (crosscutting / fleet F2 / schooltime F3 / labnode #10): 29/42, 27/37,
- * 13/13 and 6/9 triage-parked rows were later delivered ALONE as exactly the
- * no-op turns the gate predicted — three leaks: (a) the run-finalize drain
- * (sweepHookEvents ignoreRetryAt) and the retiring-colour un-park released a
- * parked row the moment ANY turn ended; (b) the 30-min retryAt expiry started
- * a solo wake that was never re-triaged; (c) a parked row merged into a fresh
- * group (window / sibling drain) SKIPPED triage for the whole group
- * (`rows.some(triagedAt)`). Now:
- *   - a HELD park (payload.triagedAt, retryAt in the future) never starts a
- *     group from the finalize drain / un-park and is never "deliverable now"
- *     for the hooks-first arbitration — it only RIDES a wake something else
- *     starts (window + sibling drain pull it in, exactly as before);
- *   - a group is triaged whenever triage would run, parked rows included —
- *     a batch made only of parked rows (retryAt expired) is RE-TRIAGED and
- *     re-parks while still quiet;
- *   - a MAX HOLD (WAKE_TRIAGE_MAX_HOLD_MIN, default 120, clamped 30..1380 —
- *     under the 24 h dead-letter horizon) bounds the deferral, counted from
- *     the FIRST park (payload.firstTriagedAt): past it the rows deliver
- *     without a fresh triage (the STALE banner of WI-R still applies);
- *   - the park decision's stash rides in the row (payload.triageParkStash)
- *     and is labelled by the finalize of the wake the row later rides
- *     (DecisionStash.also). Only a delivery made purely of parked rows whose
- *     hold expired enters the fit; every other ride (a fresh row or an alarm
- *     in the batch, a re-triage that changed its mind) is a measured fact
- *     stamped excludeFromFit (extra.pinned) — its attribution is ambiguous.
- * Kill switch WAKE_TRIAGE_PARK_RIDE_DISABLED=1 restores the pre-audit
- * behaviour byte-for-byte (finalize drains + un-park release parks, a group
- * holding any parked row is never triaged, no max hold, no stash in the row).
- */
-export function wakeTriageParkRideDisabled(): boolean {
-  return process.env.WAKE_TRIAGE_PARK_RIDE_DISABLED === '1';
-}
-export const WAKE_TRIAGE_MAX_HOLD_DEFAULT_MIN = 120; // integrator 2026-10-06: matches the 2 h stock sweep cadence (T3 shipped 360)
-export function WAKE_TRIAGE_MAX_HOLD_MS(): number {
-  const raw = Number(process.env.WAKE_TRIAGE_MAX_HOLD_MIN);
-  const min = Number.isFinite(raw) && raw > 0 ? Math.min(23 * 60, Math.max(30, raw)) : WAKE_TRIAGE_MAX_HOLD_DEFAULT_MIN;
-  return min * 60 * 1000;
-}
-/** A row the decision gate parked (payload.triagedAt stamped). */
-export function isTriageParkedRow(r: any): boolean {
-  return !!(r?.payload as any)?.triagedAt;
-}
-/** When the row was FIRST parked (firstTriagedAt → triagedAt → createdAt). NaN-safe: an unreadable stamp falls through. */
-export function triageParkFirstAtMs(r: any): number {
-  const p = (r?.payload ?? {}) as any;
-  for (const v of [p.firstTriagedAt, p.triagedAt, r?.createdAt]) {
-    const t = v instanceof Date ? v.getTime() : new Date(String(v ?? '')).getTime();
-    if (Number.isFinite(t)) return t;
-  }
-  return Date.now();
-}
-/** The parked row's max hold has elapsed — it delivers (rides or alone) without a fresh triage. */
-export function triageHoldExpired(r: any, nowMs: number = Date.now()): boolean {
-  return isTriageParkedRow(r) && nowMs - triageParkFirstAtMs(r) >= WAKE_TRIAGE_MAX_HOLD_MS();
-}
 /**
  * LANE-IDLE-WAKE (2026-10-20, coding/lane-idle.ts): a DELAYED direct wake
  * carries payload.notBefore (and retryAt = notBefore at insert). Until then it
@@ -538,36 +452,6 @@ export function hookRowNotYetDue(r: any, nowMs: number = Date.now()): boolean {
   if (nb === undefined || nb === null || nb === '') return false;
   const t = new Date(String(nb)).getTime();
   return Number.isFinite(t) && t > nowMs;
-}
-/** A parked row still inside its park window (retryAt in the future, hold not expired): rides, never starts a wake. */
-export function isHeldTriagePark(r: any, nowMs: number = Date.now()): boolean {
-  if (wakeTriageParkRideDisabled() || !isTriageParkedRow(r)) return false;
-  const retryMs = r?.retryAt ? new Date(r.retryAt).getTime() : NaN;
-  return Number.isFinite(retryMs) && retryMs > nowMs && !triageHoldExpired(r, nowMs);
-}
-/** The park decision's stash as it rides in a hook row: no challengers, no siblings (bounded row size). */
-function slimParkStash(s: DecisionStash | null): DecisionStash | null {
-  if (!s) return null;
-  const { challengers: _c, also: _a, ...rest } = s;
-  return rest as DecisionStash;
-}
-/**
- * The park stashes riding a delivered wake (audit 2026-10-06 T3-1), one per
- * distinct park decision, each stamped extra.parkRide. `clean` (a wake made
- * purely of parked rows delivered on the max hold, no fresh triage) leaves the
- * label in the fit; anything else stamps extra.pinned → the finalize writes
- * excludeFromFit (decision-outcome-labels.ts). Exported for tests.
- */
-export function parkRideLabelStashes(riders: any[], opts: { clean: boolean }): DecisionStash[] {
-  const seen = new Set<string>();
-  const out: DecisionStash[] = [];
-  for (const r of riders) {
-    const s = (r?.payload as any)?.triageParkStash;
-    if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id || seen.has(s.id)) continue;
-    seen.add(s.id);
-    out.push({ ...s, extra: { ...(s.extra && typeof s.extra === 'object' ? s.extra : {}), parkRide: opts.clean ? 'hold_expired' : 'ride', ...(opts.clean ? {} : { pinned: true }) } });
-  }
-  return out;
 }
 /** Retry horizon (v1#1): a pending row older than this dead-letters as
  *  'failed:horizon' — visible (owner notice + warn + metric), never silent. */
@@ -1331,12 +1215,9 @@ export async function hooksFirstVerdict(targetChatId: string, queueHead: QueueHe
       take: 50,
       select: { createdAt: true, eventType: true, payload: true, retryAt: true, hook: { select: { debounceSec: true, lastFiredAt: true } } },
     });
-    // audit 2026-10-06 T3-1: a HELD triage park is never "deliverable now" —
-    // it only rides a wake something else starts (a yield to it would kick a
-    // drain that delivers nothing). WAKE_TRIAGE_PARK_RIDE_DISABLED=1 counts it.
-    // FLEET-PS-FIRST: a held PS escalation is not deliverable now either.
+    // FLEET-PS-FIRST: a held PS escalation is not deliverable now.
     // LANE-IDLE-WAKE: nor a not-yet-due delayed wake (payload.notBefore).
-    const rows = (scanned ?? []).filter((r: any) => !isHeldTriagePark(r, now.getTime()) && !isHeldPsEscalation(r, now.getTime()) && !hookRowNotYetDue(r, now.getTime()));
+    const rows = (scanned ?? []).filter((r: any) => !isHeldPsEscalation(r, now.getTime()) && !hookRowNotYetDue(r, now.getTime()));
     if (!rows.length) return v(false, 'no_hooks', 0);
     const age = now.getTime() - new Date(rows[0].createdAt).getTime();
     if (age < HOOK_STARVATION_MS) return v(false, 'young', age);
@@ -1382,18 +1263,14 @@ export async function unparkHookEventsForTarget(targetChatId: string): Promise<n
   if (!targetChatId) return 0;
   try {
     const where = { status: 'pending', retryAt: { not: null }, hook: { targetChatId, enabled: true } };
-    // audit 2026-10-06 T3-1: TRIAGE parks are not busy parks — the retiring
-    // colour's hand-off releases only the busy-parked rows; a triage park keeps
-    // its retryAt (it rides the next wake or is re-triaged at expiry).
-    // FLEET-PS-FIRST: a held PS escalation keeps its retryAt too (the project
+    // FLEET-PS-FIRST: a held PS escalation keeps its retryAt (the project
     // supervisor's window, not a busy park). LANE-IDLE-WAKE: so does a delayed
     // direct wake — its retryAt IS its notBefore (never released early).
-    const keepTriage = !wakeTriageParkRideDisabled();
     const keepEscalations = !fleetAlarmPsFirstDisabled();
     {
       const nowMs = Date.now();
       const keep = (p: any): boolean =>
-        (keepTriage && isTriageParkedRow(p)) || (keepEscalations && isHeldPsEscalation(p, nowMs)) || hookRowNotYetDue(p, nowMs);
+        (keepEscalations && isHeldPsEscalation(p, nowMs)) || hookRowNotYetDue(p, nowMs);
       const parked: any[] = (await prisma.hookEvent.findMany({ where, select: { id: true, payload: true, retryAt: true }, take: 500 })) ?? [];
       if (parked.some(keep)) {
         const ids = parked.filter((p) => !keep(p)).map((p) => p.id);
@@ -1519,45 +1396,6 @@ function compactBullet(row: any): string {
  * per-source header renders as "### <title> (chat <id>)" (the Map key IS the
  * id; the '(chat …)' suffix is omitted only when the id is empty).
  */
-/**
- * E7 (2026-09-25): the source lanes' status + last run outcome for the
- * wake-triage state — the code-computed facts the v1 prose lacked. Bounded
- * (WAKE_TRIAGE_LANE_LOOKUP_MAX lanes, WAKE_TRIAGE_LANE_LOOKUP_MS wall clock)
- * and FAIL-OPEN: any error or timeout yields null and the request carries
- * `source_lanes: null`. Never throws. Exported for tests.
- */
-export const WAKE_TRIAGE_LANE_LOOKUP_MS = 1500;
-export async function lookupWakeSourceLanes(sourceIds: readonly string[]): Promise<WakeSourceLaneFacts[] | null> {
-  const ids = sourceIds.slice(0, WAKE_TRIAGE_LANE_LOOKUP_MAX);
-  if (!ids.length) return null;
-  const one = async (chatId: string): Promise<WakeSourceLaneFacts> => {
-    const [coding, run] = await Promise.all([
-      Promise.resolve().then(() => prisma.chatCodingState.findUnique({ where: { id: chatId }, select: { status: true } })).catch(() => null),
-      Promise.resolve().then(() => prisma.agentRun.findFirst({ where: { sessionId: chatId }, orderBy: { createdAt: 'desc' }, select: { status: true, finishedAt: true, error: true } })).catch(() => null),
-    ]);
-    return {
-      chat_id: chatId,
-      coding_status: coding?.status ?? null,
-      last_run: run
-        ? {
-            status: String(run.status),
-            ended_min_ago: run.finishedAt ? Math.max(0, Math.round((Date.now() - new Date(run.finishedAt).getTime()) / 60000)) : null,
-            error_head: run.error ? String(run.error).replace(/\s+/g, ' ').slice(0, 160) : null,
-          }
-        : null,
-    };
-  };
-  try {
-    let timer: NodeJS.Timeout | null = null;
-    const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), WAKE_TRIAGE_LANE_LOOKUP_MS); });
-    const out = await Promise.race([Promise.all(ids.map(one)), timeout]);
-    if (timer) clearTimeout(timer);
-    return out;
-  } catch {
-    return null;
-  }
-}
-
 export function coalesce(rows: any[]): { eventType: string; sourceChatTitle: string; sourceChatId: string; summary: string; depth: number } {
   const payloads = rows.map((r) => (r.payload ?? {}) as Partial<HookEventPayload>);
   const types = [...new Set(payloads.map((p) => String(p.eventType ?? '')))];
@@ -2968,24 +2806,7 @@ async function deliverHookGroup(hookId: string, rows: any[]): Promise<void> {
     : null;
 
   // SAA-1.1 PHASE 1 — DETERMINISTIC TRIGGER ADMISSION (todo eb328629, 2026-11-02;
-  // platform/hook-source-policy.ts). Runs HERE, before `decisionMode('wake_triage')`
-  // and therefore before ANY model call: the essay's two-stage Fast/Slow split puts
-  // the cheap deterministic "does this batch need a model at all?" FIRST, and today
-  // Digby has no such stage — `eventTypes` is the only subscriber-side filter, so
-  // admission is a model judgment. This is that stage.
-  //
-  // OBSERVE-ONLY, and not merely by discipline: the decision type pins `applied` to
-  // the literal false, so nothing below reads it and no row is suppressed — every
-  // batch still reaches the triage exactly as before. The ONLY production effect is
-  // the `hook_source_policy_observe` row. That is what makes the 48 h window
-  // meaningful: we measure what the policy WOULD have done against what actually
-  // happened, because the wakes we would have dropped still run and still get the
-  // harness's own later label (wakeActed, via decision-outcome-labels).
-  // Never throws: a policy fault must not cost a wake (fail-open, like the triage).
-  // 03bcf00f: the DURABLE correlation key for this batch (hookId + the policy's
-  // batch ids). Stamped on the delivery metric AND on the triage/park decision
-  // stash so the final run-outcome row carries the SAME string — the grader then
-  // joins key-to-key instead of guessing inside a time window.
+  // platform/hook-source-policy.ts).
   let hookBatch: string | null = null;
   if (rows.length) {
     try {
@@ -2995,14 +2816,7 @@ async function deliverHookGroup(hookId: string, rows: any[]): Promise<void> {
         // never a second re-derivation (a schedule_disabled carrying a successorId
         // is a routine rollover and must NOT read as an alarm here).
         alarm: alarmRows.length > 0 || capBypassed,
-        flags: wakeTriageCodeFlags(rows),
-        // SAA-1.1 PHASE 1 (2026-11-03): did the run this batch reports on
-        // actually DO anything? Read from that run's own tool receipts, which
-        // are written before this wake is processed — so this is admission-time
-        // information, not hindsight. Tri-state: true = it mutated (never
-        // ignore), false = provably quiet (ignore allowed), null = unknown
-        // (treated as mutated). This is the ONLY thing on the path that can
-        // separate two identical-looking run_completed summaries.
+        flags: hookBatchContentFlags(rows),
         sourceRunMutated: await sourceRunMutated(rows),
       });
       hookBatch = hookBatchKey(hookId, policyDecision.ids);
@@ -3018,153 +2832,14 @@ async function deliverHookGroup(hookId: string, rows: any[]): Promise<void> {
     } catch { /* observe-only: never blocks or fails a wake */ }
   }
 
-  // DECISION GATE — WAKE TRIAGE (2026-09-24). The Fleet Supervisor was
-  // saturated (121 turns / 24 h, p50 8 min per turn, 66 of them single ~1.2 KB
-  // report-ups): every non-alarm event group cost a full reasoning turn. A
-  // typed noul over the coalesced summary asks whether the batch needs the
-  // supervisor NOW. SHADOW (default) only records; ACT parks a confidently
-  // no-action batch for WAKE_TRIAGE_DEFER_MS (pending, attempts frozen,
-  // payload.triagedAt stamped so it is never triaged twice) — it then rides
-  // the next wake or delivers on its own after the deferral, so nothing is
-  // lost and the delay is bounded. Alarm rows and cap-bypass wakes are never
-  // triaged; any error fails open to delivery.
-  // OUTCOME LABEL (WI-C, 2026-09-25): a delivered (non-parked) decision is no
-  // longer closed here with actual:null — its stash rides the wake through
-  // fireScheduleTarget to the run that finalizes it, where the label is
-  // derived from what the run DID (decision-outcome-labels.ts). Shadow-safe:
-  // nothing about delivery changes; only the outcome row moves.
-  let triageStash: DecisionStash | null = null;
-  // 2026-10-04 control sample: a confident-quiet ACT verdict that the draw
-  // (drawWakeTriageControl, 1 in 10) let DELIVER instead of park — its stash /
-  // outcome rows carry WAKE_TRIAGE_CONTROL_EXTRA so the finalize label lands in
-  // the act band (mode act, inActBand, acted false) and the E12 + durable
-  // auto-demote windows can finally judge the park band.
-  let triageControl = false;
-  const triageMode = decisionMode('wake_triage');
-  // audit 2026-10-06 T3-1: a parked row no longer disables triage for its
-  // batch — the merged group (fresh rows + riding parks) is triaged, a batch
-  // of parked rows only is RE-triaged; only a park past its max hold delivers
-  // untriaged. Kill switch: the pre-audit "any triagedAt ⇒ never triage" rule.
-  const parkRide = !wakeTriageParkRideDisabled();
-  const triageNowMs = Date.now();
-  const parkedInGroup = parkRide ? rows.filter(isTriageParkedRow) : [];
-  const parkHoldExpired = parkRide && parkedInGroup.some((r) => triageHoldExpired(r, triageNowMs));
-  const triageEligible = parkRide ? !parkHoldExpired : !rows.some((r) => (r.payload as any)?.triagedAt);
-  let reTriaged = false;
-  if (triageMode !== 'off' && !alarmRows.length && !capBypassed && rows.length && triageEligible) {
-    reTriaged = parkedInGroup.length > 0;
-    try {
-      const preview = coalesce(rows);
-      // E7 (2026-09-25): the request is built by wake-triage-request.ts —
-      // code-computed fields + bounded lane facts first, prose last and
-      // capped, and a fan-out of five questions (needs_turn_now kept
-      // verbatim). The ACT path below keys on needs_turn_now alone; the park
-      // stays bounded, never re-triaged.
-      const target = tgt.isSupervisor ? 'fleet supervisor chat' : tgt.isProjectSupervisor ? 'project supervisor chat' : 'supervised chat';
-      // E7 lane facts are looked up under the WAKE_TRIAGE_LANE_LOOKUP_MS budget.
-      const lanes: WakeSourceLaneFacts[] | null = await lookupWakeSourceLanes(wakeTriageSourceIds(rows));
-      const request = buildWakeTriageRequest({ target, rows, preview, lanes, isAlarm: isAlarmRow });
-      // E3b (2026-09-25): the memo keys the request's MEMO-STABLE projection
-      // (bucketed ages + the batch's event ids), so the busy re-ask of the
-      // same batch next sweep answers from the memo; a batch with a new event
-      // id, a row without an id, or an alarm row is never memoised
-      // (memo:false). The backend still sees `request.state` verbatim.
-      const gate = await decide(request.state, request.questions, {
-        purpose: 'wake_triage', timeoutMs: 4000, sessionId: hook.targetChatId,
-        ...(request.memoable && request.memoState ? { memoState: request.memoState } : { memo: false }),
-      });
-      if (gate) {
-        // The two batch-property nouls are labelled NOW from the code flags
-        // (they are facts of the batch, not of the run) — one outcome row each.
-        for (const l of wakeTriageCodeLabels(gate, request.flags)) {
-          recordDecisionOutcome(gate, 'wake_triage', { question: l.question, actual: l.actual, acted: false, sessionId: hook.targetChatId, note: 'decision-time code flag' });
-        }
-        const p = (gate.answers.needs_turn_now as { noul: number }).noul;
-        const threshold = decisionThreshold('wake_triage', 0.85);
-        // E2 (2026-09-25): act on the RESULT's mode — decide() returns 'shadow'
-        // for an act purpose answered by an uncalibrated backend.
-        // 2026-10-04: ONE confident park in N delivers as a CONTROL instead (the
-        // sweep_triage E12 design) — a parked wake is never labelled, so without
-        // this the act band held zero act-period labels and auto-demote could
-        // never judge the purpose. Only this confident-park path draws.
-        const confidentPark = gate.mode === 'act' && p <= 1 - threshold;
-        if (confidentPark && drawWakeTriageControl()) {
-          triageControl = true;
-          logger.info(`hook ${hookId.slice(0, 8)}: decision gate control sample — ${rows.length} ${preview.eventType} event(s) for chat ${hook.targetChatId.slice(0, 8)} DELIVER instead of park (needs_turn_now ${p.toFixed(2)}); the run's finalize labels the act band`);
-        } else if (confidentPark) {
-          const deferMs = WAKE_TRIAGE_DEFER_MS();
-          const retryAt = new Date(Date.now() + deferMs);
-          // audit 2026-10-06 T3-1: the park decision rides in the row (slim — no
-          // challengers) so the finalize of the wake the row later rides labels
-          // it; the first park time anchors the max hold, which also caps retryAt.
-          const parkStash = parkRide ? slimParkStash(stashDecision(gate, 'wake_triage', hookBatch ? { extra: { hookBatch } } : {})) : null;
-          const maxHoldMs = WAKE_TRIAGE_MAX_HOLD_MS();
-          const nowIso = new Date().toISOString();
-          for (const r of rows) {
-            const prev = (r.payload ?? {}) as any;
-            const data = parkRide
-              ? {
-                  status: 'pending',
-                  retryAt: isTriageParkedRow(r) ? new Date(Math.min(retryAt.getTime(), triageParkFirstAtMs(r) + maxHoldMs)) : retryAt,
-                  payload: {
-                    ...prev, triagedAt: nowIso, triageNoul: Number(p.toFixed(3)),
-                    firstTriagedAt: isTriageParkedRow(r) ? new Date(triageParkFirstAtMs(r)).toISOString() : nowIso,
-                    ...(parkStash ? { triageParkStash: parkStash } : {}),
-                  },
-                }
-              : { status: 'pending', retryAt, payload: { ...prev, triagedAt: new Date().toISOString(), triageNoul: Number(p.toFixed(3)) } };
-            await prisma.hookEvent.updateMany({
-              where: { id: r.id },
-              data,
-            }).catch(() => {});
-          }
-          if (!capBypassed) await refundDailyCapToken(hook.targetChatId);
-          if (debounceGateHeld) await redisClient.del(DEBOUNCE_GATE_KEY(hookId)).catch(() => {});
-          recordLoopMetric({ kind: LOOP_METRIC_KINDS.WAKE_PARKED, sessionId: hook.targetChatId, value: rows.length, meta: { reason: 'triage', ttlPark: true, deferMs, eventType: preview.eventType, hookId, ...(reTriaged ? { retriaged: parkedInGroup.length } : {}) } });
-          const v2 = wakeTriageV2Note(gate.answers);
-          recordDecisionOutcome(gate, 'wake_triage', { question: 'needs_turn_now', actual: null, acted: true, sessionId: hook.targetChatId, note: `parked ${rows.length} row(s) for ${Math.round(deferMs / 60000)} min${reTriaged ? ` (re-triaged ${parkedInGroup.length} parked)` : ''}${v2 ? `; ${v2}` : ''}`, ...(hookBatch ? { extra: { hookBatch } } : {}) });
-          logger.info(`hook ${hookId.slice(0, 8)}: decision gate parked ${rows.length} ${preview.eventType} event(s) for chat ${hook.targetChatId.slice(0, 8)} (needs_turn_now ${p.toFixed(2)}) — they ride the next wake or deliver in ~${Math.round(deferMs / 60000)} min`);
-          return;
-        }
-        const controlExtra = triageControl
-          ? { extra: { ...WAKE_TRIAGE_CONTROL_EXTRA, ...(hookBatch ? { hookBatch } : {}) } }
-          : (hookBatch ? { extra: { hookBatch } } : {});
-        triageStash = stashDecision(gate, 'wake_triage', controlExtra);
-      }
-    } catch (err: any) {
-      logger.warn(`hook ${hookId.slice(0, 8)}: wake triage failed open (${err?.message || err}) — delivering`);
-    }
-  }
-
-  // audit 2026-10-06 T3-1: the parks riding this wake carry their own park
-  // decision; the run that finalizes this wake labels them (DecisionStash.also).
-  // Only a wake made purely of parked rows delivered on the max hold (no fresh
-  // triage) enters the fit; every other ride is ambiguous → excludeFromFit.
-  const parkRiders = parkRide ? rows.filter(isTriageParkedRow) : [];
-  const parkRideStashes = parkRideLabelStashes(parkRiders, {
-    clean: parkRiders.length === rows.length && parkHoldExpired && !triageStash,
-  });
-  const fireDecision: DecisionStash | null = triageStash
-    ? (parkRideStashes.length ? { ...triageStash, also: [...(triageStash.also ?? []), ...parkRideStashes] } : triageStash)
-    : parkRideStashes.length ? { ...parkRideStashes[0], ...(parkRideStashes.length > 1 ? { also: parkRideStashes.slice(1) } : {}) } : null;
-
-  // W6-2: the deterministic verdict vs the Jev shadow ask at this site, then the skip.
+  // W6-2: deterministic material-change skip.
   // SUP-WAKE-TIERS (2026-10-20): a progress-only group whose lanes drive themselves is stamped
   // 'skipped:progress_self_driving' — terminal like no_material_change, listed in the next diff.
-  if (materialGate) recordMaterialGateAgreement(materialGate, [triageStash]);
   if (materialGate?.skip) {
     const progressHold = materialGate.skipReason === 'progress_self_driving';
     await prisma.hookEvent.updateMany({ where: { id: { in: rows.map((r) => r.id) } }, data: { status: progressHold ? HOOK_STATUS_PROGRESS_SELF_DRIVING : HOOK_STATUS_NO_MATERIAL_CHANGE } }).catch(() => {});
     if (!capBypassed) await refundDailyCapToken(hook.targetChatId);
     if (debounceGateHeld) await redisClient.del(DEBOUNCE_GATE_KEY(hookId)).catch(() => {});
-    // Every decision that rode this group pairs with one (unlabelled) outcome row.
-    if (triageStash) {
-      const answered = new Set(wakeTriageAnsweredKeys(triageStash.answers));
-      for (const question of WAKE_TRIAGE_RUN_LABELLED_QUESTIONS.filter((q) => q === 'needs_turn_now' || answered.has(q))) {
-        recordDecisionOutcome(reconstructDecision(triageStash), 'wake_triage', { question, actual: null, acted: false, sessionId: hook.targetChatId, note: progressHold ? 'not started: material gate skip (progress, lanes self-driving)' : 'not started: material gate skip (no material change)' });
-      }
-    }
-    void closeStashesForGateSkip(parkRideStashes, hook.targetChatId, 'hook');
     logger.info(progressHold
       ? `hook ${hookId.slice(0, 8)}: material gate — ${rows.length} ${String(rows[0]?.eventType ?? '')} event(s) for supervisor ${hook.targetChatId.slice(0, 8)} held: progress only (${(materialGate.verdict?.reasons ?? []).join(', ')}) and every source lane is driving itself — ${materialGate.verdict?.sinceMin ?? '?'} min since its last wake (SUP-WAKE-TIERS 2026-10-20)`
       : `hook ${hookId.slice(0, 8)}: material gate — ${rows.length} ${String(rows[0]?.eventType ?? '')} event(s) for supervisor ${hook.targetChatId.slice(0, 8)} skipped: no material change since its last wake ${materialGate.verdict?.sinceMin ?? '?'} min ago (audit 2026-10-08 W6)`);
@@ -3254,55 +2929,16 @@ async function deliverHookGroup(hookId: string, rows: any[]): Promise<void> {
   // detached chat-agent turn. No userTurnAt — the wake stays machine-triggered.
   // origin 'hook' (audit p10): a hook wake is NOT a ChatSchedule firing —
   // the fleet views must attribute it to the hooks subsystem, not the sweeper.
-  let res: { started: boolean; reason?: string; decisionDeferred?: boolean };
+  let res: { started: boolean; reason?: string };
   try {
-    // Child→parent result wake (ticket 56d6b204): this delivery is the
-    // auto-wired sub-session RESULT path — the parent SPAWNED the source
-    // session and is waiting on its verdict, so the wake turn is DELIVERED
-    // CONTENT, not internal wake noise. childResult:true rides the firing so
-    // the persisted wake user row carries metadata.childResult and the
-    // frontend renders the turn EXPANDED with a "results" marker (the
-    // 2026-09-25 incident, chat 6e36c834: the completed DB-audit result
-    // stayed hidden behind the collapsed machine accordion). Template OR
-    // provenance: 34 enabled prod hooks still carry the LEGACY pre-2026-09-14
-    // template (createdVia NULL — pre-provenance), and a same-shape CUSTOM
-    // template (isChildResultTemplate false) is NOT a child-result wake and
-    // must stay collapsed.
     const childResultWake = isChildResultTemplate(template) || hook.createdVia === 'system:child-result-hook';
-    // Owner-ask wake (fixer 2026-09-27, finding upward-chatter-1): the
-    // [OWNER ASK UNANSWERED] re-wake (platform/owner-asks.ts) and the
-    // [FOLLOW-THROUGH] nudge (fleet/follow-through.service.ts) both ride the
-    // direct-wake outbox with payload.kind 'owner_ask_unanswered' +
-    // payload.askMessageId. Thread the ask ids into the run so the chat-agent
-    // finalize can CLOSE the ask on the wake's real reply — before this the
-    // close ran only on owner turns, so the very wakes built to answer an ask
-    // could never close it (72 h of re-injection, nudge + escalation).
     const ownerAskMessageIds = [...new Set(rows
       .map((r) => (r?.payload as any))
       .filter((p) => p?.kind === 'owner_ask_unanswered' && typeof p?.askMessageId === 'string' && p.askMessageId.trim())
       .map((p) => String(p.askMessageId).trim().slice(0, 64)))];
-    res = await fireScheduleTarget({ id: `hook-${hookId}`, sessionId: deliveryChatId, prompt, origin: 'hook', ...(fireDecision ? { decision: fireDecision } : {}), ...(childResultWake ? { childResult: true } : {}), ...(ownerAskMessageIds.length ? { ownerAskMessageIds } : {}) });
+    res = await fireScheduleTarget({ id: `hook-${hookId}`, sessionId: deliveryChatId, prompt, origin: 'hook', ...(childResultWake ? { childResult: true } : {}), ...(ownerAskMessageIds.length ? { ownerAskMessageIds } : {}) });
   } catch (err: any) {
     res = { started: false, reason: `error:${String(err?.message).slice(0, 60)}` };
-  }
-  // WI-C: a stash only reaches a finalize when a run STARTED and carried it;
-  // a busy park (re-triaged next sweep — a fresh decision row), a steer into
-  // an active run, or a queue-behind-busy row close the decision here,
-  // unlabelled, so every decision row still pairs with exactly one outcome.
-  if (triageStash && !(res.started && res.decisionDeferred)) {
-    // E7: a v2 stash closes every RUN-labelled question it answered (the
-    // batch-property nouls were already labelled at decision time); a v1
-    // stash still closes needs_turn_now alone.
-    const answered = new Set(wakeTriageAnsweredKeys(triageStash.answers));
-    const questions = WAKE_TRIAGE_RUN_LABELLED_QUESTIONS.filter((q) => q === 'needs_turn_now' || answered.has(q));
-    for (const question of questions) {
-      recordDecisionOutcome(reconstructDecision(triageStash), 'wake_triage', {
-        question, actual: null, acted: false, sessionId: deliveryChatId,
-        note: res.started ? 'delivered (steered/queued — outcome not attributable)' : `not started: ${res.reason ?? 'unknown'}`,
-        // 2026-10-04: an unstarted CONTROL keeps its stamp (unlabelled — counts the draws that never reached a finalize).
-        ...(triageControl ? { extra: { ...WAKE_TRIAGE_CONTROL_EXTRA } } : {}),
-      });
-    }
   }
 
   if (res.started) {
@@ -3329,7 +2965,7 @@ async function deliverHookGroup(hookId: string, rows: any[]): Promise<void> {
       `hook ${hookId.slice(0, 8)}: delivered ${rows.length} event(s) (${coalesced.eventType}) to chat ${deliveryChatId.slice(0, 8)} at depth ${coalesced.depth + 1}`,
     );
     // Review 2026-09-13 issue 1: `drained` = rows the window drain added beyond the fair batch.
-    recordLoopMetric({ kind: LOOP_METRIC_KINDS.WAKE_DELIVERED, sessionId: deliveryChatId, value: rows.length, meta: { eventType: coalesced.eventType, hookId, capBypassed, drained: drain.drained, ...(deliveryChatId !== hook.targetChatId ? { reroutedFrom: hook.targetChatId } : {}), ...(hookBatch ? { hookBatch } : {}), ...(triageControl ? { triageControl: true } : {}), ...(parkRiders.length ? { parkedRode: parkRiders.length, parkHoldExpired, reTriaged } : {}) } });
+    recordLoopMetric({ kind: LOOP_METRIC_KINDS.WAKE_DELIVERED, sessionId: deliveryChatId, value: rows.length, meta: { eventType: coalesced.eventType, hookId, capBypassed, drained: drain.drained, ...(deliveryChatId !== hook.targetChatId ? { reroutedFrom: hook.targetChatId } : {}), ...(hookBatch ? { hookBatch } : {}) } });
   } else {
     // Busy target (or a transient not_found/error): non-alarm rows stay
     // pending with attempts+1 (failed at MAX_DELIVERY_ATTEMPTS) — unchanged.
@@ -3503,13 +3139,10 @@ export async function sweepHookEvents(opts: HookSweepOptions = {}): Promise<void
       orderBy: { createdAt: 'asc' },
       take: SWEEP_SCAN,
     });
-    // audit 2026-10-06 T3-1: the run-finalize drain ignores the BUSY-park
-    // retryAt (the chat is idle now) — never a TRIAGE park's: a held park only
-    // rides a group a non-parked row starts (window / sibling drain).
-    // FLEET-PS-FIRST: nor a held PS escalation's (its hold is the project
+    // FLEET-PS-FIRST: a held PS escalation keeps its retryAt (its hold is the project
     // supervisor's window, not a busy park). LANE-IDLE-WAKE: a delayed direct
     // wake (payload.notBefore) is never due before its time, busy-park drain or not.
-    if (opts.ignoreRetryAt && scan?.length) scan = scan.filter((r: any) => !isHeldTriagePark(r, now.getTime()) && !isHeldPsEscalation(r, now.getTime()) && !hookRowNotYetDue(r, now.getTime()));
+    if (opts.ignoreRetryAt && scan?.length) scan = scan.filter((r: any) => !isHeldPsEscalation(r, now.getTime()) && !hookRowNotYetDue(r, now.getTime()));
     if (!scan?.length) return;
     const rows = selectFairBatch(scan);
     const groups = new Map<string, any[]>();

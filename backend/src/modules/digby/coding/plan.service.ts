@@ -310,11 +310,10 @@ export function validatePlanUpdate(raw: unknown): PlanUpdateValidation {
     } else {
       const coerced: number[] = [];
       const shorthand: Array<{ i: number; step: { status: PlanStepStatus; note?: string }; key: string }> = [];
-      const shorthandOn = process.env.UPDATE_PLAN_STATUS_KEY_SHORTHAND_DISABLED !== '1';
       steps = args.steps.map((s, i) => {
         if (isNonEmptyString(s)) { coerced.push(i); return { text: s }; }
         if (s && typeof s === 'object' && !Array.isArray(s) && isNonEmptyString((s as any).text)) return s as any;
-        const sh = shorthandOn ? statusKeyedShorthand(s) : null;
+        const sh = statusKeyedShorthand(s);
         if (sh) { shorthand.push({ i, step: sh.step, key: sh.key }); return sh.step; }
         problems.push(`steps[${i}] is ${describePlanValue(s)}`);
         return s as any;

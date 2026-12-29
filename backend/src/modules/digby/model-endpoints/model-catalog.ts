@@ -100,7 +100,6 @@ const FAMILY_RULES: ReadonlyArray<[RegExp, string]> = [
   [/llama|meta-/i, 'llama'],
   [/mistral|mixtral|codestral/i, 'mistral'],
   [/command|cohere/i, 'cohere'],
-  [/laya|jev|kev\b/i, 'decision'],
 ];
 
 /** The model id part of a spec ('<label>:<modelId>' → modelId). Pure. */
@@ -228,13 +227,14 @@ export async function listChatModelCatalog(opts?: { planHolds?: boolean }): Prom
   const { BUILT_IN_CODING_MODEL_IDS, resolveProvider, registryContextChars } = await import('../coding/coding-model');
   const cards: ModelCard[] = BUILT_IN_CODING_MODEL_IDS.map((id) => builtInCard(id, resolveProvider(id)));
   try {
-    const { listEndpoints, isChatCapableEntry } = await import('./model-endpoints.service');
+    const { listEndpoints, isChatCapableEntry, PROVIDER_SHAPE_OPENAI_CHAT } = await import('./model-endpoints.service');
     // The EFFECTIVE auto-pick policy decides `autoEligible` on every registry card — 'open_only' unless the env opt-in
     // AUTO_PICK_FRONTIER_ENABLED=1 (owner 2026-10-06 late); a policy read failure serves 'open_only' (never throws).
     const { autoPickPolicy } = await import('../platform/roster-policy');
     const policy = await autoPickPolicy().catch(() => DEFAULT_AUTO_PICK_POLICY);
     for (const ep of await listEndpoints()) {
       if (!ep.enabled) continue;
+      if (ep.providerShape && ep.providerShape !== PROVIDER_SHAPE_OPENAI_CHAT) continue;
       for (const m of ep.models ?? []) if (isChatCapableEntry(m)) cards.push(registryCard(ep, m, registryContextChars, { autoPickPolicy: policy }));
     }
   } catch { /* registry unavailable — the built-ins alone */ }

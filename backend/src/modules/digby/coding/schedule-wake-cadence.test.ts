@@ -110,11 +110,6 @@ jest.mock('../platform/loop-metrics.service', () => ({
   ...(jest.requireActual('../platform/loop-metrics.service')),
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
-jest.mock('./firing-superseded-gate', () => ({
-  __esModule: true,
-  ...(jest.requireActual('./firing-superseded-gate')),
-  preGateParkedFiring: jest.fn(async () => ({ ineligible: 'mode_off', facts: null, decision: null, stash: null, skip: null })),
-}));
 jest.mock('./stopped-schedule-alert', () => ({
   __esModule: true,
   queueStoppedScheduleAlert: jest.fn(),

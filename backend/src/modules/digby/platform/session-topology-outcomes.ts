@@ -39,7 +39,6 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { LOOP_METRIC_KINDS, recordLoopMetric } from './loop-metrics.service';
-import { recordDecisionOutcome, reconstructDecision } from './decision-gate';
 import { PLATFORM_MUTATING_TOOLS } from './platform-tool-names';
 import { buildLaneIndex, retireCandidates, sessionTopologyDisabled, sessionTopologyOverlapMin, normalizeGoalWords, jaccard, laneIdleRetireDisabled } from './session-topology';
 import { collectRetireCandidates, retireIdleLanes, LANE_RETIRE_PROJECT_LOOKBACK_MS, LANE_RETIRE_MAX_PROJECTS, type LaneRetireCandidate } from './lane-retire';
@@ -261,7 +260,7 @@ export async function runSessionTopologyOutcomesOnce(now: Date = new Date()): Pr
       select: { meta: true }, take: 5000,
     }).catch(() => []);
     const done = new Set<string>(labelled.map((r) => String(asRecord(r.meta).decisionKey ?? '')).filter(Boolean));
-    let written = 0; let deferred = 0; let gateLabelled = 0;
+    let written = 0; let deferred = 0;
     for (const row of rows) {
       if (done.has(row.id)) continue;
       const meta = asRecord(row.meta);
@@ -274,23 +273,11 @@ export async function runSessionTopologyOutcomesOnce(now: Date = new Date()): Pr
       const { correct, actual } = judgeTopologyOutcome(verdict, facts);
       recordLoopMetric({
         kind: LOOP_METRIC_KINDS.SESSION_TOPOLOGY_OUTCOME, sessionId: row.sessionId ?? undefined,
-        meta: { decisionKey: row.id, decisionId: meta.decisionId ?? null, rule: meta.rule ?? null, verdict, source: meta.source ?? 'rule', targetChatId: meta.targetChatId ?? null, spawnedChatId: meta.spawnedChatId ?? null, goalId: meta.goalId ?? null, projectId: meta.projectId ?? null, ...facts, correct, actual },
+        meta: { decisionKey: row.id, rule: meta.rule ?? null, verdict, source: meta.source ?? 'rule', targetChatId: meta.targetChatId ?? null, spawnedChatId: meta.spawnedChatId ?? null, goalId: meta.goalId ?? null, projectId: meta.projectId ?? null, ...facts, correct, actual },
       });
       written++;
-      if (meta.stash && actual) {
-        try {
-          const decision = reconstructDecision(meta.stash);
-          if (decision) {
-            recordDecisionOutcome(decision, 'session_topology', {
-              question: 'placement', actual, acted: meta.source === 'gate', sessionId: row.sessionId ?? undefined,
-              note: `topology ${meta.rule ?? '?'} ${verdict}: ${correct ? 'correct' : 'wrong'}`, extra: { site: meta.site ?? null, rule: meta.rule ?? null, ruleVerdict: verdict, ...facts },
-            });
-            gateLabelled++;
-          }
-        } catch { /* a bad stash never blocks the pass */ }
-      }
     }
-    const summary = `session-topology-outcomes: ${written} labelled (${gateLabelled} gate rows), ${deferred} deferred of ${rows.length} candidates`;
+    const summary = `session-topology-outcomes: ${written} labelled, ${deferred} deferred of ${rows.length} candidates`;
     logger.info(summary);
     return summary.slice(0, 200);
   } catch (err: any) {

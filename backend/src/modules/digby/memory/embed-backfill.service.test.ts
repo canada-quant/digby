@@ -33,7 +33,7 @@ jest.mock('../../../utils/logger', () => ({
 import prisma from '../../../config/database';
 import { embedTextsForSpec } from '../rag.service';
 import {
-  runMemoryEmbedBackfillOnce, backfillDisabled, backfillBatchSize, backfillMaxAgeDays,
+  runMemoryEmbedBackfillOnce, backfillBatchSize, backfillMaxAgeDays,
   BACKFILL_BATCH_SIZE_DEFAULT, BACKFILL_MAX_AGE_DAYS_DEFAULT, __resetBackfillCooldownForTests,
   BACKFILL_REJECT_COOLDOWN_MS_DEFAULT, SOURCE,
 } from './embed-backfill.service';
@@ -53,7 +53,6 @@ describe('runMemoryEmbedBackfillOnce — the repair cron (ticket d7bf73c2)', () 
   beforeEach(() => {
     jest.clearAllMocks();
     __resetBackfillCooldownForTests();
-    delete process.env.MEMORY_EMBED_BACKFILL_DISABLED;
     mockExec.mockResolvedValue(1);
     mockQuery.mockResolvedValue([]);
     mockEmbed.mockImplementation(async (_spec: string, texts: string[]) => texts.map(() => [0.1, 0.2, 0.3]));
@@ -134,13 +133,6 @@ describe('runMemoryEmbedBackfillOnce — the repair cron (ticket d7bf73c2)', () 
     expect(mockExec).not.toHaveBeenCalled();
   });
 
-  it('the kill switch short-circuits before any query or embed', async () => {
-    process.env.MEMORY_EMBED_BACKFILL_DISABLED = '1';
-    expect(await runMemoryEmbedBackfillOnce({ now: NOW })).toContain('disabled');
-    expect(mockQuery).not.toHaveBeenCalled();
-    expect(mockEmbed).not.toHaveBeenCalled();
-  });
-
   it('a missing table / DB fault is quiet and non-fatal (the next tick retries)', async () => {
     mockQuery.mockRejectedValue(new Error('relation "digby_memory" does not exist'));
     const summary = await runMemoryEmbedBackfillOnce({ now: NOW });
@@ -173,8 +165,6 @@ describe('runMemoryEmbedBackfillOnce — the repair cron (ticket d7bf73c2)', () 
 
 describe('backfill env knobs', () => {
   it('batch size clamps to [1,200]; max-age defaults and honours the env', () => {
-    expect(backfillDisabled({})).toBe(false);
-    expect(backfillDisabled({ MEMORY_EMBED_BACKFILL_DISABLED: '1' })).toBe(true);
     expect(backfillBatchSize({})).toBe(BACKFILL_BATCH_SIZE_DEFAULT);
     expect(backfillBatchSize({ MEMORY_EMBED_BACKFILL_BATCH_SIZE: '200' })).toBe(200);
     expect(backfillBatchSize({ MEMORY_EMBED_BACKFILL_BATCH_SIZE: '999' })).toBe(200);
@@ -214,7 +204,6 @@ describe('throttle-stop and tick deadline (adversarial review 2bae74f9, round-1 
   beforeEach(() => {
     jest.clearAllMocks();
     __resetBackfillCooldownForTests();
-    delete process.env.MEMORY_EMBED_BACKFILL_DISABLED;
     mockExec.mockResolvedValue(1);
     mockQuery.mockResolvedValue([]);
     mockEmbed.mockImplementation(async (_spec: string, texts: string[]) => texts.map(() => [0.1, 0.2, 0.3]));
@@ -257,7 +246,6 @@ describe('rejectCooldown prune (round-2 follow-up 5)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     __resetBackfillCooldownForTests();
-    delete process.env.MEMORY_EMBED_BACKFILL_DISABLED;
     mockExec.mockResolvedValue(1);
     mockQuery.mockResolvedValue([]);
     mockEmbed.mockResolvedValue([[0.1, 0.2, 0.3]]);

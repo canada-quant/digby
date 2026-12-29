@@ -193,18 +193,6 @@ jest.mock('./coding-stream.controller', () => ({
 
 // Decision gate (delta_material) — OFF by default (hermetic, like the hooks
 // suite); the WI-C outcome-label cases flip it to shadow per test.
-const mockDecisionMode = jest.fn((): 'off' | 'shadow' | 'act' => 'off');
-const mockDecide = jest.fn(async (..._a: any[]): Promise<any> => null);
-const mockRecordDecisionOutcome = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...(jest.requireActual('../platform/decision-gate')),
-  decide: (...a: any[]) => mockDecide(...a),
-  decisionMode: () => mockDecisionMode(),
-  decisionThreshold: (_p: string, fallback: number) => fallback,
-  recordDecisionOutcome: (...a: any[]) => mockRecordDecisionOutcome(...a),
-}));
-
 // The plain-chat fire path (dynamic import in fireScheduleTarget).
 const mockStartDetachedChatRun = jest.fn(async (..._a: any[]): Promise<boolean> => true);
 jest.mock('../chat-agent/chat-agent.service', () => ({
@@ -240,15 +228,6 @@ jest.mock('../platform/loop-metrics.service', () => ({
     SCHEDULE_BUSY_SKIP: 'schedule_busy_skip',
     SCHEDULE_SWEEP_SKIP: 'schedule_sweep_skip',
   },
-}));
-
-// Sweep pre-triage (decision gate N2, 2026-09-25) — the leaf is mocked to the
-// no-triage default; the wiring cases below drive it per test.
-const mockPreTriageSweepFiring = jest.fn(async (..._a: any[]): Promise<any> => ({ sweep: null, decision: null, stash: null, skip: null }));
-jest.mock('../platform/sweep-triage', () => ({
-  __esModule: true,
-  ...(jest.requireActual('../platform/sweep-triage')),
-  preTriageSweepFiring: (...a: any[]) => mockPreTriageSweepFiring(...a),
 }));
 
 // The dormancy/goal gate (ticket b1d435fd) runs BEFORE the delta gate at fire
@@ -914,48 +893,6 @@ describe('sweepTickBody (fireDue) — the fire-time delta gate', () => {
     expect(prompt).not.toContain('"note": "```"');
   });
 
-  describe('WI-C (2026-09-25): delta_material outcome label rides the fired run', () => {
-    const GATE_ANSWER = { id: 'dm1', mode: 'shadow', backend: 'TypeSafe Jev', ms: 7, answers: { material: { type: 'noul', noul: 0.93 } } };
-    beforeEach(() => {
-      mockDecisionMode.mockReturnValue('shadow');
-      mockDecide.mockResolvedValue(GATE_ANSWER);
-      mockFetch.mockResolvedValue(okResponse('{"results":{"suite_mean":61.5}}') as any); // a CHANGED marker → verdict 'delta'
-    });
-    afterEach(() => {
-      mockDecisionMode.mockReturnValue('off');
-      mockDecide.mockResolvedValue(null);
-    });
-
-    it('SHADOW + delta → the fire proceeds unchanged, the stash rides startScheduledRun opts.decision, and NO outcome row is written here', async () => {
-      await fireDue();
-      expect(mockDecide).toHaveBeenCalledTimes(1);
-      expect(mockDecide.mock.calls[0][2]).toMatchObject({ purpose: 'delta_material', sessionId: 's1' });
-      expect(mockStartScheduledRun).toHaveBeenCalledTimes(1);
-      const opts = mockStartScheduledRun.mock.calls[0][2];
-      expect(opts).toMatchObject({ origin: 'schedule', scheduleId: 'sch_1' });
-      expect(opts.decision).toMatchObject({ id: 'dm1', purpose: 'delta_material', mode: 'shadow', backend: 'TypeSafe Jev', answers: { material: { type: 'noul', noul: 0.93 } } });
-      expect(mockRecordDecisionOutcome).not.toHaveBeenCalled();
-      expect(uMany((d) => d?.runsCount === 4 && d?.lastStatus === 'started')).toHaveLength(1); // the firing itself is untouched
-    });
-
-    it('a BUSY lane closes the decision here, unlabelled (actual null, "not started: busy") — the re-arm re-judges a fresh delta', async () => {
-      mockStartScheduledRun.mockResolvedValue({ started: false, reason: 'busy' });
-      await fireDue();
-      expect(mockRecordDecisionOutcome).toHaveBeenCalledTimes(1);
-      const [decision, purpose, outcome] = mockRecordDecisionOutcome.mock.calls[0];
-      expect(decision).toMatchObject({ id: 'dm1', mode: 'shadow', backend: 'TypeSafe Jev' });
-      expect(purpose).toBe('delta_material');
-      expect(outcome).toMatchObject({ question: 'material', actual: null, acted: false, sessionId: 's1', note: 'not started: busy' });
-    });
-
-    it('an UNCHANGED marker never reaches the materiality gate (no decide call, no stash) — the cheap skip is unchanged', async () => {
-      mockFetch.mockResolvedValue(okResponse('{"results":{"suite_mean":60.07}}') as any);
-      await fireDue();
-      expect(mockDecide).not.toHaveBeenCalled();
-      expect(mockStartScheduledRun).not.toHaveBeenCalled();
-    });
-  });
-
   it('a gate without markers → the first evaluation FIRES (baseline) and persists the fresh marker', async () => {
     mockFindMany.mockResolvedValue([dueRow({
       deltaGate: { probes: [{ url: SCORE_URL, jsonPath: 'results.suite_mean' }], heartbeatHours: 6 },
@@ -1120,69 +1057,5 @@ describe('ScheduleView redaction — header values never leave the row', () => {
     mockFindMany.mockImplementation(async ({ where }: any) => (where?.enabled === true ? [liveRow()] : []));
     const views = await listSchedulesForUser('u1');
     expect(views[0].deltaGate).toBeNull();
-  });
-});
-
-describe('sweepTickBody (fireDue) — sweep pre-triage wiring (decision gate N2, 2026-09-25)', () => {
-  const SWEEP_PROMPT = 'Fleet Supervisor sweep — a GOAL LEDGER diff, not a status bulletin.';
-  const sweepRow = (over: Record<string, unknown> = {}) => liveRow({ prompt: SWEEP_PROMPT, intervalSec: 7200, nextRunAt: new Date(Date.now() - 1000), deltaGate: null, lastStatus: 'skipped:sweep_quiet:1', ...over });
-  const STASH = { id: 'st1', purpose: 'sweep_triage', mode: 'shadow', backend: 'TypeSafe Jev', answers: { needs_turn_now: { type: 'noul', noul: 0.06 } }, decidedAt: '2026-09-25T12:00:00.000Z' };
-  const uMany = (pred: (data: any) => boolean) => mockUpdateMany.mock.calls.map((c) => c[0]).filter((u) => pred(u?.data));
-
-  beforeEach(() => {
-    mockFindMany.mockResolvedValue([sweepRow()]);
-    mockUpdateMany.mockResolvedValue({ count: 1 });
-    mockUpdate.mockResolvedValue({});
-    mockChatFindUnique.mockResolvedValue({ userId: 'u1', mode: 'fast', codingState: { id: 'cs1' } });
-    mockStartScheduledRun.mockResolvedValue({ started: true });
-    mockPreTriageSweepFiring.mockResolvedValue({ sweep: null, decision: null, stash: null, skip: null });
-  });
-
-  it('the leaf is consulted with the due row facts (id, sessionId, prompt, lastFiredAt, intervalSec, lastStatus); no triage → the firing is byte-identical', async () => {
-    await fireDue();
-    expect(mockPreTriageSweepFiring).toHaveBeenCalledTimes(1);
-    expect(mockPreTriageSweepFiring.mock.calls[0][0]).toMatchObject({ id: 'sch_1', sessionId: 's1', prompt: SWEEP_PROMPT, intervalSec: 7200, lastStatus: 'skipped:sweep_quiet:1' });
-    expect(mockPreTriageSweepFiring.mock.calls[0][0].lastFiredAt).toBeInstanceOf(Date);
-    expect(mockStartScheduledRun).toHaveBeenCalledTimes(1);
-    expect(mockStartScheduledRun.mock.calls[0][2].decision).toBeUndefined();
-    expect(mockRecordDecisionOutcome).not.toHaveBeenCalled();
-  });
-
-  it('SHADOW: the sweep_triage stash rides startScheduledRun opts.decision and no outcome row is written here', async () => {
-    mockPreTriageSweepFiring.mockResolvedValue({ sweep: 'fleet', decision: { id: 'st1' }, stash: STASH, skip: null });
-    await fireDue();
-    expect(mockStartScheduledRun).toHaveBeenCalledTimes(1);
-    expect(mockStartScheduledRun.mock.calls[0][2].decision).toEqual(STASH);
-    expect(mockRecordDecisionOutcome).not.toHaveBeenCalled();
-    expect(uMany((d) => d?.runsCount === 4 && d?.lastStatus === 'started')).toHaveLength(1); // the firing itself is untouched
-  });
-
-  it('a BUSY lane closes the sweep_triage decision here, unlabelled, under its own purpose + question', async () => {
-    mockPreTriageSweepFiring.mockResolvedValue({ sweep: 'fleet', decision: { id: 'st1' }, stash: STASH, skip: null });
-    mockStartScheduledRun.mockResolvedValue({ started: false, reason: 'busy' });
-    await fireDue();
-    expect(mockRecordDecisionOutcome).toHaveBeenCalledTimes(1);
-    const [decision, purpose, outcome] = mockRecordDecisionOutcome.mock.calls[0];
-    expect(decision).toMatchObject({ id: 'st1', mode: 'shadow', backend: 'TypeSafe Jev' });
-    expect(purpose).toBe('sweep_triage');
-    expect(outcome).toMatchObject({ question: 'needs_turn_now', actual: null, acted: false, sessionId: 's1', note: 'not started: busy' });
-  });
-
-  it('ACT (designed, not enabled): a skip verdict stamps skipped:sweep_quiet:<n>, refunds the cap token, records the metric and starts NO run', async () => {
-    mockPreTriageSweepFiring.mockResolvedValue({ sweep: 'fleet', decision: { id: 'st1' }, stash: null, skip: { needsTurn: 0.04, consecutive: 2, sweep: 'fleet' } });
-    await fireDue();
-    expect(mockStartScheduledRun).not.toHaveBeenCalled();
-    expect(mockUpdate.mock.calls.some((c) => c[0]?.where?.id === 'sch_1' && c[0]?.data?.lastStatus === 'skipped:sweep_quiet:2')).toBe(true);
-    expect(uMany((d) => d?.runsCount != null)).toHaveLength(0); // no run/maxRuns budget consumed
-    expect(mockDecr).toHaveBeenCalled(); // the daily-cap token refunded
-    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'schedule_sweep_skip', sessionId: 's1', meta: expect.objectContaining({ scheduleId: 'sch_1', sweep: 'fleet', needsTurn: 0.04, consecutive: 2 }) }));
-    expect(mockRecordDecisionOutcome).not.toHaveBeenCalled(); // the leaf recorded acted:true itself
-  });
-
-  it('a THROWING leaf fails open — the sweep fires exactly as before', async () => {
-    mockPreTriageSweepFiring.mockRejectedValue(new Error('leaf boom'));
-    await fireDue();
-    expect(mockStartScheduledRun).toHaveBeenCalledTimes(1);
-    expect(mockStartScheduledRun.mock.calls[0][2].decision).toBeUndefined();
   });
 });

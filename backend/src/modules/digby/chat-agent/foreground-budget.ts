@@ -131,32 +131,12 @@ export const CHAT_FOREGROUND_TOOL_ARG_GRACE_MS_ENV = 'CHAT_FOREGROUND_TOOL_ARG_G
 export const CHAT_FOREGROUND_TOOL_ARG_GRACE_MS_DEFAULT = 30_000;
 export const CHAT_FOREGROUND_TOOL_ARG_GRACE_MS_MIN = 0;
 export const CHAT_FOREGROUND_TOOL_ARG_GRACE_MS_MAX = 120_000;
-/**
- * FB-1 lever 3 (2026-11-30): the MID-LOOP MODEL BEAT bound. The 2026-11-30 owner retirement (5b45066a9e) killed
- * the FINAL-answer cut permanently; the residual it left is a model turn still in flight when the LOOKUP WINDOW
- * ends — the budget hook (endTurnAfterToolRound) fires only at step boundaries, so the in-flight beat held the
- * turn 20-40 s past the window with NO split and NO follow-through armed (2026-11-30T21:19Z probe: 6/16
- * cap-overshoot misses had split:false). This switch is the named kill: =1|true|on restores fire-at-boundary-only
- * (the mid-loop beat is never cut at the window again) byte-for-byte — the bound is simply never handed to the loop.
- */
-export const CHAT_FOREGROUND_MODEL_BEAT_DISABLED_ENV = 'CHAT_FOREGROUND_MODEL_BEAT_DISABLED';
-
-/** FB-1 lever 3: CHAT_FOREGROUND_MODEL_BEAT_DISABLED=1|true|on ⇒ mid-loop model turns are never cut at the lookup window again (fire-at-boundary-only, the pre-lever behaviour). Fail-open: a throw reads as disabled. */
-export function chatForegroundModelBeatDisabled(env: Record<string, string | undefined> = process.env): boolean {
-  try {
-    return on(env[CHAT_FOREGROUND_MODEL_BEAT_DISABLED_ENV]);
-  } catch {
-    return true; // a switch read that cannot happen leaves the bound ABSENT — the pre-lever behaviour, never a new failure mode
-  }
-}
 /** The lookup window never shrinks below this, whatever the reserve says. */
 export const CHAT_FOREGROUND_LOOKUP_WINDOW_MS_MIN = 10_000;
 /** The first-word target the metric row is read against (ms). */
 export const CHAT_FIRST_WORD_TARGET_MS = 3_000;
 /** The loop_metrics kind of the per-turn row. */
 export const CHAT_FOREGROUND_BUDGET_METRIC = 'chat_foreground_budget';
-/** Ticket 77ab2033 (2026-12-01): release switch for the row's executed-lane stamping + pre-token split. */
-export const FOREGROUND_BUDGET_RAN_LANE_DISABLED_ENV = 'FOREGROUND_BUDGET_RAN_LANE_DISABLED';
 
 /** The one line a quick take closes with once its research run is armed. Never a question. */
 export const RESEARCH_HANDOFF_LINE = "I'm digging deeper into this in the background and will post the full findings here once they're ready. Feel free to keep chatting in the meantime.";
@@ -174,12 +154,6 @@ const on = (v: unknown): boolean => {
 /** CHAT_FOREGROUND_BUDGET_DISABLED=1|true|on ⇒ no time limit on plain-chat turns (rule 1 off). */
 export function chatForegroundBudgetDisabled(env: Record<string, string | undefined> = process.env): boolean {
   return on(env[CHAT_FOREGROUND_BUDGET_DISABLED_ENV]);
-}
-
-/** FOREGROUND_BUDGET_RAN_LANE_DISABLED=1|true|on ⇒ the chat_foreground_budget row reverts to its pre-77ab2033
- *  shape: `lane` = the turn plan's CLASSIFIED (planned) lane, no planLane / preModelMs / modelMs fields. */
-export function foregroundBudgetRanLaneDisabled(env: Record<string, string | undefined> = process.env): boolean {
-  return on(env[FOREGROUND_BUDGET_RAN_LANE_DISABLED_ENV]);
 }
 
 /** RESEARCH_BACKGROUND_HANDOFF_DISABLED=1|true|on ⇒ a research turn runs its council on the user's stream (rule 2 off). */
@@ -598,18 +572,8 @@ export function chatBudgetModelBeatLimit(input: { turnStartedAt: number; lookupM
 // BEFORE headers arrive — once a first byte exists the stream is never touched (the retirement's
 // rule), so a slow ANSWER still finishes; only a provider that never STARTS is cut.
 
-export const CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED_ENV = 'CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED';
 /** The clamp's floor: a nearly-spent budget still allows this much pre-header wait per attempt (a healthy provider's headers land in ~3–5 s) — past-deadline attempts stay bounded instead of insta-failing into a retry storm. */
 export const CHAT_FOREGROUND_FIRST_BYTE_FLOOR_MS = 10_000;
-
-/** 8e81002f: CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED=1|true|on ⇒ the pre-header wait of every model turn of a limited turn runs at the provider defaults again (90 s custom / 180 s frontier / none built-in). Fail-open: a throw reads as disabled. */
-export function chatFirstByteClampDisabled(env: Record<string, string | undefined> = process.env): boolean {
-  try {
-    return on(env[CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED_ENV]);
-  } catch {
-    return true; // a switch read that cannot happen leaves the clamp ABSENT — the pre-lever behaviour, never a new failure mode
-  }
-}
 
 /** The first-byte budget of a limited turn: one absolute deadline (the post-context turn clock's full limit — the answer reserve is the room the wrap-up beat gets; the clamp fires only when the provider has not even STARTED by then). */
 export interface ChatFirstByteBudget {
@@ -624,19 +588,12 @@ export function chatBudgetFirstByteDeadline(input: { turnStartedAt: number; limi
 
 /**
  * The clamp for ONE model turn (pure — the caller resolves `now` and the provider's own default):
- *   - undefined when the clamp is disabled, or the operator-level first-byte kill
- *     CUSTOM_ENDPOINT_FIRST_BYTE_DISABLED=1 is set (that switch removes EFIRSTBYTE behaviour
- *     entirely and the budget must not reintroduce it behind the operator's back);
- *   - `defaultMs` is the provider's own first-byte bound (90 s custom / 180 s frontier / undefined
- *     for built-ins with none): the clamp is only returned when it is STRICTLY TIGHTER — a turn
- *     with plenty of budget keeps the provider default byte-for-byte, and a lower operator-tuned
- *     CUSTOM_ENDPOINT_FIRST_BYTE_MS is never loosened;
- *   - otherwise max(floor, min(remaining-to-deadline, default)): never below the floor (an
- *     exhausted budget still waits floor ms per attempt, so a late failover gets one real chance).
+ *   - undefined when the operator-level first-byte kill CUSTOM_ENDPOINT_FIRST_BYTE_DISABLED=1 is set;
+ *   - `defaultMs` is the provider's own first-byte bound: returned only when STRICTLY TIGHTER;
+ *   - otherwise max(floor, min(remaining-to-deadline, default)).
  */
 export function chatBudgetFirstByteClampMs(input: { deadlineAt: number; now: number; defaultMs?: number; env?: Record<string, string | undefined> }): number | undefined {
   const env = input.env ?? process.env;
-  if (chatFirstByteClampDisabled(env)) return undefined;
   if (env.CUSTOM_ENDPOINT_FIRST_BYTE_DISABLED === '1') return undefined;
   const remaining = input.deadlineAt - input.now;
   const bound = input.defaultMs ?? Number.POSITIVE_INFINITY;
@@ -802,12 +759,10 @@ export interface ForegroundBudgetMetricInput {
  *  'turn_plan' branch, "never ran the Quick lane"). FOREGROUND_BUDGET_RAN_LANE_DISABLED=1 restores the old shape. */
 export function foregroundBudgetMetricMeta(
   input: ForegroundBudgetMetricInput,
-  env: Record<string, string | undefined> = process.env,
 ): Record<string, unknown> {
   const s = input.observer?.split() ?? null;
   const names = input.observer?.toolNames() ?? [];
-  const stampRanLane = !foregroundBudgetRanLaneDisabled(env);
-  const lane = stampRanLane ? (input.ranLane ?? input.lane) : input.lane;
+  const lane = input.ranLane ?? input.lane;
   return {
     chatId: input.chatId,
     deadlineMs: input.deadlineMs,
@@ -828,9 +783,9 @@ export function foregroundBudgetMetricMeta(
     limited: input.limited,
     mode: input.mode,
     ...(lane ? { lane } : {}),
-    ...(stampRanLane && input.planLane ? { planLane: input.planLane } : {}),
-    ...(stampRanLane && typeof input.preModelMs === 'number' && Number.isFinite(input.preModelMs) ? { preModelMs: input.preModelMs } : {}),
-    ...(stampRanLane && typeof input.modelMs === 'number' && Number.isFinite(input.modelMs) ? { modelMs: input.modelMs } : {}),
+    ...(input.planLane ? { planLane: input.planLane } : {}),
+    ...(typeof input.preModelMs === 'number' && Number.isFinite(input.preModelMs) ? { preModelMs: input.preModelMs } : {}),
+    ...(typeof input.modelMs === 'number' && Number.isFinite(input.modelMs) ? { modelMs: input.modelMs } : {}),
     ...(input.leadModel ? { leadModel: input.leadModel } : {}),
     ...(input.synthetic ? { synthetic: true } : {}),
     ...(input.lookupsCut ? { lookupsCut: input.lookupsCut, toolResults: input.toolResults ?? 0 } : {}),

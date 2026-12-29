@@ -385,19 +385,6 @@ describe('update_plan status-keyed shorthand (ticket 17a0b383)', () => {
     const t = CODING_TOOL_SCHEMA.find((x: any) => x.function.name === 'update_plan') as any;
     expect(t.function.parameters.properties.steps.description).toContain('each {"text": "…", "status": "pending"} — the status is a value, never a key');
   });
-
-  it('kill switch UPDATE_PLAN_STATUS_KEY_SHORTHAND_DISABLED=1 restores the rejection byte-for-byte', async () => {
-    process.env[SW] = '1';
-    const v = validatePlanUpdate(INCIDENT);
-    expect(v.ok).toBe(false);
-    if (v.ok) return;
-    expect(v.problems).toEqual(['steps[3] is an object with no "text" (keys: in_progress)']);
-    await seed();
-    const out = await executeCodingTool(mkCtx(), 'update_plan', INCIDENT);
-    expect(out).toBe(renderPlanValidationFailure(['steps[3] is an object with no "text" (keys: in_progress)']));
-    expect(mockStorePut).not.toHaveBeenCalled();
-    expect((await getPlan(SID))?.version).toBe(1);
-  });
 });
 
 describe('plan step status synonyms (2026-10-01)', () => {

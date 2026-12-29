@@ -165,7 +165,6 @@ const KIND_BADGE_LABELS: Record<string, string> = {
   rerank: 'Rerank',
   asr: 'Voice ASR',
   tts: 'Voice TTS',
-  decision: 'Decision',
   image: 'Image',
   video: 'Video',
 };
@@ -201,7 +200,7 @@ export function SetupWizard({
   const [baseUrl, setBaseUrl] = useState(activePreset.defaultBaseUrl);
   const [apiKey, setApiKey] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
-  const [providerShape, setProviderShape] = useState<'openai_chat' | 'systemone' | 'systemone_chat'>('openai_chat');
+  const providerShape = 'openai_chat' as const;
   const [maxTools, setMaxTools] = useState('');
   const [detectCapabilities, setDetectCapabilities] = useState(activePreset.defaultDetectCapabilities);
   const [showAdvancedEndpoint, setShowAdvancedEndpoint] = useState(false);
@@ -496,7 +495,7 @@ export function SetupWizard({
   }, [existingEndpoints, selectedExistingId, selectedModelIds]);
 
   const modelChoicesForKind = useCallback(
-    (kindFilter: 'chat' | 'vision' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'decision') => {
+    (kindFilter: 'chat' | 'vision' | 'embeddings' | 'rerank' | 'asr' | 'tts') => {
       const classified = selectedModelEntries.map((m) => classifyDiscoveredModel(m.id, m));
       let filtered = classified;
       if (kindFilter === 'vision') {
@@ -520,9 +519,7 @@ export function SetupWizard({
       if (seatKey === 'vision_describe') {
         updatedKeys.push('pdf_ocr', 'browser_agent', 'computer_vision', 'grounding');
       } else if (seatKey === 'chat_orchestrator') {
-        updatedKeys.push('supervisor', 'project_supervisor');
-      } else if (seatKey === 'coding_default') {
-        updatedKeys.push('coding_architect');
+        updatedKeys.push('supervisor', 'project_supervisor', 'coding_architect');
       } else if (seatKey === 'utility') {
         updatedKeys.push('coding_helper');
       }
@@ -538,11 +535,11 @@ export function SetupWizard({
         next.computer_vision = nextSpec;
         next.grounding = nextSpec;
       }
-      if (seatKey === 'chat_orchestrator' && nextSpec && !next.supervisor) {
-        next.supervisor = nextSpec;
-        next.project_supervisor = nextSpec;
-      }
-      if (seatKey === 'coding_default' && nextSpec) {
+      if (seatKey === 'chat_orchestrator' && nextSpec) {
+        if (!next.supervisor) {
+          next.supervisor = nextSpec;
+          next.project_supervisor = nextSpec;
+        }
         next.coding_architect = nextSpec;
       }
       if (seatKey === 'utility' && nextSpec) {
@@ -1062,7 +1059,6 @@ export function SetupWizard({
     normalizedSlug,
     onProvisioned,
     projectSupervisorsOn,
-    providerShape,
     provisionFramework,
     reducedMotion,
     rolesMap,
@@ -1658,7 +1654,7 @@ export function SetupWizard({
 
                   {showAdvancedEndpoint && (
                     <div className="space-y-3 border-t border-line px-4 py-3.5">
-                      <div className="grid gap-3 sm:grid-cols-3">
+                      <div className="grid gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
                           <label htmlFor="wizard-ep-label" className="text-[11px] font-medium text-ink-2">
                             Endpoint label
@@ -1670,22 +1666,6 @@ export function SetupWizard({
                             onChange={(e) => handleEndpointLabelChange(e.target.value)}
                             className="w-full rounded-lg border border-line bg-bg px-2.5 py-1.5 text-xs font-mono text-ink"
                           />
-                        </div>
-
-                        <div className="space-y-1">
-                          <label htmlFor="wizard-ep-shape" className="text-[11px] font-medium text-ink-2">
-                            API shape
-                          </label>
-                          <select
-                            id="wizard-ep-shape"
-                            value={providerShape}
-                            onChange={(e) => setProviderShape(e.target.value as any)}
-                            className="w-full rounded-lg border border-line bg-bg px-2.5 py-1.5 text-xs text-ink"
-                          >
-                            <option value="openai_chat">OpenAI-compatible (/v1)</option>
-                            <option value="systemone">Typed decisions (/systemone)</option>
-                            <option value="systemone_chat">Typed decisions via /chat/completions</option>
-                          </select>
                         </div>
 
                         <div className="space-y-1">

@@ -86,13 +86,6 @@ jest.mock('../computer-agent/vision-client', () => ({
   __esModule: true,
   visionConfigured: async () => false,
 }));
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  decide: async () => null,
-  decisionMode: () => 'off',
-  decisionThreshold: () => 0.7,
-  recordDecisionOutcome: () => undefined,
-}));
 // The sibling drivers pull the env-validating chain (cloud-driver → mcp-search
 // → config/env exits on missing DATABASE_URL) — mock them; they're not under
 // test here (browser-agent.test.ts covers cloud-driver itself).

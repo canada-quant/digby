@@ -103,11 +103,6 @@ export class DigbyController {
       if (key === 'deep_research_daily_limit') {
         invalidateLimitCache();
       }
-      // Rollout self-governance (2026-09-27): the automaton's switch read through
-      // the generic path drops its 60 s cache too (PUT /admin/model-roles/decision-rollout is the audited path).
-      if (key === 'decision_gate_auto_rollout') {
-        try { (await import('./platform/decision-gate-rollout')).invalidateRolloutSettingCache(); } catch { /* fail-open */ }
-      }
 
       // The generic path names the admin too (audit 2026-09-26: the 20:35Z
       // flip's log line carried no identity, and the container is gone).

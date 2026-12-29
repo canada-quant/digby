@@ -32,10 +32,9 @@
  * wall-clock assert trips.
  */
 
-// Test-sized timers (see the TIMERS note above). `mock`-prefixed so the hoisted
+// Test-sized timer (see the TIMERS note above). `mock`-prefixed so the hoisted
 // jest.mock factories may reference them; the factories run lazily on first
 // require, after these are initialised.
-const mockComputePlanTimeoutMs = 50;
 const mockCrossCheckLateWaitMs = 50;
 
 jest.mock('../../../utils/logger', () => ({
@@ -144,21 +143,6 @@ jest.mock('../mcp-search', () => ({
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
 jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
-// N4 (2026-09-25): the checker-site router's gate call + outcome recorder at
-// the boundaries — decide() is a controllable promise (the zero-latency
-// contract: shadow never awaits it), the recorder captures the finalize facts.
-const mockDecide: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/decision-gate'),
-  decide: (...a: any[]) => mockDecide(...a),
-}));
-const mockRecordCheckerOutcome: jest.Mock = jest.fn();
-jest.mock('./checker-route-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('./checker-route-gate'),
-  recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
-}));
 jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
@@ -315,25 +299,6 @@ jest.mock('../platform/loop-metrics.service', () => ({
   },
 }));
 
-// ── Compute policy seams (this file's own mocks) ────────────────────────────
-// The gate module is Module A's (a preset-returning stub in this worktree);
-// every call is controllable here. late-crosscheck is captured at its dynamic
-// import; notify_user (account-tools) and the drafts_agree label likewise.
-const mockPlan: jest.Mock = jest.fn();
-const mockAgree: jest.Mock = jest.fn(async () => ({ agree: null, p: null, mode: 'off' }));
-const mockRevision: jest.Mock = jest.fn(async () => ({ material: true, changed: [], source: 'fallback' }));
-jest.mock('../platform/compute-policy-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/compute-policy-gate'),
-  decideComputePlan: (...a: any[]) => mockPlan(...a),
-  decideDraftsAgree: (...a: any[]) => mockAgree(...a),
-  decideRevisionMaterial: (...a: any[]) => mockRevision(...a),
-  // The D0 ask ceiling the ACT path races the plan against (read per run at
-  // chat-agent.service.ts `computePolicyTimeoutMs()`): 50 ms here, not the
-  // contract's 1 200 ms — a resolved mockPlan always wins this race (microtask
-  // before any timer), and the never-resolving slow-gate test settles in 50 ms.
-  computePolicyTimeoutMs: () => mockComputePlanTimeoutMs,
-}));
 // The finalize's late-draft grace (chat-agent.service.ts races the checker
 // promise against CROSS_CHECK_LATE_WAIT_MS before shipping the first answer):
 // 50 ms here, not the production 10 s. There is no env for it; everything
@@ -342,15 +307,6 @@ jest.mock('../coding/agent-profiles', () => ({
   __esModule: true,
   ...jest.requireActual('../coding/agent-profiles'),
   CROSS_CHECK_LATE_WAIT_MS: mockCrossCheckLateWaitMs,
-}));
-// Dynamic roster phase 2 (2026-10-03): the turn plan is controllable at its module boundary.
-const mockTurnPlan: jest.Mock = jest.fn(async () => null);
-const mockCanary: jest.Mock = jest.fn(async () => false);
-jest.mock('../platform/turn-plan', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/turn-plan'),
-  decideTurnPlan: (...a: any[]) => mockTurnPlan(...a),
-  turnPlanCanaryIncludes: (...a: any[]) => mockCanary(...a),
 }));
 // roster 2026-10-06 C-3 / C-4: the role picks + the Quick web budget are controllable at their module boundaries.
 // Defaults = OFF (nothing computed, no budget), so every other test in this file runs today's seats.
@@ -370,14 +326,10 @@ jest.mock('../platform/role-pick', () => ({
   resolveRolePicks: (...a: any[]) => mockResolveRolePicks(...a),
   resolveRolePicksBounded: (...a: any[]) => mockResolveRolePicksBounded(...a),
 }));
-// Roster 2026-10-06 (Team A): the lane-depth access + the checker-pool pick are controllable; every pure rule stays REAL.
-const LANE_OFF = { acts: { checker: false, research: false, failOpen: false }, canary: false, modes: { checker: 'shadow', research: 'shadow', failOpen: 'shadow' } };
-const mockLaneAccess: jest.Mock = jest.fn(async () => LANE_OFF);
 const mockLaneCheckerModel: jest.Mock = jest.fn(async (_lead: string, seat: string) => ({ spec: seat, why: 'the checker pool follows the seat' }));
 jest.mock('../platform/lane-depth', () => ({
   __esModule: true,
   ...jest.requireActual('../platform/lane-depth'),
-  laneDepthFor: (...a: any[]) => mockLaneAccess(...a),
   laneCheckerModelFor: (...a: any[]) => mockLaneCheckerModel(...a),
 }));
 const mockRunLate: jest.Mock = jest.fn(async () => ({ outcome: 'no_draft' }));
@@ -399,22 +351,6 @@ jest.mock('./machine-caps', () => ({
   __esModule: true,
   readMachineCaps: (...a: any[]) => mockReadMachineCaps(...a),
 }));
-const mockLabelDraftsAgree: jest.Mock = jest.fn(() => true);
-// cp/labels (2026-09-26): the finalize `facts` row goes through the same adapter module.
-const mockLabelFacts: jest.Mock = jest.fn(() => true);
-jest.mock('./compute-policy-labels', () => ({
-  __esModule: true,
-  ...jest.requireActual('./compute-policy-labels'), // draftsAgreeLabelMaterial / draftsAgreeMeta stay REAL (pure)
-  labelDraftsAgree: (...a: any[]) => mockLabelDraftsAgree(...a),
-  labelComputePolicyFacts: (...a: any[]) => mockLabelFacts(...a),
-}));
-// cp/labels: the reask_5m hook is a dynamic import off the request path — captured here.
-const mockLabelReask: jest.Mock = jest.fn(async () => 'labelled');
-jest.mock('./compute-policy-label-hooks', () => ({
-  __esModule: true,
-  labelReaskForChat: (...a: any[]) => mockLabelReask(...a),
-  labelThumbsForMessage: jest.fn(async () => 'labelled'),
-}));
 
 // Non-empty prior history: skips the up-front title block (whose 12s race
 // timer would linger) and the M2 repair early-returns on the non-stale title.
@@ -428,14 +364,13 @@ jest.mock('./chat-context', () => ({
   persistAndEmitCanvases: jest.fn(async () => []),
 }));
 
-import { startDetachedChatRun, DRAFTS_AGREE_ACT_P, chatAgentRunKey } from './chat-agent.service';
-import { seatUnservableReason } from '../coding/coding-model';
+import { startDetachedChatRun, chatAgentRunKey } from './chat-agent.service';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
 import { isRunActive, subscribeRun, getRunMeta, runLastProgressAt } from '../coding/live-runs';
-import { presetPlan, stakesWaitMs, computePolicyTimeoutMs } from '../platform/compute-policy-gate';
+import { presetPlan, stakesWaitMs } from './depth-wiring';
 import { depthBudgetMaxBackgroundMs } from '../platform/depth-budget';
 const STAKES_WAIT_MS = stakesWaitMs();
-import { CROSS_CHECK_GATE_MS, CROSS_CHECK_HARD_MS, CROSS_CHECK_SOFT_MS, CROSS_CHECK_LATE_WAIT_MS } from '../coding/agent-profiles';
+import { CROSS_CHECK_HARD_MS, CROSS_CHECK_SOFT_MS, CROSS_CHECK_LATE_WAIT_MS } from '../coding/agent-profiles';
 
 const BASE = { message: 'the question', mode: 'single_thinking' as const };
 const agentMock = runCodingAgent as jest.Mock;
@@ -489,7 +424,6 @@ beforeEach(() => {
   delete process.env.ANSWER_FIRST_DISABLED;
   delete process.env.DIG_DEEPER_DISABLED;
   delete process.env.DEPTH_BUDGET_DISABLED;
-  delete process.env.COMPUTE_POLICY_MACHINE_ACT_ENABLED;
   delete process.env.MACHINE_DEEP_RESEARCH_FLOOR_DISABLED;
   delete process.env.DEPTH_BUDGET_MAX_BACKGROUND_MS;
   delete process.env.COMPUTE_POLICY_DISABLED;
@@ -497,13 +431,6 @@ beforeEach(() => {
   delete process.env.RESEARCH_NO_WALL_CLOCK_DISABLED;
   delete process.env.COUNCIL_STALL_MS;
   mockReadMachineCaps.mockImplementation(async () => ({ dailyFirings: { used: 3, cap: 480 }, spendCapUsdPerDay: null }));
-  // The compute_policy purpose's mode: unset ⇒ the bare test default 'off' (the
-  // preset runs, nothing is awaited); tests that need the gate's plan ADOPTED
-  // set 'act' themselves (review 2026-09-26 M4: only an act purpose is awaited).
-  delete process.env.DECISION_GATE_MODE_COMPUTE_POLICY;
-  mockPlan.mockImplementation(async (i: any) => presetPlan(i.requestedMode));
-  mockAgree.mockImplementation(async () => ({ agree: null, p: null, mode: 'off' }));
-  mockRevision.mockImplementation(async () => ({ material: true, changed: [], source: 'fallback' }));
   mockRunLate.mockImplementation(async () => ({ outcome: 'no_draft' }));
   agentMock.mockReset();
   workerMock.mockReset();
@@ -522,11 +449,9 @@ afterEach(() => {
 });
 
 describe('autonomous checkers — consult_checkers replaces hardcoded automatic Double Checker', () => {
-  it('test-sized timers are wired (audit tests-gaps-9): the finalize late-draft grace and the D0 ask ceiling the service reads are the 50 ms overrides, not 10 s / 1 200 ms — if either becomes a boot-time copy this fails instead of silently re-adding 10 s to the suite', () => {
+  it('test-sized timer is wired (audit tests-gaps-9): the finalize late-draft grace the service reads is the 50 ms override, not 10 s', () => {
     expect(CROSS_CHECK_LATE_WAIT_MS).toBe(mockCrossCheckLateWaitMs);
-    expect(computePolicyTimeoutMs()).toBe(mockComputePlanTimeoutMs);
     expect(mockCrossCheckLateWaitMs).toBeLessThan(1000);
-    expect(mockComputePlanTimeoutMs).toBeLessThan(300); // below the env override's own clamp floor — the mock is the only route
   });
 
   it('normal human turn (thinking / single_thinking): never auto-spawns a hardcoded Double Checker, never arms a late reconcile, offers consult_checkers + Checker models roster in doctrine, and emits a 1-step Dig deeper chip (nextRung: research)', async () => {
@@ -581,8 +506,8 @@ describe('autonomous checkers — consult_checkers replaces hardcoded automatic 
     expect(workerMock).toHaveBeenCalledTimes(2);
     for (const [peerInput] of workerMock.mock.calls) {
       expect(peerInput.peerResearch).toBe(true);
-      expect(peerInput.effortCap).toBe('high');
-      expect(peerInput.providerExtra?.reasoning_effort).toBe('high');
+      expect(peerInput.effortTier).toBe('interactive');
+      expect(peerInput.effortCap).toBeUndefined();
       expect(String(peerInput.doctrineOverride)).toContain('UPLOADED LEDGER: Q4 revenue $4.2M');
       expect(peerInput.history).toEqual([{ role: 'user', content: 'earlier tax context' }, { role: 'assistant', content: 'prior reply' }]);
     }
@@ -699,6 +624,7 @@ describe('1-step Dig deeper — autonomous parallel launch at t=0 + beforeFinali
     expect(workerMock.mock.calls).toHaveLength(2);
     for (const [peerInput] of workerMock.mock.calls) {
       expect(peerInput.peerResearch).toBe(true);
+      expect(peerInput.effortTier).toBe('max');
       expect(peerInput.effortCap).toBeUndefined();
       expect(String(peerInput.doctrineOverride)).toContain('FULL PROJECT BRIEF: Compare FY25 margins against peers.');
       expect(peerInput.history).toHaveLength(3);
@@ -736,61 +662,33 @@ describe('1-step Dig deeper — autonomous parallel launch at t=0 + beforeFinali
   }, 20_000);
 });
 
-describe('compute policy gate & machine rails', () => {
-
-  it('machine turns ASK the gate too (owner 2026-09-26: "default all chats to auto even supervisors") with machine:true + segment and NO deep-research allowance, run the MACHINE preset (no checker, wait 0, lead max, no council), never spawn from a preset, never get a chip; COMPUTE_POLICY_MACHINE_DISABLED=1 keeps machine runs off the gate; COMPUTE_POLICY_DISABLED=1 keeps the preset without asking', async () => {
+describe('machine rails & preset plans', () => {
+  it('machine turns run the MACHINE preset (no checker, wait 0, lead max, no council), never spawn a checker, and never get a chip', async () => {
     await runTurn({ mode: 'thinking', chatId: 'chat-spawn-wake', machineWake: true, messageOrigin: 'schedule' });
-    expect(mockPlan).toHaveBeenCalledTimes(1);
-    expect(mockPlan.mock.calls[0][0]).toMatchObject({ machine: true, segment: 'machine', guest: false, allowDeepResearch: false, requestedMode: 'thinking' });
     expect(workerMock).not.toHaveBeenCalled();
     const meta = persistedMeta();
     expect(meta.chips).toBeUndefined();
     expect(meta.depth.plan).toMatchObject({ preset: 'thinking', spawnChecker: false, checkerWaitMs: 0, council: 'none', source: 'preset' });
     expect(mockRecordLoopMetric.mock.calls.map((c: any) => c[0]).find((m: any) => m.kind === 'compute_policy').meta).toMatchObject({ machine: true, segment: 'machine', leadEffort: 'max', spawnChecker: false, checkerWaitMs: 0, council: 'none' });
     expect(agentMock.mock.calls.at(-1)![0].providerExtra).toBeUndefined();
-    mockPlan.mockClear();
-    process.env.COMPUTE_POLICY_MACHINE_DISABLED = '1';
-    await runTurn({ mode: 'thinking', chatId: 'chat-spawn-wake-off', machineWake: true, messageOrigin: 'schedule' });
-    expect(mockPlan).not.toHaveBeenCalled();
-    expect(persistedMeta().depth.plan).toMatchObject({ spawnChecker: false, source: 'preset' });
-    delete process.env.COMPUTE_POLICY_MACHINE_DISABLED;
-    process.env.COMPUTE_POLICY_DISABLED = '1';
-    await runTurn({ mode: 'thinking', chatId: 'chat-spawn-off' });
-    expect(mockPlan).not.toHaveBeenCalled();
-    expect(checkerCalls()).toHaveLength(0);
   });
 
-  it('a SUPERVISOR wake asks the gate with machine:true + segment supervisor and the chat\'s stored preset as the fallback (decideComputePlan requestedMode); no checker, no wait, no council, lead max — and the owner typing INTO the supervisor chat is a human turn (segment supervisor, machine:false)', async () => {
+  it('a SUPERVISOR wake runs with machine:true + segment supervisor (no checker, no wait, no council, lead max) — and the owner typing INTO the supervisor chat is a human turn (segment supervisor, machine:false)', async () => {
     mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'Fleet Supervisor', isSupervisor: true, userId: 'u1' }));
     await runTurn({ mode: 'thinking', chatId: 'chat-sup-wake', machineWake: true, messageOrigin: 'hook' }, 15_000);
-    expect(mockPlan).toHaveBeenCalledTimes(1);
-    expect(mockPlan.mock.calls[0][0]).toMatchObject({ machine: true, segment: 'supervisor', guest: false, allowDeepResearch: false, requestedMode: 'thinking' });
     expect(workerMock).not.toHaveBeenCalled();
     expect(persistedMeta().depth.plan).toMatchObject({ preset: 'thinking', spawnChecker: false, checkerWaitMs: 0, council: 'none', source: 'preset' });
     const cp = mockRecordLoopMetric.mock.calls.map((c: any) => c[0]).find((m: any) => m.kind === 'compute_policy');
     expect(cp.meta).toMatchObject({ machine: true, segment: 'supervisor', guest: false, planSource: 'preset', spawnChecker: false, leadEffort: 'max' });
-    mockPlan.mockClear(); mockRecordLoopMetric.mockClear(); workerMock.mockClear();
+    mockRecordLoopMetric.mockClear(); workerMock.mockClear();
     await runTurn({ mode: 'thinking', chatId: 'chat-sup-owner', userTurnAt: new Date() }, 15_000);
-    expect(mockPlan.mock.calls[0][0]).toMatchObject({ machine: false, segment: 'supervisor', allowDeepResearch: true });
     expect(checkerCalls()).toHaveLength(0);
     expect(persistedMeta().depth.plan).toMatchObject({ spawnChecker: false, checkerWaitMs: 0 });
     expect(mockRecordLoopMetric.mock.calls.map((c: any) => c[0]).find((m: any) => m.kind === 'compute_policy').meta).toMatchObject({ machine: false, segment: 'supervisor' });
     mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title' }));
   });
 
-  it('audit 2026-09-26 (supervisors-auto-5): by DEFAULT a compute_policy ACT plan on a machine wake is DOWNGRADED to shadow — the machine preset runs (no checker), the decision identity is kept (gate_shadow) so the row still pairs', async () => {
-    process.env.DECISION_GATE_MODE_COMPUTE_POLICY = 'act';
-    delete process.env.COMPUTE_POLICY_MACHINE_ACT_ENABLED;
-    mockPlan.mockResolvedValue({ ...presetPlan('thinking'), spawnChecker: true, checkerWaitMs: 90_000, leadEffort: 'max', council: 'background', source: 'gate_act', mode: 'act', decisionId: 'd-machine-2' });
-    workerMock.mockImplementation(async () => ({ finalText: 'PEER-DRAFT', parts: [] }));
-    agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(500), parts: [] }));
-    await runTurn({ mode: 'thinking', chatId: 'chat-machine-act-default', machineWake: true, messageOrigin: 'schedule' }, 15_000);
-    expect(checkerCalls()).toHaveLength(0);
-    expect(persistedMeta().depth.plan).toMatchObject({ spawnChecker: false, checkerWaitMs: 0, council: 'none', source: 'gate_shadow' });
-    expect(persistedMeta().depth.decisionId).toBe('d-machine-2');
-  }, 30_000);
-
-  it('audit 2026-09-26 (routing-unify-8): a MACHINE wake requested as deep_research is floored to thinking at the run — no council lead / tools on a machine lane (MACHINE_DEEP_RESEARCH_FLOOR_DISABLED=1 restores)', async () => {
+  it('audit 2026-09-26 (routing-unify-8): a MACHINE wake requested as deep_research is floored to thinking at the run — no council lead / tools on a machine lane', async () => {
     agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(300), parts: [] }));
     const { events } = await runTurn({ mode: 'deep_research', chatId: 'chat-machine-l3', machineWake: true, messageOrigin: 'schedule' }, 15_000);
     const meta = persistedMeta();
@@ -798,47 +696,6 @@ describe('compute policy gate & machine rails', () => {
     expect(meta.depth.plan.preset).toBe('thinking');
     expect(events.some(e => e.type === 'progress' && /convening/i.test(String(e.data?.message)))).toBe(false);
   }, 30_000);
-
-  it('ACT: a slow gate never delays the turn past COMPUTE_PLAN_TIMEOUT_MS: the preset stands', async () => {
-    process.env.DECISION_GATE_MODE_COMPUTE_POLICY = 'act';
-    const gate = deferred<any>();
-    let planSettled = false;
-    mockPlan.mockImplementation(() => gate.promise.then((v: any) => { planSettled = true; return v; }));
-    const { events } = await runTurn({ mode: 'thinking', chatId: 'chat-plan-slow' });
-    expect(mockPlan).toHaveBeenCalledTimes(1);
-    expect(planSettled).toBe(false);
-    expect(persistedMeta().depth.plan.source).toBe('preset');
-    expect(complete(events)).toBeTruthy();
-    gate.resolve(presetPlan('thinking'));
-  });
-
-  it('SHADOW (the contract default; review M4): the ask never sits on the request path — the lead starts while the plan is still pending, no automatic Double Checker spawns, and the gate\'s decisionId/answers attach at finalize for labels', async () => {
-    process.env.DECISION_GATE_MODE_COMPUTE_POLICY = 'shadow';
-    const gate = deferred<any>();
-    let settled = false; let planPendingWhenLeadStarted: boolean | null = null;
-    mockPlan.mockImplementation(() => gate.promise.then((v: any) => { settled = true; return v; }));
-    agentMock.mockImplementation(async () => {
-      planPendingWhenLeadStarted = !settled;
-      gate.resolve({ ...presetPlan('thinking'), source: 'gate_shadow', mode: 'shadow', decisionId: 'cp-shadow', answers: { depth: { type: 'choice', choice: 'ordinary' } }, reason: 'shadow' });
-      return { finalText: 'A'.repeat(500), parts: [] };
-    });
-    const { events } = await runTurn({ mode: 'thinking', chatId: 'chat-plan-shadow' });
-    expect(mockPlan).toHaveBeenCalledTimes(1);
-    expect(planPendingWhenLeadStarted).toBe(true);
-    expect(checkerCalls()).toHaveLength(0);
-    expect(persistedMeta().depth).toMatchObject({ plan: { preset: 'thinking', spawnChecker: false, checkerWaitMs: 0, source: 'gate_shadow' }, decisionId: 'cp-shadow', decision: { id: 'cp-shadow', mode: 'shadow', answers: { depth: { choice: 'ordinary' } } } });
-    const cp = mockRecordLoopMetric.mock.calls.map((c: any) => c[0]).find((m: any) => m.kind === 'compute_policy');
-    expect(cp.meta).toMatchObject({ planSource: 'gate_shadow', preset: 'thinking', decisionId: 'cp-shadow', mode: 'shadow' });
-    expect(complete(events)).toBeTruthy();
-  });
-
-  it('OFF (the bare NODE_ENV=test default) and SHADOW never adopt a gate plan that differs from the preset — only ACT does', async () => {
-    mockPlan.mockResolvedValue({ ...presetPlan('thinking'), spawnChecker: false, source: 'gate_act', mode: 'act', decisionId: 'cp-x' });
-    await runTurn({ mode: 'thinking', chatId: 'chat-plan-off' });
-    expect(checkerCalls()).toHaveLength(0);
-    expect(persistedMeta().depth.plan).toMatchObject({ spawnChecker: false, source: 'preset' });
-    expect(persistedMeta().depth.decisionId).toBe('cp-x');
-  });
 });
 
 describe('telemetry — compute_policy + ux_ttft rows (human turns only)', () => {
@@ -1228,44 +1085,8 @@ describe('deep research has NO wall clock (2026-10-20, council-dispatch.ts resea
   });
 });
 
-// ── cp/labels (2026-09-26): the finalize `facts` label + the reask_5m hook ──
-describe('compute-policy labels — the finalize facts row and the reask hook', () => {
-  it('a human turn with a gate decision writes ONE facts label (harness facts, requested preset, ttft / completion / spend / council / pill) and persists metadata.depth.facts; the reask hook fires before the user row with sentAt', async () => {
-    process.env.DECISION_GATE_MODE_COMPUTE_POLICY = 'shadow';
-    mockPlan.mockResolvedValue({ ...presetPlan('thinking'), source: 'gate_shadow', mode: 'shadow', decisionId: 'cp-facts', answers: { depth: { type: 'choice', choice: 'ordinary', confidence: 0.7 } }, reason: 'shadow' });
-    agentMock.mockImplementation(async () => ({ finalText: 'B'.repeat(400), parts: [{ type: 'tool_call', name: 'web_search' } as any] }));
-    const userRowAt = Date.now();
-    await runTurn({ mode: 'thinking', chatId: 'chat-facts-label' });
-    // the facts label — once, through the adapter, with what the harness measured
-    expect(mockLabelFacts).toHaveBeenCalledTimes(1);
-    const call = mockLabelFacts.mock.calls[0][0];
-    expect(call).toMatchObject({
-      decisionStash: { id: 'cp-facts', mode: 'shadow' }, requestedPreset: 'thinking', acted: false, failed: false, sessionId: 'chat-facts-label',
-      facts: { leadToolCalls: 1, finalChars: 400, checkerSpawned: false },
-      turn: { council: 'none' },
-    });
-    expect(typeof call.turn.completionMs).toBe('number');
-    expect(call.escalatable).toBe(true); // audit 2026-09-26: a plain human turn shows the Dig-deeper chip — its facts row may be the ruler's window-closed negative
-    // the same facts persist on the row for the later labels
-    expect(persistedMeta().depth.facts).toMatchObject({ leadToolCalls: 1, finalChars: 400, checkerSpawned: false });
-    expect(persistedMeta().depth.decision).toMatchObject({ id: 'cp-facts' });
-    // the reask hook: the chat, the human author, a sentAt captured before the user row persisted
-    expect(mockLabelReask).toHaveBeenCalledTimes(1);
-    expect(mockLabelReask.mock.calls[0][0]).toMatchObject({ chatId: 'chat-facts-label', authorId: 'u1', sessionId: 'chat-facts-label' });
-    expect(mockLabelReask.mock.calls[0][0].sentAt.getTime()).toBeGreaterThanOrEqual(userRowAt);
-    expect(mockLabelReask.mock.calls[0][0].sentAt.getTime()).toBeLessThanOrEqual(Date.now());
-  });
-
-  it('audit 2026-09-26 (guest-persistence-2): a GUEST turn with a gate decision writes the facts label too, stamped guest + segment (it used to sit inside the chatId branch)', async () => {
-    process.env.DECISION_GATE_MODE_COMPUTE_POLICY = 'shadow';
-    mockPlan.mockResolvedValue({ ...presetPlan('thinking'), source: 'gate_shadow', mode: 'shadow', decisionId: 'cp-guest', answers: { depth: { type: 'choice', choice: 'ordinary', confidence: 0.7 } }, reason: 'shadow' });
-    agentMock.mockImplementation(async () => ({ finalText: 'G'.repeat(300), parts: [] }));
-    await runTurn({ mode: 'thinking', userId: null, chatId: null, sessionId: 'guest-facts-1' });
-    expect(mockLabelFacts).toHaveBeenCalledTimes(1);
-    expect(mockLabelFacts.mock.calls[0][0]).toMatchObject({ decisionStash: { id: 'cp-guest' }, guest: true, segment: 'guest', sessionId: 'anon-guest-facts-1' });
-  });
-
-  it("audit 2026-09-26 (routing-unify-9): the synthesis status line follows the PLAN — normal turns say 'writing your answer' (no auto-spawned checker), legacy verify escalation says 'digging in'", async () => {
+describe('synthesis status line follows the plan (audit 2026-09-26 routing-unify-9)', () => {
+  it("normal turns say 'Analyzing your request' (no auto-spawned checker), legacy verify escalation says 'cross-checking'", async () => {
     agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(300), parts: [] }));
     const plain = await runTurn({ mode: 'thinking', chatId: 'chat-status-drop' });
     const synthLines = (evs: typeof plain.events) => evs.filter(e => e.type === 'progress' && e.data?.stage === 'synthesis' && !e.data?.key).map(e => String(e.data?.message));
@@ -1278,33 +1099,6 @@ describe('compute-policy labels — the finalize facts row and the reask hook', 
     expect(synthLines(legacyVerify.events).some(m => /digging in/.test(m))).toBe(true);
     expect(synthLines(legacyVerify.events).some(m => /writing your answer/.test(m))).toBe(false);
   }, 30_000);
-
-  it('no decision (preset turn, gate off) ⇒ no facts label; a machine wake ⇒ neither the facts label nor the reask hook', async () => {
-    mockPlan.mockResolvedValue(presetPlan('thinking'));
-    await runTurn({ mode: 'thinking', chatId: 'chat-no-decision' });
-    expect(mockLabelFacts).not.toHaveBeenCalled();
-    expect(mockLabelReask).toHaveBeenCalledTimes(1); // a human turn still runs the reask hook (it labels the PREVIOUS answer)
-    mockLabelReask.mockClear();
-    mockPlan.mockResolvedValue({ ...presetPlan('thinking'), decisionId: 'cp-machine', answers: { depth: { type: 'choice', choice: 'ordinary' } } });
-    await runTurn({ mode: 'thinking', chatId: 'chat-machine', machineWake: true, messageOrigin: 'schedule' });
-    expect(mockLabelFacts).not.toHaveBeenCalled();
-    expect(mockLabelReask).not.toHaveBeenCalled();
-  });
-
-  it('audit 2026-09-26 (telemetry-readiness-9): a HUMAN turn in a supervisor chat labels its facts with escalatable:false (the chip is disabled there ⇒ no escalated:true can ever pair ⇒ Module B tags the row excludeFromFit)', async () => {
-    const answers = { depth: { type: 'choice', choice: 'ordinary', confidence: 0.7 } };
-    // SHADOW: the plan lands LATE (after the preset ran) — the segment + stash must still reach the persisted compact decision and the label.
-    mockPlan.mockResolvedValue({ ...presetPlan('thinking'), source: 'gate_shadow', mode: 'shadow', decisionId: 'cp-sup-human', answers, segment: 'supervisor', stash: { id: 'cp-sup-human', purpose: 'compute_policy', mode: 'shadow', backend: 'TypeSafe Jev', answers, decidedAt: 'now', segment: 'supervisor' }, reason: 'shadow' });
-    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'Fleet Supervisor', isSupervisor: true, userId: 'u1' }));
-    try {
-      await runTurn({ mode: 'thinking', chatId: 'chat-sup-human-facts', userTurnAt: new Date() }, 15_000);
-      expect(mockLabelFacts).toHaveBeenCalledTimes(1);
-      expect(mockLabelFacts.mock.calls[0][0]).toMatchObject({ decisionStash: { id: 'cp-sup-human', segment: 'supervisor' }, escalatable: false });
-      expect(persistedMeta().depth.decision).toMatchObject({ id: 'cp-sup-human', mode: 'shadow', segment: 'supervisor' });
-    } finally {
-      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title' }));
-    }
-  });
 });
 
 describe('DepthBudget.maxBackgroundMs reaches the background deadlines (audit 2026-09-26, settings-switches-5 — the knob used to be stamped on every row and enforced nowhere) — the research-rung legs under RESEARCH_NO_WALL_CLOCK_DISABLED=1', () => {
@@ -1391,323 +1185,57 @@ describe('DepthBudget.maxBackgroundMs reaches the background deadlines (audit 20
   });
 });
 
-describe('dynamic roster — the turn plan + the QUICK lane (phase 2, 2026-10-03)', () => {
-  const quickPlan = (act: boolean) => ({
-    lane: 'quick', act, mode: act ? 'act' : 'shadow', reason: 'lane quick (p 0.82, both orders); quick eligible',
-    decisionId: 'tp-1', backend: 'TypeSafe Jev',
-    cls: { lane: 'quick', laneProbs: { quick: 0.82, standard: 0.1, checked: 0.05, research: 0.03 }, laneConfidence: 0.82, laneAveraged: true, needsLiveWeb: 0.9, stakes: 0.05, contested: 0.02, multiStep: 0.1, breadth: 1, followUp: null },
-    roster: { lead: 'exampleorg:q-flash', leadPool: 'quick', checker: null, colleagues: [], reason: 'lane quick' },
-    stash: { id: 'tp-1', purpose: 'turn_plan', mode: act ? 'act' : 'shadow', backend: 'TypeSafe Jev', answers: {}, decidedAt: 'x' },
-  });
-  beforeEach(() => {
-    delete process.env.DECISION_GATE_MODE_TURN_PLAN;
-    delete process.env.QUICK_LANE_DISABLED;
-    delete process.env.TURN_PLAN_DISABLED;
-    mockTurnPlan.mockReset();
-    mockTurnPlan.mockImplementation(async () => null);
-    mockCanary.mockReset();
-    mockCanary.mockImplementation(async () => false);
-    agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(500) }));
-    workerMock.mockImplementation(async () => ({ finalText: 'PEER-DRAFT', parts: [] }));
-  });
-
-  it('SHADOW: asked once per human turn, never applied — the preset lead runs and no automatic Double Checker spawns', async () => {
-    mockTurnPlan.mockImplementation(async () => quickPlan(false));
-    await runTurn({ mode: 'thinking' });
-    expect(mockTurnPlan).toHaveBeenCalledTimes(1);
-    expect(mockTurnPlan.mock.calls[0][1]).toMatchObject({ mode: 'thinking', requestedMode: 'thinking', escalation: false, machine: false });
-    const call = agentMock.mock.calls[0][0];
-    expect(call.model).not.toBe('exampleorg:q-flash');
-    expect(call.seatRole).toBe('chat_orchestrator');
-    expect(call.fastSeat).toBeUndefined();
-    expect(checkerCalls().length).toBe(0);
-  });
-
-  it('build 2026-10-08 A2b: the run carries the plan ALREADY asked as a toolLaneHint getter — even a shadow (never awaited) plan; no second ask', async () => {
-    mockTurnPlan.mockImplementation(async () => quickPlan(false));
-    await runTurn({ mode: 'thinking' });
-    expect(mockTurnPlan).toHaveBeenCalledTimes(1);
-    const getter = agentMock.mock.calls[0][0].toolLaneHint;
-    expect(typeof getter).toBe('function');
-    expect(getter()).toEqual({ lane: 'quick', needsLiveWeb: 0.9 });
-    expect(mockTurnPlan).toHaveBeenCalledTimes(1);
-    // a plan with no classification (the gate did not answer) is no hint
-    agentMock.mockClear();
-    mockTurnPlan.mockImplementation(async () => ({ ...quickPlan(false), lane: 'checked', cls: null }));
-    await runTurn({ mode: 'thinking' });
-    expect(agentMock.mock.calls[0][0].toolLaneHint()).toBeNull();
-  });
-
-  it('ACT: a confident quick plan runs the Quick answers seat — fast shape, quick profile, no checker even on a Level 2 send', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockTurnPlan.mockImplementation(async () => quickPlan(true));
-    const { events } = await runTurn({ mode: 'thinking' });
-    const call = agentMock.mock.calls[0][0];
-    expect(call).toMatchObject({ model: 'exampleorg:q-flash', seatRole: 'chat_quick', fastSeat: true });
-    expect(call.profile).toMatchObject({ maxSteps: 4, maxDelegations: 0, runDeadlineMs: 120_000 });
-    expect(checkerCalls().length).toBe(0);
-    expect(events.some(e => e.type === 'progress' && /Quick answer/.test(String(e.data?.message)))).toBe(true);
-  });
-
-  it('ACT: the Quick lane runs with its brief (one search, answer from it) appended to the chat doctrine; a preset turn never carries it', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockTurnPlan.mockImplementation(async () => quickPlan(true));
-    await runTurn({ mode: 'thinking' });
-    expect(String(agentMock.mock.calls[0][0].doctrineOverride)).toMatch(/## Quick answer lane \(this turn\)[\s\S]*At most ONE search_engine call/);
-    agentMock.mockClear();
-    mockTurnPlan.mockImplementation(async () => quickPlan(false));
-    await runTurn({ mode: 'thinking' });
-    expect(String(agentMock.mock.calls[0][0].doctrineOverride)).not.toMatch(/Quick answer lane/);
-  });
-
-  it('QUICK_LANE_BRIEF_DISABLED=1: the Quick lane runs on the plain chat doctrine', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    process.env.QUICK_LANE_BRIEF_DISABLED = '1';
-    try {
-      mockTurnPlan.mockImplementation(async () => quickPlan(true));
-      await runTurn({ mode: 'thinking' });
-      expect(agentMock.mock.calls[0][0]).toMatchObject({ seatRole: 'chat_quick' });
-      expect(String(agentMock.mock.calls[0][0].doctrineOverride)).not.toMatch(/Quick answer lane/);
-    } finally {
-      delete process.env.QUICK_LANE_BRIEF_DISABLED;
-    }
-  });
-
-  it('FIRST-WORD OPENER (ticket 4f7263e4): a human plain-chat turn carries the first-word note; a Quick-lane turn carries the QUICK variant (afc10e95); a machine wake and the kill switch carry neither', async () => {
-    // Default human turn (preset plan, not Quick): the note rides the doctrine's cross-check slot.
+describe('FIRST-WORD OPENER (ticket 4f7263e4)', () => {
+  it('a human plain-chat turn carries the first-word note; a machine wake carries neither', async () => {
     await runTurn({ mode: 'thinking' });
     expect(String(agentMock.mock.calls[0][0].doctrineOverride)).toMatch(/## First word[\s\S]*OPEN WITH ONE USEFUL LINE before your first tool call/);
-    // Quick lane (afc10e95: quick-ran turns chained 2-4 web calls before the first word —
-    // p50 53.4s vs the 45s bar): the quick variant rides instead — one line before the
-    // FIRST SEARCH, naming the lane's one-search budget so the two notes agree.
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockTurnPlan.mockImplementation(async () => quickPlan(true));
-    agentMock.mockClear();
-    await runTurn({ mode: 'thinking' });
-    expect(String(agentMock.mock.calls[0][0].doctrineOverride)).toMatch(/## First word \(this turn — Quick lane\)/);
-    expect(String(agentMock.mock.calls[0][0].doctrineOverride)).toMatch(/OPEN WITH ONE LINE before your first search/);
-    expect(String(agentMock.mock.calls[0][0].doctrineOverride)).not.toMatch(/OPEN WITH ONE USEFUL LINE before your first tool call/);
     // Machine wake: the note never rides a machine doctrine (wake-note shape is load-bearing).
     agentMock.mockClear();
-    mockTurnPlan.mockImplementation(async () => presetPlan('thinking'));
     await runTurn({ mode: 'thinking', machineWake: true, messageOrigin: 'schedule' });
     expect(String(agentMock.mock.calls[0][0].doctrineOverride)).not.toMatch(/## First word/);
-    // Kill switch: the note is removed everywhere (both variants).
-    delete process.env.DECISION_GATE_MODE_TURN_PLAN;
+    // Kill switch: the note is removed.
     process.env.FIRST_WORD_OPENER_DISABLED = '1';
     agentMock.mockClear();
     try {
       await runTurn({ mode: 'thinking' });
       expect(String(agentMock.mock.calls[0][0].doctrineOverride)).not.toMatch(/## First word/);
-      mockTurnPlan.mockImplementation(async () => quickPlan(true));
-      process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-      agentMock.mockClear();
-      await runTurn({ mode: 'thinking' });
-      expect(String(agentMock.mock.calls[0][0].doctrineOverride)).not.toMatch(/## First word/);
     } finally {
       delete process.env.FIRST_WORD_OPENER_DISABLED;
-      delete process.env.DECISION_GATE_MODE_TURN_PLAN;
     }
   });
-
-  it('ACT on a chat row: metadata.depth.turnPlan records act + roster, and the plan carries lane quick', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockTurnPlan.mockImplementation(async () => quickPlan(true));
-    const prevFindMany = mockPrisma.crossModelMessage.findMany;
-    const prevFindFirst = mockPrisma.crossModelMessage.findFirst;
-    mockPrisma.crossModelMessage.findMany = jest.fn(async () => []);
-    mockPrisma.crossModelMessage.findFirst = jest.fn(async () => null);
-    try {
-      await runTurn({ mode: 'thinking', chatId: 'chat-quick-1' }, 15_000);
-      const depth = persistedMeta()?.depth;
-      expect(depth?.plan).toMatchObject({ preset: 'single_thinking', spawnChecker: false, lane: 'quick' });
-      expect(depth?.turnPlan).toMatchObject({ lane: 'quick', act: true, decisionId: 'tp-1', roster: { lead: 'exampleorg:q-flash', leadPool: 'quick' } });
-    } finally {
-      mockPrisma.crossModelMessage.findMany = prevFindMany;
-      mockPrisma.crossModelMessage.findFirst = prevFindFirst;
-    }
-  }, 20_000);
-
-  it('ACT but the quick model is unservable here: the preset stands (honest log, no throw)', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockTurnPlan.mockImplementation(async () => quickPlan(true));
-    (seatUnservableReason as jest.Mock).mockImplementation(async (m: string) => (m === 'exampleorg:q-flash' ? 'endpoint disabled' : null));
-    try {
-      await runTurn({ mode: 'thinking' });
-      expect(agentMock.mock.calls[0][0].model).not.toBe('exampleorg:q-flash');
-      expect(checkerCalls().length).toBe(0);
-    } finally {
-      (seatUnservableReason as jest.Mock).mockImplementation(async () => null);
-    }
-  });
-
-  it('CANARY (2026-10-03 hardening): purpose still SHADOW, a canary user\'s eligible quick plan runs the Quick lane; the ux_ttft row carries the lane', async () => {
-    mockCanary.mockImplementation(async (u: string) => u === 'u1');
-    mockTurnPlan.mockImplementation(async () => ({ ...quickPlan(true), canary: true, mode: 'shadow' }));
-    await runTurn({ mode: 'thinking' });
-    expect(mockCanary).toHaveBeenCalledWith('u1');
-    expect(agentMock.mock.calls[0][0]).toMatchObject({ model: 'exampleorg:q-flash', seatRole: 'chat_quick', fastSeat: true });
-    expect(checkerCalls().length).toBe(0);
-    const ttft = mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).find((r: any) => r.kind === 'ux_ttft');
-    expect(ttft?.meta).toMatchObject({ lane: 'quick', leadModel: 'exampleorg:q-flash' });
-  });
-
-  it('the turn plan gets the code-intent flag and the sender', async () => {
-    mockTurnPlan.mockImplementation(async () => quickPlan(false));
-    await runTurn({ mode: 'thinking', message: 'Fix the failing test in tests/auth.spec.ts' });
-    expect(mockTurnPlan.mock.calls[0][0]).toMatchObject({ userId: 'u1' });
-    expect(mockTurnPlan.mock.calls[0][1]).toMatchObject({ codeIntent: true });
-  });
-
-  it('a QUICK-lane turn whose quick model returns nothing is finished on the Digby seat (the normal lead), flagged lane quick', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockTurnPlan.mockImplementation(async () => quickPlan(true));
-    agentMock.mockImplementation(async (i: any) => ({ finalText: i.model === 'exampleorg:q-flash' ? '' : 'B'.repeat(400), parts: [] }));
-    await runTurn({ mode: 'thinking' });
-    const models = agentMock.mock.calls.map((c: any[]) => c[0].model);
-    expect(models[0]).toBe('exampleorg:q-flash');
-    expect(models.at(-1)).not.toBe('exampleorg:q-flash');
-    // (this file's LOOP_METRIC_KINDS mock has no SEAT_FALLBACK key — match the row by its meta)
-    const fb = mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).find((r: any) => r.meta?.failedSeat === 'exampleorg:q-flash');
-    expect(fb?.meta).toMatchObject({ seat: 'chat_quick', failedSeat: 'exampleorg:q-flash', recovered: true, lane: 'quick' });
-  });
-
-  it('never asked on a machine turn or a Dig-deeper rung; TURN_PLAN_DISABLED=1 never asks', async () => {
-    await runTurn({ mode: 'thinking', machineWake: true });
-    expect(mockTurnPlan).not.toHaveBeenCalled();
-    process.env.TURN_PLAN_DISABLED = '1';
-    await runTurn({ mode: 'thinking' });
-    expect(mockTurnPlan).not.toHaveBeenCalled();
-  });
-
-  // ── roster 2026-10-06 B-1: label + telemetry hygiene ──────────────────────
-  const withRows = async (fn: () => Promise<void>) => {
-    const prevFindMany = mockPrisma.crossModelMessage.findMany;
-    const prevFindFirst = mockPrisma.crossModelMessage.findFirst;
-    mockPrisma.crossModelMessage.findMany = jest.fn(async () => []);
-    mockPrisma.crossModelMessage.findFirst = jest.fn(async () => null);
-    try { await fn(); } finally {
-      mockPrisma.crossModelMessage.findMany = prevFindMany;
-      mockPrisma.crossModelMessage.findFirst = prevFindFirst;
-      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title' }));
-      delete process.env.TURN_PLAN_SUPERVISOR_SKIP_DISABLED;
-    }
-  };
-
-  it('B-1: an owner turn on a SUPERVISOR chat never asks the turn plan — one turn_plan_hygiene row, no turnPlan on the answer row', async () => {
-    await withRows(async () => {
-      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'CanLaw Supervisor', isProjectSupervisor: true, userId: 'u1', projectId: 'p1' }));
-      mockTurnPlan.mockImplementation(async () => quickPlan(false));
-      await runTurn({ mode: 'thinking', chatId: 'chat-sup-tp', userTurnAt: new Date() }, 15_000);
-      expect(mockTurnPlan).not.toHaveBeenCalled();
-      const hygiene = mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).filter((r: any) => r.kind === 'turn_plan_hygiene');
-      expect(hygiene).toEqual([expect.objectContaining({ sessionId: 'chat-sup-tp', meta: { event: 'supervisor_skip', fleet: false } })]);
-      expect(persistedMeta()?.depth?.turnPlan).toBeUndefined();
-    });
-  }, 20_000);
-
-  it('B-1: TURN_PLAN_SUPERVISOR_SKIP_DISABLED=1 asks again — as segment supervisor, supervisor:true in the quick context, and the record stamped supervisor:true (its labels are excluded from fit)', async () => {
-    await withRows(async () => {
-      process.env.TURN_PLAN_SUPERVISOR_SKIP_DISABLED = '1';
-      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'Fleet Supervisor', isSupervisor: true, userId: 'u1' }));
-      mockTurnPlan.mockImplementation(async () => quickPlan(false));
-      await runTurn({ mode: 'thinking', chatId: 'chat-sup-tp-ks', userTurnAt: new Date() }, 15_000);
-      expect(mockTurnPlan).toHaveBeenCalledTimes(1);
-      expect(mockTurnPlan.mock.calls[0][0]).toMatchObject({ segment: 'supervisor' });
-      expect(mockTurnPlan.mock.calls[0][1]).toMatchObject({ supervisor: true });
-      expect(persistedMeta()?.depth?.turnPlan).toMatchObject({ lane: 'quick', supervisor: true });
-    });
-  }, 20_000);
-
-  // Ghost mode (owner 2026-10-22): the turn plan is a CLOUD decision call carrying the message + prior turns — a
-  // ghost turn never asks it. The row arm (a ghost chat) shipped with #1888 unpinned; the per-send arm (a chatId-less
-  // ghost send: a guest, or the signed-in createChat-failure fallback) is the integ/ghost-composer review fix.
-  it('ghost: a GHOST chat row never asks the turn plan — one turn_plan_hygiene ghost_skip row', async () => {
-    await withRows(async () => {
-      mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title', isSupervisor: false, isProjectSupervisor: false, userId: 'u1', ghostMode: true }));
-      mockTurnPlan.mockImplementation(async () => quickPlan(false));
-      await runTurn({ mode: 'thinking', chatId: 'chat-ghost-tp', userTurnAt: new Date() }, 15_000);
-      expect(mockTurnPlan).not.toHaveBeenCalled();
-      const hygiene = mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).filter((r: any) => r.kind === 'turn_plan_hygiene');
-      expect(hygiene).toEqual([expect.objectContaining({ sessionId: 'chat-ghost-tp', meta: { event: 'ghost_skip' } })]);
-    });
-  }, 20_000);
-
-  it('ghost (review fix): a chatId-less GHOST send (guest per-send ghost) never asks the turn plan either; CHAT_GHOST_MODE_DISABLED=1 asks it again', async () => {
-    await withRows(async () => {
-      mockTurnPlan.mockImplementation(async () => quickPlan(false));
-      await runTurn({ mode: 'thinking', userId: null, chatId: null, sessionId: 'anon-ghost-tp', ghost: true }, 15_000);
-      expect(mockTurnPlan).not.toHaveBeenCalled();
-      const hygiene = mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).filter((r: any) => r.kind === 'turn_plan_hygiene');
-      expect(hygiene).toEqual([expect.objectContaining({ meta: { event: 'ghost_skip' } })]);
-      // a NON-ghost guest send is asked as before
-      await runTurn({ mode: 'thinking', userId: null, chatId: null, sessionId: 'anon-plain-tp' }, 15_000);
-      expect(mockTurnPlan).toHaveBeenCalledTimes(1);
-      expect(mockTurnPlan.mock.calls[0][0]).toMatchObject({ segment: 'guest' });
-      process.env.CHAT_GHOST_MODE_DISABLED = '1';
-      try {
-        await runTurn({ mode: 'thinking', userId: null, chatId: null, sessionId: 'anon-ghost-ks', ghost: true }, 15_000);
-        expect(mockTurnPlan).toHaveBeenCalledTimes(2);
-      } finally {
-        delete process.env.CHAT_GHOST_MODE_DISABLED;
-      }
-    });
-  }, 40_000);
-
-  it('B-1: the answer row records what RAN beside the prediction — modelPick.act = the pick led (false when it did not), wouldAct = the plan\'s verdict, ran = lane / lead / checker', async () => {
-    await withRows(async () => {
-      // A STANDARD-lane plan whose pick would act, on a chat that never applies it (the plan purpose is shadow here ⇒ turnPlanMayAct false).
-      mockTurnPlan.mockImplementation(async () => ({
-        ...quickPlan(false), lane: 'standard', reason: 'lane standard',
-        roster: { lead: 'seat-lead', leadPool: 'lead', checker: null, colleagues: [], reason: 'lane standard' },
-        modelPick: { spec: 'glm-5.3', changed: true, act: true, mode: 'act', seat: 'seat-lead', expectedTtftMs: 11_000, reason: 'faster', ranked: [] },
-      }));
-      await runTurn({ mode: 'thinking', chatId: 'chat-tp-ran' }, 15_000);
-      const tp = persistedMeta()?.depth?.turnPlan;
-      expect(tp.modelPick).toMatchObject({ spec: 'glm-5.3', act: false, wouldAct: true });
-      expect(tp.ran).toMatchObject({ lane: 'standard', checker: null, colleagues: [] });
-      expect(tp.ran.lead).toBe(agentMock.mock.calls[0][0].model);
-      expect(tp.ran.lead).not.toBe('glm-5.3');
-    });
-  }, 20_000);
-
-  it('B-1: a Quick-lane act row records ran.lane quick with no checker', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    await withRows(async () => {
-      mockTurnPlan.mockImplementation(async () => quickPlan(true));
-      await runTurn({ mode: 'thinking', chatId: 'chat-tp-ran-quick' }, 15_000);
-      expect(persistedMeta()?.depth?.turnPlan).toMatchObject({ act: true, ran: { lane: 'quick', lead: 'exampleorg:q-flash', checker: null, colleagues: [] } });
-    });
-  }, 20_000);
 });
 
-describe('lead-effort A/B (owner 2026-10-04)', () => {
-  afterEach(() => { delete process.env.CHAT_LEAD_EFFORT_AB_SHARE; delete process.env.CHAT_LEAD_EFFORT_AB_DISABLED; });
-
-  it("share 1: a complex human L2 turn's lead carries effortCap 'high' and the arm rides metadata.ux + the ux_ttft row", async () => {
-    process.env.CHAT_LEAD_EFFORT_AB_SHARE = '1';
-    await runTurn({ mode: 'thinking', chatId: 'chat-ab-high', message: 'Compare trade-offs and analyze the architecture step-by-step' });
-    expect(agentMock.mock.calls[0][0]).toMatchObject({ effortCap: 'high' });
-    expect(persistedMeta()?.ux).toMatchObject({ effortArm: 'high' });
-  });
-
-  it("fallback low-stakes effort cap: short non-technical human turn without turnPlan caps to 'low'", async () => {
-    process.env.CHAT_LEAD_EFFORT_AB_SHARE = '1';
-    await runTurn({ mode: 'thinking', chatId: 'chat-ab-low-stakes', message: 'What is the capital of British Columbia?' });
-    expect(agentMock.mock.calls[0][0]).toMatchObject({ effortCap: 'low' });
-    expect(persistedMeta()?.ux).toMatchObject({ effortArm: 'low' });
-  });
-
-  it("share 0: the control arm — no cap, arm 'max' recorded", async () => {
-    process.env.CHAT_LEAD_EFFORT_AB_SHARE = '0';
-    await runTurn({ mode: 'thinking', chatId: 'chat-ab-max' });
+describe('Wave 2 explicit effort policy (coding/effort-policy.ts — no A/B hash or regex low-stakes downgrades)', () => {
+  it('interactive human plain-chat turns pass effortTier interactive (no effortCap, no ux.effortArm)', async () => {
+    await runTurn({ mode: 'thinking', chatId: 'chat-effort-complex', message: 'Compare trade-offs and analyze the architecture step-by-step' });
+    expect(agentMock.mock.calls[0][0]).toMatchObject({ effortTier: 'interactive' });
     expect(agentMock.mock.calls[0][0].effortCap).toBeUndefined();
-    expect(persistedMeta()?.ux).toMatchObject({ effortArm: 'max' });
+    expect(persistedMeta()?.ux).not.toHaveProperty('effortArm');
   });
 
-  it('machine wakes are never in the A/B; the kill switch removes the arm entirely', async () => {
-    process.env.CHAT_LEAD_EFFORT_AB_SHARE = '1';
-    await runTurn({ mode: 'thinking', chatId: 'chat-ab-wake', machineWake: true, messageOrigin: 'schedule' });
+  it('short everyday human prompts also use clean effortTier interactive (no regex low-stakes downgrade)', async () => {
+    await runTurn({ mode: 'thinking', chatId: 'chat-effort-short', message: 'What is the capital of British Columbia?' });
+    expect(agentMock.mock.calls[0][0]).toMatchObject({ effortTier: 'interactive' });
+    expect(agentMock.mock.calls[0][0].effortCap).toBeUndefined();
+    expect(persistedMeta()?.ux).not.toHaveProperty('effortArm');
+  });
+
+  it('machine wakes run at effortTier max', async () => {
+    await runTurn({ mode: 'thinking', chatId: 'chat-effort-wake', machineWake: true, messageOrigin: 'schedule' });
+    expect(agentMock.mock.calls[0][0]).toMatchObject({ effortTier: 'max' });
+    expect(agentMock.mock.calls[0][0].effortCap).toBeUndefined();
+  });
+
+  it('supervisor human turns run at effortTier max with isSupervisor: true', async () => {
+    mockPrisma.crossModelChat.findUnique.mockImplementationOnce(async () => ({ title: 'Fleet Supervisor', isSupervisor: true, userId: 'u1' }));
+    await runTurn({ mode: 'thinking', chatId: 'chat-effort-sup', userTurnAt: new Date(), message: 'How is the fleet?' });
+    expect(agentMock.mock.calls[0][0]).toMatchObject({ effortTier: 'max', isSupervisor: true });
+    expect(agentMock.mock.calls[0][0].effortCap).toBeUndefined();
+  });
+
+  it('Deep Research / Dig deeper turns run at effortTier max', async () => {
+    await runTurn({ mode: 'deep_research', chatId: 'chat-effort-deep', message: 'Deep dive on sovereign cloud benchmarks' });
+    expect(agentMock.mock.calls[0][0]).toMatchObject({ effortTier: 'max' });
     expect(agentMock.mock.calls[0][0].effortCap).toBeUndefined();
     agentMock.mockClear();
     process.env.CHAT_LEAD_EFFORT_AB_DISABLED = '1';
@@ -1717,24 +1245,12 @@ describe('lead-effort A/B (owner 2026-10-04)', () => {
   });
 });
 
-describe('roster 2026-10-06 C-3 / C-4 — role picks + the Quick web budget at run time', () => {
+describe('roster 2026-10-06 C-3 — role picks + telemetry at run time', () => {
   const OFF = { mode: 'off', acts: false, canary: false };
-  const quickPlan = {
-    lane: 'quick', act: true, mode: 'act', reason: 'lane quick', decisionId: 'tp-2', backend: 'TypeSafe Jev',
-    cls: { lane: 'quick', laneProbs: { quick: 0.9, standard: 0.05, checked: 0.03, research: 0.02 }, laneConfidence: 0.9, laneAveraged: true, needsLiveWeb: 0.9, stakes: 0.05, contested: 0.02, multiStep: 0.1, breadth: 1, followUp: null },
-    roster: { lead: 'exampleorg:q-flash', leadPool: 'quick', checker: null, colleagues: [], reason: 'lane quick' }, stash: null,
-  };
   const rolePick = (role: string, seat: string, spec: string) => ({ role, seat, spec, changed: spec !== seat, familyForced: false, reason: `${spec} over ${seat}`, expectedTtftMs: 10_000, seatUtility: 3, ranked: [] });
   beforeEach(() => {
-    delete process.env.DECISION_GATE_MODE_TURN_PLAN;
-    delete process.env.TURN_PLAN_DISABLED; // the phase-2 block's last test leaves it set
-    delete process.env.QUICK_LANE_DISABLED;
-    mockTurnPlan.mockReset();
-    mockTurnPlan.mockImplementation(async () => null);
     mockRolePickDecision.mockReset();
     mockRolePickDecision.mockImplementation(async () => OFF);
-    mockQuickWebCapDecision.mockReset();
-    mockQuickWebCapDecision.mockImplementation(async () => OFF);
     mockResolveRolePicks.mockReset();
     mockResolveRolePicks.mockImplementation(async () => null);
     mockResolveRolePicksBounded.mockReset();
@@ -1788,48 +1304,6 @@ describe('roster 2026-10-06 C-3 / C-4 — role picks + the Quick web budget at r
     expect(mockResolveRolePicksBounded).not.toHaveBeenCalled();
   });
 
-  it('Quick lane: an acting role pick swaps the Quick model (still the fast, thinking-off shape)', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockTurnPlan.mockImplementation(async () => quickPlan);
-    mockRolePickDecision.mockImplementation(async () => ({ mode: 'act', acts: true, canary: false }));
-    mockResolveRolePicksBounded.mockImplementation(async () => ({ decision: { mode: 'act', acts: true, canary: false }, quick: rolePick('quick', 'exampleorg:q-flash', 'deepseek-flash'), checker: null, colleagues: [] }));
-    await runTurn({ mode: 'thinking' });
-    expect(mockResolveRolePicksBounded.mock.calls[0][0]).toMatchObject({ quick: { seat: 'exampleorg:q-flash' }, checker: null, lane: 'quick' });
-    expect(agentMock.mock.calls[0][0]).toMatchObject({ model: 'deepseek-flash', seatRole: 'chat_quick', fastSeat: true });
-    expect(checkerCalls().length).toBe(0);
-  });
-
-  it('Quick web budget ACT: the run carries webToolCaps act, the brief says it is enforced, and a quick_lane_tools row is written', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockTurnPlan.mockImplementation(async () => quickPlan);
-    mockQuickWebCapDecision.mockImplementation(async () => ({ mode: 'shadow', acts: true, canary: true }));
-    agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(500), parts: [{ type: 'tool_call', name: 'search_engine' }], webToolCap: { search: 1, fetch: 0, refused: 1, wouldRefuse: 0, refusedTools: ['search_engine'], mode: 'act' } }));
-    await runTurn({ mode: 'thinking' });
-    const call = agentMock.mock.calls[0][0];
-    expect(call.webToolCaps).toEqual({ search: 1, fetch: 1, mode: 'act' });
-    expect(String(call.doctrineOverride)).toMatch(/ENFORCED: a second search/);
-    const row = mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).find((r: any) => r.kind === 'quick_lane_tools');
-    expect(row?.meta).toMatchObject({ model: 'exampleorg:q-flash', webToolCalls: 1, budget: 'act', canary: true, refused: 1, thinkingOff: true });
-  });
-
-  it('Quick web budget SHADOW: counted (webToolCaps shadow), never announced; OFF: no budget at all; a non-Quick turn never carries one', async () => {
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockTurnPlan.mockImplementation(async () => quickPlan);
-    mockQuickWebCapDecision.mockImplementation(async () => ({ mode: 'shadow', acts: false, canary: false }));
-    await runTurn({ mode: 'thinking' });
-    expect(agentMock.mock.calls[0][0].webToolCaps).toEqual({ search: 1, fetch: 1, mode: 'shadow' });
-    expect(String(agentMock.mock.calls[0][0].doctrineOverride)).not.toMatch(/ENFORCED/);
-    agentMock.mockClear();
-    mockQuickWebCapDecision.mockImplementation(async () => OFF);
-    await runTurn({ mode: 'thinking' });
-    expect(agentMock.mock.calls[0][0].webToolCaps).toBeUndefined();
-    agentMock.mockClear();
-    mockTurnPlan.mockImplementation(async () => null);
-    mockQuickWebCapDecision.mockImplementation(async () => ({ mode: 'act', acts: true, canary: false }));
-    await runTurn({ mode: 'thinking' });
-    expect(agentMock.mock.calls[0][0].webToolCaps).toBeUndefined();
-  });
-
   it('council: launches ALL configured Checker models autonomously at t=0 directly from the Checker models pool (no legacy colleague rolePick override)', async () => {
     mockRolePickDecision.mockImplementation(async () => ({ mode: 'act', acts: true, canary: false }));
     agentMock.mockImplementationOnce(async (input: any) => {
@@ -1849,207 +1323,4 @@ describe('roster 2026-10-06 C-3 / C-4 — role picks + the Quick web budget at r
     const ttft = mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).find((r: any) => r.kind === 'ux_ttft');
     expect(ttft?.meta).toMatchObject({ webToolCalls: 2 });
   });
-
-  it('2026-10-20 task-aware pick: ux_ttft + metadata.depth.turnPlan carry the turn\'s USABLE task kind (null without one)', async () => {
-    const taskKind = { kind: 'writing', top: 'writing', p: 0.874, averaged: true, harm: 0.123, usable: true, decisionId: 'tk-1', backend: 'TypeSafe Jev', calibrated: true };
-    const plan = { lane: 'standard', act: false, mode: 'shadow', reason: 'lane standard', cls: null, roster: null, taskKind };
-    mockTurnPlan.mockImplementation(async () => plan);
-    const ttft = () => mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).filter((r: any) => r.kind === 'ux_ttft').at(-1);
-    const prevFindMany = mockPrisma.crossModelMessage.findMany;
-    const prevFindFirst = mockPrisma.crossModelMessage.findFirst;
-    mockPrisma.crossModelMessage.findMany = jest.fn(async () => []);
-    mockPrisma.crossModelMessage.findFirst = jest.fn(async () => null);
-    try {
-      await runTurn({ mode: 'thinking', chatId: 'chat-task-kind' }, 15_000);
-    } finally {
-      mockPrisma.crossModelMessage.findMany = prevFindMany;
-      mockPrisma.crossModelMessage.findFirst = prevFindFirst;
-    }
-    expect(ttft()?.meta).toMatchObject({ taskKind: 'writing' });
-    // the persisted record is the WHITELIST: 2-dp p / harm, no backend / calibrated
-    expect(persistedMeta()?.depth?.turnPlan?.taskKind).toEqual({ kind: 'writing', top: 'writing', p: 0.87, averaged: true, harm: 0.12, usable: true, decisionId: 'tk-1' });
-    mockRecordLoopMetric.mockClear();
-    mockTurnPlan.mockImplementation(async () => ({ ...plan, taskKind: { ...taskKind, kind: null, p: 0.41, usable: false } }));
-    await runTurn({ mode: 'thinking' });
-    expect(ttft()?.meta).toHaveProperty('taskKind', null);
-    mockRecordLoopMetric.mockClear();
-    mockTurnPlan.mockImplementation(async () => ({ ...plan, taskKind: undefined }));
-    await runTurn({ mode: 'thinking' });
-    expect(ttft()?.meta).toHaveProperty('taskKind', null);
-  }, 30_000);
-});
-
-describe('roster 2026-10-06 Team A — the turn plan decides DEPTH (lane checker A-2, lane fail-open A-4, the prefetched plan A-3)', () => {
-  const lanePlan = (probs: Record<string, number>, over: Record<string, unknown> = {}) => {
-    const lane = Object.keys(probs).reduce((b, l) => (probs[l] > probs[b] ? l : b), 'quick');
-    return {
-      lane, act: false, mode: 'act', reason: `lane ${lane}`, decisionId: 'tp-l', backend: 'TypeSafe Jev',
-      cls: { lane, laneProbs: { quick: 0, standard: 0, checked: 0, research: 0, ...probs }, laneConfidence: probs[lane], laneAveraged: true, needsLiveWeb: 0.3, stakes: 0.2, contested: 0.05, multiStep: 0.3, breadth: 2, followUp: null, ...over },
-      roster: { lead: 'kimi-k3', leadPool: 'lead', checker: null, colleagues: [], reason: 'lane' },
-      stash: { id: 'tp-l', purpose: 'turn_plan', mode: 'act', backend: 'TypeSafe Jev', answers: {}, decidedAt: 'x', calibrated: true },
-    };
-  };
-  const STANDARD = () => lanePlan({ quick: 0.02, standard: 0.95, checked: 0.02, research: 0.01 });
-  const CHECKED = () => lanePlan({ quick: 0, standard: 0.2, checked: 0.8, research: 0 }, { stakes: 0.9 });
-  const acts = (over: Record<string, boolean>) => ({ ...LANE_OFF, canary: true, acts: { ...LANE_OFF.acts, ...over } });
-  const laneRow = () => mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).find((r: any) => r?.kind === 'lane_depth');
-  beforeEach(() => {
-    delete process.env.DECISION_GATE_MODE_TURN_PLAN;
-    delete process.env.TURN_PLAN_DISABLED; // an earlier describe leaves it set
-    delete process.env.QUICK_LANE_DISABLED;
-    mockTurnPlan.mockReset();
-    mockTurnPlan.mockImplementation(async () => null);
-    mockCanary.mockReset();
-    mockCanary.mockImplementation(async () => false);
-    mockLaneAccess.mockReset();
-    mockLaneAccess.mockImplementation(async () => LANE_OFF);
-    mockLaneCheckerModel.mockReset();
-    mockLaneCheckerModel.mockImplementation(async (_lead: string, seat: string) => ({ spec: seat, why: 'seat' }));
-    // The turn plan's session reads (prior user turns / the last answer's lane) on a chat row.
-    mockPrisma.crossModelMessage.findMany = jest.fn(async () => []);
-    mockPrisma.crossModelMessage.findFirst = jest.fn(async () => null);
-    agentMock.mockImplementation(async () => ({ finalText: 'A'.repeat(500), parts: [] }));
-    workerMock.mockImplementation(async () => ({ finalText: 'PEER-DRAFT', parts: [] }));
-  });
-
-  it('NOT acting for this sender (shadow, not the canary): no automatic Double Checker spawns — autonomous consult_checkers governs checking', async () => {
-    mockTurnPlan.mockImplementation(async () => STANDARD());
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-shadow' }, 15_000);
-    expect(checkerCalls().length).toBe(0);
-    expect(persistedMeta()?.depth?.plan).toMatchObject({ preset: 'thinking', spawnChecker: false });
-    expect(persistedMeta()?.depth?.plan?.lane).toBeUndefined();
-    expect(laneRow()?.meta).toMatchObject({ lane: 'standard', wouldChecker: false, applied: null, ranLane: 'standard', ranChecker: false, segment: 'user' });
-  });
-
-  it('audit 2026-10-08 W4-1b: that non-acting Standard-classified Level 2 turn\'s ux_ttft row is keyed STANDARD (was bucketed checked by its preset); the kill switch restores no lane', async () => {
-    mockTurnPlan.mockImplementation(async () => STANDARD());
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-ttft' }, 15_000);
-    const ttft = () => mockRecordLoopMetric.mock.calls.map((c: any) => c[0]).filter((m: any) => m.kind === 'ux_ttft').at(-1);
-    expect(ttft()?.meta).toMatchObject({ preset: 'thinking', lane: 'standard', ranLane: 'standard', planLane: 'standard', laneSource: 'turn_plan' });
-    process.env.UX_TTFT_LANE_ALWAYS_DISABLED = '1';
-    try {
-      mockRecordLoopMetric.mockClear();
-      await runTurn({ mode: 'thinking', chatId: 'chat-lane-ttft-ks' }, 15_000);
-      expect(ttft()?.meta?.lane).toBeUndefined();
-      expect(ttft()?.meta?.laneSource).toBeUndefined();
-    } finally {
-      delete process.env.UX_TTFT_LANE_ALWAYS_DISABLED;
-    }
-  });
-
-  it('A-2 checker acts: a confident STANDARD lane drops the checker on a Level 2 send — Level 1 shape, no checker run, source turn_plan, lane standard', async () => {
-    mockLaneAccess.mockImplementation(async () => acts({ checker: true }));
-    mockTurnPlan.mockImplementation(async () => STANDARD());
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-std' }, 15_000);
-    expect(checkerCalls().length).toBe(0);
-    // audit 2026-10-08 W4-1c: the Standard lane keeps its Level 1 alias + no checker but runs the 'thinking' BUDGET.
-    expect(agentMock.mock.calls[0][0].profile).toMatchObject({ maxSteps: 8, runDeadlineMs: 480_000 });
-    expect(persistedMeta()?.depth?.plan).toMatchObject({ preset: 'single_thinking', spawnChecker: false, lane: 'standard', source: 'turn_plan' });
-    expect(laneRow()?.meta).toMatchObject({ applied: 'checker', ranLane: 'standard', ranChecker: false, source: 'turn_plan', canary: true, budget: 'thinking' });
-  });
-
-  it('A-2 checker acts + STANDARD_LANE_THINKING_BUDGET_DISABLED=1: the Standard lane runs the Level 1 budget again (W4-1c kill switch)', async () => {
-    process.env.STANDARD_LANE_THINKING_BUDGET_DISABLED = '1';
-    try {
-      mockLaneAccess.mockImplementation(async () => acts({ checker: true }));
-      mockTurnPlan.mockImplementation(async () => STANDARD());
-      await runTurn({ mode: 'thinking', chatId: 'chat-lane-std-ks' }, 15_000);
-      expect(agentMock.mock.calls[0][0].profile).toMatchObject({ maxSteps: 6, runDeadlineMs: 240_000 });
-      expect(laneRow()?.meta?.budget).toBeUndefined();
-    } finally {
-      delete process.env.STANDARD_LANE_THINKING_BUDGET_DISABLED;
-    }
-  });
-
-  it('A-2 checked / high-stakes plan on a normal turn keeps thinking budget without auto-spawning legacy Double Checker (lead decides via consult_checkers)', async () => {
-    mockLaneAccess.mockImplementation(async () => acts({ checker: true }));
-    mockTurnPlan.mockImplementation(async () => CHECKED());
-    await runTurn({ mode: 'single_thinking', chatId: 'chat-lane-chk' }, 15_000);
-    expect(checkerCalls().length).toBe(0);
-    expect(persistedMeta()?.depth?.plan).toMatchObject({ preset: 'thinking', spawnChecker: false, lane: 'checked', source: 'turn_plan' });
-    expect((agentMock.mock.calls[0][0].extraTools ?? []).map((t: any) => t?.schema?.function?.name)).toContain('consult_checkers');
-  });
-
-  it('A-4 fail-open acts + NO usable turn plan ⇒ "standard on the seat" (no checker, source lane_fail_open); the checker feature alone keeps the preset', async () => {
-    mockLaneAccess.mockImplementation(async () => acts({ failOpen: true }));
-    mockTurnPlan.mockImplementation(async () => null);
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-fo' }, 15_000);
-    expect(checkerCalls().length).toBe(0);
-    expect(persistedMeta()?.depth?.plan).toMatchObject({ preset: 'single_thinking', spawnChecker: false, lane: 'standard', source: 'lane_fail_open' });
-    jest.clearAllMocks();
-    mockLaneAccess.mockImplementation(async () => acts({ checker: true }));
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-fo2' }, 15_000);
-    expect(checkerCalls().length).toBe(0);
-    expect(persistedMeta()?.depth?.plan).toMatchObject({ preset: 'thinking', spawnChecker: false, source: 'preset' });
-  });
-
-  it('never on a supervisor chat (the lane access is not even read) and never on a Dig-deeper rung', async () => {
-    mockLaneAccess.mockImplementation(async () => acts({ checker: true, failOpen: true }));
-    mockTurnPlan.mockImplementation(async () => STANDARD());
-    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'Fleet Supervisor', isSupervisor: true, userId: 'u1' }));
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-sup' }, 15_000);
-    expect(mockLaneAccess).not.toHaveBeenCalled();
-    expect(laneRow()).toBeUndefined();
-    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title' }));
-    mockTurnPlan.mockClear(); // (the supervisor turn above still ASKS the turn plan today — Team B's B1 owns that)
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-esc', escalation: { ofMessageId: 'm-orig', rung: 'verify' } }, 15_000);
-    expect(mockLaneAccess).not.toHaveBeenCalled();
-    expect(mockTurnPlan).not.toHaveBeenCalled();
-    expect(persistedMeta()?.depth?.plan).toMatchObject({ source: 'escalation', lane: 'checked', spawnChecker: true });
-  });
-
-  it('A-3: a turn plan the controller already asked (args.turnPlanPrefetched) is reused — turn_plan is never asked twice', async () => {
-    mockLaneAccess.mockImplementation(async () => acts({ checker: true }));
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-pre', turnPlanPrefetched: STANDARD() }, 15_000);
-    expect(mockTurnPlan).not.toHaveBeenCalled();
-    expect(persistedMeta()?.depth?.plan).toMatchObject({ lane: 'standard', source: 'turn_plan' });
-    expect(persistedMeta()?.depth?.turnPlan).toMatchObject({ lane: 'standard', decisionId: 'tp-l' });
-  });
-
-  // 2026-10-20 — follow-up hysteresis on the A-2 checker drop: the session lane is the one the Quick guard reads (the
-  // last answer's turn-plan lane here — the session roster does not act in this harness).
-  const CHECKED_SESSION = { metadata: { depth: { turnPlan: { lane: 'checked', act: false, stash: { id: 'tp-prev', purpose: 'turn_plan' } } } } };
-  const STANDARD_FOLLOW_UP = () => lanePlan({ quick: 0.02, standard: 0.95, checked: 0.02, research: 0.01 }, { followUp: 0.9 });
-
-  it('2026-10-20: a STANDARD follow-up in a CHECKED session keeps lane checked and passes priorLane to turnPlan without auto-spawning Double Checker', async () => {
-    mockLaneAccess.mockImplementation(async () => acts({ checker: true }));
-    mockTurnPlan.mockImplementation(async () => STANDARD_FOLLOW_UP());
-    mockPrisma.crossModelMessage.findFirst = jest.fn(async () => CHECKED_SESSION);
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-fu' }, 15_000);
-    expect(checkerCalls().length).toBe(0);
-    expect(persistedMeta()?.depth?.plan).toMatchObject({ preset: 'thinking', spawnChecker: false, lane: 'checked', source: 'turn_plan' });
-    expect(laneRow()?.meta).toMatchObject({ applied: 'checker', wouldChecker: true, priorLane: 'checked', followUp: 0.9, ranChecker: false, checkerWhy: expect.stringMatching(/follow-up in a checked session/) });
-    // the ask itself still saw the last answer's lane (unchanged input)
-    expect(mockTurnPlan.mock.calls[0][1]).toMatchObject({ priorLane: 'checked' });
-  });
-
-  it('2026-10-20: LANE_CHECKER_FOLLOW_UP_DISABLED=1 restores the session-blind drop', async () => {
-    process.env.LANE_CHECKER_FOLLOW_UP_DISABLED = '1';
-    try {
-      mockLaneAccess.mockImplementation(async () => acts({ checker: true }));
-      mockTurnPlan.mockImplementation(async () => STANDARD_FOLLOW_UP());
-      mockPrisma.crossModelMessage.findFirst = jest.fn(async () => CHECKED_SESSION);
-      await runTurn({ mode: 'thinking', chatId: 'chat-lane-fu-ks' }, 15_000);
-      expect(checkerCalls().length).toBe(0);
-      expect(persistedMeta()?.depth?.plan).toMatchObject({ spawnChecker: false, lane: 'standard', source: 'turn_plan' });
-    } finally {
-      delete process.env.LANE_CHECKER_FOLLOW_UP_DISABLED;
-    }
-  });
-
-  it('2026-10-20: a PREFETCHED plan (the controller research route) reads the session lane itself — follow-up keeps lane checked; new topic drops to standard', async () => {
-    mockLaneAccess.mockImplementation(async () => acts({ checker: true }));
-    mockPrisma.crossModelMessage.findFirst = jest.fn(async () => CHECKED_SESSION);
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-fu-pre', turnPlanPrefetched: STANDARD_FOLLOW_UP() }, 15_000);
-    expect(mockTurnPlan).not.toHaveBeenCalled();
-    expect(checkerCalls().length).toBe(0);
-    expect(laneRow()?.meta).toMatchObject({ applied: 'checker', priorLane: 'checked', ranChecker: false });
-    jest.clearAllMocks();
-    mockLaneAccess.mockImplementation(async () => acts({ checker: true }));
-    mockPrisma.crossModelMessage.findFirst = jest.fn(async () => CHECKED_SESSION);
-    await runTurn({ mode: 'thinking', chatId: 'chat-lane-fu-pre2', turnPlanPrefetched: STANDARD() }, 15_000);
-    expect(checkerCalls().length).toBe(0);
-    expect(persistedMeta()?.depth?.plan).toMatchObject({ spawnChecker: false, lane: 'standard', source: 'turn_plan' });
-  });
-  afterAll(() => { delete mockPrisma.crossModelMessage.findMany; delete mockPrisma.crossModelMessage.findFirst; });
 });

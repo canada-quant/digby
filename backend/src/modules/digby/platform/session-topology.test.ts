@@ -20,23 +20,14 @@ const mockPrisma: any = {
   loopMetric: { groupBy: jest.fn(async () => []) },
   runToolReceipt: { findMany: jest.fn(async () => []), groupBy: jest.fn(async () => []) },
 };
-const mockDecide = jest.fn((..._a: any[]): Promise<any> => Promise.resolve(null));
-const mockDecisionMode = jest.fn((..._a: any[]): any => 'shadow');
 const mockRecordLoopMetric = jest.fn();
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('./loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a), LOOP_METRIC_KINDS: { SESSION_TOPOLOGY: 'session_topology', SCHEDULE_BUSY_SKIP: 'schedule_busy_skip', CONTEXT_COMPACTION: 'context_compaction' } }));
-jest.mock('./decision-gate', () => ({
-  __esModule: true,
-  decide: (...a: any[]) => mockDecide(...a),
-  decisionMode: (...a: any[]) => mockDecisionMode(...a),
-  decisionThreshold: (_p: string, f: number) => f,
-  stashDecision: (d: any, purpose: string, opts: any) => (d ? { id: d.id, purpose, mode: d.mode, backend: d.backend, answers: d.answers, decidedAt: 'x', extra: opts?.extra } : null),
-}));
 jest.mock('../coding/plan.service', () => ({ __esModule: true, getPlan: jest.fn(async () => null) }));
 
 import {
-  decideTopology, isMonitorPrompt, normalizeGoalWords, jaccard, retireCandidates, buildTopologyState, buildLaneIndex, evaluateTopology, recordTopologyDecision,
+  decideTopology, isMonitorPrompt, normalizeGoalWords, jaccard, retireCandidates, buildLaneIndex, evaluateTopology, recordTopologyDecision,
   renderLaneIndex, sessionTopologyOverlapMin, type LaneIndexRow,
 } from './session-topology';
 
@@ -57,7 +48,6 @@ beforeEach(() => {
   delete process.env.SESSION_TOPOLOGY_ENFORCE;
   delete process.env.SESSION_TOPOLOGY_OVERLAP_MIN;
   delete process.env.LANE_IDLE_RETIRE_DISABLED;
-  mockDecisionMode.mockReturnValue('shadow');
   for (const m of Object.values(mockPrisma) as any[]) for (const f of Object.values(m) as any[]) f.mockResolvedValue?.(Array.isArray(f.getMockImplementation?.()) ? [] : undefined);
   mockPrisma.crossModelChat.findMany.mockResolvedValue([]);
   mockPrisma.chatCodingState.findMany.mockResolvedValue([]);
@@ -213,17 +203,6 @@ describe('decideTopology — the rule table', () => {
     expect(retireCandidates([doneCharter, openCharter, assignedTodo, scheduled]).map((c) => c.laneId)).toEqual(['lane-done0000']);
     // the placement rules still read charterTodoIds (R1 exact on the todo) — unchanged
     expect(decideTopology({ todoId: 't-done', lanes: [doneCharter] }, GOALS)).toMatchObject({ verdict: 'reuse', rule: 'R1', target: 'lane-done0000' });
-  });
-
-  it('buildTopologyState hashes lane ids, carries the request head + rule + nearest, ≤ 4 KB', () => {
-    const l = lane({ charterGoalId: 'goal-2', planGoal: 'fix MIME' });
-    const d = decideTopology({ goalText: 'upload MIME audit for the desktop images pipeline', lanes: [l] }, GOALS);
-    const s = buildTopologyState(d, { goalText: 'upload MIME audit', prompt: 'do it', goalId: null, todoId: null, hasSchedule: false }, [l], GOALS);
-    expect(s).toMatch(/^REQUEST: upload MIME audit/);
-    expect(s).toContain('RULE: R7');
-    expect(s).not.toContain('lane-aaaaaaaa');
-    expect(s).toContain('Fix the upload MIME type on lane images');
-    expect(s.length).toBeLessThanOrEqual(4000);
   });
 });
 
@@ -391,7 +370,6 @@ describe('evaluateTopology + recordTopologyDecision (wiring)', () => {
     expect(ev.decision).toMatchObject({ verdict: 'reuse', rule: 'R1', target: 'lane-1' });
     expect(ev.refusal).toBeNull();
     expect(ev.advisory).toMatch(/^\[TOPOLOGY R1 → reuse lane-1 \(observe-only\)\]/);
-    expect(mockDecide).not.toHaveBeenCalled();
     recordTopologyDecision(ev, { spawnedChatId: 'child-9' });
     expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'session_topology', sessionId: 'sup-1', meta: expect.objectContaining({ site: 'spawn', rule: 'R1', verdict: 'reuse', targetChatId: 'lane-1', goalId: 'goal-1', source: 'rule', enforced: false, spawnedChatId: 'child-9' }) }));
   });
@@ -409,35 +387,14 @@ describe('evaluateTopology + recordTopologyDecision (wiring)', () => {
     expect(r2.advisory).toBe('');
   });
 
-  it('R7 asks the gate (shadow: verdict stands, stash rides the row); act + confident reuse REPLACES the fail-open spawn; a gate error fails open', async () => {
+  it('R7 fails open to spawn deterministically with rule source telemetry', async () => {
     mockPrisma.crossModelChat.findMany.mockResolvedValue([{ id: 'lane-1', title: 'Lane one', charterGoalId: 'goal-2', charterTodoId: null, createdAt: NOW, parentChatId: null, isSupervisor: false, isProjectSupervisor: false }]);
     seedCodingStates('lane-1');
     mockPrisma.projectGoal.findMany.mockResolvedValue([{ id: 'goal-2', title: 'Fix the upload MIME type on lane images' }]);
-    mockDecide.mockResolvedValue({ id: 'dec-1', mode: 'shadow', backend: 'TypeSafe Jev', answers: { placement: { type: 'choice', choice: 'reuse', probabilities: { reuse: 0.9 }, confidence: 0.9 } }, ms: 5 });
-    const shadow = await evaluateTopology({ userId: 'u1', projectId: 'proj-1', callerChatId: 'sup-1', title: 'upload MIME audit for the desktop images pipeline', site: 'spawn', now: NOW });
-    expect(shadow.decision).toMatchObject({ verdict: 'spawn', rule: 'R7', ambiguous: true });
-    expect(mockDecide).toHaveBeenCalledWith(expect.stringContaining('RULE: R7'), expect.objectContaining({ placement: expect.objectContaining({ type: 'choice' }) }), expect.objectContaining({ purpose: 'session_topology', sessionId: 'sup-1', segment: 'machine' }));
-    expect(shadow.stash).toMatchObject({ id: 'dec-1', purpose: 'session_topology', extra: expect.objectContaining({ rule: 'R7', ruleVerdict: 'spawn' }) });
-    expect(shadow.gateChoice).toBe('reuse');
-    expect(shadow.telemetry).toMatchObject({ source: 'rule', decisionId: 'dec-1', gateChoice: 'reuse' });
-
-    mockDecide.mockResolvedValue({ id: 'dec-2', mode: 'act', backend: 'TypeSafe Jev', answers: { placement: { type: 'choice', choice: 'reuse', probabilities: { reuse: 0.9 }, confidence: 0.9 } }, ms: 5 });
-    const act = await evaluateTopology({ userId: 'u1', projectId: 'proj-1', title: 'upload MIME audit for the desktop images pipeline', site: 'spawn', now: NOW });
-    expect(act.decision.verdict).toBe('reuse');
-    expect(act.decision.reason).toMatch(/the decision gate chose reuse/);
-    expect(act.telemetry).toMatchObject({ source: 'gate' });
-    expect(act.refusal).toBeNull(); // the gate re-routes advisorily; enforcement is R1/R4 only
-
-    mockDecide.mockResolvedValue({ id: 'dec-3', mode: 'act', backend: 'TypeSafe Jev', answers: { placement: { type: 'choice', choice: 'reuse', probabilities: { reuse: 0.5 }, confidence: 0.5 } }, ms: 5 });
-    expect((await evaluateTopology({ userId: 'u1', projectId: 'proj-1', title: 'upload MIME audit for the desktop images pipeline', site: 'spawn', now: NOW })).decision.verdict).toBe('spawn');
-
-    mockDecide.mockRejectedValue(new Error('gate down'));
-    expect((await evaluateTopology({ userId: 'u1', projectId: 'proj-1', title: 'upload MIME audit for the desktop images pipeline', site: 'spawn', now: NOW })).decision.verdict).toBe('spawn');
-
-    mockDecisionMode.mockReturnValue('off');
-    mockDecide.mockClear();
-    await evaluateTopology({ userId: 'u1', projectId: 'proj-1', title: 'upload MIME audit for the desktop images pipeline', site: 'spawn', now: NOW });
-    expect(mockDecide).not.toHaveBeenCalled();
+    const ev = await evaluateTopology({ userId: 'u1', projectId: 'proj-1', callerChatId: 'sup-1', title: 'upload MIME audit for the desktop images pipeline', site: 'spawn', now: NOW });
+    expect(ev.decision).toMatchObject({ verdict: 'spawn', rule: 'R7', ambiguous: true });
+    expect(ev.telemetry).toMatchObject({ source: 'rule' });
+    expect(ev.refusal).toBeNull();
   });
 
   it('a todoId resolves its goal + dependencies; a missing goal title is fetched; SESSION_TOPOLOGY_DISABLED short-circuits; a thrown read fails open with no telemetry', async () => {

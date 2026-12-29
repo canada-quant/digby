@@ -334,42 +334,11 @@ export const LOOP_METRIC_KINDS = {
    *  chatCount, draftMs, criticMs } so chip quality (critic reject rate,
    *  sub-3 fallbacks to defaults) is chartable instead of anecdotal */
   SUGGESTED_QUESTIONS_QUALITY: 'suggested_questions_quality',
-  /** the decision gate (platform/decision-gate.ts, 2026-09-24) asked the
-   *  `decision` seat a typed question, or recorded what the reasoning path
-   *  actually did next to it. Two phases under one kind:
-   *   - phase 'decision': value = ms; meta { id, purpose, mode, ok, backend,
-   *     answers: {q: {noul|choice+confidence|score+confidence}}, stateChars, error? }
-   *   - phase 'outcome':  value = 1 agreed / 0 disagreed (absent when unknown);
-   *     meta { id, purpose, mode, backend, question, predicted, confidence,
-   *     actual, acted, agreed? } — the shadow-mode agreement + calibration signal */
-  DECISION_GATE: 'decision_gate',
-  /** compute policy (2026-09-26, platform/compute-policy-gate.ts recordComputePolicyTelemetry): ONE row per
-   *  human chat turn — meta { planSource, preset, spawnChecker, checkerWaitMs, council, leadEffort, mode,
-   *  decisionId?, ttftMs?, budget:{checker, checkerEffort, council, maxBackgroundMs} (no maxUsd since 2026-09-27 — no cost cap), guest?,
-   *  escalationRung?, check? }; value = ttftMs when known. The DepthPlan / DepthBudget the turn ran under,
-   *  chartable next to decision_gate rows by decisionId. */
+  /** Turn depth / latency telemetry (chat-agent/depth-wiring.ts recordComputePolicyTelemetry): ONE row per
+   *  human chat turn — meta { planSource, preset, spawnChecker, checkerWaitMs, council, leadEffort,
+   *  ttftMs?, budget:{checker, checkerEffort, council, maxBackgroundMs}, guest?, escalationRung?, check? };
+   *  value = ttftMs when known. */
   COMPUTE_POLICY: 'compute_policy',
-  /** Laya follow-up (2026-09-26): a SAMPLED decision state (opt-in DECISION_GATE_STATE_SAMPLE_RATE) —
-   *  { id, purpose, questionsHash, stateChars, state (capped), questions, backendSpec }; the readiness cron
-   *  prunes the kind after DECISION_GATE_STATE_RETENTION_DAYS (28). decision-gate.ts writes it through its
-   *  own DECISION_GATE_STATE_KIND constant (its unit suites mock this map with DECISION_GATE only). */
-  DECISION_GATE_STATE: 'decision_gate_state',
-  /** audit budgets-cost-6 (2026-09-26): a decision backend answered 401/403 and was LATCHED (event 'latched' — the
-   *  first of an episode — / 'relatched' after a failed half-open probe / 'recovered' when a probe answered; meta
-   *  { event, spec, backend, status, purpose, cooldownMs, relatches, since, downMs? }), or EVERY leg of an ask failed
-   *  (event 'all_legs_failed', meta { purpose, legErrors, streak } + since ticket 4d476b9a { cause: stall | egress |
-   *  provider | mixed | budget, legTimings[] (round 2: + dispatchLagMs?, wireLateMs?, stallConfirmed), loopBusyMs?,
-   *  loopBusy?, stallRetried, streakExempt? } — a cause-'stall' row (every timeout a CONFIRMED stall) never advances
-   *  the streak; decision-gate-stall.ts). decision-gate.ts writes it through its own
-   *  DECISION_GATE_BACKEND_DOWN_KIND constant (its unit suites mock this map with DECISION_GATE only); the infra-watch
-   *  sweep and get_fleet_telemetry view 'boxes' read it. */
-  DECISION_GATE_BACKEND_DOWN: 'decision_gate_backend_down',
-  /** DECISION-GATE-LIFECYCLE (2026-10-20, platform/decision-gate-rollout.ts planLifecycle): the rollout automaton
-   *  set a SHADOW purpose OFF through the admin path — rule 'review_by' (a shadow_review purpose past its registry
-   *  reviewBy date with its reviewBar unmet) or 'non_converging' (measured AUROC < 0.6 on ≥ 200 labels over ≥ 10 d;
-   *  one re-pose ticket filed). ONE row per retirement — meta { purpose, rule, from, to:'off', detail, auroc, n,
-   *  days, partition, reviewBy?, ticketId?, dryRun }. Kill switch DECISION_GATE_LIFECYCLE_ENFORCE_DISABLED=1. */
-  DECISION_GATE_LIFECYCLE_RETIRED: 'decision_gate_lifecycle_retired',
   /** the git_commit shrink guard refused a commit (I1, remediation 2026-09-09 —
    *  a merge "resolution" left tracked files at 0 bytes on an external repo's
    *  main for 22h): value = flagged files, meta = { files: [{file, reason}],
@@ -1407,16 +1376,6 @@ export const LOOP_METRIC_KINDS = {
    *  same (source, ref) — meta { source, deduped, written }. value = deduped.
    *  Kill switch MEMORY_SESSION_DEDUPE_DISABLED=1. */
   MEMORY_STORE_DEDUPED: 'memory_store_deduped',
-  // ── roster 2026-10-06 Team B ──
-  /** B-1: a turn-plan hygiene decision — meta { event: 'supervisor_skip', fleet } (the turn plan is never asked on a
-   *  supervisor-class chat). Written through chat-agent/turn-plan-labels.ts TURN_PLAN_HYGIENE_KIND (same value).
-   *  Kill switch TURN_PLAN_SUPERVISOR_SKIP_DISABLED=1 (the ask runs again, tagged segment 'supervisor'). */
-  TURN_PLAN_HYGIENE: 'turn_plan_hygiene',
-  /** B-2: a decision-gate ask RETIRED on a human turn was skipped — meta { purpose: auto_route | compute_policy |
-   *  checker_route | drafts_agree, site, segment? }. Written through platform/human-turn-retirement.ts
-   *  DECISION_ASK_RETIRED_KIND (same value). Kill switches DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED=1 /
-   *  DECISION_GATE_<PURPOSE>_HUMAN_RETIRE_LIFTED=1. */
-  DECISION_ASK_RETIRED: 'decision_ask_retired',
   /** Background delegation (coding/background-delegation.ts): ONE row per worker lifecycle phase —
    *  meta { phase: start | injected | status | posted_late | unposted | cancelled | refused | end_wait |
    *  sync_fallback | lost_on_resume, workerId?, role?, title?, todoId?, reason?, … }; value = the worker's

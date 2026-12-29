@@ -175,14 +175,6 @@ jest.mock('../platform/loop-metrics.service', () => ({
 // a busy-parked recurring row. The leaf is mocked at the boundary (its
 // constants stay real) so these tests pin the WIRING — the parked-claim
 // metric with the gate's facts, the act-skip bookkeeping, and fail-open.
-const NO_GATE = (ineligible: string | null, facts: any = null) => ({ ineligible, facts, decision: null, stash: null, skip: null });
-const mockPreGateParkedFiring = jest.fn(async (..._a: any[]): Promise<any> => NO_GATE('mode_off'));
-jest.mock('./firing-superseded-gate', () => ({
-  __esModule: true,
-  ...(jest.requireActual('./firing-superseded-gate')),
-  preGateParkedFiring: (...a: any[]) => mockPreGateParkedFiring(...a),
-}));
-
 // Stopped-schedule decision fast lane (SA0906) — schedule.service queues the
 // delayed lane-liveness re-check via a dynamic import of ./stopped-schedule-alert
 // on every MACHINE permanent-stop path; mocked at the boundary so these tests
@@ -2343,107 +2335,6 @@ describe('fireDueScheduleNow (schedule priority direct fire)', () => {
     await fireDue();
     expect(mockStartScheduledRun).toHaveBeenCalledTimes(2);
     expect(updatesWith((d) => d?.lastStatus === 'started')).toHaveLength(2);
-  });
-});
-
-// ── N7 superseded-firing gate wiring (2026-09-25; coding/firing-superseded-gate.ts) ──
-// processDueScheduleRow consults the gate for a busy-parked RECURRING row after
-// the delta / sweep stashes and before fireScheduleTarget; the "parked firing
-// claimed" metric records on every such fire (gate on or off).
-
-describe('processDueScheduleRow — N7 superseded-firing gate wiring', () => {
-  const parkedRow = (overrides: any = {}) => ({
-    id: 'sch_p', sessionId: 's1', userId: 'u1', prompt: 'Sweep the lanes and report.', kind: 'recurring',
-    intervalSec: 3600, nextRunAt: new Date(Date.now() - 1000), enabled: true,
-    runsCount: 4, maxRuns: 500, expiresAt: new Date(Date.now() + 86_400_000),
-    lastFiredAt: new Date(Date.now() - 90 * 60_000), lastStatus: 'skipped:busy', busySkips: 4, promptSetBy: 'machine',
-    ...overrides,
-  });
-  const updatesWith = (pred: (data: any) => boolean) =>
-    [...mockUpdate.mock.calls, ...mockUpdateMany.mock.calls].map((c) => c[0]).filter((u) => pred(u.data));
-  const metricsOf = (kind: string) => mockRecordLoopMetric.mock.calls.map((c) => c[0]).filter((m) => m.kind === kind);
-
-  beforeEach(() => {
-    __resetRetiringForTests();
-    mockScheduleFindUnique.mockReset().mockResolvedValue(parkedRow());
-    mockFindMany.mockReset().mockResolvedValue([]);
-    mockUpdate.mockReset().mockResolvedValue({});
-    mockUpdateMany.mockReset().mockResolvedValue({ count: 1 });
-    mockChatFindUnique.mockReset().mockResolvedValue({ userId: 'u1', mode: 'fast', codingState: { id: 'cs1' } });
-    mockIncr.mockReset().mockResolvedValue(1);
-    mockDecr.mockClear();
-    mockGetChatAutonomy.mockReset().mockResolvedValue(null);
-    mockStartScheduledRun.mockReset().mockResolvedValue({ started: true });
-    mockRecordLoopMetric.mockClear();
-    mockPreGateParkedFiring.mockReset().mockResolvedValue(NO_GATE('mode_off'));
-  });
-  afterAll(() => __resetRetiringForTests());
-
-  it('gate off: a busySkips>0 recurring machine row fires as before and records schedule_parked_claim with the gate reason', async () => {
-    mockFindMany.mockResolvedValue([parkedRow()]);
-    await fireDue();
-    expect(mockPreGateParkedFiring).toHaveBeenCalledTimes(1);
-    expect(mockPreGateParkedFiring.mock.calls[0][0]).toMatchObject({ id: 'sch_p', busySkips: 4, promptSetBy: 'machine' });
-    expect(mockStartScheduledRun).toHaveBeenCalledTimes(1);
-    expect(updatesWith((d) => d?.lastStatus === 'started' && d?.busySkips === 0)).toHaveLength(1);
-    const claims = metricsOf('schedule_parked_claim');
-    expect(claims).toHaveLength(1);
-    expect(claims[0]).toMatchObject({ sessionId: 's1', value: 4, meta: { scheduleId: 'sch_p', busySkips: 4, parkedMin: 12, kind: 'recurring', promptSetBy: 'machine', gate: 'mode_off' } });
-    expect(claims[0].meta).not.toHaveProperty('finishedRunId');
-    expect(metricsOf('schedule_superseded_skip')).toHaveLength(0);
-  });
-
-  it('shadow: the gate\'s facts + decision id enrich the parked-claim row; the firing is unchanged', async () => {
-    mockPreGateParkedFiring.mockResolvedValue({
-      ineligible: null,
-      facts: { runId: 'run-abcdef12', finishedAgoMin: 6, noteKind: 'supervisor_note', wasThisSchedulesFiring: true, finishedBeforePark: false },
-      decision: { id: 'dec-1', mode: 'shadow', backend: 'TypeSafe Jev', ms: 5, answers: {} },
-      stash: { id: 'dec-1', purpose: 'firing_superseded', mode: 'shadow', backend: 'TypeSafe Jev', answers: {}, decidedAt: 'now' },
-      skip: null,
-    });
-    mockFindMany.mockResolvedValue([parkedRow()]);
-    await fireDue();
-    expect(mockStartScheduledRun).toHaveBeenCalledTimes(1);
-    const claims = metricsOf('schedule_parked_claim');
-    expect(claims).toHaveLength(1);
-    expect(claims[0].meta).toMatchObject({ finishedRunId: 'run-abcdef12', finishedAgoMin: 6, finishedRunNote: 'supervisor_note', ownFiring: true, decisionId: 'dec-1' });
-    expect(claims[0].meta).not.toHaveProperty('gate');
-  });
-
-  it('act skip: {outcome: skipped, reason} — lastStatus skipped:superseded, busySkips reset, cap token refunded, schedule_superseded_skip recorded, nothing fired', async () => {
-    mockPreGateParkedFiring.mockResolvedValue({
-      ineligible: null, facts: { runId: 'run-abcdef12', finishedAgoMin: 6, noteKind: 'supervisor_note', wasThisSchedulesFiring: true, finishedBeforePark: false },
-      decision: { id: 'dec-2', mode: 'act', backend: 'TypeSafe Jev', ms: 5, answers: {} }, stash: null,
-      skip: { disposition: 'drop_superseded', confidence: 0.95, finishedRunId: 'run-abcdef12' },
-    });
-    expect(await fireDueScheduleNow('sch_p')).toEqual({ outcome: 'skipped', reason: 'drop_superseded' });
-    expect(mockStartScheduledRun).not.toHaveBeenCalled();
-    expect(updatesWith((d) => d?.lastStatus === 'skipped:superseded' && d?.busySkips === 0)).toHaveLength(1);
-    expect(updatesWith((d) => d?.lastStatus === 'started')).toHaveLength(0);
-    expect(mockDecr).toHaveBeenCalledWith('coding:sched:fires:s1'); // refundDailyCapToken
-    const skips = metricsOf('schedule_superseded_skip');
-    expect(skips).toHaveLength(1);
-    expect(skips[0]).toMatchObject({ sessionId: 's1', meta: { scheduleId: 'sch_p', disposition: 'drop_superseded', confidence: 0.95, finishedRunId: 'run-abcdef12', busySkips: 4 } });
-    expect(metricsOf('schedule_parked_claim')).toHaveLength(0); // nothing started
-    // merge_into_next stamps its own status.
-    mockPreGateParkedFiring.mockResolvedValue({ ineligible: null, facts: null, decision: null, stash: null, skip: { disposition: 'merge_into_next', confidence: 0.93, finishedRunId: 'run-abcdef12' } });
-    expect(await fireDueScheduleNow('sch_p')).toEqual({ outcome: 'skipped', reason: 'merge_into_next' });
-    expect(updatesWith((d) => d?.lastStatus === 'skipped:merged_next')).toHaveLength(1);
-  });
-
-  it('the gate is consulted only for busy-parked RECURRING rows, and a throwing gate fails open (fires)', async () => {
-    mockFindMany.mockResolvedValue([parkedRow({ id: 'sch_np', busySkips: 0 }), parkedRow({ id: 'sch_once', kind: 'once', maxRuns: 1, runsCount: 0 })]);
-    await fireDue();
-    expect(mockPreGateParkedFiring).not.toHaveBeenCalled();
-    expect(mockStartScheduledRun).toHaveBeenCalledTimes(2);
-    expect(metricsOf('schedule_parked_claim')).toHaveLength(1); // the parked one-shot still claims (metric is gate-independent)
-    expect(metricsOf('schedule_parked_claim')[0].meta).toMatchObject({ scheduleId: 'sch_once', kind: 'once' });
-    mockStartScheduledRun.mockClear();
-    mockRecordLoopMetric.mockClear();
-    mockPreGateParkedFiring.mockRejectedValue(new Error('gate exploded'));
-    expect(await fireDueScheduleNow('sch_p')).toEqual({ outcome: 'started' });
-    expect(mockStartScheduledRun).toHaveBeenCalledTimes(1);
-    expect(metricsOf('schedule_parked_claim')).toHaveLength(1);
   });
 });
 

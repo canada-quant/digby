@@ -292,8 +292,8 @@ describe('search-force removal (owner 2026-09-03)', () => {
     expect(input.profile.maxSteps).toBe(10);
     expect(CROSS_CHECK_SOFT_MS).toBe(300_000);
     expect(input.noWebTools).toBeUndefined();
-    expect(input.providerExtra).toEqual({ reasoning_effort: 'high', thinking: { type: 'enabled' } });
-    expect(input.effortCap).toBe('high');
+    expect(input.effortTier).toBe('interactive');
+    expect(input.effortCap).toBeUndefined();
     const doctrine = String(input.doctrineOverride);
     expect(doctrine).toContain('Checker 1');
     expect(doctrine).toContain('run_python');

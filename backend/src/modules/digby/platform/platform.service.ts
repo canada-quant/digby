@@ -1170,15 +1170,7 @@ export async function sendChatMessage(opts: {
 
   // ── P5 routing (User Space §4 — THE ROUTING RULE): the SATELLITE decides. ──
   // A turn runs the CODING harness iff a ChatCodingState satellite exists —
-  // NEVER off folder capability. With auto-filing every chat sits in a capable
-  // (user-space) project, so codeCapable now means exactly one thing:
-  // "attachable on demand".
-  //
-  // MERGE-1 slice 2 (2026-11-03): the rule itself — capability read, owner /
-  // supervisor / escalation / kid guards, the code-intent trigger and the
-  // task-kind attach gate — moved into platform/send-profile.ts. It was
-  // re-implemented here AND at two controller seams, and the copies drifted
-  // (the GET ?message= start had no gate at all). One rule, three callers.
+  // NEVER off folder capability or keyword heuristics (platform/send-profile.ts).
   {
     const { resolveSendProfile } = await import('./send-profile');
     const decision = await resolveSendProfile({
@@ -1378,36 +1370,6 @@ export async function sendChatMessage(opts: {
   routing = resolved.routing;
   routingSource = humanSend ? resolved.routingSource : undefined;
 
-  // Research routing by the TURN PLAN on this seam too (roster 2026-10-06 A-3, platform/lane-depth.ts — the same helper
-  // as the web stream): for a sender the research-lane feature acts for, a confident research lane routes to Level 3
-  // through the reserve below (lost ⇒ demoted to Ensemble) and a keyword Level 3 the turn plan does not call research is
-  // retired. The answered plan rides into the run. Anyone else: no ask. Fails open to the router's level.
-  let turnPlanPrefetched: import('./turn-plan').TurnPlan | null = null;
-  if (humanSend && resolved.autoRouted && resolved.mode !== 'browser_agent') {
-    try {
-      const { routeResearchLane } = await import('./lane-depth');
-      const lr = await routeResearchLane({
-        seam: 'rest', userId, chatId, message: body,
-        images: opts.agentAttachments?.userImages?.length ?? 0, documents: opts.agentAttachments?.documentText ? 1 : 0,
-        mode, routing, autoRouted: true, segment: resolved.segment,
-        isSupervisorChat: !!(chat.isSupervisor || chat.isProjectSupervisor), isChild: false, escalation: false,
-        // 2026-10-20: the router's Level 3 allowance verdict — a quota-denied sender is never lane-routed to a council.
-        deepResearchAllowed: resolved.allowDeepResearch, deepResearchDenyReason: resolved.allowDeepResearchReason,
-        // Ghost mode (integ/ghost-composer review fix): a ghost chat's text never reaches the cloud turn plan (the
-        // run's own ghost_skip then applies). getChatById selects the flag on both branches.
-        ghost: (chat as { ghostMode?: boolean | null }).ghostMode === true,
-      });
-      if (lr.mode !== mode) {
-        mode = lr.mode as RoutableLevel;
-        routing = (lr.routing ?? routing) as SendRouting | undefined;
-        if (lr.routingSource) routingSource = lr.routingSource;
-      }
-      turnPlanPrefetched = lr.turnPlan;
-    } catch (err: any) {
-      logger.warn(`platform send: research lane routing failed (${err?.message ?? err}) — the router's level stands`);
-    }
-  }
-
   // The council quota is RESERVED on this seam too (audit 2026-09-26
   // routing-unify-5 / settings-switches-3 / tests-gaps-3: it used to be
   // "enforced only at the interactive stream site", so a REST / nudge send
@@ -1574,8 +1536,6 @@ export async function sendChatMessage(opts: {
   const started = await startDetachedChatRun({
     userId, chatId, message: content, mode, ...(routing ? { routing } : {}),
     ...(routingSource ? { routingSource } : {}),
-    // Roster 2026-10-06 A-3: the research route's answered turn plan (the run never asks twice).
-    ...(turnPlanPrefetched ? { turnPlanPrefetched } : {}),
     // Fleet origin marking (default 'user' — every REST/UI send is a human turn).
     messageOrigin: opts.origin?.kind ?? 'user',
     originSourceChatId: opts.origin?.sourceChatId,

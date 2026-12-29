@@ -91,7 +91,6 @@ const renderOk = (extra: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   jest.clearAllMocks();
   process.env.BROWSER_SERVICE_ENABLED = '1';
-  delete process.env.CAPTURE_PAGE_PDF_DISABLED;
   // Default: an account far below both quota caps (tests override per-case).
   // findMany feeds the quota refusal's oldest-file listing (af838df0) — a
   // bare jest.fn() would return undefined and die on `.catch`.
@@ -103,7 +102,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete process.env.CAPTURE_PAGE_PDF_DISABLED;
   delete process.env.BROWSER_SERVICE_ENABLED;
 });
 
@@ -139,14 +137,6 @@ describe('capture_page_pdf', () => {
     const out = await new ToolCache('u1').getOrExecute('capture_page_pdf', { url: 'https://example.com/' });
     expect(out).toContain('unavailable on this instance');
     expect(out).toContain('browser_task');
-    expect(mockSessionBrowserAction).not.toHaveBeenCalled();
-    expect(mockPrisma.generatedFile.create).not.toHaveBeenCalled();
-  });
-
-  it('kill switch CAPTURE_PAGE_PDF_DISABLED=1 answers a disabled message, no render', async () => {
-    process.env.CAPTURE_PAGE_PDF_DISABLED = '1';
-    const out = await new ToolCache('u1').getOrExecute('capture_page_pdf', { url: 'https://example.com/' });
-    expect(out).toContain('disabled on this box (CAPTURE_PAGE_PDF_DISABLED)');
     expect(mockSessionBrowserAction).not.toHaveBeenCalled();
     expect(mockPrisma.generatedFile.create).not.toHaveBeenCalled();
   });

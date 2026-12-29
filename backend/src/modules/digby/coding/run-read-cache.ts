@@ -122,7 +122,7 @@ export const PARALLEL_SAFE_LOCAL_READS: ReadonlySet<string> = new Set([
   'get_instance_setup', 'list_github_repos', 'list_session_files', 'read_session_file',
   'task_get', 'task_list', 'list_drive_watches', 'list_infra_blockers', 'list_batch_trains',
   'get_model_roles', 'get_chat_autonomy', 'list_pending_confirmations', 'list_instances',
-  'get_session_diff', 'resolve_id', 'get_chat_webhook', 'get_decision_gate_status',
+  'get_session_diff', 'resolve_id', 'get_chat_webhook',
   'memory_rebuild_status', 'topology_check', 'get_platform_network_info', 'telegram_connect_link',
   // Google Workspace reads (gmail_get_attachment excluded: saveTo:'file' writes GeneratedFile)
   'gmail_search', 'gmail_get_message', 'gmail_get_message_html',

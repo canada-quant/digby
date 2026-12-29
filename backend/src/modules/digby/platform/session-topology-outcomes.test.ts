@@ -36,17 +36,10 @@ const mockPrisma: any = {
   activity: { findMany: jest.fn(async () => []) },
 };
 const mockRecordLoopMetric = jest.fn();
-const mockRecordDecisionOutcome = jest.fn();
 const mockArchiveChat = jest.fn((..._a: any[]): Promise<any> => Promise.resolve({ id: 'x', archived: true }));
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('./loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a), LOOP_METRIC_KINDS: { SESSION_TOPOLOGY: 'session_topology', SESSION_TOPOLOGY_OUTCOME: 'session_topology_outcome', SCHEDULE_BUSY_SKIP: 'schedule_busy_skip', CONTEXT_COMPACTION: 'context_compaction', LANE_RETIRED: 'lane_retired' } }));
-jest.mock('./decision-gate', () => ({
-  __esModule: true,
-  recordDecisionOutcome: (...a: any[]) => mockRecordDecisionOutcome(...a),
-  reconstructDecision: (s: any) => (s && s.id ? { ...s, ms: 0 } : null),
-  decide: jest.fn(), decisionMode: jest.fn(() => 'shadow'), decisionThreshold: (_p: string, f: number) => f, stashDecision: jest.fn(),
-}));
 jest.mock('./platform.service', () => ({ __esModule: true, archiveChat: (...a: any[]) => mockArchiveChat(...a) }));
 jest.mock('../coding/plan.service', () => ({ __esModule: true, getPlan: jest.fn(async () => null) }));
 // The acting scan's hand-off: a pass-through spy over the REAL lane-retire (so the wiring and the archive path are both pinned).
@@ -137,11 +130,9 @@ describe('runSessionTopologyOutcomesOnce', () => {
   const decidedAt = new Date(NOW.getTime() - 30 * H);
   const row = (id: string, meta: Record<string, unknown>) => ({ id, sessionId: 'sup-1', meta, createdAt: decidedAt });
 
-  const stash = { id: 'dec-1', purpose: 'session_topology', mode: 'shadow', backend: 'jev', answers: { placement: { type: 'choice', choice: 'spawn', probabilities: {}, confidence: 0.9 } } };
-
-  it('labels a spawn row from the spawned lane (TTFR from the FIRST RUN START, runs, PR, duplicate) — one outcome row + a gate outcome when a stash rode the decision; already-labelled rows are skipped', async () => {
+  it('labels a spawn row from the spawned lane (TTFR from the FIRST RUN START, runs, PR, duplicate); already-labelled rows are skipped', async () => {
     mockPrisma.loopMetric.findMany
-      .mockResolvedValueOnce([row('m1', { verdict: 'spawn', rule: 'R7', source: 'gate', goalId: 'goal-1', projectId: 'proj-1', spawnedChatId: 'child-1', stash }), row('m2', { verdict: 'spawn', rule: 'R2' })])
+      .mockResolvedValueOnce([row('m1', { verdict: 'spawn', rule: 'R7', source: 'rule', goalId: 'goal-1', projectId: 'proj-1', spawnedChatId: 'child-1' }), row('m2', { verdict: 'spawn', rule: 'R2' })])
       .mockResolvedValueOnce([{ meta: { decisionKey: 'm2' } }]);
     mockPrisma.crossModelChat.findUnique.mockResolvedValue({ createdAt: decidedAt });
     // the lane was provisioned at decidedAt but its first run started 5 min later — TTFR counts from the run start (fixer 2026-09-27)
@@ -151,36 +142,33 @@ describe('runSessionTopologyOutcomesOnce', () => {
     mockPrisma.runToolReceipt.count.mockResolvedValue(1);
     mockPrisma.crossModelChat.count.mockResolvedValue(0);
     const summary = await runSessionTopologyOutcomesOnce(NOW);
-    expect(summary).toMatch(/1 labelled \(1 gate rows\), 0 deferred of 2 candidates/);
+    expect(summary).toMatch(/1 labelled, 0 deferred of 2 candidates/);
     expect(mockRecordLoopMetric).toHaveBeenCalledTimes(1);
     expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'session_topology_outcome', meta: expect.objectContaining({ decisionKey: 'm1', verdict: 'spawn', ttfrSec: 120, runs: 3, hasPr: true, oneRunNoPr: false, duplicateSpawned24h: false, correct: true, actual: 'spawn' }) }));
-    expect(mockRecordDecisionOutcome).toHaveBeenCalledWith(expect.objectContaining({ id: 'dec-1' }), 'session_topology', expect.objectContaining({ question: 'placement', actual: 'spawn', acted: true }));
     // the receipt search starts at the run start, not chat creation
     expect(mockPrisma.runToolReceipt.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ chatId: 'child-1', createdAt: { gte: new Date(decidedAt.getTime() + 300_000) } }) }));
   });
 
-  it('fixer 2026-09-27: a single mid-work run (no PR, < 48 h) DEFERS the spawn row; at ≥ 48 h one-run-no-PR is wrong with actual UNKNOWN and NO gate outcome; a duplicate owner labels "reuse" at once', async () => {
+  it('fixer 2026-09-27: a single mid-work run (no PR, < 48 h) DEFERS the spawn row; at ≥ 48 h one-run-no-PR is wrong with actual UNKNOWN; a duplicate owner labels "reuse" at once', async () => {
     // 30 h old, one run, no PR ⇒ deferred
-    mockPrisma.loopMetric.findMany.mockResolvedValueOnce([row('m5', { verdict: 'spawn', rule: 'R2', spawnedChatId: 'child-5', stash })]).mockResolvedValueOnce([]);
+    mockPrisma.loopMetric.findMany.mockResolvedValueOnce([row('m5', { verdict: 'spawn', rule: 'R2', spawnedChatId: 'child-5' })]).mockResolvedValueOnce([]);
     mockPrisma.crossModelChat.findUnique.mockResolvedValue({ createdAt: decidedAt });
     mockPrisma.agentRun.count.mockResolvedValue(1);
-    expect(await runSessionTopologyOutcomesOnce(NOW)).toMatch(/0 labelled \(0 gate rows\), 1 deferred/);
+    expect(await runSessionTopologyOutcomesOnce(NOW)).toMatch(/0 labelled, 1 deferred/);
     expect(mockRecordLoopMetric).not.toHaveBeenCalled();
-    // 80 h old, one run, no PR ⇒ measured wrong, actual null, the gate learns nothing
+    // 80 h old, one run, no PR ⇒ measured wrong, actual null
     const old = new Date(NOW.getTime() - 80 * H);
-    mockPrisma.loopMetric.findMany.mockResolvedValueOnce([{ id: 'm6', sessionId: 'sup-1', meta: { verdict: 'spawn', rule: 'R2', spawnedChatId: 'child-6', stash }, createdAt: old }]).mockResolvedValueOnce([]);
+    mockPrisma.loopMetric.findMany.mockResolvedValueOnce([{ id: 'm6', sessionId: 'sup-1', meta: { verdict: 'spawn', rule: 'R2', spawnedChatId: 'child-6' }, createdAt: old }]).mockResolvedValueOnce([]);
     mockPrisma.crossModelChat.findUnique.mockResolvedValue({ createdAt: old });
-    expect(await runSessionTopologyOutcomesOnce(NOW)).toMatch(/1 labelled \(0 gate rows\)/);
+    expect(await runSessionTopologyOutcomesOnce(NOW)).toMatch(/1 labelled, 0 deferred/);
     expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ decisionKey: 'm6', oneRunNoPr: true, correct: false, actual: null }) }));
-    expect(mockRecordDecisionOutcome).not.toHaveBeenCalled();
     // a duplicate lane for the goal inside 24 h ⇒ "reuse" even while the run is young
     jest.clearAllMocks();
-    mockPrisma.loopMetric.findMany.mockResolvedValueOnce([row('m7', { verdict: 'spawn', rule: 'R2', goalId: 'goal-1', projectId: 'proj-1', spawnedChatId: 'child-7', stash })]).mockResolvedValueOnce([]);
+    mockPrisma.loopMetric.findMany.mockResolvedValueOnce([row('m7', { verdict: 'spawn', rule: 'R2', goalId: 'goal-1', projectId: 'proj-1', spawnedChatId: 'child-7' })]).mockResolvedValueOnce([]);
     mockPrisma.crossModelChat.findUnique.mockResolvedValue({ createdAt: decidedAt });
     mockPrisma.crossModelChat.count.mockResolvedValue(1);
-    expect(await runSessionTopologyOutcomesOnce(NOW)).toMatch(/1 labelled \(1 gate rows\)/);
+    expect(await runSessionTopologyOutcomesOnce(NOW)).toMatch(/1 labelled, 0 deferred/);
     expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ decisionKey: 'm7', duplicateSpawned24h: true, correct: false, actual: 'reuse' }) }));
-    expect(mockRecordDecisionOutcome).toHaveBeenCalledWith(expect.objectContaining({ id: 'dec-1' }), 'session_topology', expect.objectContaining({ actual: 'reuse' }));
   });
 
   it('fixer 2026-09-27: schedule rows are labelled — observe-only spawn judged by the lane\'s PR work; a refused watch by the armed schedule + no re-spawn for the same goal text', async () => {
@@ -204,7 +192,6 @@ describe('runSessionTopologyOutcomesOnce', () => {
     mockPrisma.crossModelChat.findMany.mockResolvedValue([{ title: 'Rewrite the Telegram webhook retry queue' }]);
     await runSessionTopologyOutcomesOnce(NOW);
     expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ decisionKey: 's3', scheduleArmed: true, watchLaneSpawned24h: false, correct: true, actual: 'schedule' }) }));
-    expect(mockRecordDecisionOutcome).not.toHaveBeenCalled();
   });
 
   it('reuse: the target lane\'s first receipt inside 24 h; a duplicate lane for the goal flips it wrong; retire is deferred until 72 h have passed', async () => {
@@ -214,9 +201,8 @@ describe('runSessionTopologyOutcomesOnce', () => {
     mockPrisma.runToolReceipt.findFirst.mockResolvedValue({ createdAt: new Date(decidedAt.getTime() + 5 * H) });
     mockPrisma.crossModelChat.count.mockResolvedValue(1);
     const summary = await runSessionTopologyOutcomesOnce(NOW);
-    expect(summary).toMatch(/1 labelled \(0 gate rows\), 1 deferred/);
+    expect(summary).toMatch(/1 labelled, 1 deferred/);
     expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ verdict: 'reuse', targetReceiptInWindow: true, duplicateSpawned24h: true, correct: false, actual: 'spawn' }) }));
-    expect(mockRecordDecisionOutcome).not.toHaveBeenCalled();
   });
 
   it('retire after 72 h: a message on the lane = reactivated (wrong); kill switches silence the pass; a thrown read never throws', async () => {

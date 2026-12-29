@@ -27,7 +27,7 @@ vi.mock('@/lib/api-client', () => ({
 import {
   ENDPOINT_DIALOG_CONTENT_CLASS, MODEL_ROW_CLASS, MODEL_CHIPS_CLASS, LEGEND_CLASS,
   ModelFlagChips, ModelLimitControls, DetectReportTable, EndpointDialogLegend,
-  withManualFlag, mergeDetectedEntry, isDecisionModelReport,
+  withManualFlag, mergeDetectedEntry,
 } from './ModelEndpointsSection';
 import {
   isChatCapableModel, modelKindOf, heuristicModelKind, looksNonChatModelId, detectedModelKind,
@@ -68,8 +68,6 @@ const chips = [
   { key: 'image', label: 'image', on: false, flip: () => {}, title: 'Image generation' },
   { key: 'matryoshka', label: 'MRL', on: false, flip: () => {}, title: 'MRL' },
   { key: 'no-think', label: 'no-think', on: false, flip: () => {}, title: 'no-think' },
-  { key: 'typed-decisions', label: 'typed decisions', on: false, flip: () => {}, title: 'typed decisions' },
-  { key: 'calibrated', label: 'calibrated', on: false, flip: () => {}, title: 'calibrated' },
 ];
 
 const longModel: EndpointModel = {
@@ -110,7 +108,7 @@ describe('5. edit-endpoint dialog — no horizontal overflow at 1280 px and 400 
     expect(chipsHtml).toContain('flex-wrap');
     expect(chipsHtml).not.toContain('whitespace-nowrap');
     expect(fixedPxWidths(chipsHtml).filter(px => px >= 400)).toEqual([]);
-    for (const label of ['vision', 'image', 'MRL', 'no-think', 'typed decisions', 'calibrated']) expect(chipsHtml).toContain(`>${label}`);
+    for (const label of ['vision', 'image', 'MRL', 'no-think']) expect(chipsHtml).toContain(`>${label}`);
     expect(chipsHtml).not.toContain('>coding<');
     expect(chipsHtml).toContain('vision*'); // a manual flag is marked
     const limitsHtml = renderToStaticMarkup(createElement(ModelLimitControls, { m: longModel, onChange: () => {} }));
@@ -139,9 +137,11 @@ describe('5. edit-endpoint dialog — no horizontal overflow at 1280 px and 400 
     expect(fixedPxWidths(dialog).filter(px => px >= 400)).toEqual([]);
   });
 
-  it('the Server type select round-trips all three shapes (the old handler folded systemone_chat back to openai_chat)', () => {
-    expect(SECTION).toContain("providerShape: e.target.value === 'systemone' ? 'systemone' : e.target.value === 'systemone_chat' ? 'systemone_chat' : 'openai_chat'");
-    expect(SECTION).not.toContain("providerShape: e.target.value === 'systemone' ? 'systemone' : 'openai_chat' })");
+  it('exposes only OpenAI-compatible endpoints with no retired provider-shape or calibration controls', () => {
+    expect(SECTION).toContain("providerShape: 'openai_chat'");
+    expect(SECTION).not.toContain('id="me-shape"');
+    expect(SECTION).not.toContain('calibrated');
+    expect(SECTION).not.toContain('toggle-decision-options');
   });
 });
 
@@ -199,30 +199,6 @@ describe('6. Detect capabilities', () => {
     expect(closed).toContain('4 capability result(s)');
   });
 
-  // 2026-09-28 (owner: "when I try and test laya endpoint in endpoint ui it errors"): a typed-decision
-  // model's report carries ONE 'decision' row (the Verify probe) and the table says the chat
-  // capabilities are not applicable — never a chat-stream 500 rendered as an error.
-  it('DetectReportTable on a typed-decision model renders the not-applicable note + the decision row', () => {
-    const report: DetectedModelReport = {
-      id: 'exampleaccel-laya', detectedAt: '2026-09-28T12:00:00.000Z',
-      changed: ['kind=decision'],
-      entry: { id: 'exampleaccel-laya', decision: 'systemone_chat', kind: 'decision' },
-      results: [
-        { capability: 'decision', ok: true, value: true, evidence: 'typed-decision model — one noul + choice via POST /chat/completions (questions map) → answers envelope parsed: typed decision OK; chat capabilities not applicable', latencyMs: 300, at: '2026-09-28T12:00:01.000Z' },
-      ],
-    };
-    const html = renderToStaticMarkup(createElement(DetectReportTable, { report, open: true, onToggle: () => {} }));
-    expect(html).toContain('data-testid="detect-decision-note"');
-    expect(html).toContain('Typed-decision model — chat capabilities not applicable');
-    expect(html).toContain('Typed decision (the Verify probe)');
-    expect(html).toContain('>yes<');
-    expect(html).not.toContain('Chat streaming');
-    expect(isDecisionModelReport(report)).toBe(true);
-    expect(isDecisionModelReport({ results: [{ capability: 'chat_stream', ok: true, value: 'json', evidence: '', latencyMs: 1, at: '' }] })).toBe(false);
-    expect(API).toContain("| 'decision';");
-    expect(API).toContain("decision: 'Typed decision (the Verify probe)'");
-  });
-
   it('a manual flag toggle is remembered in manualFlags, and a detection merge never overwrites a manual field', () => {
     const m: EndpointModel = { id: 'x', vision: true };
     expect(withManualFlag(m, 'vision').manualFlags).toEqual(['vision']);
@@ -252,13 +228,13 @@ describe('6. Detect capabilities', () => {
     expect(legend).not.toContain('ENDPOINT_CAPABILITY_DETECT_DISABLED');
     // the pins the roles test keeps for the older flags still hold
     expect(legend).toContain('image = generates pictures via an OpenAI-shaped /images/generations route');
-    expect(legend).toContain('calibrated = a DECISION backend whose probabilities you assert are calibrated');
-    expect(legend).toContain('typed decisions = a DECISION model behind an OpenAI-compatible proxy');
+    expect(legend).not.toContain('calibrated =');
+    expect(legend).not.toContain('typed decisions =');
   });
 });
 
 describe('7. `coding` is retired as a model flag — chat-capable pickers + the seat latched badge', () => {
-  it('modelKindOf / isChatCapableModel mirror the backend: explicit kind > legacy coding > image/decision flags > detection > id heuristic > chat', () => {
+  it('modelKindOf / isChatCapableModel mirror the backend: explicit kind > legacy coding > image/video flags > detection > id heuristic > chat', () => {
     expect(modelKindOf({ id: 'api-openai-gpt-6-astra' })).toBe('chat');
     expect(isChatCapableModel({ id: 'api-anthropic-claude-fable-5-1' })).toBe(true);
     expect(modelKindOf({ id: 'Qwen/Qwen3-Embedding-8B' })).toBe('embeddings');
@@ -266,13 +242,11 @@ describe('7. `coding` is retired as a model flag — chat-capable pickers + the 
     expect(modelKindOf({ id: 'whisper-large-v3' })).toBe('asr');
     expect(modelKindOf({ id: 'qwen3-tts-flash' })).toBe('tts');
     expect(modelKindOf({ id: 'stable-diffusion-xl' })).toBe('image');
-    expect(modelKindOf({ id: 'exampleaccel-laya' })).toBe('decision');
     expect(isChatCapableModel({ id: 'Qwen/Qwen3-Embedding-8B' })).toBe(false);
     expect(isChatCapableModel({ id: 'Qwen/Qwen3-Embedding-8B', coding: true })).toBe(true);        // legacy flag asserts chat
     expect(isChatCapableModel({ id: 'bge-reranker-v2-m3', kind: 'chat' })).toBe(true);             // explicit kind wins
     expect(isChatCapableModel({ id: 'gpt-4o', kind: 'embeddings' })).toBe(false);
     expect(modelKindOf({ id: 'foo', image: true })).toBe('image');
-    expect(modelKindOf({ id: 'foo', decision: 'systemone_chat' })).toBe('decision');
     expect(modelKindOf({ id: 'foo', capabilities: { detectedAt: 'x', results: [{ capability: 'embeddings', ok: true, value: 4096, evidence: '', latencyMs: 0, at: 'x' }] } })).toBe('embeddings');
     expect(modelKindOf({ id: 'mystery', capabilities: { detectedAt: 'x', results: [{ capability: 'tool_calling', ok: true, value: true, evidence: '', latencyMs: 0, at: 'x' }] } })).toBe('chat');
     expect(detectedModelKind(undefined)).toBeNull();
@@ -284,7 +258,7 @@ describe('7. `coding` is retired as a model flag — chat-capable pickers + the 
 
   it('every seat / coding picker filters by chat capability, not the legacy flag; the dialog has no coding toggle; the type keeps `coding` as a deprecated alias', () => {
     expect(ROLES).toContain('chatCapable: isChatCapableModel(m), image: m.image === true');
-    expect(ROLES).toContain('const options = nonChat || decisionSeat ? registryOptions : registryOptions.filter(o => o.chatCapable);');
+    expect(ROLES).toContain('const options = nonChat ? registryOptions : registryOptions.filter(o => o.chatCapable);');
     expect(ROLES).not.toContain('registryOptions.filter(o => o.coding)');
     expect(CODING_TAB).toContain('e.models.filter(m => isChatCapableModel(m)).map(m => ({');
     expect(SESSION_VIEW).toContain('e.models.filter(m => isChatCapableModel(m)).map(m => ({');
@@ -312,8 +286,8 @@ describe('7. `coding` is retired as a model flag — chat-capable pickers + the 
   });
 });
 
-describe('8. ticket 2df5ed65 — the endpoint Test result renders the healthy typed-decision shape note, never a bare "failed"', () => {
-  it('a healthy verdict that carries a detail (the typed-decision shape note) is rendered inline after the Connected line and in the toast', () => {
+describe('8. ticket 2df5ed65 — the endpoint Test result renders optional healthy probe detail inline and in the toast', () => {
+  it('a healthy verdict that carries a detail is rendered inline after the Connected line and in the toast', () => {
     // The result line: the detail span renders when ok && test.detail.
     expect(SECTION).toContain('{test.ok && test.detail && (');
     expect(SECTION).toContain('<span className="text-[11px] text-muted-foreground break-all"> — {test.detail}</span>');
@@ -330,12 +304,7 @@ describe('8. ticket 2df5ed65 — the endpoint Test result renders the healthy ty
     expect(m![0]).toContain("completionAuth?: 'ok' | 'failed';");
   });
 
-  it('the Test button tooltip tells the admin typed-decision models are probed with a typed decision (the old text said only the Verify button does)', () => {
-    // The old gap text: "A model flagged [typed decisions] is probed with a typed decision by its own Verify button and by Model roles → Decision gate → Test."
-    expect(SECTION).not.toContain('by its own Verify button and by Model roles');
-    expect(SECTION).toContain('Typed-decision models — flagged [typed decisions], kind "decision", or a Laya decision id — are probed with a typed decision here too');
-    expect(SECTION).toContain('re-probed with the decision shape');
-    // Operator-facing copy hygiene: never surface scrubbed fixture hostnames/ids or internal ticket hashes in visible UI copy.
+  it('keeps visible UI copy free of internal fixture strings and ticket hashes', () => {
     for (const forbidden of ['llm.example.test', 'exampleaccel-laya', 'exampleorg-litellm']) {
       expect(SECTION).not.toContain(forbidden);
     }
@@ -396,21 +365,16 @@ describe('9. ticket 780cd7a4 — Sync model list (saved card)', () => {
 // shipped 120 s custom-leg cap) ────────────────────────────────────────────────
 describe('10. ticket 04c8ffd1 — per-model image timeout input', () => {
   it('an [image]-flagged model row renders the timeout input (label + placeholder + clamp hint); a non-image model never renders it', () => {
-    // The input rides the model row right after the max-state-chars control,
-    // shown ONLY when the entry is flagged [image] — the same conditional-input
-    // idiom maxStateChars uses.
+    // The input rides the model row shown ONLY when the entry is flagged [image].
     expect(SECTION).toContain("patchModel(idx, m => withManualFlag({ ...m, imageTimeoutMs: positiveIntOrUndefined(raw) }, 'imageTimeoutMs'));");
     expect(SECTION).toContain('{m.image === true && (');
     expect(SECTION).toContain('image timeout (ms)');
     expect(SECTION).toContain('placeholder="120000"');
     expect(SECTION).toContain('aria-label={`${m.id} image timeout ms`}');
     expect(SECTION).toContain('min={30000}');
-    // The other conditional inputs stay keyed to their own flags — the image
-    // timeout input is gated ONLY on [image] (never the provider shape).
+    // The image timeout input is gated ONLY on [image].
     const gatedOnImage = SECTION.slice(SECTION.indexOf('{m.image === true && ('), SECTION.indexOf('aria-label={`${m.id} image timeout ms`}'));
     expect(gatedOnImage).not.toContain('providerShape');
-    // A non-image model never renders it: the render predicate is image === true.
-    expect(SECTION).not.toContain('{m.maxStateChars !== undefined && (\n');
   });
 
   it('typing patches the entry imageTimeoutMs through the manual-flag path (a re-detect never overwrites it) and the api type carries the field', () => {
@@ -496,10 +460,8 @@ describe('11. ticket 521417cc — the [edits] chip (native /images/edits capabil
     expect(flagFields![0]).not.toContain('edits');
   });
 
-  it('hides decision-model chips and collapses the field guide legend by default on standard chat endpoints', () => {
-    expect(SECTION).toContain('const [showDecisionOptions, setShowDecisionOptions] = useState(false);');
+  it('collapses the field guide legend by default on endpoints', () => {
     expect(SECTION).toContain('const [legendOpen, setLegendOpen] = useState(false);');
-    expect(SECTION).toContain('data-testid="toggle-decision-options"');
     expect(SECTION).toContain('data-testid="toggle-endpoint-legend"');
     expect(SECTION).toContain('{legendOpen && <EndpointDialogLegend />}');
   });

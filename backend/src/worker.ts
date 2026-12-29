@@ -55,16 +55,11 @@ import { processTagMeta } from './modules/digby/platform/process-tag';
 import { EVENT_WATCH_RENEW_JOB_ID, EVENT_WATCH_RENEW_INTERVAL_SEC } from './modules/digby/push-triggers/event-watch.service';
 import { AMBIENT_WATCH_CRON_JOB_ID, AMBIENT_WATCH_CRON_INTERVAL_SEC } from './modules/digby/proactive/account-watch.service';
 import { startWorkerSlotPublisher } from './modules/digby/coding/worker-slots';
-import { READINESS_JOB_ID as DECISION_GATE_READINESS_JOB_ID, readinessIntervalSec as decisionGateReadinessIntervalSec } from './modules/digby/platform/decision-gate-readiness';
 import { LIVE_CHAT_AUDIT_JOB_ID, LIVE_CHAT_AUDIT_INTERVAL_SEC } from './modules/digby/platform/live-chat-audit';
-import { WINDOW_CLOSER_JOB_ID as COMPUTE_POLICY_WINDOW_CLOSER_JOB_ID, WINDOW_CLOSER_INTERVAL_SEC as COMPUTE_POLICY_WINDOW_CLOSER_INTERVAL_SEC } from './modules/digby/platform/compute-policy-window-closer';
 import { SESSION_TOPOLOGY_OUTCOMES_JOB_ID, SESSION_TOPOLOGY_OUTCOMES_INTERVAL_SEC } from './modules/digby/platform/session-topology-outcomes';
 import { TODO_ASSIGNEE_AUDIT_JOB_ID, TODO_ASSIGNEE_AUDIT_INTERVAL_SEC } from './modules/digby/platform/todo-assignee-audit';
 import { INTERVENTION_OUTCOMES_JOB_ID, INTERVENTION_OUTCOMES_INTERVAL_SEC } from './modules/digby/platform/intervention-outcomes';
-import { ROLLOUT_JOB_ID as DECISION_GATE_ROLLOUT_JOB_ID, rolloutIntervalSec as decisionGateRolloutIntervalSec } from './modules/digby/platform/decision-gate-rollout';
 import { DELEGATION_RECONCILE_JOB_ID, DELEGATION_RECONCILE_INTERVAL_SEC } from './modules/digby/platform/delegation-tasks-reconcile';
-import { primeDecisionModesOnce } from './modules/digby/platform/decision-gate';
-import { refreshDecisionBackends } from './modules/digby/platform/decision-gate-backends';
 import { finishWorkerShutdown } from './modules/digby/coding/worker-shutdown';
 import { runWithTelemetryRun } from './utils/run-telemetry-context';
 import { traceRun } from './utils/telemetry/telemetry';
@@ -220,16 +215,10 @@ export function codingRunTelemetryIdDisabled(): boolean {
  *                              per fingerprint per ISO week and wakes the
  *                              Fleet Supervisor; DB+Redis-only — ticket
  *                              8a66441e)
- *   decision-gate-readiness 21600 s (platform/decision-gate-readiness.job: the
- *                              E1 flip-readiness report + stamp + one
- *                              decision_gate_readiness row per purpose;
- *                              DECISION_GATE_READINESS_INTERVAL_MIN; DB-only)
  */
 const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // (news-prefetch 900 s was retired on 2026-12-11 — users request news updates
   // or custom scheduled briefings directly on any chat.)
-  // compute_policy window closer (audit 2026-09-26, H1): the `escalated:false` negative 30 min after an untapped answer.
-  { id: COMPUTE_POLICY_WINDOW_CLOSER_JOB_ID, intervalSec: COMPUTE_POLICY_WINDOW_CLOSER_INTERVAL_SEC },
   // session-topology-outcomes (2026-09-27): the +24 h label of every placement decision + the observe-only R6 retire scan.
   { id: SESSION_TOPOLOGY_OUTCOMES_JOB_ID, intervalSec: SESSION_TOPOLOGY_OUTCOMES_INTERVAL_SEC },
   // todo-assignee-audit (TD-1, Cluster 5, 2026-11-03): the observe-only scan of
@@ -326,25 +315,6 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // a fallback for missed push pings. Zero model spend — the pull runs no
   // model; only real changes fire wakes. Kill switch DRIVE_WATCH_RENEW_DISABLED=1.
   { id: 'drive-watch-renew', intervalSec: 86400 },
-  // Decision-gate flip-readiness (E1 in-process, 2026-09-25): the E1 ruler
-  // used to be a CLI the prod image could not run (no scripts/, no tsx). The
-  // job recomputes the readiness report over the last DECISION_GATE_READINESS_
-  // WINDOW_DAYS of decision_gate rows, stamps every purpose READY / NOT READY
-  // (the E12 admission read) + stores the report the admin GET returns +
-  // records one decision_gate_readiness row per purpose. Cadence
-  // DECISION_GATE_READINESS_INTERVAL_MIN (default 360 → 21600 s); kill switch
-  // DECISION_GATE_READINESS_JOB_DISABLED=1. DB-only (Postgres-leased, so ONE
-  // worker runs a firing fleet-wide; the web boxes never run the cron loop)
-  // — NOT volume-bound, so the 0-slot cron-only box A may claim it.
-  { id: DECISION_GATE_READINESS_JOB_ID, intervalSec: decisionGateReadinessIntervalSec() },
-  // decision-gate-rollout (rollout self-governance, 2026-09-27): the progressive
-  // act-flip automaton — after each readiness firing, flips TIER-1 purposes with
-  // a fresh MEASURED READY stamp to act through the admin PUT's own admission,
-  // parks a purpose auto-demoted twice in 7 d, files ONE owner question per
-  // ready tier-2/3 purpose. SystemSetting decision_gate_auto_rollout (default
-  // ON); DECISION_GATE_AUTO_ROLLOUT_DRY_RUN=1; kill switch
-  // DECISION_GATE_ROLLOUT_JOB_DISABLED=1. DB-only — NOT volume-bound.
-  { id: DECISION_GATE_ROLLOUT_JOB_ID, intervalSec: decisionGateRolloutIntervalSec() },
   // user-mcp-health (ticket e294f9a4, 2026-10-06): re-probes every enabled
   // USER-ADDED MCP server whose nextCheckAt is due (healthy every 30 min, a
   // failing one on a 5 min → 6 h backoff), records degraded / unhealthy /
@@ -625,11 +595,6 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runLiveChatAuditOnce } = await import('./modules/digby/platform/live-chat-audit');
       return runLiveChatAuditOnce();
     },
-    [COMPUTE_POLICY_WINDOW_CLOSER_JOB_ID]: async () => {
-      // Audit 2026-09-26 (H1): the compute_policy window-closed NEGATIVE — kill switch inside.
-      const { runComputePolicyWindowCloserOnce } = await import('./modules/digby/platform/compute-policy-window-closer');
-      return runComputePolicyWindowCloserOnce();
-    },
     [SESSION_TOPOLOGY_OUTCOMES_JOB_ID]: async () => {
       // Session topology (2026-09-27): +24 h placement labels + the observe-only R6 retire scan — kill switches inside.
       const { runSessionTopologyOutcomesOnce, runSessionTopologyRetireScanOnce } = await import('./modules/digby/platform/session-topology-outcomes');
@@ -648,12 +613,6 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runInterventionOutcomesOnce } = await import('./modules/digby/platform/intervention-outcomes');
       return runInterventionOutcomesOnce();
     },
-    [DECISION_GATE_READINESS_JOB_ID]: async () => {
-      if (process.env.DECISION_GATE_READINESS_JOB_DISABLED === '1') return; // kill-switch (MEMORY_DREAM_DISABLED pattern; the job re-checks it too)
-      const { runDecisionGateReadinessOnce } = await import('./modules/digby/platform/decision-gate-readiness.job');
-      // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus (session-history-sync pattern).
-      return runDecisionGateReadinessOnce();
-    },
     'user-mcp-health': async () => {
       if (process.env.USER_MCP_DISABLED === '1' || process.env.USER_MCP_HEALTH_DISABLED === '1') return; // kill-switches (the sweep re-checks USER_MCP_DISABLED too)
       const { runUserMcpHealthSweepOnce } = await import('./modules/digby/user-mcp/user-mcp.service');
@@ -664,12 +623,6 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runVisitorAnalyticsMaintenanceOnce } = await import('./modules/digby/visitors/visitor-analytics.service');
       // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
       return runVisitorAnalyticsMaintenanceOnce();
-    },
-    [DECISION_GATE_ROLLOUT_JOB_ID]: async () => {
-      if (process.env.DECISION_GATE_ROLLOUT_JOB_DISABLED === '1') return; // kill-switch (MEMORY_DREAM_DISABLED pattern; the job re-checks it too)
-      const { runDecisionGateRolloutOnce } = await import('./modules/digby/platform/decision-gate-rollout');
-      // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
-      return runDecisionGateRolloutOnce();
     },
     [DELEGATION_RECONCILE_JOB_ID]: async () => {
       // build 2026-10-08 D: the SHADOW delegation ledger + tool-intent journal readout — kill switches inside.
@@ -836,12 +789,6 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
   const cronJobs = concurrency === 0
     ? CRON_JOBS.filter(j => !VOLUME_BOUND_CRON_JOBS.has(j.id))
     : CRON_JOBS;
-  // Decision-gate caches primed at boot (audit 2026-09-26 gate-runtime-1: a
-  // fresh worker's first asks fell to the env default mode — a store 'off'
-  // purpose leaked one shadow call per container). decide() itself awaits the
-  // same deduped prime, so the first ask never runs ahead of it; bounded +
-  // fail-open (env chain) inside.
-  void Promise.allSettled([primeDecisionModesOnce(), refreshDecisionBackends()]);
   const cronRegistration = Promise.all(
     cronJobs.map(j => registerCronJob(j.id, j.intervalSec)),
   ).then(

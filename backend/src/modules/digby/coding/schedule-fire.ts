@@ -9,9 +9,7 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
-import { type DecisionStash } from '../platform/decision-gate';
 import { classifySweepPrompt, rebuildSweepPromptDoctrine } from '../platform/sweep-doctrine-rebuild';
-import { formatDeltaLastRunOutcome } from './delta-last-run-outcome';
 // wake-cadence (2026-09-27 tt-rd audit): steer dedupe + delta header, adaptive
 // cadence stretch, stock-sweep floor + backoff, [SCHEDULE STATE] renewal
 // clause, prompt lint, busy re-arm backoff — pure leaf, every piece kill-switched.
@@ -204,41 +202,7 @@ export function allCompleteBoardNotice(opts: { at: Date; unchanged: boolean; ste
   return `${ALL_COMPLETE_BOARD_MARKER} — harness-verified at fire time ${opts.at.toISOString()}] Your plan board (${opts.steps} step(s)) is 100% complete (no blocked step)${opts.unchanged ? ' and nothing on it changed since the last firing' : ''}. Either (a) pull the NEXT queued item (todo_list) and write a NEW plan for it, or (b) answer in ONE line and stop. Do not re-audit, re-probe or re-fold the completed board — the harness ran its one audit when the board was finished.`;
 }
 
-/** The previous delta-gated firing's labelled outcome for this lane (formatDeltaLastRunOutcome — pure leaf
- *  `delta-last-run-outcome.ts`); null on any failure. Never throws. */
-export async function deltaMaterialLastRunOutcome(
-  s: { sessionId: string; lastStatus?: string | null; lastFiredAt?: Date | null },
-  now: Date,
-): Promise<string | null> {
-  try {
-    const prev = await prisma.loopMetric.findFirst({
-      where: {
-        sessionId: s.sessionId,
-        kind: LOOP_METRIC_KINDS.DECISION_GATE,
-        AND: [
-          { meta: { path: ['purpose'], equals: 'delta_material' } },
-          { meta: { path: ['phase'], equals: 'outcome' } },
-        ],
-      },
-      orderBy: { createdAt: 'desc' },
-      select: { createdAt: true, meta: true },
-    });
-    return formatDeltaLastRunOutcome(prev ?? null, s, now);
-  } catch (err: any) {
-    logger.debug(`coding schedule: last-run outcome lookup failed for ${s.sessionId} (field omitted): ${err?.message ?? err}`);
-    return null;
-  }
-}
-
 /**
- * s.decision (WI-C, 2026-09-25): a shadow decision-gate stash (wake_triage from
- * hooks.service, delta_material from fireDue) that rides the STARTED run —
- * RunInput.decision on the coding path, ChatAgentRunArgs.decision on the plain
- * path — so the finalize can label its outcome. `decisionDeferred: true` in the
- * result means a run now carries it; every other result (busy, steer into an
- * active run, plain-chat queue-behind-busy) leaves it with the caller, who
- * closes the decision row unlabelled. Never changes what fires.
- *
  * s.childResult (ticket 56d6b204): set ONLY by hooks.service when the wake is
  * a child→parent RESULT hook delivery (isChildResultTemplate — the auto-wired
  * sub-session verdict path). Threads into BOTH delivery branches so the
@@ -258,7 +222,7 @@ export async function deltaMaterialLastRunOutcome(
  * ask on the wake's real reply and stamp the reply row metadata.ownerAskReply.
  */
 export async function fireScheduleTarget(s: {
-  id: string; sessionId: string; prompt: string; origin?: 'schedule' | 'hook'; decision?: DecisionStash | null; childResult?: boolean;
+  id: string; sessionId: string; prompt: string; origin?: 'schedule' | 'hook'; childResult?: boolean;
   /** wake-cadence-2: the stretch this firing's claim just wrote (rendered on [SCHEDULE STATE]). */
   cadenceStretch?: CadenceStretch | null;
   /** todo 27c215d6: the block-streak backoff this firing's claim just wrote (rendered on [SCHEDULE STATE]). */
@@ -275,7 +239,7 @@ export async function fireScheduleTarget(s: {
   deltaDiffSnippet?: string;
   dispatchSurface?: 'owner_answer';
 }): Promise<{
-  started: boolean; reason?: string; queued?: boolean; steered?: boolean; decisionDeferred?: boolean;
+  started: boolean; reason?: string; queued?: boolean; steered?: boolean;
   /** ALLCOMPLETE-CHARTER-TERMINATION: an idle skip's stretched next firing (the sweep writes it). */
   nextRunAt?: Date;
   /** ALLCOMPLETE-CHARTER-TERMINATION: why a 'charter_done' pause applies (the charter verdict). */
@@ -862,9 +826,6 @@ export async function fireScheduleTarget(s: {
       // (synthetic hook-* ids, no row read) never take this path. A
       // recurring-like one-shot CHAIN link (finding B1) keeps the re-arm too.
       ...(origin === 'schedule' && scheduleRow?.kind === 'once' && !s.onceChainRecurringLike ? { queueBehindBusy: true } : {}),
-      // WI-C: the decision stash rides RunInput.decision (inline start AND the
-      // queue-behind-busy row carry the same built input).
-      ...(s.decision ? { decision: s.decision } : {}),
       // Child-result wake (ticket 56d6b204): the executor stamps the wake user
       // row's metadata.childResult so the frontend renders the sub-session's
       // delivered result EXPANDED, not folded behind the machine accordion.
@@ -873,7 +834,7 @@ export async function fireScheduleTarget(s: {
       ...(s.dispatchSurface ? { dispatchSurface: s.dispatchSurface } : {}),
     });
     if (!res.started && probeNotice) await restoreProbeNotice(s.id, probeNotice).catch(() => {});
-    return res.started && s.decision ? { ...res, decisionDeferred: true } : res;
+    return res;
   }
 
   // Non-code chat → detached chat-agent turn. Dynamic import: chat-agent.service
@@ -974,8 +935,6 @@ export async function fireScheduleTarget(s: {
     // Owner-ask wake (fixer 2026-09-27): the ask ids the finalize closes on a
     // real reply (chat-agent ownerAskMessageIds).
     ...(s.ownerAskMessageIds?.length ? { ownerAskMessageIds: s.ownerAskMessageIds } : {}),
-    // WI-C: the decision stash rides the detached run's args to the chat finalize.
-    ...(s.decision ? { decision: s.decision } : {}),
   });
   if (started && rider) {
     try {
@@ -1040,5 +999,5 @@ export async function fireScheduleTarget(s: {
     } catch { /* best-effort */ }
   }
   if (!started && probeNotice) await restoreProbeNotice(s.id, probeNotice).catch(() => {});
-  return started ? { started: true, ...(s.decision ? { decisionDeferred: true } : {}) } : { started: false, reason: 'busy' };
+  return started ? { started: true } : { started: false, reason: 'busy' };
 }

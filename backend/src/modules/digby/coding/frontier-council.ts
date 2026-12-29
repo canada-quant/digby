@@ -718,7 +718,7 @@ const realDeps: FrontierCouncilDeps = {
   callAdvisor: async (spec, brief, o) => {
     const { resolveProviderForRun, nextReasoningEffortAfterRejection, extractProviderErrorDetail } = await import('./coding-model');
     const { postNonStreamingCompletion, extractNonStreamingAnswer, isCustomEndpoint } = await import('./helper-completion');
-    const { capReasoningEffort } = await import('./effort-cap');
+    const { capEffortExtra } = await import('./effort-policy');
     const provider = await resolveProviderForRun(spec, o.userId);
     // Custom-endpoint specs that fell back to a built-in are unresolved and must never run mislabeled;
     // streaming-only built-ins cannot serve non-streaming advisor calls; built-in open-weight advisors
@@ -728,7 +728,7 @@ const realDeps: FrontierCouncilDeps = {
       throw new Error(`${spec} is a streaming-only built-in model and cannot serve non-streaming reflection council calls`);
     }
     if (!spec.includes(':') && !provider.apiKey) throw new Error(`${spec} has no provider API key configured on this instance`);
-    const extra: Record<string, any> = capReasoningEffort({ ...(provider.extra ?? {}) }, o.effortCap);
+    const extra: Record<string, any> = capEffortExtra({ ...(provider.extra ?? {}) }, o.effortCap);
     const t0 = Date.now();
     const body = () => ({
       model: provider.model,

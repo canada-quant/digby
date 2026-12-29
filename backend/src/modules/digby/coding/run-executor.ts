@@ -80,7 +80,6 @@ import { noteChatRunStarted } from '../platform/delegation-tasks'; // build 2026
 import { detectDegenerateFinal, DEGENERATE_FINAL_TICKET } from './degenerate-final';
 import { applyStaleFinalGuard, staleFinalGuardDisabled } from './stale-final-guard';
 import { scheduleRunWrapupNote } from './schedule-cadence';
-import { machineFiringEffortApplies, machineFiringEffortDecision, machineFiringEffortStepdownDisabled } from './machine-firing-effort';
 // P5 SHADOW firing-size predictor (coding option D step 2, 2026-10-04):
 import { firingPredictorApplies, predictFiringSize } from './firing-size-predictor';
 import type { FiringProfileRow } from './firing-size-predictor';
@@ -1868,39 +1867,8 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
         logger.warn(`run-executor: machine-run deadline computation failed (run proceeds undeadlined): ${err?.message ?? err}`);
       }
     }
-    // ── A4 MACHINE-FIRING EFFORT STEP-DOWN (2026-10-04 coding quick wins —
-    // machine-firing-effort.ts): a SCHEDULE / HOOK firing (never a human turn,
-    // an owner dispatch, an agent send or a harness auto-resume) whose plan
-    // board is ALL-COMPLETE — the same planBoardAllComplete predicate the
-    // [ALL-COMPLETE BOARD] advisory uses — runs its lead seat at
-    // reasoning_effort 'high' instead of 'max'; any other board keeps 'max'
-    // and is only recorded (the run_spend baseline). getPlan swallows read
-    // errors (null ⇒ 'no_plan' ⇒ max). Fail-open: any hiccup leaves the field
-    // unset (the seat's own effort, no stamp). Kill switch
-    // MACHINE_FIRING_EFFORT_STEPDOWN_DISABLED=1.
-    let machineFiringEffort: AgentRunInput['machineFiringEffort'];
-    if (machineFiringEffortApplies({ triggerKind, ownerDispatch: ownerDispatchRun }) && !machineFiringEffortStepdownDisabled()) {
-      try {
-        const { getPlan } = await import('./plan.service');
-        const { planBoardAllComplete } = await import('./schedule.service');
-        const plan = await getPlan(id).catch(() => null);
-        const hasPlan = !!plan && (plan.steps?.length ?? 0) > 0;
-        const allComplete = !!plan && planBoardAllComplete(plan);
-        // audit 2026-10-06 T7-1 (lane-todos.ts): an all-complete board whose
-        // firing STARTS new work (a todo named in the prompt / an actionable
-        // assigned todo) keeps the seat's effort. MACHINE_FIRING_NEW_WORK_DISABLED=1.
-        let newWork: { newWork: boolean; todoIds: string[] } | null = null;
-        if (hasPlan && allComplete) {
-          const { firingStartsNewWork, machineFiringNewWorkDisabled } = await import('./lane-todos');
-          if (!machineFiringNewWorkDisabled()) newWork = await firingStartsNewWork(id, claimed.input?.message ?? '').catch(() => null);
-        }
-        machineFiringEffort = machineFiringEffortDecision({ hasPlan, allComplete, ...(newWork ? { newWork: newWork.newWork } : {}) });
-        if (newWork?.newWork) logger.info(`run-executor: run ${claimed.id} starts new work on an all-complete board (todos ${newWork.todoIds.join(', ')}) — seat effort kept (T7-1)`);
-      } catch (err: any) {
-        machineFiringEffort = undefined;
-        logger.warn(`run-executor: machine-firing effort decision failed for run ${claimed.id} (seat effort unchanged): ${err?.message ?? err}`);
-      }
-    }
+    // Coding & background workspace runs always use `effortTier: 'max'` via
+    // `coding/effort-policy.ts` (no claim-time board/noop DB effort step-down).
     // ── P5 SHADOW FIRING-SIZE PREDICTOR (coding option D step 2, 2026-10-04 —
     // firing-size-predictor.ts): a SCHEDULE / HOOK firing (never a human turn,
     // an owner dispatch, an agent send or a harness auto-resume) whose lane
@@ -2015,10 +1983,6 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
       ...(clientWorkspace ? { clientWorkspace } : {}),
       sessionId: id,
       runId: claimed.id, // receipts persist under the durable row — a RESUMED run's guard sees prior attempts' executions
-      // E5 cost stamp (2026-09-25): the shadow decision that gated this firing
-      // (RunInput.decision — wake_triage / delta_material) rides the run's
-      // metric stamp so its run_spend row carries meta.decisionId.
-      ...(claimed.input?.decision?.id ? { decisionId: claimed.input.decision.id } : {}),
       projectId: session.projectId,
       userId,
       permissionMode: session.permissionMode as PermissionMode,
@@ -2027,8 +1991,8 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
       modelSource: modelGovernor,
       // GOAL-PRIORITY-SPEND (2026-10-20): the charter goal, for the run's run_spend meta.goalId.
       ...(runGoalId ? { goalId: runGoalId } : {}),
-      // A4 (2026-10-04): the machine-firing effort decision (schedule / hook firings only).
-      ...(machineFiringEffort ? { machineFiringEffort } : {}),
+      // Explicit reasoning-effort policy (`coding/effort-policy.ts`): coding & workspace runs use `'max'`.
+      effortTier: 'max',
       projectName: session.project!.name,
       branch: session.branch,
       repoUrl: session.project!.repoUrl,
@@ -3483,22 +3447,6 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
             });
           }
         }
-      }
-      // Decision-outcome label (WI-C, 2026-09-25): a machine run fired with a
-      // shadow decision stash (RunInput.decision — wake_triage from a hook
-      // wake, delta_material from a delta-gate firing) labels that decision's
-      // outcome from what THIS run did (mutating platform tools / evidence
-      // calls / note class). Fire-and-forget; a cancelled run says nothing.
-      if (claimed.input?.decision && finalStatus !== 'cancelled') {
-        const decisionStash = claimed.input.decision;
-        void trackBackground(import('../platform/decision-outcome-labels')
-          .then((m) => m.labelMachineRunOutcome(decisionStash, {
-            parts: agentResult?.parts ?? [],
-            finalText: String(agentResult?.finalText ?? ''),
-            sessionId: id,
-            failed: finalStatus === 'failed',
-          }))
-          .catch(() => {}), 'decision-outcome-label');
       }
       // Required probes — the probe-shape gate (remediation P7, spark G13): a
       // MACHINE run fired by a schedule that declares requiredProbes must have

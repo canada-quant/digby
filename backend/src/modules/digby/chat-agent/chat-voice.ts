@@ -194,7 +194,7 @@ A real person just messaged you — talk to them clearly, not like an internal a
  * `!runIsMachineTriggered && isSupervisorChat`).
  */
 const SUPERVISOR_MACHINE_ONLY_SECTIONS: ReadonlySet<string> = new Set([
-  'decision-gate outcomes',
+  'decision-gate outcomes', // legacy stored supervisor prompts before rescaffold
   'wake economy',
   'status note format',
   'owner-question triage',

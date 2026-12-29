@@ -132,15 +132,13 @@ function isManagementSection(tab: AdminConsoleTab): tab is ManagementSection {
   return MANAGEMENT_SECTIONS.has(tab);
 }
 
-type EndpointsSubTab = 'endpoints' | 'roles' | 'plans' | 'decision';
+type EndpointsSubTab = 'endpoints' | 'roles' | 'plans';
 
 const ENDPOINTS_SUBTAB_ALIASES: Readonly<Record<string, EndpointsSubTab>> = {
   roles: 'roles',
   'model-roles': 'roles',
   plans: 'plans',
   'serving-plans': 'plans',
-  decision: 'decision',
-  'decision-gate': 'decision',
 };
 
 function resolveInitialAdminRoute(): { tab: AdminConsoleTab; endpointsSubTab: EndpointsSubTab } {

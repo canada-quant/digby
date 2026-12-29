@@ -29,7 +29,7 @@
  * (the lane acts, the lead never sticks). Never throws; every I/O path fails open to today's behaviour.
  */
 
-import type { Lane } from '../platform/turn-plan';
+import type { Lane } from './depth-wiring';
 import { QUALITY_SLACK, SWITCH_MARGIN, frontierBlockedFromPick, type ModelPick, type RankedModel } from '../platform/model-pick';
 import { DEFAULT_ROSTER_CONFIG, rosterConfig, type RosterConfig, type SessionRosterMode } from '../platform/roster-config';
 

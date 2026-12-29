@@ -1,7 +1,7 @@
 /**
  * Sovereign Strict Mode (`SOVEREIGN_STRICT_MODE=1`) — zero external vendor
  * inference egress across every model, embedding, rerank, speech, image,
- * video, decision-gate, and frontier-provider seam.
+ * video, and frontier-provider seam.
  *
  * Pure ZERO-DEPENDENCY leaf (no DB, no config/env, no logger at import time —
  * safe for keyless Jest suites and low-level modules like `coding-model.ts`,
@@ -9,7 +9,7 @@
  *
  * Contract when `SOVEREIGN_STRICT_MODE=1` (also `true` / `yes` / `on`):
  *  1. Built-in external provider env keys (`ZAI_API_KEY`, `DEEPSEEK_API_KEY`,
- *     `MOONSHOT_API_KEY`, `DASHSCOPE_API_KEY`, `TYPESAFE_API_KEY`,
+ *     `MOONSHOT_API_KEY`, `DASHSCOPE_API_KEY`,
  *     `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GEMINI_API_KEY`,
  *     `XAI_GROK_API_KEY`) read as absent — even when present in `process.env`.
  *  2. Fallback chains omit built-in external vendor legs, and Serving Plans

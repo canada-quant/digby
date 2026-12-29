@@ -73,11 +73,6 @@ export const DEPLOY_WORKFLOW_PATH = '.github/workflows/deploy.yml';
 /** The PR label that lawfully overrides a red window (deploy-repair PRs). */
 export const DEPLOY_FIX_LABEL = 'deploy-fix';
 
-export function redWindowMergeGateDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = String(env.RED_WINDOW_MERGE_GATE_DISABLED ?? '').trim().toLowerCase();
-  return v === '1' || v === 'true' || v === 'on';
-}
-
 /** A deploy.yml run row from the Actions list-runs snapshot (the fields the
  *  script's jq reads; extra API fields are ignored). */
 export interface RedWindowRun {

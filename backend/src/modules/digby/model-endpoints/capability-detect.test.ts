@@ -48,9 +48,6 @@ jest.mock('./model-roles.service', () => ({
   probeRerank: (...a: any[]) => mockProbeRerank(...a),
 }));
 
-const mockProbeSystemOne = jest.fn(async (..._a: any[]): Promise<any> => ({ ok: false, target: 't', latencyMs: 2, error: 'not a typed-decision model' }));
-jest.mock('../platform/decision-gate', () => ({ __esModule: true, probeSystemOneServer: (...a: any[]) => mockProbeSystemOne(...a) }));
-
 const mockProbeImage = jest.fn(async (..._a: any[]): Promise<any> => ({ ok: true, latencyMs: 3, detail: '64×64 png in 3 ms' }));
 // 61d33af9: the module surface gained imageProbeTimeoutMs (the 180 s env-clamped
 // budget) — the mock must mirror it or runProbe's guard computes NaN.
@@ -181,11 +178,9 @@ describe('detectEndpointCapabilities — guards', () => {
   });
 
   it('selectCapabilities: unknown names dropped, empty = the whole suite, duplicates collapsed', () => {
-    // 13 since 2026-11-16: the video_generation probe joined the suite
-    // (12 = the decision probe's 2026-09-28 addition).
-    expect(selectCapabilities(undefined)).toHaveLength(13);
+    expect(selectCapabilities(undefined)).toHaveLength(11);
     expect(selectCapabilities(['vision', 'bogus', 'vision'])).toEqual(['vision']);
-    expect(selectCapabilities([])).toHaveLength(13);
+    expect(selectCapabilities([])).toHaveLength(11);
   });
 });
 
@@ -407,7 +402,7 @@ describe('probe 6 — vision', () => {
   });
 });
 
-describe('probes 7–9 — embeddings / rerank / typed decisions', () => {
+describe('probes 7–8 — embeddings / rerank', () => {
   it('embeddings: 1536 native → dims; an MRL model truncated OK → matryoshka set; a >1536 refusal keeps the fix text; 404 → no route', async () => {
     const ep = await seed([{ id: 'Qwen/Qwen3-Embedding-8B', matryoshka: true }, { id: 'bge-m3' }, { id: 'nomic-embed-text' }]);
     mockProbeEmbeddings.mockResolvedValueOnce({ ok: true, target: 't', latencyMs: 1, detail: 'embedding OK — native 4096 dims, Matryoshka-truncated to 1536 client-side (the server ignored the `dimensions` request)' });
@@ -435,19 +430,12 @@ describe('probes 7–9 — embeddings / rerank / typed decisions', () => {
     expect(row).toMatchObject({ ok: false, value: null });
     expect(row.evidence).toContain('no /embeddings route');
   });
-  it('rerank + typed decisions set their kinds / flags', async () => {
-    const ep = await seed([{ id: 'bge-reranker-v2-m3' }, { id: 'exampleaccel-laya' }]);
+  it('rerank sets its kind / flag', async () => {
+    const ep = await seed([{ id: 'bge-reranker-v2-m3' }]);
     mockProbeRerank.mockResolvedValueOnce({ ok: true, target: 't', latencyMs: 1, detail: 'rerank OK — 1 scored result(s)' });
     let r = await detectEndpointCapabilities(ep.id, { modelId: 'bge-reranker-v2-m3', capabilities: ['rerank'] });
     expect(rowOf(r.models[0].results, 'rerank')).toMatchObject({ ok: true, value: true });
     expect(r.models[0].entry.kind).toBe('rerank');
-
-    mockProbeSystemOne.mockResolvedValueOnce({ ok: true, target: 't', latencyMs: 2, detail: 'typed decision OK (refund=yes, team=billing)' });
-    r = await detectEndpointCapabilities(ep.id, { modelId: 'exampleaccel-laya', capabilities: ['typed_decisions'] });
-    expect(rowOf(r.models[0].results, 'typed_decisions')).toMatchObject({ ok: true, value: true });
-    expect(mockProbeSystemOne).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: BASE, apiKey: KEY, model: 'exampleaccel-laya', transport: 'chat' }));
-    expect(r.models[0].entry).toMatchObject({ decision: 'systemone_chat', kind: 'decision' });
-    expect(r.models[0].changed).toEqual(expect.arrayContaining(['decision=systemone_chat', 'kind=decision']));
 
     mockProbeRerank.mockResolvedValueOnce({ ok: false, target: 't', latencyMs: 1, error: 'HTTP 404' });
     r = await detectEndpointCapabilities(ep.id, { modelId: 'bge-reranker-v2-m3', capabilities: ['rerank'] });
@@ -596,10 +584,10 @@ describe('the whole suite on the incident model', () => {
     const r = await detectEndpointCapabilities(ep.id);
     expect(r).toMatchObject({ endpointId: ep.id, label: 'exampleorg-litellm' });
     expect(r.models).toHaveLength(1);
-    expect(r.models[0].results).toHaveLength(12);
+    expect(r.models[0].results).toHaveLength(11);
     expect(r.models[0].entry).toMatchObject({ id: ASTRA, kind: 'chat', maxTools: 128, reasoningEffort: 'unsupported', providerClass: 'openai', contextWindow: 400000 });
     expect(r.models[0].entry.vision).toBeUndefined();
-    expect(r.models[0].entry.capabilities?.results).toHaveLength(12);
+    expect(r.models[0].entry.capabilities?.results).toHaveLength(11);
     expect(r.models[0].entry.capabilities?.detectedAt).toBe(r.detectedAt);
     const reg = await resolveRegistryModel(`exampleorg-litellm:${ASTRA}`);
     expect(reg).toMatchObject({ chatCapable: true, maxTools: 128, maxToolsSource: 'model', reasoningEffort: 'unsupported', contextWindow: 400000 });
@@ -663,22 +651,18 @@ describe('applyDetectionToEntry — pure', () => {
     expect(entry).toMatchObject({ maxTools: 64, reasoningEffort: 'supported', providerClass: 'other', kind: 'chat' });
     expect(changed).toEqual([]);
   });
-  it('kind derivation: chat wins; else decision / image / embeddings / rerank; nothing when no probe decided', () => {
-    expect(applyDetectionToEntry({ id: 'x' }, [res('chat_stream', null, 'e', false), res('typed_decisions', true)], at).entry.kind).toBe('decision');
+  it('kind derivation: chat wins; else image / embeddings / rerank; nothing when no probe decided', () => {
     expect(applyDetectionToEntry({ id: 'x' }, [res('image_generation', true)], at).entry.kind).toBe('image');
     expect(applyDetectionToEntry({ id: 'x' }, [res('embeddings', 1536)], at).entry.kind).toBe('embeddings');
     expect(applyDetectionToEntry({ id: 'x' }, [res('rerank', true)], at).entry.kind).toBe('rerank');
-    expect(applyDetectionToEntry({ id: 'x' }, [res('chat_stream', 'raw_text'), res('typed_decisions', true)], at).entry.kind).toBe('chat');
+    expect(applyDetectionToEntry({ id: 'x' }, [res('chat_stream', 'raw_text')], at).entry.kind).toBe('chat');
     expect(applyDetectionToEntry({ id: 'x', kind: 'tts' }, [res('vision', false)], at).entry.kind).toBe('tts');
     // a skipped / failed row never decides
     expect(applyDetectionToEntry({ id: 'x' }, [res('image_generation', true, 'e', true, true)], at).entry.image).toBeUndefined();
   });
-  it('a stale decision flag is cleared only when the same run proved a chat model; thinking/image are never cleared; max_tools 200 sets nothing', () => {
-    const base: EndpointModelEntry = { id: 'x', decision: 'systemone_chat', thinking: 'off', image: true };
-    let out = applyDetectionToEntry(base, [res('typed_decisions', false)], at).entry;
-    expect(out.decision).toBe('systemone_chat');
-    out = applyDetectionToEntry(base, [res('typed_decisions', false), res('tool_calling', true), res('thinking_default', false), res('image_generation', false), res('max_tools', 200)], at).entry;
-    expect(out.decision).toBeUndefined();
+  it('thinking/image are never cleared; max_tools 200 sets nothing', () => {
+    const base: EndpointModelEntry = { id: 'x', thinking: 'off', image: true };
+    const out = applyDetectionToEntry(base, [res('tool_calling', true), res('thinking_default', false), res('image_generation', false), res('max_tools', 200)], at).entry;
     expect(out.thinking).toBe('off');
     expect(out.image).toBe(true);
     expect(out.maxTools).toBeUndefined();
@@ -688,44 +672,5 @@ describe('applyDetectionToEntry — pure', () => {
     expect(parseEmbeddingDims('embedding OK — native 4096 dims, Matryoshka-truncated')).toBe(4096);
     expect(parseEmbeddingDims('The server REJECTED the `dimensions` parameter (HTTP 400) and natively returns 768-dimensional vectors')).toBe(768);
     expect(parseEmbeddingDims('HTTP 404')).toBeNull();
-  });
-});
-
-describe('2026-09-28 — a DECISION model gets only the typed-decision probe (the owner\'s Laya 500)', () => {
-
-  it('a model flagged decision:systemone_chat runs ONE probe (the /verify call), never a chat probe, and pins kind decision', async () => {
-    const ep = await seed([{ id: 'exampleaccel-laya', decision: 'systemone_chat', maxStateChars: 3800 }]);
-    installFake({ stream: 'error' }); // the proxy's "'coroutine' object is not an iterator" 500 on every chat call
-    mockProbeSystemOne.mockResolvedValueOnce({ ok: true, target: 't', latencyMs: 2, detail: 'typed decision OK (refund=yes, team=billing)' });
-    const r = await detectEndpointCapabilities(ep.id, { modelId: 'exampleaccel-laya' });
-    const results = r.models[0].results;
-    expect(results.map((x) => x.capability)).toEqual(['decision']);
-    expect(rowOf(results, 'decision')).toMatchObject({ ok: true, value: true, evidence: expect.stringContaining('chat capabilities not applicable') });
-    expect(mockProbeSystemOne).toHaveBeenCalledWith(expect.objectContaining({ baseUrl: BASE, apiKey: KEY, model: 'exampleaccel-laya', transport: 'chat' }));
-    expect(mockedAxios.post).not.toHaveBeenCalled();
-    expect(r.models[0].entry).toMatchObject({ decision: 'systemone_chat', kind: 'decision', maxStateChars: 3800 });
-    expect(r.models[0].entry.capabilities?.results.map((x) => x.capability)).toEqual(['decision']);
-  });
-
-  it('a failed decision probe is an ok:false row with the reason — never a throw, never a chat probe', async () => {
-    const ep = await seed([{ id: 'exampleaccel-laya', kind: 'decision' }]);
-    installFake({});
-    mockProbeSystemOne.mockResolvedValueOnce({ ok: false, target: 't', latencyMs: 2, error: `HTTP 401 (key ${KEY})` });
-    const r = await detectEndpointCapabilities(ep.id, { modelId: 'exampleaccel-laya' });
-    expect(rowOf(r.models[0].results, 'decision')).toMatchObject({ ok: false, value: null });
-    expect(rowOf(r.models[0].results, 'decision').evidence).not.toContain(KEY);
-    expect(mockedAxios.post).not.toHaveBeenCalled();
-  });
-
-  it('a chat model on the same endpoint keeps the full suite and never runs the decision probe', async () => {
-    const ep = await seed([{ id: ASTRA }, { id: 'exampleaccel-laya', decision: 'systemone_chat' }]);
-    installFake({ toolCalls: 'yes', maxTools: 'ok', effort: 'ok' });
-    mockProbeSystemOne.mockResolvedValue({ ok: true, target: 't', latencyMs: 2, detail: 'ok' });
-    const r = await detectEndpointCapabilities(ep.id, {});
-    const astra = r.models.find((m) => m.id === ASTRA)!;
-    const laya = r.models.find((m) => m.id === 'exampleaccel-laya')!;
-    expect(astra.results.map((x) => x.capability)).not.toContain('decision');
-    expect(astra.results.map((x) => x.capability)).toContain('chat_stream');
-    expect(laya.results.map((x) => x.capability)).toEqual(['decision']);
   });
 });

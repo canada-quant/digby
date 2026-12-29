@@ -152,7 +152,7 @@ jest.mock('../platform/platform.service', () => ({
 }));
 
 import {
-  drainOpenTicketsToLane, LANE_ARCHIVE_STUCK_MS, laneUnarchivedMs, laneArchivePauseDisabled, CLOSED_TICKET_LANE_RETIRE_DETAIL,
+  drainOpenTicketsToLane, LANE_ARCHIVE_STUCK_MS, laneUnarchivedMs, CLOSED_TICKET_LANE_RETIRE_DETAIL,
 } from './ticket-dispatch.service';
 /** Third review (2026-10-22): a closed ticket's own lane pauses its machine schedules REMEMBERED (an owner restore re-arms them). */
 const CLOSED_LANE_RETIRE_PAUSE = { archiveRetire: { detail: CLOSED_TICKET_LANE_RETIRE_DETAIL } };
@@ -334,8 +334,7 @@ describe('bf656696 — dispatcher retires a finished lane\'s schedules before ar
     // night, deterministic at pure base). Pin the night cap to the same 1 so
     // the BACKSTOP scenario is hour-invariant.
     process.env.TICKET_LANE_CONCURRENCY_NIGHT = '1';
-    // Kill the pause (isolate the backstop) and make the archive keep failing.
-    process.env.TICKET_LANE_ARCHIVE_PAUSE_DISABLED = '1';
+    // Make the archive keep failing to exercise the 30-min stuck backstop.
     mockArchiveChat.mockRejectedValue(Object.assign(new Error('This chat has enabled schedules — pause or cancel them before archiving'), { statusCode: 409 }));
     // A leftover backstop keeps the lane reading live — the prod wedge.
     sched('zombie-1', 'lanestuck-00', { kind: 'recurring' });
@@ -367,18 +366,6 @@ describe('bf656696 — dispatcher retires a finished lane\'s schedules before ar
     const r3 = await drainOpenTicketsToLane();
     expect(r3.batched).toBe(0);
     expect(mockEmitHookEvent).toHaveBeenCalledTimes(1);
-  });
-
-  it('KILL SWITCH: pause disabled restores archive-only — the 30-min backstop is the only release', async () => {
-    process.env.TICKET_LANE_ARCHIVE_PAUSE_DISABLED = '1';
-    expect(laneArchivePauseDisabled()).toBe(true);
-    sched('backstop-3', 'lanedone-000');
-    tickets = [ticket('done9994-0', { status: 'done', context: { dispatchMode: 'ticket_lane', dispatchedTo: 'lanedone-000' }, updatedAt: new Date() })];
-    await drainOpenTicketsToLane();
-    expect(mockPauseSchedulesForLaneArchive).not.toHaveBeenCalled();
-    // The plain archive still runs (and here succeeds — no schedules gate it in the mock).
-    expect(mockArchiveChat).toHaveBeenCalledWith({ userId: 'owner-1', chatId: 'lanedone-000', cascadeBudget: { remaining: expect.any(Number) }, restoreAuditCache: expect.any(Map) }); // third review 2026-10-22: the drain's one cascade budget (fifth review: + its restore-audit memo)
-    expect(typeof byId('done9994-0').context.laneArchivedAt).toBe('string');
   });
 
   it('a pause failure never wedges the archive — the archive attempt still runs', async () => {

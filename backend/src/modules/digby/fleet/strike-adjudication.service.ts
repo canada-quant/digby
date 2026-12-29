@@ -65,10 +65,6 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { adjudicateStrike } from '../platform/loop-metrics.service';
 import { utilityChat } from '../../../utils/utility-llm';
-import {
-  decide, decisionMode, decisionThreshold, confidenceOf, recordDecisionOutcome,
-  type DecideResult, type DecisionQuestion,
-} from '../platform/decision-gate';
 
 // ── Tunables ──────────────────────────────────────────────────────────────────
 
@@ -191,198 +187,6 @@ export function parseAdjudicationVerdicts(raw: string, count: number): Map<numbe
 
 // ── Decision gate — guard-strike adjudication (N1, 2026-09-25) ───────────────
 
-/** The question key on every guard_strike decision/outcome row. */
-export const GUARD_STRIKE_GATE_QUESTION = 'verdict';
-/** Gate calls per night (labelled strikes first, newest first; then, in ACT
- *  mode only, the over-cap ambiguous remainder). Env DECISION_GATE_GUARD_STRIKE_NIGHTLY_CAP. */
-export const GUARD_STRIKE_GATE_DEFAULT_CAP = 200;
-/** Parallel gate calls in flight (a nightly job — latency is not the bound, the vendor's rate is). */
-export const GUARD_STRIKE_GATE_CONCURRENCY = 4;
-/** Per-call deadline; the seat chain's own per-leg bound applies inside it. */
-export const GUARD_STRIKE_GATE_TIMEOUT_MS = 3000;
-/** Acting confidence for the over-cap write (DECISION_GATE_THRESHOLD_GUARD_STRIKE overrides). */
-export const GUARD_STRIKE_GATE_DEFAULT_THRESHOLD = 0.9;
-
-/** Nightly gate-call cap (env override, clamped 0..2000; 0 = no calls). */
-export function guardStrikeGateCap(): number {
-  const raw = Number(process.env.DECISION_GATE_GUARD_STRIKE_NIGHTLY_CAP);
-  const v = Number.isFinite(raw) ? Math.floor(raw) : GUARD_STRIKE_GATE_DEFAULT_CAP;
-  return Math.min(2000, Math.max(0, v));
-}
-
-/** The typed question — the same three-way vocabulary the LLM batch answers,
- *  so the pass's verdict IS the label. Criteria mirror the batch prompt. */
-export const GUARD_STRIKE_GATE_QUESTIONS: Record<string, DecisionQuestion> = {
-  [GUARD_STRIKE_GATE_QUESTION]: {
-    type: 'choice',
-    instructions: "A harness guard flagged (\"struck\") an autonomous model run. From the strike metadata, the run's status and journal, and whether the same run later delivered a guard-clean final, judge whether the guard was right.",
-    criteria: {
-      true_positive: 'the model really made an unevidenced or fabricated claim, cited a phantom id/receipt, invented a number, or genuinely derailed — the guard was right',
-      false_positive: 'the flagged output was legitimate and evidenced (the claim, number or citation was real) — the guard misfired',
-      unclear: 'the facts given cannot settle whether the guard was right',
-    },
-  },
-};
-
-export interface StrikeGateFacts {
-  /** agent_runs.status of the struck run (absent when the run row is gone). */
-  runStatus?: string | null;
-  /** The run's journal entry (goal / outcome / failures), when one exists. */
-  journal?: { goal?: unknown; outcome?: unknown; failures?: unknown } | null;
-  /** A guard_miss row exists for the SAME runId created AFTER this strike (the deterministic pass's signal). */
-  laterCleanFinalize: boolean;
-}
-
-const str = (v: unknown, max: number): string | undefined => {
-  if (v == null) return undefined;
-  const t = String(v).replace(/\s+/g, ' ').trim();
-  return t ? t.slice(0, max) : undefined;
-};
-const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : Array.isArray(v) ? v.length : undefined);
-
-/**
- * The CODE-COMPUTED state for one strike — the strike's own metadata with the
- * numeric facts pre-computed (jaggedness #2: a small model reads counts, not
- * arrays), the run's status + journal, and the later-clean-finalize flag.
- * NEVER carries the adjudication fields (the label must not leak into the
- * state) nor the model/provider (the verdict must not learn a vendor prior).
- * Bounded ≈2.5k chars. Pure.
- */
-export function buildStrikeGateState(meta: any, facts: StrikeGateFacts): Record<string, unknown> {
-  const m = meta && typeof meta === 'object' ? meta : {};
-  const kinds = Array.isArray(m.kinds) ? m.kinds.slice(0, 6).map((k: unknown) => str(k, 40)).filter(Boolean) : [];
-  const tokens = Array.isArray(m.tokens) ? m.tokens.slice(0, 6).map((k: unknown) => str(k, 60)).filter(Boolean) : [];
-  const clockHits = Array.isArray(m.clockHits) ? m.clockHits : [];
-  const firstClock = clockHits[0] && typeof clockHits[0] === 'object' ? clockHits[0] : null;
-  const j = facts.journal && typeof facts.journal === 'object' ? facts.journal : null;
-  const failures = Array.isArray(j?.failures) ? j!.failures.slice(0, 2).map((f: unknown) => str(f, 120)).filter(Boolean).join('; ') : undefined;
-  const state: Record<string, unknown> = {
-    seam: str(m.seam, 60) ?? 'finalize',
-    guard: str(m.guard, 60),
-    outcome: str(m.outcome, 40),
-    strike: str(m.strike, 40),
-    findings: kinds.length ? kinds : undefined,
-    citation_retry: str(m.citationRetry, 20),
-    supervisor_scope: str(m.supervisorScope, 20),
-    trigger_kind: str(m.triggerKind, 20),
-    profile: str(m.profile, 20),
-    tool: str(m.tool, 60),
-    intended_tool: str(m.intended, 60),
-    reason: str(m.reason, 80),
-    matched: str(m.matched, 120),
-    shape: str(m.shape, 40),
-    phantom_ids: num(m.phantoms),
-    cited_ids: num(m.ids),
-    marked_lines: num(m.markedLines),
-    observed_lines: num(m.observedLines),
-    numeric_tokens: tokens.length ? tokens : undefined,
-    clock_hits: clockHits.length || undefined,
-    first_clock_hit: firstClock ? { line: str(firstClock.line, 300), token: str(firstClock.token, 30), minutes_ahead: num(firstClock.minutesAhead) } : undefined,
-    run_status: str(facts.runStatus, 20),
-    later_clean_finalize: facts.laterCleanFinalize,
-    journal_goal: str(j?.goal, 240),
-    journal_outcome: str(j?.outcome, 400),
-    journal_failures: failures || undefined,
-  };
-  for (const k of Object.keys(state)) if (state[k] === undefined) delete state[k];
-  return state;
-}
-
-/** One strike put to the gate: the row, its label tonight (null = over-cap
- *  ambiguous, unlabelled), and where the label came from. */
-export interface StrikeGateItem {
-  row: { id: string; runId: string | null; sessionId: string | null; createdAt: Date; meta: any };
-  verdict: StrikeVerdict | null;
-  source: 'deterministic' | 'llm' | 'none';
-  facts: StrikeGateFacts;
-}
-
-export interface StrikeGateSummary {
-  mode: 'off' | 'shadow' | 'act';
-  asked: number;
-  labelled: number;
-  agreed: number;
-  /** ACT only: over-cap strikes the gate adjudicated. */
-  wrote: number;
-  errors: number;
-}
-
-/**
- * Put tonight's strikes to the decision seat (bounded concurrency, per-item
- * isolation). Labelled items record the pass's verdict as the outcome;
- * unlabelled items exist ONLY in act mode (the over-cap remainder) and a
- * confident non-unclear answer is written through adjudicateStrike. Never
- * throws; a null/throwing gate leaves adjudication exactly as it was.
- */
-export async function gateStrikes(items: StrikeGateItem[], opts?: { mode?: 'off' | 'shadow' | 'act'; cap?: number; concurrency?: number }): Promise<StrikeGateSummary> {
-  const mode = opts?.mode ?? decisionMode('guard_strike');
-  const out: StrikeGateSummary = { mode, asked: 0, labelled: 0, agreed: 0, wrote: 0, errors: 0 };
-  if (mode === 'off') return out;
-  const cap = opts?.cap ?? guardStrikeGateCap();
-  // Labelled first (the calibration corpus), newest first; over-cap ambiguous
-  // rows only in ACT mode (a shadow call on them would have no label).
-  const queue = items
-    .filter((it) => it.verdict !== null || mode === 'act')
-    .sort((a, b) => (a.verdict === null ? 1 : 0) - (b.verdict === null ? 1 : 0) || b.row.createdAt.getTime() - a.row.createdAt.getTime())
-    .slice(0, cap);
-  const threshold = decisionThreshold('guard_strike', GUARD_STRIKE_GATE_DEFAULT_THRESHOLD);
-  const workers = Math.max(1, Math.min(GUARD_STRIKE_GATE_CONCURRENCY, opts?.concurrency ?? GUARD_STRIKE_GATE_CONCURRENCY));
-  let cursor = 0;
-  const runOne = async (it: StrikeGateItem): Promise<void> => {
-    const seam = typeof it.row.meta?.seam === 'string' && it.row.meta.seam ? it.row.meta.seam : 'finalize';
-    let decision: DecideResult | null = null;
-    try {
-      decision = await decide(buildStrikeGateState(it.row.meta, it.facts), GUARD_STRIKE_GATE_QUESTIONS, {
-        purpose: 'guard_strike', timeoutMs: GUARD_STRIKE_GATE_TIMEOUT_MS, ...(it.row.sessionId ? { sessionId: it.row.sessionId } : {}),
-      });
-    } catch { decision = null; }
-    if (!decision) { out.errors += 1; return; }
-    out.asked += 1;
-    const a = decision.answers[GUARD_STRIKE_GATE_QUESTION];
-    const choice = a && a.type === 'choice' ? a.choice : null;
-    if (it.verdict !== null) {
-      out.labelled += 1;
-      if (choice === it.verdict) out.agreed += 1;
-      recordDecisionOutcome(decision, 'guard_strike', {
-        question: GUARD_STRIKE_GATE_QUESTION, actual: it.verdict, acted: false,
-        ...(it.row.sessionId ? { sessionId: it.row.sessionId } : {}),
-        note: `label:${it.source} seam=${seam}`,
-      });
-      return;
-    }
-    // Over-cap ambiguous strike (ACT only): write a confident, non-unclear verdict.
-    // E2 (2026-09-25): the RESULT's mode gates acting — an uncalibrated backend answers as 'shadow'.
-    const confident = decision.mode === 'act' && choice !== null && choice !== 'unclear' && confidenceOf(a) >= threshold;
-    if (confident && (choice === 'true_positive' || choice === 'false_positive')) {
-      try {
-        const ok = await adjudicateStrike(it.row.id, choice);
-        if (ok) out.wrote += 1;
-        recordDecisionOutcome(decision, 'guard_strike', {
-          question: GUARD_STRIKE_GATE_QUESTION, actual: null, acted: ok,
-          ...(it.row.sessionId ? { sessionId: it.row.sessionId } : {}),
-          note: `over-cap ${ok ? 'adjudicated by gate' : 'write failed'} seam=${seam}`,
-        });
-      } catch (err: any) {
-        out.errors += 1;
-        logger.warn(`strike-adjudication: gate write failed for ${it.row.id.slice(0, 8)} (non-fatal): ${err?.message ?? err}`);
-      }
-      return;
-    }
-    recordDecisionOutcome(decision, 'guard_strike', {
-      question: GUARD_STRIKE_GATE_QUESTION, actual: null, acted: false,
-      ...(it.row.sessionId ? { sessionId: it.row.sessionId } : {}),
-      note: `over-cap: below threshold or unclear (${choice ?? 'none'} ${confidenceOf(a).toFixed(2)}) seam=${seam}`,
-    });
-  };
-  await Promise.all(Array.from({ length: workers }, async () => {
-    while (cursor < queue.length) {
-      const it = queue[cursor++];
-      try { await runOne(it); } catch { out.errors += 1; }
-    }
-  }));
-  return out;
-}
-
 // ── The nightly job ───────────────────────────────────────────────────────────
 
 interface StrikeRow {
@@ -436,9 +240,6 @@ export async function runStrikeAdjudicationOnce(opts?: { now?: Date }): Promise<
     let detFp = 0;
     let writeFailures = 0;
     const ambiguous: StrikeRow[] = [];
-    // Decision gate (N1): tonight's labels, in the order they were produced.
-    // The gate runs AFTER both passes; the label never enters the state.
-    const gateItems: StrikeGateItem[] = [];
     const laterClean = (r: StrikeRow): boolean => !!(r.runId && (lastMissByRun.get(r.runId) ?? 0) > r.createdAt.getTime());
     for (const r of pending) {
       const meta = r.meta ?? {};
@@ -456,7 +257,6 @@ export async function runStrikeAdjudicationOnce(opts?: { now?: Date }): Promise<
         await adjudicateStrike(r.id, verdict);
         if (verdict === 'true_positive') detTp += 1;
         else detFp += 1;
-        gateItems.push({ row: r, verdict, source: 'deterministic', facts: { laterCleanFinalize: laterClean(r) } });
       } catch (err: any) {
         writeFailures += 1;
         logger.warn(`strike-adjudication: write failed for ${r.id.slice(0, 8)} (non-fatal): ${err?.message ?? err}`);
@@ -469,15 +269,11 @@ export async function runStrikeAdjudicationOnce(opts?: { now?: Date }): Promise<
     let llmTp = 0;
     let llmFp = 0;
     let llmUnclear = 0;
-    // The gate's run-context lookups ride the batch's own queries: the batch
-    // rows + (ACT only) the over-cap remainder up to the nightly cap.
-    const gateMode = decisionMode('guard_strike');
-    const overCapForGate: StrikeRow[] = gateMode === 'act' ? ambiguous.slice(ADJUDICATION_LLM_CAP, ADJUDICATION_LLM_CAP + guardStrikeGateCap()) : [];
     let journalByRun = new Map<string, any>();
     let statusByRun = new Map<string, any>();
-    if (batch.length || overCapForGate.length) {
+    if (batch.length) {
       try {
-        const batchRunIds = [...new Set([...batch, ...overCapForGate].map((b) => b.runId).filter(Boolean) as string[])];
+        const batchRunIds = [...new Set(batch.map((b) => b.runId).filter(Boolean) as string[])];
         const [journals, runRows] = await Promise.all([
           batchRunIds.length
             ? prisma.runJournalEntry.findMany({
@@ -537,10 +333,6 @@ Return ONLY a JSON array, one entry per strike, no prose:
             if (v === 'true_positive') llmTp += 1;
             else if (v === 'false_positive') llmFp += 1;
             else llmUnclear += 1;
-            gateItems.push({
-              row, verdict: v, source: 'llm',
-              facts: { runStatus: row.runId ? statusByRun.get(row.runId) : undefined, journal: row.runId ? journalByRun.get(row.runId) : undefined, laterCleanFinalize: laterClean(row) },
-            });
           } catch (err: any) {
             writeFailures += 1;
             logger.warn(`strike-adjudication: llm write failed for ${row.id.slice(0, 8)} (non-fatal): ${err?.message ?? err}`);
@@ -548,25 +340,6 @@ Return ONLY a JSON array, one entry per strike, no prose:
         }
       } catch (err: any) {
         logger.warn(`strike-adjudication: llm batch failed (rows stay for the next night): ${err?.message ?? err}`);
-      }
-    }
-
-    // Pass 3 — the decision gate (N1): shadow-judge tonight's labelled strikes
-    // (agreement = the calibration signal); in ACT mode also adjudicate the
-    // over-cap remainder. Isolated: a gate failure never changes the summary's
-    // adjudication numbers.
-    let gate: StrikeGateSummary = { mode: gateMode, asked: 0, labelled: 0, agreed: 0, wrote: 0, errors: 0 };
-    if (gateMode !== 'off') {
-      try {
-        for (const row of overCapForGate) {
-          gateItems.push({
-            row, verdict: null, source: 'none',
-            facts: { runStatus: row.runId ? statusByRun.get(row.runId) : undefined, journal: row.runId ? journalByRun.get(row.runId) : undefined, laterCleanFinalize: laterClean(row) },
-          });
-        }
-        gate = await gateStrikes(gateItems, { mode: gateMode });
-      } catch (err: any) {
-        logger.warn(`strike-adjudication: decision gate pass failed open (adjudication unchanged): ${err?.message ?? err}`);
       }
     }
 
@@ -578,7 +351,6 @@ Return ONLY a JSON array, one entry per strike, no prose:
       `${overCap > 0 ? `; ${overCap} ambiguous over the ${ADJUDICATION_LLM_CAP}/night cap` : ''}` +
       `${writeFailures ? `; ${writeFailures} write failure(s)` : ''}` +
       `${skipped ? `; ${skipped} observe-only row(s) skipped` : ''}` +
-      `${gateMode !== 'off' ? `; decision gate (${gate.mode}): asked ${gate.asked}, agreed ${gate.agreed}/${gate.labelled} labelled${gate.wrote ? `, wrote ${gate.wrote} over-cap` : ''}${gate.errors ? `, ${gate.errors} error(s)` : ''}` : ''}` +
       `; fabrication-class strikes 24h: ${fabricationCount} (G17 commit-subject substitute)`;
     logger.info(`strike-adjudication: ${summary}`);
     return summary;

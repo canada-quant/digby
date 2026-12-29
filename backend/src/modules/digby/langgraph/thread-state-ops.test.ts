@@ -43,9 +43,6 @@ jest.mock('../memory/context-store', () => ({
   storePut: (...a: any[]) => mockStorePut(...a),
 }));
 jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
-jest.mock('../platform/decision-gate', () => ({
-  decide: jest.fn(async () => null), decisionMode: () => 'off', decisionThreshold: () => 0.8, recordDecisionOutcome: jest.fn(),
-}));
 const mockRecordLoopMetric: jest.Mock = jest.fn();
 jest.mock('../platform/loop-metrics.service', () => ({
   __esModule: true,

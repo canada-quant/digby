@@ -52,13 +52,13 @@ const SECURITY_COMMIT_RE = /\b(security|tenancy|tenant|cve|ghsa|rce|ssrf|xss|ido
 export const EXPECTED_HIGH_VOLUME_KINDS: ReadonlySet<string> = new Set([
   'run_spend', 'run_tokens_in', 'run_tokens_out', 'run_context_fill', 'ux_ttft', 'ux_beacon',
   'chat_platform_usage', 'box_health', 'context_budget', 'wake_delivered', 'wake_parked',
-  'session_roster', 'chat_foreground_budget', 'decision_gate', 'turn_plan', 'supervisor_noop',
+  'session_roster', 'chat_foreground_budget', 'supervisor_noop',
   'supervisor_action', 'supervisor_note', 'supervisor_report_up', 'chat_search_usage',
   'memory_search_timing', 'sse_viewer_drop', 'sse_reattach', 'run_queue_wait', 'call_in',
   'container_inventory_unavailable', 'rag_rerank_call', 'context_edit', 'run_tool_profile',
   'memory_extraction', 'reasoning_replay', 'finish_run', 'coding_retrieval_hits',
   'coding_retrieval_usage', 'finish_run_agreement', 'owner_directive_delivered',
-  'delegation_task', 'credential_proxy', 'guard_miss', 'guard_strike', 'decision_ask_retired',
+  'delegation_task', 'credential_proxy', 'guard_miss', 'guard_strike',
   'compute_policy', 'serving_plan_leg_change', 'run_read_cache', 'tool_parallel_reads',
   'coding_memory_injected', 'owner_suggestion', 'edit_diagnostics', 'machine_run_duration',
   'firing_size_predicted', 'branch_janitor', 'memory_store_deduped', 'memory_same_run_raw_recall',
@@ -324,7 +324,7 @@ export const SPARSE_HARNESS_TELEMETRY_THRESHOLDS: Readonly<Record<string, { min:
     min: 10,
     priority: 2,
     label: 'chat intent / follow-up misses',
-    action: 'Inspect follow-up context resolution, clarifying-Q&A handling, and turn-plan intent routing.',
+    action: 'Inspect follow-up context resolution and clarifying-Q&A handling.',
   },
 });
 

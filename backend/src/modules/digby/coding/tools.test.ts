@@ -297,8 +297,6 @@ describe('MUTATING_TOOLS', () => {
         'set_session_model', 'set_chat_mode', 'set_session_permission_mode',
         // ops/inbox mutations (T3a, 2026-09-24); set_model_role_fallback is also ask-only
         'dismiss_owner_question', 'cancel_confirmation', 'set_model_role_fallback',
-        // decision-gate mode flip for the Fleet Supervisor seat (rollout self-governance, 2026-09-27): the admin PUT's admission, owner question outside tier 1
-        'set_decision_gate_mode',
         // coordination / workspace mutations (T3b, 2026-09-24); configure_workspace + import_repo are consequential
         'sync_workspace', 'stage_upload', 'configure_workspace', 'import_repo',
         // T4a housekeeping + T4b fleet/ops (2026-09-24); remove_knowledge_document / delete_canvas are also ask-only

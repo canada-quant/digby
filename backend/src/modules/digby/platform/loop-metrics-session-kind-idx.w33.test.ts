@@ -44,13 +44,11 @@ import path from 'path';
 const here = __dirname;
 const schemaPath = path.resolve(here, '../../../../prisma/schema.prisma');
 const migrationsDir = path.resolve(here, '../../../../prisma/migrations');
-const turnNoopPath = path.resolve(here, 'supervisor-turn-noop.ts');
 
-const IT23 = 'iter 23 (FO firing 33): loop_metrics (sessionId, kind, createdAt) index — supervisor-turn-noop facts timeout round 2';
+const IT23 = 'iter 23 (FO firing 33): loop_metrics (sessionId, kind, createdAt) index';
 
 describe(IT23, () => {
   const schema = fs.readFileSync(schemaPath, 'utf8');
-  const turnNoopSrc = fs.readFileSync(turnNoopPath, 'utf8');
 
   const loopMetricBlock = (() => {
     const m = schema.match(/^model LoopMetric \{[\s\S]*?^\}/m);
@@ -95,23 +93,5 @@ describe(IT23, () => {
       '20260927104600_loop_metrics_session_idx',
       '20260927120000_loop_metrics_session_kind_idx',
     ]);
-  });
-
-  // 4. QUERY SHAPE — the live facts query filters sessionId + kind + createdAt
-  //    on the loopMetric leg: the 3-col index columns ARE the queried columns.
-  it('computeSupervisorTurnNoopFacts filters loopMetric by sessionId + kind IN the 3 kinds + createdAt (desc, take-capped)', () => {
-    expect(turnNoopSrc).toContain('prisma.loopMetric.findMany({');
-    expect(turnNoopSrc).toMatch(
-      /where:\s*\{\s*sessionId:\s*chatId,\s*kind:\s*\{\s*in:\s*\[?\s*'supervisor_noop',\s*'supervisor_action',\s*'supervisor_note'/,
-    );
-    expect(turnNoopSrc).toMatch(/orderBy:\s*\{\s*createdAt:\s*'desc'\s*\}/);
-    // the deadline the index must fit (unchanged by this fix)
-    expect(turnNoopSrc).toContain('SUPERVISOR_TURN_NOOP_FACTS_TIMEOUT_MS = 1500');
-  });
-
-  it('the facts leg selects ONLY kind + createdAt — both index-resident in the 3-col index (index-only walk)', () => {
-    // select: { kind: true, createdAt: true } — with (sessionId, kind,
-    // createdAt) every column the query touches lives in the index.
-    expect(turnNoopSrc).toMatch(/select:\s*\{\s*kind:\s*true,\s*createdAt:\s*true\s*\}/);
   });
 });

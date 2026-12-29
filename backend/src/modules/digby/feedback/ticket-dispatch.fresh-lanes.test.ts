@@ -702,16 +702,9 @@ describe('linked incident twins ride the lane brief (INCIDENT-TWIN-STRICT)', () 
     expect(byId('twin0001-bbbb').status).toBe('done');
   });
 
-  it('a ticket with no twins renders no section; INCIDENT_TWIN_STRICT_DISABLED=1 drops it again', async () => {
+  it('a ticket with no twins renders no section', async () => {
     tickets = [ticket('solo0001-aaaa')];
     await drainOpenTicketsToLane();
-    expect(mockStartCodingSession.mock.calls[0][0].prompt).not.toContain(LINKED_TWINS_HEADING);
-    jest.clearAllMocks();
-    kv.clear();
-    process.env.INCIDENT_TWIN_STRICT_DISABLED = '1';
-    tickets = [ticket('lead0002-aaaa', { context: { twins: ['twin0003-bbbb'] } }), twinRow('twin0003-bbbb', 'T', 'D')];
-    await drainOpenTicketsToLane();
-    expect(mockStartCodingSession).toHaveBeenCalledTimes(1);
     expect(mockStartCodingSession.mock.calls[0][0].prompt).not.toContain(LINKED_TWINS_HEADING);
   });
 

@@ -74,11 +74,6 @@ const onFlag = (v: unknown): boolean => {
   return s === '1' || s === 'true' || s === 'on';
 };
 
-/** SUPERVISOR_OWNER_HISTORY_V2_DISABLED=1 — owner turns read the origin-blind last-8-rows slice again and get no [OWNER THREAD] block. */
-export function ownerHistoryV2Disabled(): boolean {
-  return onFlag(process.env.SUPERVISOR_OWNER_HISTORY_V2_DISABLED);
-}
-
 /** SUPERVISOR_OWNER_LEDGER_DIFF_DISABLED=1 — owner turns get no [SINCE YOUR LAST NOTE] diff and the PROJECT STATUS lines carry no age stamp. */
 export function ownerLedgerDiffDisabled(): boolean {
   return onFlag(process.env.SUPERVISOR_OWNER_LEDGER_DIFF_DISABLED);

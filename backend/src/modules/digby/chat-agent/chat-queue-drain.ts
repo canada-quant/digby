@@ -31,8 +31,6 @@ import { markChatRunPreempted, followThroughHoldMs } from './owner-answer-first'
 // Fleet-supervisor durable state (2026-08-22 rebuild) — a LEAF module (prisma +
 // logger only), safe to static-import onto the run-start path.
 import { markPreemptedInflight } from '../platform/supervisor-state.service';
-// WI-C (2026-09-25): type-only — the outcome label itself is a dynamic import at finalize.
-import { type DecisionStash } from '../platform/decision-gate';
 import type { ChatAgentRunArgs } from './chat-agent-run-args';
 import { startDetachedChatRun, chatRunKey, consumeCancelledPreDrainChat, peekLastDetachedRefusal } from './chat-agent.service';
 
@@ -300,81 +298,6 @@ export async function drainChatQueue(chatId: string, userId: string, _repeekDept
     if (pending.source === 'agent' && await ackOnlyReportUpDrain({ chatId, userId, batchRows, batchOrigins })) {
       return drainChatQueue(chatId, userId); // the next queued row (if any) drains on this same chain
     }
-    // DECISION GATE — DRAIN TRIAGE (N6, 2026-09-25; platform/drain-triage.ts).
-    // A queued AGENT batch is put to the decision seat over a code-computed
-    // state (row count / senders / ages / question-or-request / sender-awaits-
-    // reply / failure cues / superseded markers / open directives / user rows
-    // waiting) BEFORE the detached turn. SHADOW (default): nothing changes —
-    // the stash rides ChatAgentRunArgs.decision and the run's finalize labels
-    // it from what the drained turn did. ACT (designed, not enabled): a
-    // confidently quiet batch is PARKED for one bounded defer window (Redis
-    // marker = the hook triagedAt/retryAt idiom; the orphan sweeper re-drains
-    // it; never re-triaged; never when a USER row waits behind it). User /
-    // webhook / schedule rows never enter the gate. Fails open to the drain.
-    let drainStash: DecisionStash | null = null;
-    // DECISION GATE — SUPERVISOR TURN PRE-TRIAGE (agent-decisions 2026-09-27;
-    // platform/supervisor-turn-noop.ts, drain origin): the queued AGENT batch is
-    // judged over the TARGET's own record (7-day no-op / action rates,
-    // consecutive no-ops, last action, last notes, board counts) with the batch
-    // bodies as the pending inputs. SHADOW (default): nothing changes — the
-    // stash rides the run beside drain_triage's. ACT (designed, admitted by the
-    // readiness ruler only): a confidently quiet batch with no new input / no
-    // alarm / no user row waiting is PARKED (Redis marker; the orphan sweeper
-    // re-drains it after the defer window; the heartbeat floor bounds the
-    // consecutive parks). Fails open to the drain. Once supervisor_turn_noop is
-    // in ACT it REPLACES drain_triage at this site (one act consumer per batch);
-    // while shadow both ask and both stashes ride the turn (DecisionStash.also).
-    // Fixer 2026-09-27: the two asks run CONCURRENTLY under the drain triage's
-    // wall clock (turn-noop facts 1.5 s + decide 4 s inside snapshot 3 s + decide
-    // 4 s) — the shadow ask adds no serial latency before an agent batch drains,
-    // and its Redis / facts reads run only when the purpose is consulted at all.
-    let turnNoopStash: DecisionStash | null = null;
-    if (pending.source === 'agent') {
-      const tn = await import('../platform/supervisor-turn-noop').catch(() => null);
-      let turnNoopGoverns = false;
-      let askTurnNoop = false;
-      try {
-        turnNoopGoverns = tn ? tn.supervisorTurnNoopActive() : false;
-        askTurnNoop = tn ? tn.supervisorTurnNoopConsulted() : false;
-      } catch { turnNoopGoverns = false; askTurnNoop = false; }
-      const tnAsk = tn && askTurnNoop ? tn : null;
-      const drainAsk = turnNoopGoverns
-        ? Promise.resolve(null)
-        : import('../platform/drain-triage')
-            .then((dt) => dt.preTriageDrainBatch({ chatId, rows: batchRows, origins: batchOrigins, supersededNotes }))
-            .catch(() => null); // fail open — the drain proceeds exactly as before
-      const turnAsk = tnAsk
-        ? (async () => {
-            const inputs = await Promise.all(batchRows.map(async (r, i) => {
-              const text = String(r.content ?? '');
-              return {
-                id: r.id, eventType: 'agent_message', sourceChatId: batchOrigins[i]?.kind === 'agent' ? batchOrigins[i]?.sourceChatId : undefined,
-                text, depth: batchOrigins[i]?.depth, createdAt: r.createdAt,
-                alarm: await tnAsk.pendingInputIsAlarm('agent_message', null, text),
-              };
-            }));
-            return tnAsk.preTriageSupervisorTurn({ origin: 'drain', chatId, pending: inputs });
-          })().catch(() => null) // fail open
-        : Promise.resolve(null);
-      const [drainTriage, turnTriage] = await Promise.all([drainAsk, turnAsk]);
-      if (drainTriage?.parked) {
-        logger.info(`chat-agent: drain triage parked ${batchRows.length} queued agent row(s) for ${chatId.slice(0, 8)} (${drainTriage.parked.disposition} ${drainTriage.parked.p}) until ${new Date(drainTriage.parked.until).toISOString()} — they drain on their own after the park`, { source: 'chat-agent' });
-        // The concurrent turn-noop ask (shadow) never started a turn — close it unlabelled so it still pairs.
-        try { tn?.closeUnstartedTurnNoop(turnTriage?.stash ?? null, chatId, 'drain_triage parked'); } catch { /* telemetry never blocks a drain */ }
-        return false;
-      }
-      drainStash = drainTriage?.stash ?? null;
-      if (turnTriage?.parked) {
-        logger.info(`chat-agent: supervisor turn pre-triage still holds ${batchRows.length} queued agent row(s) for ${chatId.slice(0, 8)} until ${new Date(turnTriage.parked.until).toISOString()}`, { source: 'chat-agent' });
-        return false;
-      }
-      if (turnTriage?.skip) {
-        logger.info(`chat-agent: supervisor turn pre-triage parked ${batchRows.length} queued agent row(s) for ${chatId.slice(0, 8)} (will_act ${turnTriage.skip.p.toFixed(2)}, skip ${turnTriage.skip.consecutive}) — they drain on their own after the park`, { source: 'chat-agent' });
-        return false;
-      }
-      turnNoopStash = turnTriage?.stash ?? null;
-      if (turnNoopStash && tn) drainStash = tn.withSiblingStash(drainStash, turnNoopStash);
-    }
     // MATERIAL-CHANGE GATE (audit 2026-10-08 W6-2; platform/supervisor-wake-ledger.ts):
     // a queued AGENT batch for a SUPERVISOR chat whose every message is a
     // near-duplicate lane report (or a status-only PS → Fleet report-up) and
@@ -387,10 +310,8 @@ export async function drainChatQueue(chatId: string, userId: string, _repeekDept
       if (wl && typeof wl.materialGateForDrain === 'function') {
         const srcIds = batchOrigins.map((o) => (o?.kind === 'agent' ? o.sourceChatId : undefined));
         const mg = await wl.materialGateForDrain({ chatId, rows: batchRows, sourceChatIds: srcIds }).catch(() => null);
-        if (mg) wl.recordMaterialGateAgreement(mg, [drainStash]);
         // SUP-WAKE-TIERS (2026-10-20): skipReason 'progress_self_driving' = a progress-only batch from lanes still driving themselves.
         if (mg?.skip && await wl.ackMaterialGateDrain({ chatId, rows: batchRows, sourceChatIds: srcIds, verdict: mg.verdict, ...(mg.skipReason ? { skipReason: mg.skipReason } : {}) })) {
-          void wl.closeStashesForGateSkip([drainStash], chatId, 'drain');
           logger.info(`chat-agent: material gate acked ${batchRows.length} queued agent row(s) for supervisor ${chatId.slice(0, 8)} — ${mg.skipReason === 'progress_self_driving' ? 'progress only, the reporting lanes are driving themselves (SUP-WAKE-TIERS 2026-10-20)' : 'no material change since its last wake (audit 2026-10-08 W6)'}`, { source: 'chat-agent' });
           return drainChatQueue(chatId, userId);
         }
@@ -647,8 +568,6 @@ export async function drainChatQueue(chatId: string, userId: string, _repeekDept
       // run's userId, but the row remembers who actually enqueued — thread it
       // so a teammate's queued message never persists stamped as the drainer.
       ...(pending.userId ? { authorUserId: pending.userId } : {}),
-      // N6: the drain_triage shadow stash rides to this run's finalize label.
-      ...(drainStash ? { decision: drainStash } : {}),
       // MERGE-1 cutover kill-window fix (2026-11-05): the queued rows this turn
       // CARRIES ride to the run, which consumes them in the same transaction as
       // its transcript row. Never deleted here — see the block below.
@@ -671,7 +590,6 @@ export async function drainChatQueue(chatId: string, userId: string, _repeekDept
       // unreachable (charge 1, refund, charge 1 …), which reproduces the very
       // hot no-progress retry this bound exists to stop. Charging a rare lost
       // race one slot is the safe side of that trade.
-      if (turnNoopStash) { const tn = await import('../platform/supervisor-turn-noop').catch(() => null); tn?.closeUnstartedTurnNoop(turnNoopStash, chatId, 'lost start race'); }
       // DURABLE refusal trace (ticket e9790727): the stamp behind
       // peekLastDetachedRefusal is a process-local Map and the refusal gate
       // logs logger.info only, so a queued row held back by a refusal left no

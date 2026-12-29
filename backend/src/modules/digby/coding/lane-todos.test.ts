@@ -41,7 +41,6 @@ import {
   listLaneTodos, todoWakeTitle, todoIdRefsInText, todosNamedInPrompt, firingStartsNewWork,
   promoteLaneTodosAtRunStart, maybeStartNextLaneTodo, laneTodoContinuationPrompt,
 } from './lane-todos';
-import { machineFiringEffortDecision } from './machine-firing-effort';
 
 const T1 = { id: '1744ef36-0000-4000-8000-000000000001', title: 'Build exampleorg-agent', status: 'pending', goalId: 'g1', projectId: 'p1' };
 const T2 = { id: '57e0fe8d-0000-4000-8000-000000000002', title: 'Build exampleorg-gateway', status: 'pending', goalId: 'g1', projectId: 'p1' };
@@ -77,19 +76,12 @@ describe('pure helpers', () => {
   });
 });
 
-describe('T7-1 — a firing that starts new work keeps the seat effort on an all-complete board', () => {
-  it('a todo named in the prompt / an actionable assigned todo ⇒ newWork; none ⇒ the step-down stands', async () => {
+describe('T7-1 — firingStartsNewWork detects prompts or assigned todos starting new work', () => {
+  it('a todo named in the prompt / an actionable assigned todo ⇒ newWork; none ⇒ false', async () => {
     expect(await firingStartsNewWork('lane1', '[MACHINE-TRIGGERED RUN] start todo 1744ef36 — build exampleorg-agent')).toEqual({ newWork: true, todoIds: ['1744ef36'] });
     expect((await firingStartsNewWork('lane1', 'tick')).newWork).toBe(true); // the lane holds actionable assigned todos
     mockPrisma.projectTodo.findMany.mockResolvedValue([]);
     expect(await firingStartsNewWork('lane1', 'tick')).toEqual({ newWork: false, todoIds: [] });
-  });
-
-  it('the decision: all-complete + newWork ⇒ no cap (reason new_work); without newWork the original rule', () => {
-    expect(machineFiringEffortDecision({ hasPlan: true, allComplete: true, newWork: true })).toEqual({ cap: null, reason: 'new_work' });
-    expect(machineFiringEffortDecision({ hasPlan: true, allComplete: true, newWork: false })).toEqual({ cap: 'high', reason: 'all_complete_board' });
-    expect(machineFiringEffortDecision({ hasPlan: true, allComplete: true })).toEqual({ cap: 'high', reason: 'all_complete_board' });
-    expect(machineFiringEffortDecision({ hasPlan: true, allComplete: false, newWork: true })).toEqual({ cap: null, reason: 'board_open' });
   });
 });
 

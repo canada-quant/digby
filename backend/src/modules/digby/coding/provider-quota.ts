@@ -182,32 +182,6 @@ export function quotaObservationHoldUntil(obs: { at: string; resetText?: string 
 // owner-action billing ticket, the serving-plans panel flip and the
 // seat_fallback rows all still record.
 
-/**
- * TFS-3 kill switch (SEAT_QUOTA_HOLD_EXEMPT_DISABLED=1): restore the
- * pre-TFS-3 failure accounting byte-for-byte — plan-window quota verdicts
- * count toward the seat_fallback storm bar and the derail-breaker failure
- * streak again. A switch — not just a unit test — because both accountings
- * are alerting surfaces a supervisor may need to silence by hand while a
- * suspected mis-classification is investigated (the registry doctrine).
- */
-export function planQuotaHoldExemptDisabled(): boolean {
-  return process.env.SEAT_QUOTA_HOLD_EXEMPT_DISABLED === '1';
-}
-
-/**
- * TEXT-shaped plan-window verdict (TFS-3): is a rendered string the
- * provider's plan-window rejection? Surfaces that only hold a string — a
- * tool result the derail breaker is about to count, a seat_fallback row's
- * reason — cannot call isProviderPlanWindowQuota (no errorStatus), so the
- * text itself must carry BOTH signals: the plan-window wording (the same
- * PROVIDER_PLAN_WINDOW_QUOTA_RE) AND a corroborating 402/403/429 status
- * token. The corroboration is what keeps prose ABOUT quotas (a doc, a
- * narration quoting "usage limit") from reading as a verdict: the provider's
- * answer always states its status, and the two signals must co-occur in the
- * first 4,000 chars. Per-minute wording (`rate limit`, `limit reached`,
- * `too many requests`) is deliberately outside the wording RE, so a
- * per-minute 429 storm result NEVER matches (ticket 6d633649). Pure leaf.
- */
 export function isProviderPlanWindowQuotaText(text: string): boolean {
   const t = String(text ?? '').slice(0, 4000);
   if (!PROVIDER_PLAN_WINDOW_QUOTA_RE.test(t)) return false;
@@ -247,7 +221,6 @@ const SEAT_FALLBACK_QUOTA_HOLD_MARKER_RE = /^(?:plan-window quota hold until|pla
  * the serving-plans panel flip still recording them. Pure leaf.
  */
 export function isSeatFallbackPlanQuotaHold(meta: { httpStatus?: unknown; reason?: unknown; detail?: unknown } | null | undefined): boolean {
-  if (planQuotaHoldExemptDisabled()) return false;
   const reason = String(meta?.reason ?? '').slice(0, 400);
   if (SEAT_FALLBACK_QUOTA_HOLD_MARKER_RE.test(reason)) return true;
   return isProviderPlanWindowQuota({

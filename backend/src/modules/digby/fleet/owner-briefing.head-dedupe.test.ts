@@ -36,12 +36,9 @@ jest.mock('../platform/supervisor-state.service', () => ({ __esModule: true, get
 jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, listActiveSeatLatches: jest.fn(async () => []), recordLoopMetric: jest.fn(async () => undefined) }));
 
 // The prod lines of the complaint (shortened).
-const ROLLOUT = 'Decision gate (auto-rollout ON): set off by the registry lifecycle this week: self_audit (past its review date with the bar unmet), wake_triage (non-converging — 357 errors in 1280 labels; re-pose ticket 14c26769).';
 const AUDIT = 'Live-chat audit (last 24 h): 13 human turns · replay agreement 100 % · no regressions';
-const mockRolloutLine: jest.Mock = jest.fn(async (): Promise<string | null> => ROLLOUT);
 const mockAuditLine: jest.Mock = jest.fn(async (): Promise<string | null> => AUDIT);
 const mockRefusalLine: jest.Mock = jest.fn(async (): Promise<string | null> => null);
-jest.mock('../platform/decision-gate-rollout', () => ({ __esModule: true, rolloutBriefingLine: (...a: any[]) => mockRolloutLine(...a) }));
 jest.mock('../platform/live-chat-audit', () => ({ __esModule: true, liveChatAuditBriefingLine: (...a: any[]) => mockAuditLine(...a) }));
 jest.mock('../coding/renew-refusal-surface', () => ({ __esModule: true, renewRefusalLine: (...a: any[]) => mockRefusalLine(...a) }));
 
@@ -68,7 +65,6 @@ const posted = (): string | null => mockPrisma.crossModelMessage.create.mock.cal
 beforeEach(() => {
   jest.clearAllMocks();
   redisStore.clear();
-  mockRolloutLine.mockImplementation(async () => ROLLOUT);
   mockAuditLine.mockImplementation(async () => AUDIT);
   mockRefusalLine.mockImplementation(async () => null);
   mockRedisGet.mockImplementation(async (k: string) => redisStore.get(k) ?? null);
@@ -80,27 +76,26 @@ afterEach(() => {
 });
 
 describe('REPLAY 2026-10-21 — the same head paragraph and a bare "Nothing new" every briefing', () => {
-  it('03:40 carries the rollout + audit lines over the nothing-new line; 07:43 (same lines, no movement) posts nothing', async () => {
+  it('03:40 carries the audit line over the nothing-new line; 07:43 (same line, no movement) posts nothing', async () => {
     expect(await briefAt(0, NO_OP)).toBe(true);
-    expect(posted()).toBe(`${ROLLOUT}\n${AUDIT}\n\n${NOTHING_NEW_LINE}`);
+    expect(posted()).toBe(`${AUDIT}\n\n${NOTHING_NEW_LINE}`);
     expect(await briefAt(4, NO_OP)).toBe(false);
     expect(posted()).toBeNull();
     expect(redisStore.has(briefingLockKey(CHAT))).toBe(true); // the lock holds the window, as for any skip
-    expect((logger.info as jest.Mock).mock.calls.some((c) => String(c[0]).includes('nothing new on any project and no new head line (repeats held back: rollout, audit)'))).toBe(true);
+    expect((logger.info as jest.Mock).mock.calls.some((c) => String(c[0]).includes('nothing new on any project and no new head line (repeats held back: audit)'))).toBe(true);
   });
 
-  it('a briefing WITH movement inside the window posts the body without the repeated lines (the info log names them)', async () => {
+  it('a briefing WITH movement inside the window posts the body without the repeated line (the info log names it)', async () => {
     expect(await briefAt(0, MOVE)).toBe(true);
-    expect(posted()).toBe(`${ROLLOUT}\n${AUDIT}\n\n${MOVE_LINE}`);
+    expect(posted()).toBe(`${AUDIT}\n\n${MOVE_LINE}`);
     expect(await briefAt(2, MOVE)).toBe(true);
     expect(posted()).toBe(MOVE_LINE);
-    expect(logger.info).toHaveBeenLastCalledWith(expect.stringContaining('headSuppressed=rollout,audit'), expect.objectContaining({ headSuppressed: ['rollout', 'audit'] }));
+    expect(logger.info).toHaveBeenLastCalledWith(expect.stringContaining('headSuppressed=audit'), expect.objectContaining({ headSuppressed: ['audit'] }));
   });
 
   it('a no-op wake under a NEW head line still posts — the line, with the nothing-new line under it', async () => {
     mockAuditLine.mockImplementation(async () => null);
-    expect(await briefAt(0, NO_OP)).toBe(true);
-    expect(posted()).toBe(`${ROLLOUT}\n\n${NOTHING_NEW_LINE}`);
+    expect(await briefAt(0, NO_OP)).toBe(false);
     mockAuditLine.mockImplementation(async () => AUDIT);
     expect(await briefAt(3, NO_OP)).toBe(true);
     expect(posted()).toBe(`${AUDIT}\n\n${NOTHING_NEW_LINE}`);
@@ -117,26 +112,24 @@ describe('what counts as new', () => {
   });
 
   it('a relative age ticking ("3 h ago" → "5 h ago") is not a change', async () => {
-    mockAuditLine.mockImplementation(async () => null);
-    mockRolloutLine.mockImplementation(async () => 'Decision gate (auto-rollout ON): 1 purpose moved to act by the rollout automaton this week (wake_triage 3 h ago).');
+    mockAuditLine.mockImplementation(async () => 'Live-chat audit (last 24 h): 13 human turns (checked 3 h ago).');
     await briefAt(0, MOVE);
-    mockRolloutLine.mockImplementation(async () => 'Decision gate (auto-rollout ON): 1 purpose moved to act by the rollout automaton this week (wake_triage 5 h ago).');
+    mockAuditLine.mockImplementation(async () => 'Live-chat audit (last 24 h): 13 human turns (checked 5 h ago).');
     expect(await briefAt(2, MOVE)).toBe(true);
     expect(posted()).toBe(MOVE_LINE);
   });
 
   it('an informational line repeats after 24 h, an alarm-class line (refused renewals) after 12 h', async () => {
-    mockAuditLine.mockImplementation(async () => null);
     const refusal = 'Self-armed watches stopped (last 24 h, harness-measured): 2 — canlaw watch';
     mockRefusalLine.mockImplementation(async () => refusal);
     expect(await briefAt(0, MOVE)).toBe(true);
-    expect(posted()).toBe(`${refusal}\n${ROLLOUT}\n\n${MOVE_LINE}`);
+    expect(posted()).toBe(`${refusal}\n${AUDIT}\n\n${MOVE_LINE}`);
     expect(await briefAt(6, MOVE)).toBe(true);
     expect(posted()).toBe(MOVE_LINE);
     expect(await briefAt(12, MOVE)).toBe(true);
     expect(posted()).toBe(`${refusal}\n\n${MOVE_LINE}`);
     expect(await briefAt(24, MOVE)).toBe(true);
-    expect(posted()).toBe(`${refusal}\n${ROLLOUT}\n\n${MOVE_LINE}`);
+    expect(posted()).toBe(`${refusal}\n${AUDIT}\n\n${MOVE_LINE}`);
   });
 
   it('a changed alarm-class line is never held back, even an hour later', async () => {
@@ -155,14 +148,14 @@ describe('fail toward delivery', () => {
     expect(await generateOwnerBriefing({ chatId: CHAT, userId: 'u-admin', noteContent: MOVE })).toBe(false);
     expect(redisStore.has(HEAD_KEY)).toBe(false);
     expect(await briefAt(2, MOVE)).toBe(true);
-    expect(posted()).toBe(`${ROLLOUT}\n${AUDIT}\n\n${MOVE_LINE}`);
+    expect(posted()).toBe(`${AUDIT}\n\n${MOVE_LINE}`);
   });
 
   it('an unreadable memory carries every line (today\'s head), and a nothing-new body then still posts under it', async () => {
     mockRedisGet.mockImplementation(async () => { throw new Error('redis down'); });
     expect(await briefAt(0, NO_OP)).toBe(true);
     expect(await briefAt(2, NO_OP)).toBe(true);
-    expect(posted()).toBe(`${ROLLOUT}\n${AUDIT}\n\n${NOTHING_NEW_LINE}`);
+    expect(posted()).toBe(`${AUDIT}\n\n${NOTHING_NEW_LINE}`);
   });
 });
 
@@ -171,9 +164,8 @@ describe('kill switch BRIEFING_HEAD_DEDUPE_DISABLED=1', () => {
     process.env.BRIEFING_HEAD_DEDUPE_DISABLED = '1';
     expect(await briefAt(0, NO_OP)).toBe(true);
     expect(await briefAt(4, NO_OP)).toBe(true);
-    expect(posted()).toBe(`${ROLLOUT}\n${AUDIT}\n\n${NOTHING_NEW_LINE}`);
+    expect(posted()).toBe(`${AUDIT}\n\n${NOTHING_NEW_LINE}`);
     mockAuditLine.mockImplementation(async () => null);
-    mockRolloutLine.mockImplementation(async () => null);
     expect(await briefAt(6, NO_OP)).toBe(true);
     expect(posted()).toBe(NOTHING_NEW_LINE);
     expect(mockRedisGet.mock.calls.some(([k]) => k === HEAD_KEY)).toBe(false);

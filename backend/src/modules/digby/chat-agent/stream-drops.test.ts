@@ -19,11 +19,11 @@ jest.mock('../platform/loop-metrics.service', () => ({
 
 import {
   allowStreamMetric, __resetStreamMetricThrottle, __streamMetricKeyCount, recordSseViewerDrop, recordSseReattach, allowStreamBeacon,
-  streamBoxMeta, streamSessionKey, guestStreamAttachDisabled, sseEarlyHeartbeatDisabled, sseDropTelemetryDisabled,
+  streamBoxMeta, streamSessionKey, guestStreamAttachDisabled,
   STREAM_METRIC_KEY_INTERVAL_MS, STREAM_METRIC_MAX_PER_MIN, STREAM_METRIC_MAX_KEYS, STREAM_BEACON_MAX_PER_CLIENT_PER_MIN,
 } from './stream-drops';
 
-const SWITCHES = ['GUEST_STREAM_ATTACH_DISABLED', 'SSE_EARLY_HEARTBEAT_DISABLED', 'SSE_DROP_TELEMETRY_DISABLED'];
+const SWITCHES = ['GUEST_STREAM_ATTACH_DISABLED'];
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -33,12 +33,12 @@ beforeEach(() => {
 afterAll(() => { for (const s of SWITCHES) delete process.env[s]; });
 
 describe('switches', () => {
-  it('each reads exactly "1" at call time', () => {
-    expect([guestStreamAttachDisabled(), sseEarlyHeartbeatDisabled(), sseDropTelemetryDisabled()]).toEqual([false, false, false]);
+  it('reads exactly "1" at call time', () => {
+    expect(guestStreamAttachDisabled()).toBe(false);
     process.env.GUEST_STREAM_ATTACH_DISABLED = '1';
-    process.env.SSE_EARLY_HEARTBEAT_DISABLED = '1';
-    process.env.SSE_DROP_TELEMETRY_DISABLED = 'true'; // only '1' arms a switch
-    expect([guestStreamAttachDisabled(), sseEarlyHeartbeatDisabled(), sseDropTelemetryDisabled()]).toEqual([true, true, false]);
+    expect(guestStreamAttachDisabled()).toBe(true);
+    process.env.GUEST_STREAM_ATTACH_DISABLED = 'true'; // only '1' arms a switch
+    expect(guestStreamAttachDisabled()).toBe(false);
   });
 });
 
@@ -87,14 +87,6 @@ describe('recordSseViewerDrop / recordSseReattach', () => {
   it('sse_reattach carries the source', () => {
     recordSseReattach({ surface: 'attach', source: 'truncated', sessionKey: 'c1', events: 2000, guest: false });
     expect(mockRecord.mock.calls[0][0]).toMatchObject({ kind: 'sse_reattach', sessionId: 'c1', meta: { surface: 'attach', source: 'truncated', events: 2000, guest: false } });
-  });
-
-  it('SSE_DROP_TELEMETRY_DISABLED=1: nothing is written, the beacon gate refuses', () => {
-    process.env.SSE_DROP_TELEMETRY_DISABLED = '1';
-    expect(recordSseViewerDrop({ surface: 'stream', elapsedMs: 1, eventsWritten: 0, guest: true })).toBe(false);
-    expect(recordSseReattach({ surface: 'guest', source: 'local', guest: true })).toBe(false);
-    expect(allowStreamBeacon('stream_drop', 'anon-s1')).toBe(false);
-    expect(mockRecord).not.toHaveBeenCalled();
   });
 
   it('allowStreamBeacon throttles per event + key', () => {

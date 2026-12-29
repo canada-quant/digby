@@ -11,21 +11,21 @@ is undocumented or an allowlist line goes stale. See the script header for what 
 
 | | Count |
 |---|---:|
-| Env vars the backend reads (`backend/src`, 1403 non-test files, 43 env helpers found) | 1254 |
-| Dynamic name families (`<*>` = a computed part) | 7 |
-| Switches among them (`*_DISABLED` / `*_ENABLED` / `*_ENFORCE`, or a registry row) | 633 |
-| Plain settings (not switches) | 621 |
-| Documented somewhere | 345 |
-| — in an env example (`selfhost.env.example`, `backend/.env.example`) | 203 |
-| — in `docs/*.md` | 247 |
-| — in a root `docker-compose*.yml` | 230 |
+| Env vars the backend reads (`backend/src`, 1516 non-test files, 44 env helpers found) | 1159 |
+| Dynamic name families (`<*>` = a computed part) | 3 |
+| Switches among them (`*_DISABLED` / `*_ENABLED` / `*_ENFORCE`, or a registry row) | 554 |
+| Plain settings (not switches) | 605 |
+| Documented somewhere | 367 |
+| — in an env example (`selfhost.env.example`, `backend/.env.example`) | 243 |
+| — in `docs/*.md` | 261 |
+| — in a root `docker-compose*.yml` | 224 |
 | — in the Helm chart | 45 |
-| Undocumented (the ratchet allowlist) | 909 |
-| — of which switches | 555 |
-| Switch registry rows (`platform/switch-registry.ts`) / families | 616 / 1 |
-| (a) Registry rows with no env read outside the registry: nothing mentions them / mentioned only | 2 / 0 |
-| (b) Switch-shaped reads with no registry row | 28 |
-| (c) Config keys set in compose / chart / an env example that no first-party code reads | 3 |
+| Undocumented (the ratchet allowlist) | 792 |
+| — of which switches | 484 |
+| Switch registry rows (`platform/switch-registry.ts`) / families | 540 / 0 |
+| (a) Registry rows with no env read outside the registry: nothing mentions them / mentioned only | 4 / 0 |
+| (b) Switch-shaped reads with no registry row | 26 |
+| (c) Config keys set in compose / chart / an env example that no first-party code reads | 8 |
 
 ## Dead and drifting config
 
@@ -33,9 +33,14 @@ is undocumented or an allowlist line goes stale. See the script header for what 
 
 | Name | Set in |
 |---|---|
+| `CHECKER_SAME_MODEL_GUARD_DISABLED` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml` |
+| `DEV_CONTAINER_REAP_DISABLED` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml` |
+| `LANE_CANARY_USER_IDS` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml`, `selfhost.env.example` |
 | `NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED` | `selfhost.env.example` |
 | `NEXT_PUBLIC_GOOGLE_ANALYTICS_DISABLED` | `selfhost.env.example` |
 | `NEXT_PUBLIC_META_PIXEL_DISABLED` | `selfhost.env.example` |
+| `TYPESAFE_BASE_URL` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml` |
+| `TYPESAFE_MODEL` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml` |
 
 ### Retired by SEC-10
 
@@ -52,33 +57,33 @@ is undocumented or an allowlist line goes stale. See the script header for what 
 `platform/switch-registry.ts` belongs to the Fleet Supervisor lane, so SEC-10 lists these instead of editing the
 registry. Each needs a registry decision there (and, for (b), its SWITCH_COUNT_LEDGER line).
 
-### (a) Registry rows nothing reads (2)
+### (a) Registry rows nothing reads (4)
 
 | Name | Area | Kind | Status |
 |---|---|---|---|
+| `BROWSER_READONLY_BANNER_ON_NEED_DISABLED` | browser-agent | release | dead: no mention outside the registry and tests |
+| `COMPUTER_TYPE_TO_PASTE_DISABLED` | computer-agent | release | dead: no mention outside the registry and tests |
 | `CONTINUATION_DEADLINE_CORROBORATION_DISABLED` | chat-agent | release | dead: no mention outside the registry and tests |
 | `GMAIL_ATTACHMENT_VISION_DISABLED` | google | release | dead: no mention outside the registry and tests |
 
-### (b) Switch-shaped reads with no registry row (28)
+### (b) Switch-shaped reads with no registry row (26)
 
 | Name | Read by |
 |---|---|
 | `ANSWER_RESTATEMENT_DEDUP_DISABLED` | `modules/digby/chat-agent/answer-restatement.ts` |
-| `CAPTURE_PAGE_PDF_DISABLED` | `modules/digby/tool-executor.ts` |
 | `CHAT_FOREGROUND_BUDGET_DISABLED` | `modules/digby/chat-agent/foreground-budget.ts` |
-| `CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED` | `modules/digby/chat-agent/foreground-budget.ts` |
-| `CHAT_FOREGROUND_MODEL_BEAT_DISABLED` | `modules/digby/chat-agent/foreground-budget.ts` |
 | `CHAT_LIST_LEAN_DISABLED` | `modules/digby/chat-list-heads.ts` |
 | `CHAT_ROUND_FOLLOW_THROUGH_DISABLED` | `modules/digby/chat-agent/foreground-budget.ts` |
 | `CHAT_RUN_CHECKPOINT_DISABLED` | `modules/digby/chat-agent/run-checkpoint.ts` |
+| `COMPUTER_STUCK_BREAKOUT_DISABLED` | `modules/digby/computer-agent/computer-loop.ts` |
 | `DEPLOY_ENABLED` | `modules/digby/platform/deploy.service.ts` |
 | `FIX_STATE_NON_DEPLOYING_EXEMPT_DISABLED` | `modules/digby/feedback/fix-state.ts` |
-| `FOREGROUND_BUDGET_RAN_LANE_DISABLED` | `modules/digby/chat-agent/foreground-budget.ts` |
 | `GHOST_UNDESIGNATED_WARN_LATCH_DISABLED` | `modules/digby/chat-agent/ghost-undesignated-warn.ts` |
 | `GLM_MINIMAX_REASONING_REPLAY_DISABLED` | `modules/digby/coding/coding-model.ts` |
 | `GMAIL_ATTACHMENT_SAVE_DISABLED` | `modules/digby/google/google-mcp.ts` |
 | `GMAIL_QUOTA_RETRY_DISABLED` | `modules/digby/google/google-mcp.ts` |
 | `LATE_LOOKUP_REUSE_DISABLED` | `modules/digby/chat-agent/late-lookups.ts` |
+| `LIVE_LOCATION_DISABLED` | `modules/digby/live-location.ts` |
 | `LSP_DISABLED` | `modules/digby/coding/lsp/session.ts` |
 | `NAMED_AGENTS_DISABLED` | `modules/digby/named-agents/named-agent-limits.ts` |
 | `PARALLEL_READ_TOOLS_DISABLED` | `modules/digby/coding/agent.ts` |
@@ -97,12 +102,8 @@ registry. Each needs a registry decision there (and, for (b), its SWITCH_COUNT_L
 | Pattern | Registered family | Read by |
 |---|---|---|
 | `<*>_FILE` |  | `modules/digby/telephony/telephony-config.ts` |
-| `DECISION_GATE_AUTO_DEMOTE_MIN_PRECISION_<*>` |  | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_MODE_<*>` |  | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_STATE_SAMPLE_RATE_<*>` |  | `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_TEMP_<*>` |  | `modules/digby/platform/decision-gate-fit.ts`, `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_THRESHOLD_<*>` |  | `modules/digby/platform/decision-gate-fit.ts`, `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_THRESHOLD_<*>_<*>` |  | `modules/digby/platform/decision-gate-fit.ts` |
+| `GIT_CONFIG_KEY_<*>` |  | `modules/digby/coding/harness-git.ts` |
+| `GIT_CONFIG_VALUE_<*>` |  | `modules/digby/coding/harness-git.ts` |
 
 ## Every env var the backend reads
 
@@ -140,7 +141,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `AGENT_TRANSIENT_RETRY_AFTER_CAP_MS` |  | **no** | `modules/digby/coding/agent.ts` |
 | `AGENT_UPDATE_ADVERT_DISABLED` | S | docs | `modules/digby/imessage/agent-release.ts` |
 | `ANON_DEEP_RESEARCH_DAILY_LIMIT` |  | **no** | `modules/digby/rate-limit.service.ts` |
-| `ANSWER_FIRST_DISABLED` | S | docs | `modules/digby/chat-agent/compute-policy-wiring.ts` |
+| `ANSWER_FIRST_DISABLED` | S | docs | `modules/digby/chat-agent/depth-wiring.ts` |
 | `ANSWER_KEY_CANARIES` |  | **no** | `modules/digby/coding/answer-key-guard.ts` |
 | `ANSWER_KEY_DENY_PATTERNS` |  | **no** | `modules/digby/coding/answer-key-guard.ts` |
 | `ANSWER_KEY_GUARD` |  | **no** | `modules/digby/coding/answer-key-guard.ts` |
@@ -165,7 +166,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `ASANA_TOKEN_ENCRYPTION_KEY` |  | env example, compose | `modules/digby/asana/asana-oauth.controller.ts`, `modules/digby/asana/token-manager.ts` |
 | `AST_GREP_VERSION` |  | **no** | `modules/digby/coding/ast-tools.ts` |
 | `ASYNC_TOOL_CALLS_DISABLED` | S | **no** | `modules/digby/platform/async-tool-calls.ts` |
-| `ATTENTION_WATCHDOG_DISABLED` | S | **no** | `modules/digby/platform/goal-done-suspect-outcomes.ts`, `modules/digby/platform/owner-interrupt-economy.ts`, `worker.ts` |
+| `ATTENTION_WATCHDOG_DISABLED` | S | **no** | `modules/digby/fleet/fleet-evolution.service.ts`, `modules/digby/platform/goal-done-suspect-outcomes.ts`, `modules/digby/platform/owner-interrupt-economy.ts` +1 more |
 | `AUDIT_RETENTION_DAYS` |  | **no** | `modules/digby/org/audit-retention.ts` |
 | `AUDIT_RETENTION_DISABLED` | S | **no** | `worker.ts` |
 | `AUDIT_SINK_ALLOW_PRIVATE` |  | env example, docs, compose | `modules/digby/org/audit-sink.service.ts` |
@@ -180,7 +181,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `AUTH_SIGNAL_BASELINE_SPIKE_THRESHOLD` |  | **no** | `middleware/auth-signal.ts` |
 | `AUTH_SIGNAL_SAMPLE_DISABLED` | S | **no** | `middleware/auth-signal.ts` |
 | `AUTOFILER_DEFAULT_METRIC_DISABLED` | S | **no** | `modules/digby/feedback/acceptance-metric-defaults.ts` |
-| `AUTO_MODEL_PICK_DISABLED` | S | **no** | `modules/digby/platform/turn-plan.ts` |
 | `AUTO_PICK_FRONTIER_DISABLED` | S | **no** | `modules/digby/platform/roster-policy.ts` |
 | `AUTO_PICK_FRONTIER_ENABLED` | S | **no** | `modules/digby/platform/roster-policy.ts` |
 | `AUTO_POOLS_DISABLED` | S | **no** | `modules/digby/model-endpoints/auto-pools.service.ts` |
@@ -214,7 +214,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `BRIGHTDATA_BROWSER_ZONE` |  | compose | `modules/digby/platform/search-provider-config.ts` |
 | `BRIGHTDATA_SERP_ZONE` |  | env example, compose | `modules/digby/brightdata-direct.ts`, `modules/digby/platform/search-provider-config.ts` |
 | `BRIGHTDATA_WEB_UNLOCKER_ZONE` |  | env example, docs, compose | `modules/digby/brightdata-direct.ts`, `modules/digby/platform/search-provider-config.ts` |
-| `BROWSER_READONLY_BANNER_ON_NEED_DISABLED` | S | **no** | `modules/digby/browser-agent/glm-loop.ts` |
 | `BROWSER_SERVICE_ENABLED` | S | env example, docs, compose | `modules/digby/browser-agent/session-browser-client.ts`, `modules/digby/coding/tools.ts`, `modules/digby/meetings/meeting-limits.ts` +1 more |
 | `BROWSER_SERVICE_SECRET` |  | env example, docs, compose | `modules/digby/browser-agent/session-browser-client.ts`, `modules/digby/meetings/meeting-limits.ts`, `modules/digby/platform/instance-setup.ts` |
 | `BROWSER_SERVICE_URL` |  | env example, docs, compose | `modules/digby/browser-agent/session-browser-client.ts` |
@@ -222,7 +221,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `BUSY_SKIP_ALARM_WARN_ALL` |  | **no** | `modules/digby/coding/schedule-sweeper.ts` |
 | `BUSY_STEER_DELIVERY_RUNG_QUEUE_DISABLED` | S | **no** | `modules/digby/coding/schedule-fire.ts` |
 | `BUSY_STEER_OWN_ONESHOT_QUEUE_DISABLED` | S | **no** | `modules/digby/coding/schedule-fire.ts` |
-| `CALL_IN_DISABLED` | S | **no** | `modules/digby/chat-agent/call-in.ts` |
+| `CALL_IN_DISABLED` | S | docs | `modules/digby/chat-agent/call-in.ts` |
 | `CALL_IN_MAX_MS` |  | **no** | `modules/digby/chat-agent/call-in.ts` |
 | `CAPABILITY_DETECT_LITELLM_MODEL_INFO_DISABLED` | S | **no** | `modules/digby/model-endpoints/capability-detect.ts` |
 | `CAPABILITY_SEAT_CHAIN_DISABLED` | S | docs | `modules/digby/seat-call.ts` |
@@ -232,10 +231,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `CAPACITY_QUEUE_LIVENESS_DISABLED` | S | **no** | `modules/digby/fleet/capacity-watch.service.ts` |
 | `CAPACITY_QUEUE_LIVE_FRESH_MS` |  | **no** | `modules/digby/fleet/capacity-watch.service.ts` |
 | `CAPACITY_WATCH_DISABLED` | S | **no** | `modules/digby/fleet/capacity-watch.service.ts`, `worker.ts` |
-| `CAPTURE_PAGE_PDF_DISABLED` | S* | docs | `modules/digby/tool-executor.ts` |
 | `CATALOG_PLAN_HOLD_DISABLED` | S | docs | `modules/digby/model-endpoints/model-catalog.ts` |
 | `CHAIN_OF_RECALL_DISABLED` | S | **no** | `modules/digby/platform/chain-of-recall.ts` |
-| `CHAT_AGENT_BATCH_DEDUPE_DISABLED` | S | **no** | `modules/digby/chat-agent/chat-queue-drain.ts` |
+| `CHAT_AGENT_BATCH_DEDUPE_DISABLED` | S | **no** | `modules/digby/chat-agent/message-queue.service.ts` |
 | `CHAT_CODE_INTERPRETER_DISABLED` | S | env example, docs, compose | `modules/digby/code-interpreter.ts` |
 | `CHAT_CONTEXT_CLEARING` |  | **no** | `modules/digby/coding/context-gauge.ts` |
 | `CHAT_CONTEXT_MODEL_SIZED_DISABLED` | S | env example, compose | `modules/digby/coding/agent-profiles.ts` |
@@ -244,13 +242,8 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `CHAT_FOREGROUND_ANSWER_RESERVE_MS` |  | docs | `modules/digby/chat-agent/foreground-budget.ts` |
 | `CHAT_FOREGROUND_BUDGET_DISABLED` | S* | docs | `modules/digby/chat-agent/foreground-budget.ts` |
 | `CHAT_FOREGROUND_BUDGET_MS` |  | docs | `modules/digby/chat-agent/foreground-budget.ts` |
-| `CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED` | S* | docs | `modules/digby/chat-agent/foreground-budget.ts` |
-| `CHAT_FOREGROUND_MODEL_BEAT_DISABLED` | S* | docs | `modules/digby/chat-agent/foreground-budget.ts` |
 | `CHAT_FOREGROUND_TOOL_ARG_GRACE_MS` |  | docs | `modules/digby/chat-agent/foreground-budget.ts` |
 | `CHAT_GHOST_MODE_DISABLED` | S | **no** | `modules/digby/chat-agent/ghost-runtime.ts` |
-| `CHAT_HUMAN_TURN_EFFORT` |  | docs | `modules/digby/chat-agent/human-turn-effort.ts` |
-| `CHAT_LEAD_EFFORT_AB_DISABLED` | S | **no** | `modules/digby/chat-agent/human-turn-effort.ts` |
-| `CHAT_LEAD_EFFORT_AB_SHARE` |  | **no** | `modules/digby/chat-agent/human-turn-effort.ts` |
 | `CHAT_LIST_LEAN_DISABLED` | S* | env example | `modules/digby/chat-list-heads.ts` |
 | `CHAT_ORPHAN_LATEST_RECHECK_DISABLED` | S | **no** | `modules/digby/chat-agent/orphan-recovery.ts` |
 | `CHAT_ORPHAN_MAX_RECOVERY_ATTEMPTS` |  | **no** | `modules/digby/chat-agent/orphan-recovery.ts` |
@@ -267,7 +260,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `CHAT_RUN_TELEMETRY_ID_DISABLED` | S | **no** | `utils/run-telemetry-context.ts` |
 | `CHAT_STATUS_FILTER_DISABLED` | S | **no** | `modules/digby/chat-agent/status-voice.ts` |
 | `CHAT_TOOL_GROUPS_DISABLED` | S | **no** | `modules/digby/coding/tool-diet.ts` |
-| `CHECKER_SAME_MODEL_GUARD_DISABLED` | S | env example, docs, compose | `modules/digby/chat-agent/compute-policy-wiring.ts` |
 | `CI_WATCH_DISABLED` | S | **no** | `modules/digby/coding/ci-watch.service.ts`, `modules/digby/platform/hooks.service.ts`, `modules/digby/platform/project-supervisor.service.ts` +1 more |
 | `CLAIM_VERB_CONSISTENCY_DISABLED` | S | **no** | `modules/digby/platform/action-verifier.ts` |
 | `CLIENT_ERROR_INGEST_DISABLED` | S | **no** | `modules/digby/client-errors/client-error-throttle.ts` |
@@ -277,7 +269,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `CODE_INDEX_WALK_V2_DISABLED` | S | **no** | `modules/digby/coding/code-search.ts` |
 | `CODE_SEARCH_CHAT_SCOPE_REFUSE_DISABLED` | S | **no** | `modules/digby/coding/code-search.ts` |
 | `CODING_CONTAINER_IDENTITY_ROOT` |  | **no** | `modules/digby/coding/container-identity.ts` |
-| `CODING_CONTAINER_MODE` |  | docs, compose, chart | `modules/digby/coding/container.service.ts`, `modules/digby/evals/bench/cli.ts` |
+| `CODING_CONTAINER_MODE` |  | docs, compose, chart | `modules/digby/coding/container.service.ts`, `modules/digby/coding/execution-backend.ts`, `modules/digby/evals/bench/cli.ts` |
 | `CODING_CONTAINER_PROBE_DISABLED` | S | **no** | `modules/digby/coding/container.service.ts` |
 | `CODING_CONTEXT_MODEL_SIZED_DISABLED` | S | env example, docs, compose | `modules/digby/coding/agent-profiles.ts` |
 | `CODING_CREDENTIAL_PROXY` |  | **no** | `modules/digby/coding/credential-proxy.ts` |
@@ -286,6 +278,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `CODING_DEV_IMAGE` |  | **no** | `modules/digby/coding/dev-container.service.ts` |
 | `CODING_EGRESS_SECRET` |  | **no** | `modules/digby/coding/egress-policy.ts` |
 | `CODING_ENV_ROOT` |  | compose, chart | `modules/digby/coding/container-identity.ts`, `modules/digby/coding/workspace.service.ts` |
+| `CODING_EXECUTION_BACKEND` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
 | `CODING_FIRST_PROMPT_EMPTY_GRACE_MS` |  | **no** | `modules/digby/platform/first-prompt-recovery.ts` |
 | `CODING_FIRST_PROMPT_SWEEP_INTERVAL_MS` |  | **no** | `modules/digby/platform/first-prompt-recovery.ts` |
 | `CODING_HISTORY_PRIOR_TOOL_DIGEST_DISABLED` | S | **no** | `modules/digby/coding/prior-chat-digest.ts` |
@@ -294,6 +287,12 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `CODING_RUNNER_IMAGE` |  | docs, chart | `modules/digby/coding/chat-python-sandbox.ts`, `modules/digby/coding/container.service.ts`, `modules/digby/coding/dev-container.service.ts` |
 | `CODING_RUN_TELEMETRY_ID_DISABLED` | S | **no** | `worker.ts` |
 | `CODING_SEAT_FALLBACK_DISABLED` | S | **no** | `modules/digby/coding/agent.ts`, `modules/digby/coding/helper-seat.ts` |
+| `CODING_SSH_CONNECT_TIMEOUT_SEC` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `CODING_SSH_HOST` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `CODING_SSH_KEY_PATH` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `CODING_SSH_KNOWN_HOSTS` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `CODING_SSH_PORT` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `CODING_SSH_WORKSPACE_ROOT` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
 | `CODING_WORKER_CONCURRENCY` |  | env example, docs, compose | `modules/digby/coding/container.service.ts`, `modules/digby/coding/workspace.service.ts`, `modules/digby/platform/platform-tools.ts` +1 more |
 | `CODING_WORKSPACE_PER_USER_SUBTREE` |  | **no** | `modules/digby/coding/workspace-layout.ts` |
 | `CODING_WORKSPACE_ROOT` |  | docs, compose, chart | `modules/digby/coding/container-identity.ts`, `modules/digby/coding/session-bg.ts`, `modules/digby/coding/workspace-layout.ts` +2 more |
@@ -312,15 +311,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `COMPUTER_LOCK_WAIT_MS` |  | docs | `modules/digby/computer-agent/use-lock.ts` |
 | `COMPUTER_SETTLE_LONG_MS` |  | **no** | `modules/digby/computer-agent/driver.ts` |
 | `COMPUTER_SETTLE_MS` |  | docs | `modules/digby/computer-agent/driver.ts` |
+| `COMPUTER_STUCK_BREAKOUT_DISABLED` | S* | env example | `modules/digby/computer-agent/computer-loop.ts` |
 | `COMPUTER_TASK_CLAIM_ANNOTATE_ENABLED` | S | **no** | `modules/digby/chat-agent/struck-note-repeat.ts` |
 | `COMPUTER_TASK_CLAIM_CHECK_DISABLED` | S | **no** | `modules/digby/chat-agent/struck-note-repeat.ts` |
-| `COMPUTER_TYPE_TO_PASTE_DISABLED` | S | **no** | `modules/digby/computer-agent/computer-loop.ts` |
-| `COMPUTE_POLICY_DISABLED` | S | docs | `modules/digby/platform/compute-policy-gate.ts` |
-| `COMPUTE_POLICY_MACHINE_ACT_ENABLED` | S | **no** | `modules/digby/chat-agent/compute-policy-wiring.ts` |
-| `COMPUTE_POLICY_MACHINE_DISABLED` | S | **no** | `modules/digby/chat-agent/compute-policy-wiring.ts` |
-| `COMPUTE_POLICY_MACHINE_LABEL_MIN_ROWS` |  | **no** | `modules/digby/platform/decision-outcome-labels.ts` |
-| `COMPUTE_POLICY_RESEARCH_LABEL_FORCED_RUNG` |  | **no** | `modules/digby/platform/decision-outcome-labels.ts` |
-| `COMPUTE_POLICY_TIMEOUT_MS` |  | **no** | `modules/digby/platform/compute-policy-gate.ts` |
 | `CONNECTOR_WRITE_TOOLS_DISABLED` | S | **no** | `modules/digby/coding/integration-tool-schema.ts` |
 | `CONTENT_FILTER_LANE_DISABLED` | S | **no** | `modules/digby/coding/seat-invalid-request.ts` |
 | `CONTEXT_CLEARING_ENABLED` | S | **no** | `modules/digby/coding/context-gauge.ts` |
@@ -345,63 +338,15 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `CUSTOM_ENDPOINT_FIRST_BYTE_DISABLED` | S | docs | `modules/digby/chat-agent/foreground-budget.ts`, `modules/digby/coding/coding-model.ts` |
 | `CUSTOM_ENDPOINT_FIRST_BYTE_MS` |  | env example | `modules/digby/coding/coding-model.ts` |
 | `CUSTOM_ENDPOINT_TOOLS_MAX` |  | **no** | `modules/digby/coding/provider-limits.ts` |
-| `DASHSCOPE_API_KEY` |  | env example, docs, compose | `modules/digby/coding/coding-model.ts`, `modules/digby/digby-controller.media.ts`, `modules/digby/image-generate.ts` +6 more |
+| `DASHSCOPE_API_KEY` |  | env example, docs, compose | `modules/digby/coding/coding-model.ts`, `modules/digby/digby-controller.media.ts`, `modules/digby/image-generate.ts` +8 more |
 | `DASHSCOPE_UTILITY_MODEL` |  | compose | `modules/digby/model-endpoints/model-roles.service.ts`, `utils/utility-llm.ts` |
-| `DATABASE_URL` |  | env example, docs, compose, chart | `config/env.ts`, `modules/digby/action-rules/action-gate.ts`, `modules/digby/meetings/meeting-followthrough.ts` +7 more |
-| `DECISION_GATE_ACT_LABEL_FLOOR` |  | **no** | `modules/digby/platform/decision-gate-label-floor.ts` |
-| `DECISION_GATE_ACT_LABEL_FLOOR_DISABLED` | S | **no** | `modules/digby/platform/decision-gate-label-floor.ts` |
-| `DECISION_GATE_ACT_LABEL_FLOOR_MIN_N` |  | **no** | `modules/digby/platform/decision-gate-label-floor.ts` |
-| `DECISION_GATE_ADMISSION_DISABLED` | S | **no** | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_AUTH_LATCH_MS` |  | **no** | `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_AUTO_DEMOTE_EXEMPT_PURPOSES` |  | **no** | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_AUTO_DEMOTE_MARGIN` |  | **no** | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_AUTO_DEMOTE_MIN_N` |  | **no** | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_AUTO_DEMOTE_MIN_PRECISION` |  | **no** | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_AUTO_ROLLOUT` |  | **no** | `modules/digby/platform/decision-gate-rollout.ts` |
-| `DECISION_GATE_AUTO_ROLLOUT_DRY_RUN` |  | **no** | `modules/digby/platform/decision-gate-rollout.ts` |
-| `DECISION_GATE_AUTO_ROLLOUT_MAX_TIER` |  | **no** | `modules/digby/platform/decision-gate-rollout.ts` |
-| `DECISION_GATE_AUTO_ROUTE_LABEL_WINDOW_DISABLED` | S | **no** | `modules/digby/platform/auto-router-gate.ts` |
-| `DECISION_GATE_CHALLENGER_GRACE_MS` |  | **no** | `modules/digby/platform/decision-gate-backends.ts` |
-| `DECISION_GATE_CHALLENGER_LONG_TIMEOUT_DISABLED` | S | **no** | `modules/digby/platform/decision-gate-backends.ts` |
-| `DECISION_GATE_CHALLENGER_MAX` |  | docs | `modules/digby/platform/decision-gate-backends.ts` |
-| `DECISION_GATE_CHALLENGER_TIMEOUT_MS` |  | docs | `modules/digby/platform/decision-gate-backends.ts` |
-| `DECISION_GATE_CHECKER_ROUTE_DISABLED` | S | **no** | `modules/digby/chat-agent/checker-route-gate.ts` |
-| `DECISION_GATE_CLAIM_EVIDENCE_MAX_CLAIMS` |  | **no** | `modules/digby/platform/claim-evidence-gate.ts` |
-| `DECISION_GATE_DEFAULT_MODE` |  | **no** | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_DISABLED` | S | docs | `modules/digby/platform/decision-gate-modes.ts`, `modules/digby/platform/decision-gate.ts`, `modules/digby/platform/framework-facts.ts` |
-| `DECISION_GATE_DRAIN_TRIAGE_DEFER_MIN` |  | **no** | `modules/digby/platform/drain-triage.ts` |
-| `DECISION_GATE_DURABLE_DEMOTE_DISABLED` | S | **no** | `modules/digby/platform/decision-gate-durable-demote.ts` |
-| `DECISION_GATE_FIT_POOL_QUESTIONS` |  | **no** | `modules/digby/platform/decision-gate-fit.ts` |
-| `DECISION_GATE_GUARD_STRIKE_NIGHTLY_CAP` |  | **no** | `modules/digby/fleet/strike-adjudication.service.ts` |
-| `DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED` | S | **no** | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_LEG_TIMEOUT_MS` |  | **no** | `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_LIFECYCLE_ENFORCE_DISABLED` | S | **no** | `modules/digby/platform/decision-gate-rollout.ts` |
-| `DECISION_GATE_MEMO_TTL_MS` |  | **no** | `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_READINESS_INTERVAL_MIN` |  | **no** | `modules/digby/platform/decision-gate-readiness.ts` |
-| `DECISION_GATE_READINESS_JOB_DISABLED` | S | **no** | `modules/digby/platform/decision-gate-readiness.ts`, `worker.ts` |
-| `DECISION_GATE_READINESS_MAX_AGE_DAYS` |  | **no** | `modules/digby/platform/decision-gate-modes.ts` |
-| `DECISION_GATE_READINESS_WINDOW_DAYS` |  | **no** | `modules/digby/platform/decision-gate-readiness.ts` |
-| `DECISION_GATE_ROLLOUT_INTERVAL_MIN` |  | **no** | `modules/digby/platform/decision-gate-rollout.ts` |
-| `DECISION_GATE_ROLLOUT_JOB_DISABLED` | S | **no** | `modules/digby/platform/decision-gate-rollout.ts`, `worker.ts` |
-| `DECISION_GATE_SELF_AUDIT_STEP_NOULS` |  | **no** | `modules/digby/coding/self-audit-gate.ts` |
-| `DECISION_GATE_STALL_RECOVERY_DISABLED` | S | **no** | `modules/digby/platform/decision-gate-stall.ts` |
-| `DECISION_GATE_STATE_RETENTION_DAYS` |  | docs | `modules/digby/platform/decision-gate-readiness.job.ts` |
-| `DECISION_GATE_STATE_SAMPLE_DISABLED` | S | **no** | `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_STATE_SAMPLE_MAX_CHARS` |  | docs | `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_STATE_SAMPLE_RATE` |  | docs | `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_SUPERVISOR_TURN_NOOP_DEFER_MIN` |  | **no** | `modules/digby/platform/supervisor-turn-noop.ts` |
-| `DECISION_GATE_SUPERVISOR_TURN_NOOP_HEARTBEAT_TICKS` |  | **no** | `modules/digby/platform/supervisor-turn-noop.ts` |
-| `DECISION_GATE_SWEEP_HEARTBEAT_TICKS` |  | **no** | `modules/digby/platform/sweep-triage.ts` |
-| `DECISION_GATE_SWEEP_TRIAGE_CONTROL_RATE` |  | **no** | `modules/digby/platform/sweep-triage.ts` |
-| `DECISION_GATE_TEMP` |  | **no** | `modules/digby/platform/decision-gate.ts` |
-| `DECISION_GATE_TEMP_AUTOFIT_DISABLED` | S | docs | `modules/digby/platform/decision-gate-readiness.ts` |
-| `DECISION_GATE_TEMP_AUTOFIT_ENABLED` | S | docs | `modules/digby/platform/decision-gate-readiness.ts` |
-| `DECISION_GATE_THRESHOLD_AUTO_ROUTE_DEEP_RESEARCH` |  | **no** | `modules/digby/platform/auto-router-gate.ts` |
-| `DECISION_GATE_TOOL_INTENT_RUN_CAP` |  | **no** | `modules/digby/coding/tool-intent-gate.ts` |
-| `DECISION_GATE_WAKE_EFFORT_ACT_ENABLED` | S | **no** | `modules/digby/platform/wake-effort.ts` |
-| `DECISION_GATE_WAKE_TRIAGE_CONTROL_RATE` |  | **no** | `modules/digby/platform/wake-triage-request.ts` |
-| `DECISION_GATE_WAKE_TRIAGE_DEFER_MIN` |  | **no** | `modules/digby/platform/hooks.service.ts` |
-| `DEEPSEEK_API_KEY` |  | env example, docs, compose | `modules/digby/coding/coding-model.ts`, `modules/digby/model-endpoints/model-roles.service.ts`, `modules/digby/platform/decision-gate.ts` +1 more |
+| `DATABASE_URL` |  | env example, docs, compose, chart | `config/env.ts`, `modules/digby/action-rules/action-gate.ts`, `modules/digby/coding/run-evidence-verify.ts` +6 more |
+| `DAYTONA_API_KEY` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `DAYTONA_API_URL` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `DAYTONA_AUTO_STOP_MIN` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `DAYTONA_IMAGE` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `DAYTONA_TARGET` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `DEEPSEEK_API_KEY` |  | env example, docs, compose | `modules/digby/coding/coding-model.ts`, `modules/digby/model-endpoints/model-roles.service.ts`, `utils/utility-llm.ts` |
 | `DEEPSEEK_BALANCE_PROBE_DISABLED` | S | **no** | `worker.ts` |
 | `DEEPSEEK_BALANCE_WARN_FLOOR` |  | **no** | `utils/utility-llm.ts` |
 | `DEFERRAL_CADENCE_EXEMPT_DISABLED` | S | **no** | `modules/digby/chat-agent/deferred-actions.ts` |
@@ -428,19 +373,21 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `DEPLOY_RETIRE_BUDGET_SECONDS` |  | **no** | `modules/digby/chat-agent/retire-nudge.ts` |
 | `DEPLOY_SHA` |  | docs, compose | `modules/digby/platform/build-revision.ts`, `modules/digby/platform/process-tag.ts`, `utils/telemetry/telemetry.ts` |
 | `DEPLOY_STATE_DIR` |  | compose | `modules/digby/platform/deploy.service.ts` |
-| `DEPTH_BUDGET_DISABLED` | S | docs | `modules/digby/chat-agent/compute-policy-wiring.ts`, `modules/digby/platform/depth-budget.ts` |
+| `DEPTH_BUDGET_DISABLED` | S | docs | `modules/digby/platform/depth-budget.ts` |
 | `DEPTH_BUDGET_MAX_BACKGROUND_MS` |  | **no** | `modules/digby/platform/depth-budget.ts` |
 | `DERAIL_INTENT_DISCOUNT_CAP` |  | **no** | `modules/digby/coding/agent.ts` |
 | `DERAIL_RESCUE_MAX_PER_DAY` |  | **no** | `modules/digby/coding/derail-rescue.ts` |
 | `DETECTOR_CHANGE_GUARD_DISABLED` | S | **no** | `modules/digby/coding/detector-change-guard.ts` |
 | `DETECTOR_CHANGE_GUARD_OBSERVE_ONLY` |  | **no** | `modules/digby/coding/detector-change-guard.ts` |
-| `DEV_CONTAINER_REAP_DISABLED` | S | env example, compose | `modules/digby/coding/dev-container.service.ts` |
 | `DEV_CONTAINER_REMOTE_OPS_DISABLED` | S | **no** | `modules/digby/coding/dev-container-remote.ts` |
 | `DEV_JOIN_VERIFY_POLL_MS` |  | **no** | `modules/digby/coding/dev-container.service.ts` |
 | `DEV_JOIN_VERIFY_TIMEOUT_MS` |  | **no** | `modules/digby/coding/dev-container.service.ts` |
 | `DIGBY_AGENT_SEND_FANOUT_MAX_TARGETS_10MIN` |  | **no** | `modules/digby/platform/agent-send-fanout.ts` |
 | `DIGBY_AIRGAP` |  | env example, docs, compose, chart | `modules/digby/connectors/airgap.ts` |
 | `DIGBY_BRANCH` |  | env example, docs, compose | `modules/digby/platform/upstream-sync.service.ts` |
+| `DIGBY_CLI_NPM_PACKAGE` |  | env example | `modules/digby/coding/cli-installer.ts` |
+| `DIGBY_CLI_REPO_REF` |  | env example | `modules/digby/coding/cli-installer.ts` |
+| `DIGBY_CLI_REPO_URL` |  | env example | `modules/digby/coding/cli-installer.ts` |
 | `DIGBY_CREDENTIAL_PROXY_APIS` |  | **no** | `modules/digby/coding/session-credentials.ts` |
 | `DIGBY_CREDENTIAL_PROXY_TOKEN` |  | **no** | `modules/digby/coding/credential-proxy.ts`, `modules/digby/coding/session-credentials.ts` |
 | `DIGBY_GH_KIT_DIR` |  | **no** | `modules/digby/coding/credential-proxy.ts`, `modules/digby/coding/session-credentials.ts` |
@@ -448,11 +395,11 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `DIGBY_IMAP_MAILBOX` |  | env example, compose | `modules/digby/inbound/channels/email.ts` |
 | `DIGBY_IMAP_PASS` |  | env example, compose | `modules/digby/inbound/channels/email.ts` |
 | `DIGBY_IMAP_PORT` |  | env example, compose | `modules/digby/inbound/channels/email.ts` |
-| `DIGBY_IMAP_USER` |  | env example, compose | `modules/digby/inbound/channels/email.ts` |
-| `DIGBY_INSTANCE` |  | env example, docs, compose, chart | `modules/digby/platform/instance-identity.ts`, `modules/digby/platform/instance-targets.ts` |
+| `DIGBY_IMAP_USER` |  | env example, compose | `modules/digby/email/system-mailbox.ts`, `modules/digby/inbound/channels/email.ts` |
+| `DIGBY_INSTANCE` |  | env example, docs, compose, chart | `modules/digby/platform/instance-identity.ts`, `modules/digby/platform/instance-targets.ts`, `modules/digby/upload.controller.ts` |
 | `DIGBY_LICENCE_PUBLIC_KEY` |  | env example, docs, compose | `modules/digby/org/licence.token.ts`, `scripts/licence.ts` |
 | `DIGBY_LIFETIME_SPEND_CAP_USD` |  | docs | `modules/digby/org/spend-cap.service.ts` |
-| `DIGBY_LITE` |  | compose | `config/redis.ts`, `lite/edition.ts`, `server.ts` |
+| `DIGBY_LITE` |  | docs, compose | `config/redis.ts`, `lite/edition.ts`, `server.ts` +1 more |
 | `DIGBY_MAX_CHILD_SPAWNS_PER_HOUR` |  | **no** | `modules/digby/platform/platform-tools.ts` |
 | `DIGBY_PLUGINS_DIR` |  | env example, docs, compose | `modules/digby/plugins/plugins-env.ts` |
 | `DIGBY_PROJECT_SUPERVISOR_MAX_ACTIVE_WORKERS` |  | **no** | `modules/digby/platform/platform-tools.ts` |
@@ -465,24 +412,28 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE` |  | env example, docs, compose, chart | `modules/digby/skills/registry-keys.ts` |
 | `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS` |  | env example, docs, compose, chart | `modules/digby/skills/registry-keys.ts` |
 | `DIGBY_SKILL_REGISTRY_TRUSTED_KEYS_FILE` |  | env example, docs, compose | `modules/digby/skills/registry-keys.ts` |
-| `DIGBY_SMTP_FROM` |  | env example, compose | `modules/digby/email/digby-email.service.ts`, `modules/digby/inbound/channels/email-imap.cron.ts`, `modules/digby/inbound/inbound.controller.ts` +1 more |
+| `DIGBY_SMTP_FROM` |  | env example, compose | `modules/digby/email/digby-email.service.ts`, `modules/digby/email/system-mailbox.ts`, `modules/digby/inbound/channels/email-imap.cron.ts` +2 more |
 | `DIGBY_SMTP_HOST` |  | env example, compose | `modules/digby/email/digby-email.service.ts` |
 | `DIGBY_SMTP_PASS` |  | env example, docs, compose | `modules/digby/email/digby-email.service.ts`, `modules/digby/inbound/channels/email.ts` |
 | `DIGBY_SMTP_PORT` |  | env example, compose | `modules/digby/email/digby-email.service.ts` |
-| `DIGBY_SMTP_USER` |  | env example, docs, compose | `modules/digby/email/digby-email.service.ts`, `modules/digby/inbound/channels/email-imap.cron.ts`, `modules/digby/inbound/channels/email.ts` +1 more |
+| `DIGBY_SMTP_USER` |  | env example, docs, compose | `modules/digby/email/digby-email.service.ts`, `modules/digby/email/system-mailbox.ts`, `modules/digby/inbound/channels/email-imap.cron.ts` +2 more |
 | `DIGBY_SPAWN_DEDUPE_WINDOW_SEC` |  | **no** | `modules/digby/platform/spawn-dedupe.ts` |
 | `DIGBY_SPEND_RESERVATION_USD` |  | docs | `modules/digby/org/spend-cap.service.ts` |
+| `DIGBY_TRUST_PROJECT_HOOKS` |  | env example | `modules/digby/coding/user-hooks.ts` |
 | `DIGBY_UPSTREAM_BRANCH` |  | env example, docs, compose | `modules/digby/platform/upstream-sync.service.ts` |
 | `DIGBY_UPSTREAM_REPO` |  | env example, docs, compose | `modules/digby/platform/upstream-sync.service.ts` |
 | `DIGBY_VIDEO_LOCAL_ANIMATE` |  | env example, compose | `modules/digby/video-generate.ts` |
 | `DIGBY_VIDEO_LOCAL_MODEL` |  | env example, compose | `modules/digby/video-generate.ts` |
 | `DIGBY_VIDEO_LOCAL_URL` |  | env example, compose | `modules/digby/video-generate.ts` |
-| `DIG_DEEPER_DISABLED` | S | docs | `modules/digby/chat-agent/compute-policy-wiring.ts` |
+| `DIG_DEEPER_DISABLED` | S | docs | `modules/digby/chat-agent/depth-wiring.ts` |
 | `DIRECTIVE_AGE_WAKE_MAX_PER_DAY` |  | **no** | `modules/digby/platform/directive-age.service.ts` |
 | `DIRECTIVE_AGE_WAKE_RAMP_MS` |  | **no** | `modules/digby/platform/directive-age.service.ts` |
 | `DIRECTIVE_ARCHIVE_OWNER_KEEP_DISABLED` | S | **no** | `modules/digby/platform/supervisor-state.service.ts` |
 | `DIRECTIVE_CLOSE_RELEVANCE_DISABLED` | S | **no** | `modules/digby/platform/directive-close-relevance.ts` |
 | `DIRECTIVE_CONFLICT_ENFORCE` | S | **no** | `modules/digby/platform/platform-tools.ts` |
+| `DISCORD_GATEWAY_BOT_TOKEN` |  | env example, docs | `modules/digby/inbound/channels/discord-gateway.ts` |
+| `DISCORD_GATEWAY_GUILD_ALLOWLIST` |  | env example, docs | `modules/digby/inbound/channels/discord-gateway.ts` |
+| `DISCORD_GATEWAY_URL` |  | env example | `modules/digby/inbound/channels/discord-gateway.ts` |
 | `DISCORD_MCP_API_KEY` |  | env example, docs, compose | `modules/digby/discord/discord-mcp.ts` |
 | `DISCORD_MCP_URL` |  | env example, docs, compose | `modules/digby/discord/discord-mcp.ts` |
 | `DISCORD_PUBLIC_KEY` |  | env example, docs, compose | `modules/digby/inbound/channels/discord.ts` |
@@ -534,23 +485,19 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `FLEET_ATTENTION_FULL_SCHEDULE_IDS_DISABLED` | S | **no** | `modules/digby/platform/supervisor-state.service.ts` |
 | `FLEET_ATTENTION_READBACK_CREDIT_DISABLED` | S | **no** | `modules/digby/platform/supervisor-state.service.ts` |
 | `FLEET_ATTENTION_STANDING_ROLE_CREDIT_DISABLED` | S | **no** | `modules/digby/platform/supervisor-state.service.ts` |
-| `FLEET_BOARD_GOAL_PACE_DISABLED` | S | **no** | `modules/digby/platform/fleet-ps-first.ts` |
-| `FLEET_DIFF_PS_COVERED_EXCLUDE_DISABLED` | S | **no** | `modules/digby/platform/fleet-ps-first.ts` |
 | `FLEET_MANAGED_CADENCE_DISABLED` | S | **no** | `modules/digby/coding/schedule-cadence.ts` |
 | `FLEET_MANAGED_CADENCE_SCHEDULE_IDS` |  | **no** | `modules/digby/coding/schedule-cadence.ts` |
 | `FLEET_NOTICE_DISABLED` | S | **no** | `modules/digby/platform/fleet-notice.ts` |
 | `FLEET_SUPERVISOR_ENABLED` | S | **no** | `modules/digby/platform/supervisor-switch.ts` |
 | `FOLDERS_INHERITANCE` |  | **no** | `modules/digby/coding/coding-data.service.ts`, `modules/digby/digby.service.ts`, `modules/digby/platform/folder-inheritance.ts` |
-| `FOLLOWUP_BACKSTOP_DISABLED` | S | **no** | `modules/digby/chat-agent/followups-backstop.ts` |
 | `FOLLOWUP_BACKSTOP_TIMEOUT_MS` |  | **no** | `modules/digby/chat-agent/followups-backstop.ts` |
 | `FOLLOW_THROUGH_ACTED_SINCE_DISABLED` | S | **no** | `modules/digby/fleet/follow-through.service.ts` |
 | `FOLLOW_THROUGH_DISABLED` | S | **no** | `modules/digby/fleet/follow-through.service.ts` |
-| `FOREGROUND_BUDGET_RAN_LANE_DISABLED` | S* | docs | `modules/digby/chat-agent/foreground-budget.ts` |
 | `FRAMEWORK_PROJECT_SURFACE_DISABLED` | S | **no** | `modules/digby/platform/framework-project.ts` |
 | `FRAMEWORK_SIGNAL_DAY_CAP_DISABLED` | S | **no** | `modules/digby/fleet/framework-signal-sweep.ts` |
 | `FRAMEWORK_SIGNAL_SWEEP_DISABLED` | S | **no** | `modules/digby/fleet/framework-signal-sweep.ts` |
 | `FRAMEWORK_SIGNAL_TICKETS_PER_DAY` |  | **no** | `modules/digby/fleet/framework-signal-sweep.ts` |
-| `FRONTEND_URL` |  | docs, compose | `app.ts`, `modules/digby/coding/credential-proxy.ts`, `modules/digby/inbound/inbound.controller.ts` +7 more |
+| `FRONTEND_URL` |  | docs, compose | `app.ts`, `modules/digby/coding/cli-installer.ts`, `modules/digby/coding/credential-proxy.ts` +10 more |
 | `FRONTIER_COUNCIL_AGREEMENT_V2_DISABLED` | S | **no** | `modules/digby/coding/frontier-council.ts` |
 | `FRONTIER_COUNCIL_IGNORE_STEPS` |  | **no** | `modules/digby/coding/frontier-council.ts` |
 | `FRONTIER_COUNCIL_MAX_PER_RUN` |  | **no** | `modules/digby/coding/frontier-council.ts` |
@@ -565,7 +512,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `GATEWAY_MODEL_INFO_RUNTIME_DISABLED` | S | **no** | `modules/digby/coding/gateway-model-info.ts` |
 | `GATEWAY_MODEL_INFO_RUNTIME_IN_TEST` |  | **no** | `modules/digby/coding/gateway-model-info.ts` |
 | `GHOST_UNDESIGNATED_WARN_LATCH_DISABLED` | S* | docs | `modules/digby/chat-agent/ghost-undesignated-warn.ts` |
-| `GITHUB_FILE_READ_TOOL_DISABLED` | S | **no** | `modules/digby/coding/integration-tool-schema.ts` |
 | `GITHUB_LABEL_FALLBACK_DISABLED` | S | **no** | `modules/digby/github/token-manager.ts` |
 | `GITHUB_LABEL_FALLBACK_WARN_MS` |  | **no** | `modules/digby/github/token-manager.ts` |
 | `GITHUB_LISTING_SOURCES_DISABLED` | S | **no** | `modules/digby/chat-agent/sse-adapter.ts` |
@@ -576,7 +522,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `GITHUB_OAUTH_CLIENT_SECRET` |  | env example, compose | `config/env.ts`, `modules/digby/github/github-oauth.controller.ts` |
 | `GITHUB_OAUTH_REDIRECT_URI` |  | env example, compose | `modules/digby/github/github-oauth.controller.ts` |
 | `GITHUB_REPO_SLUG` |  | env example, docs, compose | `modules/digby/feedback/closure-evidence.ts`, `modules/digby/feedback/fix-state.ts` |
-| `GITHUB_TOKEN_ENCRYPTION_KEY` |  | env example, docs, compose | `config/env.ts`, `modules/digby/github/github-oauth.controller.ts`, `modules/digby/github/token-manager.ts` +1 more |
+| `GITHUB_TOKEN_ENCRYPTION_KEY` |  | env example, docs, compose | `config/env.ts`, `modules/digby/github/github-binding.service.ts`, `modules/digby/github/github-oauth.controller.ts` +2 more |
+| `GIT_CEILING_DIRECTORIES` |  | docs | `modules/digby/coding/harness-git.ts` |
+| `GIT_CONFIG_COUNT` |  | docs | `modules/digby/coding/harness-git.ts` |
 | `GLM_MINIMAX_REASONING_REPLAY_DISABLED` | S* | **no** | `modules/digby/coding/coding-model.ts` |
 | `GMAIL_ATTACHMENT_SAVE_DISABLED` | S* | docs | `modules/digby/google/google-mcp.ts` |
 | `GMAIL_AUTO_INGEST_DISABLED` | S | **no** | `modules/digby/coding/coding-integrations.ts` |
@@ -588,7 +536,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `GOAL_OUTCOME_GATE_ENFORCE` | S | **no** | `modules/digby/platform/goal-outcome.ts` |
 | `GOAL_PRIORITY_ORDER_DISABLED` | S | **no** | `modules/digby/platform/goal-priority.ts` |
 | `GOAL_SPEND_ATTRIBUTION_DISABLED` | S | **no** | `modules/digby/platform/goal-priority.ts` |
-| `GOAL_TRANSITION_METRICS_DISABLED` | S | **no** | `modules/digby/platform/goals.service.ts` |
 | `GOAL_UNPLANNED_SIGNAL_DISABLED` | S | **no** | `modules/digby/platform/goal-unplanned.ts` |
 | `GOOGLE_CLIENT_ID` |  | env example, compose | `modules/auth/google-signin.ts`, `modules/digby/google/google-oauth.controller.ts` |
 | `GOOGLE_CLIENT_SECRET` |  | env example, compose | `modules/auth/google-signin.ts`, `modules/digby/google/google-oauth.controller.ts` |
@@ -606,7 +553,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `GUARD_CHROME_REDACT` |  | **no** | `modules/digby/guard-chrome-redact.ts` |
 | `GUARD_CHROME_SIGNAL_KEEP_DISABLED` | S | **no** | `modules/digby/guard-chrome-redact.ts` |
 | `GUARD_DEFER_PR_PUSH_DISABLED` | S | **no** | `modules/digby/coding/run-evidence-notes.ts` |
-| `GUEST_CHECKER_GATE_BOUND_DISABLED` | S | **no** | `modules/digby/chat-agent/compute-policy-wiring.ts` |
+| `GUEST_CHECKER_GATE_BOUND_DISABLED` | S | **no** | `modules/digby/chat-agent/depth-wiring.ts` |
 | `GUEST_STREAM_ATTACH_DISABLED` | S | **no** | `modules/digby/chat-agent/stream-drops.ts` |
 | `GUEST_TOOL_SUBSET_DISABLED` | S | **no** | `modules/digby/coding/tool-diet.ts` |
 | `HANDOFF_CARD_FACTS_DISABLED` | S | **no** | `modules/digby/coding/deliverable-handoff.ts`, `modules/digby/coding/run-executor.ts` |
@@ -623,6 +570,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `HELPER_SEAT_FALLBACK_DISABLED` | S | **no** | `modules/digby/coding/helper-seat.ts` |
 | `HIDE_REASONING_DISABLED` | S | **no** | `modules/digby/coding/reasoning-wire.ts` |
 | `HISTORY_REPAIR_DISABLED` | S | **no** | `modules/digby/coding/context-clearing.ts` |
+| `HOME_ASSISTANT_TOKEN` |  | env example, docs | `modules/digby/inbound/channels/homeassistant.ts` |
+| `HOME_ASSISTANT_URL` |  | env example, docs | `modules/digby/inbound/channels/homeassistant.ts` |
+| `HOME_ASSISTANT_WEBHOOK_TOKEN` |  | env example, docs | `modules/digby/inbound/channels/homeassistant.ts` |
 | `HOOK_ALARM_CAUSE_AWARE_DISABLED` | S | **no** | `modules/digby/platform/alarm-cause.ts` |
 | `HOOK_EVENT_DEDUPE_DISABLED` | S | **no** | `modules/digby/platform/hooks.service.ts` |
 | `HOOK_EVENT_DEDUPE_WINDOW_SEC` |  | **no** | `modules/digby/platform/hooks.service.ts` |
@@ -653,7 +603,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `INBOUND_EMAIL_ALLOWED_SENDERS` |  | env example, docs, compose | `modules/digby/inbound/channels/email.ts` |
 | `INBOUND_EMAIL_SECRET` |  | env example, docs, compose | `modules/digby/inbound/channels/email.ts` |
 | `INBOUND_EMAIL_TRUSTED_AUTH_SERVERS` |  | docs, compose | `modules/digby/inbound/channels/email.ts` |
-| `INCIDENT_TWIN_STRICT_DISABLED` | S | **no** | `modules/digby/feedback/incident-twin.ts` |
 | `INDEPENDENT_REVIEW_DIFF_GATE_DISABLED` | S | **no** | `modules/digby/coding/review-diff-gate.ts` |
 | `INDEPENDENT_REVIEW_DISABLED` | S | **no** | `modules/digby/coding/independent-review.ts` |
 | `INDEPENDENT_REVIEW_KEEP_ANSWER_DISABLED` | S | **no** | `modules/digby/coding/independent-review.ts` |
@@ -678,7 +627,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `INFRA_WATCH_BLIND_ALARM_DISABLED` | S | **no** | `modules/digby/fleet/infra-watch.service.ts` |
 | `INFRA_WATCH_CARD_TICKET_MIN_PER_TOOL` |  | **no** | `modules/digby/fleet/infra-watch.service.ts` |
 | `INFRA_WATCH_DISABLED` | S | **no** | `modules/digby/fleet/infra-watch.service.ts` |
-| `INFRA_WATCH_GITHUB_TOKEN` |  | **no** | `modules/digby/feedback/fleet-build-attribution.ts`, `modules/digby/fleet/infra-watch.service.ts` |
+| `INFRA_WATCH_GITHUB_TOKEN` |  | **no** | `modules/digby/feedback/fleet-build-attribution.ts`, `modules/digby/fleet/fleet-evolution.service.ts`, `modules/digby/fleet/infra-watch.service.ts` |
 | `INFRA_WATCH_REPO` |  | env example, docs, compose | `modules/digby/fleet/infra-watch.service.ts` |
 | `INFRA_WORKER_RESTART_ARMED` |  | **no** | `modules/digby/fleet/infra-actions.service.ts` |
 | `INFRA_WORKER_RESTART_TARGET` |  | **no** | `modules/digby/fleet/infra-actions.service.ts` |
@@ -688,35 +637,21 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `INTENT_MEASURE_SYSTEM_EXCLUDE_DISABLED` | S | **no** | `modules/digby/coding/tool-preflight.ts` |
 | `IP_GEO_DISABLED` | S | **no** | `modules/digby/guest-location.ts` |
 | `IP_GEO_URL` |  | **no** | `modules/digby/guest-location.ts` |
-| `JEST_WORKER_ID` |  | **no** | `modules/auth/google-signin.ts`, `modules/auth/password-reset.service.ts`, `modules/digby/coding/batch-train.service.ts` +12 more |
+| `JEST_WORKER_ID` |  | **no** | `modules/auth/google-signin.ts`, `modules/auth/password-reset.service.ts`, `modules/digby/browser-agent/desktop-sidebar-relay.ts` +16 more |
 | `JWT_EXPIRES_IN` |  | env example, docs, compose | `config/env.ts` |
 | `JWT_REFRESH_EXPIRES_IN` |  | env example, docs, compose | `config/env.ts` |
 | `JWT_REFRESH_SECRET` |  | env example, docs, compose, chart | `config/env.ts` |
-| `JWT_SECRET` |  | env example, docs, compose, chart | `config/env.ts`, `modules/auth/google-signin.ts`, `modules/digby/coding/credential-proxy.ts` +6 more |
-| `KEYWORD_L3_RETIRE_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
+| `JWT_SECRET` |  | env example, docs, compose, chart | `config/env.ts`, `modules/auth/google-signin.ts`, `modules/digby/coding/credential-proxy.ts` +8 more |
 | `KIMI_REASONING_REPLAY_FAMILY_DISABLED` | S | **no** | `modules/digby/coding/coding-model.ts` |
 | `KPI_THRESHOLD_MENTION_EXEMPT_DISABLED` | S | **no** | `modules/digby/platform/kpi-of-record.ts` |
 | `KUBERNETES_SERVICE_HOST` |  | **no** | `modules/digby/coding/workspace/k8s-client.ts` |
 | `KUBERNETES_SERVICE_PORT` |  | **no** | `modules/digby/coding/workspace/k8s-client.ts` |
-| `LABEL_WINDOW_DECISION_SPEC` |  | **no** | `modules/digby/platform/auto-router-gate.ts` |
-| `LABEL_WINDOW_SAMPLE_PERCENT` |  | **no** | `modules/digby/platform/auto-router-gate.ts` |
 | `LANE_BOARD_BLOCK_DISABLED` | S | **no** | `modules/digby/chat-agent/chat-agent.service.ts`, `modules/digby/platform/board-digest.service.ts` |
-| `LANE_CANARY_USER_IDS` |  | env example, compose | `modules/digby/platform/lane-depth.ts` |
-| `LANE_CHECKER_CONTESTED_CEILING` |  | **no** | `modules/digby/platform/lane-depth.ts` |
-| `LANE_CHECKER_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
-| `LANE_CHECKER_FOLLOW_UP_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
 | `LANE_CHECKER_POOL_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
-| `LANE_CHECKER_STAKES_CEILING` |  | **no** | `modules/digby/platform/lane-depth.ts` |
-| `LANE_DEPTH_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
-| `LANE_FAIL_OPEN_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
 | `LANE_IDLE_RETIRE_DISABLED` | S | **no** | `modules/digby/platform/lane-family-facts.ts`, `modules/digby/platform/role-profiles.ts`, `modules/digby/platform/session-topology.ts` |
 | `LANE_IDLE_WAKE_DISABLED` | S | **no** | `modules/digby/coding/lane-idle.ts`, `modules/digby/platform/wake-material-rule.ts` |
 | `LANE_ONLY_TOOL_HINT_DISABLED` | S | **no** | `modules/digby/coding/tool-groups.ts` |
-| `LANE_RESEARCH_EXPLICIT_FLOOR` |  | **no** | `modules/digby/platform/lane-depth.ts` |
-| `LANE_RESEARCH_ROUTING_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
-| `LANE_RESEARCH_THRESHOLD` |  | **no** | `modules/digby/platform/lane-depth.ts` |
-| `LANE_RUNGS_DISABLED` | S | **no** | `modules/digby/chat-agent/compute-policy-wiring.ts` |
-| `LANE_STANDARD_THRESHOLD` |  | **no** | `modules/digby/platform/lane-depth.ts` |
+| `LANE_RUNGS_DISABLED` | S | **no** | `modules/digby/chat-agent/depth-wiring.ts` |
 | `LANE_TODO_AUTOPROMOTE_DISABLED` | S | **no** | `modules/digby/coding/lane-todos.ts` |
 | `LANE_TODO_CONTINUATION_DISABLED` | S | **no** | `modules/digby/coding/lane-todos.ts` |
 | `LANE_TODO_CONTINUATION_MAX_PER_DAY` |  | **no** | `modules/digby/coding/lane-todos.ts` |
@@ -732,6 +667,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `LEARNINGS_DREAM_DISABLED` | S | **no** | `modules/digby/coding/learnings-dream.ts` |
 | `LEARNINGS_PATH` |  | **no** | `scripts/dream-learnings.ts` |
 | `LITE_BACKEND_PORT` |  | **no** | `lite/proxy.ts` |
+| `LITE_CLIENT_CODING_CONCURRENCY` |  | env example, docs | `worker.ts` |
 | `LITE_DATA_DIR` |  | **no** | `lite/supervisor.ts` |
 | `LITE_DB_START_TIMEOUT_SEC` |  | docs | `lite/supervisor.ts` |
 | `LITE_FRONTEND_PORT` |  | **no** | `lite/proxy.ts` |
@@ -749,6 +685,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `LIVE_CHAT_AUDIT_TTFT_MIN_N` |  | **no** | `modules/digby/platform/live-chat-audit.ts` |
 | `LIVE_CHAT_AUDIT_TTFT_P50_MS` |  | **no** | `modules/digby/platform/live-chat-audit.ts` |
 | `LIVE_CHAT_AUDIT_TTFT_P90_MS` |  | **no** | `modules/digby/platform/live-chat-audit.ts` |
+| `LIVE_LOCATION_DISABLED` | S* | env example | `modules/digby/live-location.ts` |
 | `LOGIN_COOLDOWN_DISABLED` | S | docs, compose | `modules/auth/login-cooldown.ts` |
 | `LOG_SIGNAL_ADJUDICATED_SUPPRESSION_DISABLED` | S | **no** | `modules/digby/fleet/log-signal-adjudication.ts` |
 | `LOG_SIGNAL_DESIGNED_ALARM_FILING_DISABLED` | S | **no** | `modules/digby/fleet/log-signal-adjudication.ts` |
@@ -762,7 +699,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `LSP_MAX_SERVERS` |  | docs | `modules/digby/coding/lsp/session.ts` |
 | `LSP_TSSERVER_MAX_MEMORY_MB` |  | docs | `modules/digby/coding/lsp/languages.ts` |
 | `MACHINE_DEEP_RESEARCH_FLOOR_DISABLED` | S | **no** | `modules/digby/chat-agent/chat-agent.service.ts`, `modules/digby/platform/send-mode.ts` |
-| `MACHINE_FIRING_EFFORT_STEPDOWN_DISABLED` | S | **no** | `modules/digby/coding/machine-firing-effort.ts` |
 | `MACHINE_FIRING_NEW_WORK_DISABLED` | S | **no** | `modules/digby/coding/lane-todos.ts` |
 | `MACHINE_HISTORY_TURNS` |  | env example, compose | `modules/digby/coding/run-executor.ts` |
 | `MACHINE_RUN_BUDGET_MS` |  | **no** | `modules/digby/coding/machine-run-budget.ts` |
@@ -772,6 +708,11 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `MACHINE_WAKE_CONTEXT_TIMEOUT_MS` |  | **no** | `modules/digby/chat-agent/chat-context.ts` |
 | `MARKDOWN_NOTE_LINT_DISABLED` | S | **no** | `modules/digby/platform/markdown-lint.ts` |
 | `MARKDOWN_WALL_REPAIR_DISABLED` | S | docs | `modules/digby/markdown-normalize.ts` |
+| `MATRIX_ACCESS_TOKEN` |  | env example, docs | `modules/digby/inbound/channels/matrix.ts` |
+| `MATRIX_HOMESERVER_URL` |  | env example, docs | `modules/digby/inbound/channels/matrix.ts` |
+| `MATRIX_ROOM_ALLOWLIST` |  | env example, docs | `modules/digby/inbound/channels/matrix.ts` |
+| `MATRIX_USER_ID` |  | env example, docs | `modules/digby/inbound/channels/matrix.ts` |
+| `MATRIX_WEBHOOK_SECRET` |  | env example, docs | `modules/digby/inbound/channels/matrix.ts` |
 | `MCP_DIGBY_BROWSER_URL` |  | **no** | `modules/digby/mcp-search.ts` |
 | `MCP_DIGBY_HEALTH_URL` |  | **no** | `modules/digby/mcp-search.ts` |
 | `MCP_DIGBY_TOKEN` |  | env example, docs, compose | `modules/digby/mcp-search.ts`, `modules/digby/platform/instance-setup.ts` |
@@ -781,11 +722,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `MEETINGS_DISABLED` | S | env example, docs, compose, chart | `modules/digby/meetings/meeting-limits.ts` |
 | `MEETINGS_TRANSCRIPT_RETENTION_DAYS` |  | env example, docs, compose, chart | `modules/digby/meetings/meeting-limits.ts` |
 | `MEMORY_ANSWER_GROUNDING_DISABLED` | S | **no** | `modules/digby/memory/answer-grounding.ts` |
-| `MEMORY_ARCHIVE_DISABLED` | S | **no** | `modules/digby/memory/memory-archive.ts` |
 | `MEMORY_CEILING_TIERED_EVICTION_DISABLED` | S | **no** | `modules/digby/memory/unified-memory.service.ts` |
 | `MEMORY_DREAM_DISABLED` | S | **no** | `modules/digby/memory-maintenance.service.ts`, `worker.ts` |
 | `MEMORY_EMBED_BACKFILL_BATCH_SIZE` |  | **no** | `modules/digby/memory/embed-backfill.service.ts` |
-| `MEMORY_EMBED_BACKFILL_DISABLED` | S | **no** | `modules/digby/memory/embed-backfill.service.ts` |
 | `MEMORY_EMBED_BACKFILL_MAX_AGE_DAYS` |  | **no** | `modules/digby/memory/embed-backfill.service.ts` |
 | `MEMORY_READ_REOFFLOAD_SKIP_DISABLED` | S | **no** | `modules/digby/coding/compaction.ts` |
 | `MEMORY_REMEMBER_LIFTS_REJECTION_DISABLED` | S | **no** | `modules/digby/langgraph/memory.graph.ts` |
@@ -803,6 +742,11 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `META_GRAPH_API_VERSION` |  | **no** | `modules/auth/meta-capi.ts` |
 | `MINIMAL_VIEW_DISABLED` | S | **no** | `modules/digby/view/view-mode.ts` |
 | `MISSED_BUG_SURFACE_ROUTING_DISABLED` | S | **no** | `modules/digby/fleet/complaint-surface.ts` |
+| `MODAL_APP_NAME` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `MODAL_IDLE_TIMEOUT_SEC` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `MODAL_SANDBOX_ENDPOINT` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `MODAL_TOKEN_ID` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
+| `MODAL_TOKEN_SECRET` |  | env example, docs | `modules/digby/coding/execution-backend.ts` |
 | `MODEL_ENDPOINT_SYNC_DISABLED` | S | **no** | `modules/digby/model-endpoints/model-endpoints.service.ts` |
 | `MODEL_EVIDENCE_KIND_DISABLED` | S | **no** | `modules/digby/platform/model-evidence.ts` |
 | `MODEL_EVIDENCE_LANE_MERGE_DISABLED` | S | **no** | `modules/digby/platform/model-evidence.ts` |
@@ -810,7 +754,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `MODEL_EVIDENCE_V2_DISABLED` | S | **no** | `modules/digby/platform/model-evidence.ts` |
 | `MODEL_PICK_CHECKER_FAMILY_GUARD_DISABLED` | S | **no** | `modules/digby/platform/model-pick.ts` |
 | `MODEL_PICK_COST_DISABLED` | S | **no** | `modules/digby/platform/roster-policy.ts` |
-| `MODEL_PICK_KIND_DISABLED` | S | **no** | `modules/digby/platform/turn-plan.ts` |
 | `MODEL_PROFILE` |  | env example, docs, compose, chart | `config/model-profile.ts` |
 | `MOONSHOT_API_KEY` |  | env example, docs, compose | `modules/digby/chat-agent/chat-agent.service.ts`, `modules/digby/coding/coding-model.ts`, `modules/digby/integrations/moonshot.integration.ts` +1 more |
 | `MOONSHOT_CONTEXT_CACHE` |  | **no** | `modules/digby/coding/moonshot-cache.ts` |
@@ -823,7 +766,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `MS_REFRESH_LATCH_MS` |  | **no** | `modules/digby/microsoft/token-manager.ts` |
 | `MYSQL_PASSWORD` |  | **no** | `modules/digby/user-mcp/user-mcp-templates.ts` |
 | `NAMED_AGENTS_DISABLED` | S* | docs | `modules/digby/named-agents/named-agent-limits.ts` |
-| `NODE_ENV` |  | env example, docs, compose, chart | `config/env.ts`, `config/jwt-placeholder.ts`, `modules/auth/auth-cookie.ts` +12 more |
+| `NODE_ENV` |  | env example, docs, compose, chart | `config/env.ts`, `config/jwt-placeholder.ts`, `modules/auth/auth-cookie.ts` +9 more |
 | `NONCHAT_PLAN_HOLD_SKIP_DISABLED` | S | docs | `modules/digby/coding/serving-plans-hook.ts` |
 | `NOTIFY_USER_DEDUPE_DISABLED` | S | **no** | `modules/digby/platform/notify-guard.ts` |
 | `NOTIFY_USER_DEDUPE_SIMILARITY` |  | **no** | `modules/digby/platform/notify-guard.ts` |
@@ -857,7 +800,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `OWNER_ANSWER_VAULT_DISABLED` | S | **no** | `modules/digby/platform/owner-questions.ts` |
 | `OWNER_ASK_DONE_TRUTH_DISABLED` | S | **no** | `modules/digby/platform/supervisor-state.service.ts` |
 | `OWNER_ASK_NOOP_REPLY_DISABLED` | S | **no** | `modules/digby/fleet/supervisor-reply-row.ts` |
-| `OWNER_ASK_VS_DECIDE_ADVISORY_DISABLED` | S | **no** | `modules/digby/platform/owner-interrupt-economy.ts` |
 | `OWNER_CARD_APPEND_CONTEXT_DISABLED` | S | **no** | `modules/digby/platform/owner-questions.ts` |
 | `OWNER_CARD_CONTRACT_DISABLED` | S | **no** | `modules/digby/platform/owner-questions.ts` |
 | `OWNER_CARD_SUPERSEDES_DISABLED` | S | **no** | `modules/digby/platform/owner-questions.ts` |
@@ -869,10 +811,8 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `OWNER_GATE_PENDING_MIN_AGE_MS` |  | **no** | `modules/digby/platform/owner-gate-sweeper.ts` |
 | `OWNER_GATE_SWEEPER_DISABLED` | S | **no** | `modules/digby/platform/owner-gate-sweeper.ts` |
 | `OWNER_GATE_SWEEP_MS` |  | **no** | `modules/digby/platform/owner-gate-sweeper.ts` |
-| `OWNER_INTERRUPT_METRICS_DISABLED` | S | **no** | `modules/digby/platform/owner-interrupt-economy.ts` |
 | `OWNER_NOTE_NO_EDIT_DISABLED` | S | **no** | `modules/digby/platform/action-verifier.ts` |
 | `OWNER_PRESENCE_IDLE_SEC` |  | docs | `modules/digby/computer-agent/computer-loop.ts` |
-| `OWNER_PRIOR_DECISION_RECALL_DISABLED` | S | **no** | `modules/digby/platform/owner-interrupt-economy.ts`, `modules/digby/platform/owner-questions.ts` |
 | `OWNER_PROVENANCE_STRICT_DISABLED` | S | **no** | `modules/digby/platform/owner-authority-switches.ts` |
 | `OWNER_QUESTION_PAYLOAD_CLASS_DISABLED` | S | **no** | `modules/digby/platform/owner-authority-switches.ts` |
 | `OWNER_QUESTION_REVERSIBLE_DEFAULT_DISABLED` | S | **no** | `modules/digby/platform/owner-interrupt-economy.ts`, `modules/digby/platform/owner-questions.ts` |
@@ -897,10 +837,8 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `PORT` |  | env example, compose, chart | `cloud-link/tunnel-client.ts`, `config/env.ts`, `modules/digby/coding/coding-preview.controller.ts` |
 | `POSTGRES_PASSWORD` |  | env example, docs, compose, chart | `modules/digby/user-mcp/user-mcp-templates.ts` |
 | `PREMISE_CHECK_DISABLED` | S | **no** | `modules/digby/platform/premise-register.ts`, `worker.ts` |
-| `PRIOR_NOTE_STRUCK_BLOCK_DISABLED` | S | **no** | `modules/digby/chat-agent/struck-note-repeat.ts` |
 | `PRODUCT_PROJECT_DOMAINS` |  | **no** | `modules/digby/fleet/complaint-surface.ts` |
-| `PRODUCT_WATCH_DISABLED` | S | **no** | `modules/digby/fleet/product-watch.service.ts` |
-| `PROFILE_EXTRACT_THROTTLE_DISABLED` | S | **no** | `modules/digby/memory/profile-guard.ts` |
+| `PRODUCT_WATCH_DISABLED` | S | **no** | `modules/digby/fleet/product-watch.service.ts`, `modules/digby/platform/heap-pressure-relief.ts`, `modules/digby/platform/memory-high-water-watch.ts` |
 | `PROFILE_FIELD_CAPS_DISABLED` | S | **no** | `modules/digby/memory/profile-guard.ts` |
 | `PROGRESS_NOTE_LONG_DISABLED` | S | **no** | `modules/digby/platform/progress-note.ts` |
 | `PROJECT_CHUNK_REEMBED_BATCH_SIZE` |  | **no** | `modules/digby/migration/project-chunk-reembed.service.ts` |
@@ -919,13 +857,10 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `PUSH_CI_OBSERVE_DELAY_MS` |  | **no** | `modules/digby/coding/ci-status.ts` |
 | `PUSH_CI_OBSERVE_ENABLED` | S | **no** | `modules/digby/coding/ci-status.ts` |
 | `QUEUED_COUNCIL_QUOTA_DISABLED` | S | **no** | `modules/digby/rate-limit.service.ts` |
-| `QUICK_INELIGIBLE_PICK_DISABLED` | S | **no** | `modules/digby/platform/turn-plan.ts` |
 | `QUICK_LANE_BRIEF_DISABLED` | S | **no** | `modules/digby/chat-agent/quick-lane-note.ts` |
-| `QUICK_LANE_DISABLED` | S | **no** | `modules/digby/platform/turn-plan.ts` |
 | `QUICK_LANE_NO_THINK_DISABLED` | S | docs | `modules/digby/chat-agent/quick-lane-fast-model.ts` |
 | `QUICK_LANE_NO_THINK_MODELS` |  | env example | `modules/digby/chat-agent/quick-lane-fast-model.ts` |
 | `QUICK_LANE_WEB_CAP_DISABLED` | S | **no** | `modules/digby/platform/roster-policy.ts` |
-| `QUICK_PRESET_FREE_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
 | `QUOTA_TRUSTED_PROXY_HOPS` |  | **no** | `middleware/client-ip.ts`, `modules/digby/digby-controller.shared.ts`, `modules/digby/visitors/visitor.service.ts` |
 | `QUOTE_GUARD_ENFORCE` | S | **no** | `modules/digby/coding/run-evidence-claims-block.ts`, `modules/digby/coding/run-evidence-verdict.ts`, `modules/digby/coding/run-executor.ts` |
 | `RAG_EMBED_ATTEMPT_RETRY_MAX` |  | **no** | `modules/digby/rag.service.ts` |
@@ -933,10 +868,8 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `RATE_LIMIT_PATH_NORMALIZE_DISABLED` | S | **no** | `middleware/rate-limit-paths.ts` |
 | `REAPER_CANDIDATE_ROTATION_DISABLED` | S | **no** | `modules/digby/coding/run-reaper.ts` |
 | `REASONING_PASSBACK_THINKING_OFF_DISABLED` | S | docs | `modules/digby/coding/coding-model.ts` |
-| `RECEIPT_TOOL_TRIPLE_ENFORCE_DISABLED` | S | **no** | `modules/digby/chat-agent/unbacked-claim.ts` |
 | `RECEIPT_TOOL_TRIPLE_GROUNDING_DISABLED` | S | **no** | `modules/digby/chat-agent/unbacked-claim.ts` |
-| `REDIS_URL` |  | env example, docs, compose, chart | `config/env.ts`, `modules/auth/google-signin.ts`, `modules/digby/coding/effort-latch.ts` +8 more |
-| `RED_WINDOW_MERGE_GATE_DISABLED` | S | **no** | `modules/digby/coding/red-window-merge-gate.ts` |
+| `REDIS_URL` |  | env example, docs, compose, chart | `config/env.ts`, `modules/auth/google-signin.ts`, `modules/digby/browser-agent/desktop-sidebar-relay.ts` +10 more |
 | `REEMBED_BATCH_SIZE` |  | **no** | `modules/digby/migration/project-chunk-reembed.service.ts` |
 | `REGISTRY_CONTEXT_FAMILY_DISABLED` | S | **no** | `modules/digby/coding/coding-model.ts` |
 | `REGISTRY_CONTEXT_GATEWAY_FAMILY_DISABLED` | S | **no** | `modules/digby/coding/coding-model.ts` |
@@ -951,6 +884,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `REPLAY_TEST_ROOT` |  | **no** | `modules/digby/feedback/closure-evidence.ts` |
 | `REPORT_CLIP_V2_DISABLED` | S | **no** | `modules/digby/coding/report-clip.ts` |
 | `REPORT_UP_ACK_ONLY_DRAIN` |  | **no** | `modules/digby/platform/report-up.ts` |
+| `REPO_WORKER_ROLES_DISABLED` | S | env example | `modules/digby/coding/roles/repo-roles.ts` |
 | `REPRO_ATTRIBUTION_DISABLED` | S | **no** | `modules/digby/coding/repro-attribution.ts` |
 | `REQUIRED_PROBES_PAUSE_ENABLED` | S | **no** | `modules/digby/coding/schedule-alarms.ts` |
 | `RESEARCH_BACKGROUND_HANDOFF_DISABLED` | S* | docs | `modules/digby/chat-agent/foreground-budget.ts` |
@@ -959,16 +893,14 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `RESEARCH_REARM_DISABLED` | S* | docs | `modules/digby/chat-agent/research-rearm.ts` |
 | `RESEARCH_REARM_GRACE_MS` |  | docs | `modules/digby/chat-agent/research-rearm.ts` |
 | `RESEARCH_REARM_MAX` |  | docs | `modules/digby/chat-agent/research-rearm.ts` |
-| `RESEARCH_REQUEST_AUTOSTART_DISABLED` | S | docs | `modules/digby/platform/compute-policy-gate.ts` |
-| `RESEARCH_REQUEST_AUTOSTART_ENABLED` | S | **no** | `modules/digby/platform/compute-policy-gate.ts` |
 | `RESEARCH_RUNG_COLLEAGUE_FIT_DISABLED` | S | **no** | `modules/digby/chat-agent/council-dispatch.ts` |
 | `RESOLVE_ID_SUPERVISOR_STATE_DISABLED` | S | **no** | `modules/digby/platform/fleet-ops-tools.ts` |
 | `RESULTS_LOG_GLOB` |  | **no** | `modules/digby/coding/results-log-guard.ts` |
 | `RESULTS_LOG_GUARD_ENFORCE` | S | **no** | `modules/digby/coding/results-log-guard.ts` |
 | `RESULTS_LOG_MAX_DELETED_LINES` |  | **no** | `modules/digby/coding/results-log-guard.ts` |
 | `RETIRE_NUDGE_FINISH_REARM_DISABLED` | S | **no** | `modules/digby/chat-agent/retire-nudge.ts` |
-| `REVISION_DIFF_STAMP_NOISE_DISABLED` | S | **no** | `modules/digby/platform/compute-policy-gate.ts` |
-| `REVISION_MATERIAL_CONTRADICTS_ONLY_DISABLED` | S | **no** | `modules/digby/platform/compute-policy-gate.ts` |
+| `REVISION_DIFF_STAMP_NOISE_DISABLED` | S | **no** | `modules/digby/chat-agent/depth-wiring.ts` |
+| `REVISION_MATERIAL_CONTRADICTS_ONLY_DISABLED` | S | **no** | `modules/digby/chat-agent/depth-wiring.ts` |
 | `ROLE_PICK_DISABLED` | S | **no** | `modules/digby/platform/roster-policy.ts` |
 | `ROLE_TEST_CUSTOM_TIMEOUT_DISABLED` | S | **no** | `modules/digby/model-endpoints/model-roles.service.ts` |
 | `ROLE_TEST_CUSTOM_TIMEOUT_MS` |  | **no** | `modules/digby/model-endpoints/model-roles.service.ts` |
@@ -978,10 +910,10 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `RUN_CLAIM_TXN_MAX_WAIT_MS` |  | **no** | `modules/digby/coding/run-claim.ts` |
 | `RUN_CLAIM_TXN_TIMEOUT_MS` |  | **no** | `modules/digby/coding/run-claim.ts` |
 | `RUN_COMMAND_PUSH_GUARD_ENFORCE` | S | **no** | `modules/digby/coding/tools.ts` |
+| `RUN_COMMAND_READ_ONLY_DENY_ENFORCE` | S | env example | `modules/digby/coding/run-command-readonly-allow.ts` |
 | `RUN_COMMAND_WORKSPACE_GUARD_DISABLED` | S | **no** | `modules/digby/coding/workspace-path-guard.ts` |
 | `RUN_DEADLINE_ENABLED` | S | **no** | `modules/digby/coding/schedule-continuation.ts` |
 | `RUN_MIRROR_COALESCE_DISABLED` | S | **no** | `modules/digby/chat-agent/run-event-mirror.ts` |
-| `RUN_OUTCOME_CLAIMS_LINE_DISABLED` | S | **no** | `modules/digby/platform/run-outcome-line.ts` |
 | `RUN_READ_CACHE_DISABLED` | S | docs | `modules/digby/coding/run-read-cache.ts` |
 | `SAME_RUN_RAW_RECALL_DISABLED` | S | **no** | `modules/digby/memory/same-run-recall.ts` |
 | `SAME_RUN_WINDOW_MINUTES` |  | **no** | `modules/digby/memory/same-run-recall.ts` |
@@ -1012,14 +944,13 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SEAT_FALLBACK_SAME_MODEL_HOP_DISABLED` | S | docs | `modules/digby/coding/helper-seat.ts` |
 | `SEAT_GOVERNS_SESSIONS_DISABLED` | S | **no** | `modules/digby/coding/seat-governance.ts` |
 | `SEAT_INVALID_REQUEST_LATCH_MIN` |  | **no** | `modules/digby/coding/seat-invalid-request.ts` |
-| `SEAT_QUOTA_HOLD_EXEMPT_DISABLED` | S | docs | `modules/digby/coding/provider-quota.ts` |
 | `SECRET_SCAN_APP_PASSWORD_PROSE_GUARD_DISABLED` | S | **no** | `modules/digby/platform/secret-scan.ts` |
 | `SECRET_SCAN_PASSWORD_LABELS_DISABLED` | S | **no** | `modules/digby/platform/secret-scan.ts` |
 | `SECURITY_ATTACK_MAX_DISTINCT_TARGETS` |  | docs | `modules/digby/platform/security-attack-detector.ts` |
 | `SECURITY_AUTO_CONTAINMENT_DISABLED` | S | docs | `modules/digby/platform/security-attack-detector.ts` |
 | `SELFHOST_ADMIN_EMAIL` |  | env example, docs, compose, chart | `modules/digby/platform/instance-setup.ts` |
 | `SELFHOST_ADMIN_FIRST_SIGNUP` |  | env example, docs, compose | `modules/digby/platform/instance-setup.ts` |
-| `SELFHOST_PUBLIC_URL` |  | env example, docs, compose, chart | `lite/lite-env.ts`, `modules/digby/fleet/deploy-health.ts`, `modules/digby/platform/instance-identity.ts` +2 more |
+| `SELFHOST_PUBLIC_URL` |  | env example, docs, compose, chart | `lite/lite-env.ts`, `modules/digby/coding/cli-installer.ts`, `modules/digby/fleet/deploy-health.ts` +5 more |
 | `SELF_AUDIT_RECEIPT_RULE_MODE` |  | **no** | `modules/digby/coding/self-audit-receipt-rule.ts` |
 | `SELF_AUDIT_RECEIPT_RULE_STORE_IN_TEST` |  | **no** | `modules/digby/coding/self-audit-receipt-rule.ts` |
 | `SELF_AUDIT_REVIEWER_SKIP_DISABLED` | S | **no** | `modules/digby/coding/independent-review.ts` |
@@ -1049,9 +980,14 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SESSION_TOPOLOGY_OVERLAP_MIN` |  | **no** | `modules/digby/platform/session-topology.ts` |
 | `SEVERED_STREAM_RECOVERY_DISABLED` | S | **no** | `modules/digby/coding/severed-stream.ts` |
 | `SHARED_CANVAS_HOST` |  | **no** | `modules/digby/canvas.controller.ts` |
+| `SIGNAL_API_URL` |  | env example, docs | `modules/digby/inbound/channels/signal.ts` |
+| `SIGNAL_GROUP_ALLOWLIST` |  | env example, docs | `modules/digby/inbound/channels/signal.ts` |
+| `SIGNAL_NUMBER` |  | env example, docs | `modules/digby/inbound/channels/signal.ts` |
+| `SIGNAL_WEBHOOK_SECRET` |  | env example, docs | `modules/digby/inbound/channels/signal.ts` |
 | `SKILLS_DISABLED` | S | docs, compose | `modules/digby/skills/skill-library.service.ts`, `modules/digby/skills/skill-tool-names.ts` |
 | `SKILLS_LIBRARY_DISABLED` | S | docs, compose | `modules/digby/skills/skill-tool-names.ts` |
 | `SKILL_PROPOSALS_DISABLED` | S | docs, compose | `modules/digby/skills/skill-tool-names.ts` |
+| `SKILL_URL_IMPORT_EXTRA_HOSTS` |  | env example, docs | `modules/digby/skills/skill-url-import.ts` |
 | `SLACK_BOT_TOKEN` |  | env example, docs, compose | `modules/digby/inbound/channels/slack.ts`, `modules/digby/named-agents/team/team-identity.ts` |
 | `SLACK_CLIENT_ID` |  | env example, compose | `modules/digby/integration-context.ts`, `modules/digby/slack/slack-oauth.controller.ts` |
 | `SLACK_CLIENT_SECRET` |  | env example, compose | `modules/digby/slack/slack-oauth.controller.ts` |
@@ -1077,11 +1013,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SPEND_FAMILY_PRICING_DISABLED` | S | **no** | `modules/digby/coding/cost.ts` |
 | `SPEND_MODEL_KEY_NORMALIZE_DISABLED` | S | **no** | `modules/digby/coding/coding-model.ts`, `modules/digby/digby-controller.admin-metrics.ts`, `modules/digby/platform/loop-metrics.service.ts` |
 | `SPEND_ROLLUP_DISABLED` | S | **no** | `modules/digby/visitors/visitor-analytics.service.ts` |
-| `SSE_DROP_TELEMETRY_DISABLED` | S | **no** | `modules/digby/chat-agent/stream-drops.ts` |
-| `SSE_EARLY_HEARTBEAT_DISABLED` | S | **no** | `modules/digby/chat-agent/stream-drops.ts` |
 | `SSO_PUBLIC_BASE_URL` |  | **no** | `modules/digby/org/org-sso-open.routes.ts`, `modules/digby/org/org-sso.service.ts` |
-| `STAKES_FINALIZE_WAIT_DISABLED` | S | **no** | `modules/digby/chat-agent/compute-policy-wiring.ts` |
-| `STAKES_WAIT_MS` |  | **no** | `modules/digby/platform/compute-policy-gate.ts` |
+| `STAKES_FINALIZE_WAIT_DISABLED` | S | **no** | `modules/digby/chat-agent/depth-wiring.ts` |
+| `STAKES_WAIT_MS` |  | **no** | `modules/digby/chat-agent/depth-wiring.ts` |
 | `STALE_FINAL_GUARD_DISABLED` | S | **no** | `modules/digby/coding/stale-final-guard.ts` |
 | `STANDARD_LANE_THINKING_BUDGET_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
 | `STEER_ORIGIN_FRAMING_DISABLED` | S | **no** | `modules/digby/coding/steer-framing.ts` |
@@ -1101,14 +1035,12 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `STT_MODEL` |  | docs, compose | `modules/digby/model-endpoints/model-roles.service.ts`, `modules/digby/speech.ts` |
 | `SUBAGENT_TRIGGER_KIND_INHERIT_DISABLED` | S | **no** | `modules/digby/coding/metric-trigger-kind.ts` |
 | `SUPERVISOR_AUTO_RESEARCH_ENABLED` | S | **no** | `modules/digby/platform/send-mode.ts` |
-| `SUPERVISOR_CHECKER_SKIP_DISABLED` | S | **no** | `modules/digby/chat-agent/compute-policy-wiring.ts` |
+| `SUPERVISOR_CHECKER_SKIP_DISABLED` | S | **no** | `modules/digby/chat-agent/depth-wiring.ts` |
 | `SUPERVISOR_DIRECTIVE_IMPERATIVE_ONLY_DISABLED` | S | **no** | `modules/digby/platform/supervisor-state.service.ts` |
 | `SUPERVISOR_FOLLOWTHROUGH_QUIET_ZERO_DISABLED` | S | **no** | `modules/digby/chat-agent/owner-answer-first.ts`, `modules/digby/fleet/supervisor-reply-row.ts`, `modules/digby/platform/harness-receipts.ts` |
 | `SUPERVISOR_FOLLOW_THROUGH_ID_GROUNDING_DISABLED` | S | **no** | `modules/digby/chat-agent/unbacked-claim.ts` |
 | `SUPERVISOR_HARNESS_RECEIPTS_DISABLED` | S | **no** | `modules/digby/platform/harness-receipts.ts` |
 | `SUPERVISOR_HOOK_TEMPLATE_HEAL_DISABLED` | S | **no** | `modules/digby/platform/supervisor.service.ts` |
-| `SUPERVISOR_INFLIGHT_PREEMPT_DISABLED` | S | **no** | `modules/digby/platform/supervisor-state.service.ts` |
-| `SUPERVISOR_INTERVENTION_OUTCOMES_BLOCK_DISABLED` | S | **no** | `modules/digby/platform/intervention-outcomes.ts` |
 | `SUPERVISOR_INTERVENTION_OUTCOMES_DISABLED` | S | **no** | `modules/digby/platform/intervention-outcomes.ts` |
 | `SUPERVISOR_INTERVENTION_OUTCOMES_IN_TEST` |  | **no** | `modules/digby/platform/intervention-outcomes.ts` |
 | `SUPERVISOR_JOURNAL_COMPACT_DISABLED` | S | **no** | `modules/digby/coding/run-journal.service.ts` |
@@ -1118,12 +1050,10 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SUPERVISOR_MATERIAL_GATE_FLOOR_HOURS` |  | **no** | `modules/digby/platform/wake-material-rule.ts` |
 | `SUPERVISOR_MATERIAL_GATE_SHADOW` |  | **no** | `modules/digby/platform/wake-material-rule.ts` |
 | `SUPERVISOR_MATERIAL_TIERS_DISABLED` | S | **no** | `modules/digby/platform/wake-material-rule.ts` |
-| `SUPERVISOR_MAX_EFFORT_DISABLED` | S | docs | `modules/digby/coding/supervisor-max-effort.ts` |
 | `SUPERVISOR_NO_ACTION_NOTE_DISABLED` | S | **no** | `modules/digby/chat-agent/no-action-note.ts` |
 | `SUPERVISOR_ONE_SWEEP_DISABLED` | S | **no** | `modules/digby/coding/schedule-crud.ts` |
 | `SUPERVISOR_ONLY_PERMA_AFTER` |  | **no** | `modules/digby/coding/tool-scope.ts` |
 | `SUPERVISOR_OWNER_ANSWER_FIRST` |  | **no** | `modules/digby/chat-agent/owner-answer-first.ts` |
-| `SUPERVISOR_OWNER_HISTORY_V2_DISABLED` | S | **no** | `modules/digby/platform/owner-turn-history.ts` |
 | `SUPERVISOR_OWNER_LEDGER_DIFF_DISABLED` | S | **no** | `modules/digby/platform/owner-turn-history.ts` |
 | `SUPERVISOR_OWNER_STATE_READ_RETRY_DISABLED` | S | **no** | `modules/digby/chat-agent/unread-state-note.ts` |
 | `SUPERVISOR_OWNER_TURN_RECEIPTS_DISABLED` | S | **no** | `modules/digby/platform/harness-receipts.ts` |
@@ -1150,10 +1080,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `SUPERVISOR_WAKE_LEDGER_DIFF_DISABLED` | S | **no** | `modules/digby/platform/wake-material-rule.ts` |
 | `SUPERVISOR_WAKE_LEDGER_IN_TEST` |  | **no** | `modules/digby/platform/wake-material-rule.ts` |
 | `SWEEP_DOCTRINE_FORCE_INLINE` |  | **no** | `modules/digby/coding/schedule-fire.ts` |
-| `SWEEP_TRIAGE_CONTROL_SAMPLE_DISABLED` | S | **no** | `modules/digby/platform/sweep-triage.ts` |
-| `SWEEP_TRIAGE_OWNER_DIRECTIVES_DISABLED` | S | **no** | `modules/digby/platform/sweep-triage.ts` |
 | `SYSTEM_FIRST_NORMALIZE_DISABLED` | S | **no** | `modules/digby/coding/system-first.ts` |
-| `TASK_KIND_DISABLED` | S | **no** | `modules/digby/platform/task-kind.ts` |
 | `TEAMS_BOT_APP_ID` |  | env example, docs, compose, chart | `modules/digby/channel-agents/channel-config.ts` |
 | `TEAMS_BOT_APP_SECRET` |  | env example, docs, compose, chart | `modules/digby/channel-agents/channel-config.ts` |
 | `TEAMS_BOT_TENANT_ID` |  | env example, docs, compose, chart | `modules/digby/channel-agents/channel-config.ts` |
@@ -1170,7 +1097,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `TELNYX_MESSAGING_PROFILE_ID` |  | env example, docs, compose, chart | `modules/digby/telephony/telephony-config.ts` |
 | `TELNYX_PUBLIC_KEY` |  | env example, docs, compose, chart | `modules/digby/telephony/telephony-config.ts` |
 | `TEXT_ONLY_IMAGE_DOWNGRADE_DISABLED` | S | **no** | `modules/digby/coding/coding-model.ts` |
-| `THREAD_STATE_DEBOUNCE_FIX_DISABLED` | S | **no** | `modules/digby/langgraph/memory.graph.ts` |
+| `TICKET_ACTIVE_DELEGATION_GUARD_DISABLED` | S | env example | `modules/digby/feedback/ticket-dispatch.service.ts` |
 | `TICKET_DEFECT_FAMILY_GATE_DISABLED` | S | **no** | `modules/digby/feedback/ticket-dispatch.service.ts` |
 | `TICKET_DISPATCH_ANY_USER` |  | **no** | `modules/digby/feedback/ticket-family.ts` |
 | `TICKET_DISPATCH_CLOSE_RACE_DISABLED` | S | **no** | `modules/digby/feedback/ticket-dispatch.service.ts` |
@@ -1182,7 +1109,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `TICKET_FAMILY_PRECISION_ROUTING_DISABLED` | S | **no** | `modules/digby/feedback/ticket-family.ts` |
 | `TICKET_FAMILY_PREFIX_V2_DISABLED` | S | **no** | `modules/digby/feedback/ticket-family.ts` |
 | `TICKET_LANE_ARCHIVE_GAPS_DISABLED` | S | **no** | `modules/digby/feedback/feedback.service.ts`, `modules/digby/feedback/ticket-dispatch.service.ts`, `modules/digby/platform/lane-family-facts.ts` |
-| `TICKET_LANE_ARCHIVE_PAUSE_DISABLED` | S | **no** | `modules/digby/feedback/ticket-dispatch.service.ts` |
 | `TICKET_LANE_CONCURRENCY` |  | **no** | `modules/digby/feedback/ticket-dispatch.service.ts` |
 | `TICKET_LANE_CONCURRENCY_NIGHT` |  | **no** | `modules/digby/feedback/ticket-dispatch.service.ts` |
 | `TICKET_LANE_FILER_GATE_DISABLED` | S | **no** | `modules/digby/feedback/ticket-dispatch.service.ts` |
@@ -1220,23 +1146,11 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `TRIAGE_TOOLS_ALWAYS_VISIBLE` |  | **no** | `modules/digby/coding/tool-scope.ts` |
 | `TS_AUTHKEY` |  | **no** | `modules/digby/coding/dev-container-remote.ts` |
 | `TURN_CONTINUATION_DISABLED` | S | **no** | `modules/digby/chat-agent/turn-continuation.ts` |
-| `TURN_PLAN_APPLIED_STAMP_DISABLED` | S | **no** | `modules/digby/platform/turn-plan.ts` |
-| `TURN_PLAN_CANARY_DISABLED` | S | **no** | `modules/digby/platform/turn-plan.ts` |
-| `TURN_PLAN_COUNTERFACTUAL_LABELS_DISABLED` | S | **no** | `modules/digby/chat-agent/turn-plan-labels.ts` |
-| `TURN_PLAN_DISABLED` | S | **no** | `modules/digby/platform/turn-plan.ts` |
-| `TURN_PLAN_LABELS_DISABLED` | S | **no** | `modules/digby/chat-agent/turn-plan-labels.ts` |
-| `TURN_PLAN_LANE_RULE_DISABLED` | S | **no** | `modules/digby/platform/turn-plan.ts` |
 | `TURN_PLAN_QUICK_CONTESTED_CEILING` |  | **no** | `modules/digby/platform/quick-lane-guards.ts` |
 | `TURN_PLAN_QUICK_LOOKUP_STAKES_CEILING` |  | **no** | `modules/digby/platform/quick-lane-guards.ts` |
 | `TURN_PLAN_QUICK_STAKES_CEILING` |  | **no** | `modules/digby/platform/quick-lane-guards.ts` |
-| `TURN_PLAN_SUPERVISOR_SKIP_DISABLED` | S | **no** | `modules/digby/chat-agent/turn-plan-labels.ts` |
 | `TWILIO_ACCOUNT_SID` |  | env example, docs, compose, chart | `modules/digby/telephony/telephony-config.ts` |
 | `TWILIO_AUTH_TOKEN` |  | env example, docs, compose, chart | `modules/digby/telephony/telephony-config.ts` |
-| `TYPESAFE_API_KEY` |  | env example, docs, compose | `modules/digby/model-endpoints/model-roles.service.ts`, `modules/digby/platform/decision-gate.ts` |
-| `TYPESAFE_BASE_URL` |  | docs, compose | `modules/digby/platform/decision-gate.ts` |
-| `TYPESAFE_MODEL` |  | docs, compose | `modules/digby/platform/decision-gate.ts` |
-| `TYPESAFE_USD_PER_MTOK_IN` |  | **no** | `modules/digby/platform/decision-gate-pricing.ts` |
-| `TYPESAFE_USD_PER_MTOK_OUT` |  | **no** | `modules/digby/platform/decision-gate-pricing.ts` |
 | `UNIFIED_MEMORY_EMBED_429_RETRIES` |  | **no** | `modules/digby/memory/embed-failure.ts` |
 | `UNIFIED_MEMORY_EMBED_429_RETRY_DISABLED` | S | **no** | `modules/digby/memory/embed-failure.ts` |
 | `UNIFIED_MEMORY_EMBED_BREAKER_DISABLED` | S | **no** | `modules/digby/memory/unified-memory.service.ts` |
@@ -1245,7 +1159,7 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `UNPUSHED_COMMITS_NOTE_DISABLED` | S | **no** | `modules/digby/coding/unpushed-commits.ts` |
 | `UNPUSHED_PUSHED_SHAS_DISABLED` | S | **no** | `modules/digby/coding/tools.ts`, `modules/digby/coding/unpushed-commits.ts` |
 | `UNVERIFIED_GATE_ENFORCE` | S | **no** | `modules/digby/coding/tools.ts` |
-| `UPDATE_PLAN_STATUS_KEY_SHORTHAND_DISABLED` | S | **no** | `modules/digby/coding/plan.service.ts` |
+| `USER_CUSTOM_TOOLS_DISABLED` | S | env example | `modules/digby/custom-tools/custom-tool-names.ts` |
 | `USER_MCP_ALLOW_HTTP` |  | env example, docs, compose | `modules/digby/user-mcp/url-guard.ts` |
 | `USER_MCP_ALLOW_PRIVATE_HOSTS` |  | env example, docs, compose | `modules/digby/user-mcp/url-guard.ts` |
 | `USER_MCP_CALL_TIMEOUT_MS` |  | **no** | `modules/digby/user-mcp/user-mcp-tools.ts` |
@@ -1253,13 +1167,13 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `USER_MCP_HEALTH_DISABLED` | S | **no** | `worker.ts` |
 | `USER_MCP_HEALTH_INTERVAL_MIN` |  | **no** | `modules/digby/user-mcp/user-mcp-tools.ts` |
 | `USER_MCP_MAX_SERVERS` |  | **no** | `modules/digby/user-mcp/user-mcp-tools.ts` |
-| `USER_MCP_MAX_TOOLS_PER_SERVER` |  | **no** | `modules/digby/user-mcp/user-mcp-tools.ts` |
-| `USER_MCP_MAX_TOOLS_TOTAL` |  | **no** | `modules/digby/user-mcp/user-mcp-tools.ts` |
+| `USER_MCP_MAX_TOOLS_PER_SERVER` |  | **no** | `modules/digby/user-mcp/user-mcp-tools.ts`, `modules/digby/user-mcp/user-mcp.service.ts` |
+| `USER_MCP_MAX_TOOLS_TOTAL` |  | **no** | `modules/digby/user-mcp/user-mcp-tools.ts`, `modules/digby/user-mcp/user-mcp.service.ts` |
 | `USER_MCP_PROBE_TIMEOUT_MS` |  | **no** | `modules/digby/user-mcp/user-mcp-tools.ts` |
 | `USER_MCP_RESULT_MAX_CHARS` |  | **no** | `modules/digby/user-mcp/user-mcp-tools.ts` |
-| `USER_SPACE_CHAT_ISOLATION_DISABLED` | S | **no** | `modules/digby/platform/user-space.service.ts` |
+| `USER_SPACE_CHAT_ISOLATION_DISABLED` | S | **no** | `modules/digby/platform/user-space-policy.ts` |
 | `UTILITY_THINKING_EFFORT` |  | **no** | `utils/utility-llm.ts` |
-| `UX_BEACON_DISABLED` | S | docs | `modules/digby/chat-agent/compute-policy-wiring.ts` |
+| `UX_BEACON_DISABLED` | S | docs | `modules/digby/chat-agent/depth-wiring.ts` |
 | `UX_TTFT_LANE_ALWAYS_DISABLED` | S | **no** | `modules/digby/platform/lane-depth.ts` |
 | `VERIFY_ABSENT_NOT_BLOCKED_DISABLED` | S | **no** | `modules/digby/coding/session-status.service.ts` |
 | `VERIFY_CHAIN_GATE_ENFORCE` | S | **no** | `modules/digby/coding/self-merge.service.ts` |
@@ -1287,10 +1201,6 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `VISITOR_HASH_SECRET` |  | **no** | `modules/digby/visitors/ip-hash.ts` |
 | `VISIT_EVENTS_RETENTION_DAYS` |  | **no** | `modules/digby/visitors/visitor-analytics.service.ts` |
 | `WAIT_FOR_CHAT_POLL_MS` |  | **no** | `modules/digby/platform/coord-tools.ts` |
-| `WAKE_TRIAGE_CONTROL_SAMPLE_DISABLED` | S | **no** | `modules/digby/platform/wake-triage-request.ts` |
-| `WAKE_TRIAGE_HARNESS_LABEL_DISABLED` | S | **no** | `modules/digby/platform/decision-outcome-labels.ts` |
-| `WAKE_TRIAGE_MAX_HOLD_MIN` |  | **no** | `modules/digby/platform/hooks.service.ts` |
-| `WAKE_TRIAGE_PARK_RIDE_DISABLED` | S | **no** | `modules/digby/platform/hooks.service.ts` |
 | `WATCHDOG_CADENCE_STOP_FIX_DISABLED` | S | **no** | `modules/digby/fleet/attention-watchdog.service.ts` |
 | `WATCHDOG_DEAF_LANE_FIX_DISABLED` | S | **no** | `modules/digby/fleet/attention-watchdog.service.ts` |
 | `WATCHDOG_RECURRING_CADENCE_DISABLED` | S | **no** | `modules/digby/fleet/attention-watchdog.service.ts` |
@@ -1309,11 +1219,9 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `WEB_PIPE_BATCH_CAP` |  | env example | `modules/digby/coding/web-pipe-batch.ts` |
 | `WEB_PIPE_BATCH_DISABLED` | S | docs | `modules/digby/coding/web-pipe-batch.ts` |
 | `WEB_PIPE_BATCH_PARALLEL_DISABLED` | S | docs | `modules/digby/coding/web-pipe-batch.ts` |
-| `WEB_PIPE_DEADLINE_DISABLED` | S | docs | `modules/digby/coding/web-pipe.ts` |
 | `WEB_PIPE_EARLY_EXIT_DISABLED` | S | **no** | `modules/digby/coding/web-pipe.ts` |
 | `WEB_PIPE_FAST_DIGEST_DISABLED` | S | **no** | `modules/digby/coding/web-pipe.ts` |
-| `WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED` | S | compose | `modules/digby/coding/web-pipe.ts` |
-| `WEB_PIPE_PAGE_RECALL_DISABLED` | S | docs | `modules/digby/coding/web-pipe-page-recall.ts` |
+| `WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED` | S | compose | `modules/digby/coding/web-pipe.ts`, `modules/digby/tool-executor.ts` |
 | `WEB_PIPE_PAGE_RECALL_TTL_MIN` |  | env example | `modules/digby/coding/web-pipe-page-recall.ts` |
 | `WEB_PIPE_SERP_EMPTY_RETRY_DISABLED` | S | **no** | `modules/digby/coding/web-pipe.ts` |
 | `WEB_PIPE_SERP_RETRY_MS` |  | **no** | `modules/digby/coding/web-pipe.ts` |
@@ -1336,14 +1244,12 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `WORKER_SHUTDOWN_FLUSH_DISABLED` | S | **no** | `modules/digby/coding/worker-shutdown.ts` |
 | `WORKER_SHUTDOWN_SETTLE_MS` |  | **no** | `modules/digby/coding/worker-shutdown.ts` |
 | `WORKER_SLOT_REGISTRY_DISABLED` | S | **no** | `modules/digby/coding/worker-slots.ts` |
-| `WORKSPACE_ATTACH_KIND_GATE_DISABLED` | S | **no** | `modules/digby/platform/turn-plan.ts`, `modules/digby/platform/workspace-attach-gate.ts` |
 | `WORKSPACE_GUARD_DATA_AWARE_DISABLED` | S | **no** | `modules/digby/coding/workspace-path-guard.ts` |
 | `WORKSPACE_GUARD_REMOTE_EXEC_EXEMPT_DISABLED` | S | **no** | `modules/digby/coding/workspace-path-guard.ts` |
 | `WORKSPACE_GUARD_SAME_OWNER_ALLOW_DISABLED` | S | **no** | `modules/digby/coding/tools.ts` |
 | `WORKTREE_DISK_ADAPTIVE_DISABLED` | S | **no** | `modules/digby/coding/project-workspace.service.ts` |
 | `WORKTREE_DISK_PRESSURE` |  | **no** | `modules/digby/coding/project-workspace.service.ts` |
 | `WORKTREE_REAP_INTERVAL_SEC` |  | **no** | `modules/digby/coding/project-workspace.service.ts` |
-| `WORKTREE_REAP_LIVE_RECHECK_DISABLED` | S | **no** | `modules/digby/coding/project-workspace.service.ts` |
 | `WORKTREE_SNAPSHOT_MAX_BYTES` |  | **no** | `modules/digby/coding/worktree-snapshot.service.ts` |
 | `WORK_TOOL_SCHEDULE_SUBSCRIBED_DISABLED` | S | **no** | `modules/digby/platform/platform-tools.ts` |
 | `XAI_GROK_API_KEY` |  | env example, docs, compose | `modules/digby/model-endpoints/frontier-providers.ts` |

@@ -48,12 +48,12 @@ import { stripNulBytes } from './text-utils';
 import { embedRowsWithRetry, embedFailureKey, embedGatewaylessMeta, type EmbedRowsResult, type EmbedBucket, type EmbedFailureCause } from './embed-failure';
 import {
   ARCHIVE_DDL, ARCHIVE_EXISTS_SQL, ARCHIVE_PURGE_REFS_SQL, ARCHIVE_PURGE_REFS_EXCEPT_SQL, ARCHIVE_PURGE_SCOPE_SQL, ARCHIVE_PURGE_SCOPES_SQL,
-  archiveEvictionSql, archiveRefsEvictionSql, memoryArchiveDisabled,
+  archiveEvictionSql, archiveRefsEvictionSql,
 } from './memory-archive';
 import { guardAddColumnSql, guardCreateIndexSql, guardCreateTableSql, PG_INDEX_EXISTS_SQL } from './ddl-guard';
 // The cold tier's retention job + constants, re-exported so callers import one module.
 export {
-  runMemoryArchiveRetention, memoryArchiveDisabled, ARCHIVE_SESSION_RETENTION_DAYS, ARCHIVE_RETENTION_DAYS, ARCHIVED_LABEL,
+  runMemoryArchiveRetention, ARCHIVE_SESSION_RETENTION_DAYS, ARCHIVE_RETENTION_DAYS, ARCHIVED_LABEL,
 } from './memory-archive';
 
 /** Per-row retry calls after a rejected batch are bounded short (the store
@@ -1830,7 +1830,7 @@ export async function enforceScopeCap(scope: MemScope, cap: number, source?: str
     let deleted: unknown;
     let archived = false;
     let archiveFailed = false;
-    if (archiveState === 'ready' && !memoryArchiveDisabled()) {
+    if (archiveState === 'ready') {
       try {
         deleted = await prisma.$executeRawUnsafe(archiveEvictionSql(deleteSql, params.length + 1), ...params, reason);
         archived = true;
@@ -2004,7 +2004,7 @@ export async function memDeleteMatchingUserRows(
   } catch {
     /* best-effort */
   }
-  if (archiveState === 'ready' && !memoryArchiveDisabled()) {
+  if (archiveState === 'ready') {
     try {
       const archRows = await prisma.$queryRawUnsafe<Array<{ id: string; title: string | null; content: string }>>(
         `SELECT id, title, content
@@ -2051,7 +2051,7 @@ export async function memArchiveRefs(scope: MemScope, source: string, refs: stri
   let archiveFailed = false;
   try {
     await ensureTable();
-    if (archiveState === 'ready' && !memoryArchiveDisabled()) {
+    if (archiveState === 'ready') {
       try {
         const n = await prisma.$executeRawUnsafe(archiveRefsEvictionSql(), scope.type, scope.id, source, keys, reason);
         evicted = typeof n === 'number' ? n : 0;

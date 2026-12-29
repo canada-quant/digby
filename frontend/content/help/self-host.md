@@ -338,7 +338,6 @@ ASANA_MCP_API_KEY   DISCORD_MCP_API_KEY
 | `MOONSHOT_API_KEY` | api.moonshot.ai — Kimi K3, the orchestrator and supervisors |
 | `ZAI_API_KEY` | api.z.ai — GLM-5.3, coding + Triple Checker |
 | `DASHSCOPE_API_KEY` | dashscope-intl.aliyuncs.com — embeddings, rerank, TTS, Kids |
-| `TYPESAFE_API_KEY` | the decision gate's "decision" seat. Unset = decisions fail open |
 | `BRIGHTDATA_API_TOKEN` | web search. Empty = search is dark (models say so) |
 | Google / GitHub / X / Slack / Asana / Discord | each service's own OAuth app. Register the callback URL the Setup checklist prints for you |
 | `PLAID_CLIENT_ID` / `PLAID_SECRET` | Plaid dashboard (`PLAID_ENV=sandbox` by default) |
@@ -937,13 +936,13 @@ upgrade until you opt in.
 What it does, at process boot (backend, worker and relay):
 
 1. **Removes every hosted-vendor key from the process** — `DEEPSEEK_API_KEY`,
-   `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`, `TYPESAFE_API_KEY`,
+   `MOONSHOT_API_KEY`, `ZAI_API_KEY`, `DASHSCOPE_API_KEY`,
    `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, the Gemini / xAI / Cohere keys. The
    built-in vendor models and every fallback that checks its key become
    simply "not configured".
 2. **Refuses any outbound request to a hosted model API** at the transport
    layer (Node `http`/`https` and `fetch`): Moonshot, DeepSeek, Z.AI / BigModel,
-   Alibaba DashScope, TypeSafe, OpenAI, Anthropic, Google Generative Language /
+   Alibaba DashScope, OpenAI, Anthropic, Google Generative Language /
    Vertex AI, xAI, Mistral, Cohere, Groq, Together, Fireworks, OpenRouter,
    Perplexity, MiniMax, SiliconFlow, Volcengine. This catches the paths that do
    not check a key first, whatever the call site. The refused host is logged
@@ -992,8 +991,7 @@ SOVEREIGN_CHAT_MODEL=<the model id your server serves>
 Without a `SOVEREIGN_*` model for a capability, that capability is off rather
 than sent to a vendor: no embeddings means RAG and memory search are off, no
 TTS means Read aloud is off, and speech-to-text uses the bundled local `stt`
-service. The decision seat stays unset; the harness gates then use their
-deterministic rules. Embedding models must return 1536 dimensions, or be an MRL
+service. Embedding models must return 1536 dimensions, or be an MRL
 model with more (set `SOVEREIGN_EMBEDDINGS_MATRYOSHKA=1`, e.g. Qwen3-Embedding-4B).
 
 ### Hosted profile
@@ -1027,8 +1025,7 @@ preset-3 council chair), the Triple Checker (the preset-3 research council),
 > line naming the model, so it is provable from the trace rather than from the
 > bubble.
 > Give the Double Checker seat a genuinely different model to get the second
-> opinion back. Set `CHECKER_SAME_MODEL_GUARD_DISABLED=1` to restore the old
-> behaviour (e.g. a deliberate same-model two-sample run).
+> opinion back.
 The Helper fast tier, the
 background utility model, the RAG **embeddings**/**reranker**, and
 **speech-to-text (ASR)** — can be pointed at a built-in model or any
@@ -1106,180 +1103,6 @@ multipart `/audio/transcriptions` with a tiny silent WAV) — not just
   description, PDF OCR, the browser agent, computer use and Digby Kids are
   seats too (Account → Admin → Endpoints → Model roles) — point any of them at
   your own endpoint.
-
-### Decision gate (typed judgments, optional)
-
-The **Decision gate** seat answers the framework's own small yes/no, choice
-and score judgments (is this supervisor wake worth a turn, did a watched value
-change materially, which depth for an Auto send (the preset router and, since
-2026-09-26, the compute policy's depth / stakes / drafts-agree / revision-material
-questions — see [How deep Digby thinks](./DEPTH_AND_DIG_DEEPER.md)), is the user asking to send a
-message, cloud or Mac browser, is there anything to remember, does a coding
-final need a self-audit) with a Jev-class decision model — one prefill, zero
-output tokens, calibrated probabilities — instead of a reasoning-model
-generation. It ships in SHADOW mode: it records what it would have decided
-(`loop_metrics` kind `decision_gate`) and changes nothing until you flip a
-purpose to `act` (Account → Admin → Endpoints → Model roles → Decision gate;
-`DECISION_GATE_MODE_<PURPOSE>=act` is the env fallback). Backends, in the
-order the seat tries them:
-
-- the purpose's own **primary** when you set one on the seat's "Decision
-  backends per purpose" panel (see below);
-- built-in **`jev`** — TypeSafe Jev (`TYPESAFE_API_KEY`; `TYPESAFE_BASE_URL`
-  and `TYPESAFE_MODEL` override the host / model id, e.g. the Vercel AI
-  Gateway at `https://ai-gateway.vercel.sh/typesafe/v1`);
-- built-in **`deepseek-flash`** — a logprob readout on your DeepSeek key
-  (no extra service);
-- a registered endpoint of type **Decision model (/systemone)** — a
-  self-hosted Laya, JevK5, NeoHorse-Jev or openjev server (below), Kev — or
-  any OpenAI-compatible server that returns `logprobs` (vLLM, SGLang,
-  llama.cpp).
-
-Kill switch `DECISION_GATE_DISABLED=1`. Every gated site runs its pre-gate
-behaviour whenever the seat cannot answer.
-
-#### Self-hosting an open-weight decision model (Laya / JevK5 / NeoHorse / openjev)
-
-TypeSafe publishes no official open weights; every community rebuild speaks
-the same `POST /v1/systemone` request and response, so each one is registered
-the same way — Account → Admin → Endpoints → **Add endpoint**, Server type
-**Decision model (TypeSafe-compatible /systemone)**.
-
-> **Which parts your build has.** The
-> per-purpose panel, challengers and "Promote to primary" come with the
-> backend's `platform/decision-gate-backends.ts` (the panel hides when the
-> route is absent). Laya's wire quirks (`distribution` score lists, no `model`
-> in the response, required `noul` criteria), the **[calibrated]** and **max
-> state chars** model fields and the temperature auto-fit ship in the same
-> build (`platform/decision-gate.ts`; `grep -rn
-> DECISION_GATE_SYSTEMONE_NOUL_CRITERIA_DISABLED backend/src` answers). On an
-> OLDER backend the Endpoints dialog warns after a save that dropped those two
-> fields. The auto-fit only WRITES temperatures when the operator opts in with
-> `DECISION_GATE_TEMP_AUTOFIT_ENABLED=1` — until then the fits are reported on
-> the readiness page and a self-hosted server stays UNCALIBRATED (its answers
-> are shadow under an act purpose) unless you tick **[calibrated]** yourself.
-
-| Server | Start it | Base URL | Model id(s) | Notes |
-|---|---|---|---|---|
-| [Laya](https://huggingface.co/convaiinnovations/laya) (Apache-2.0) | `pip install "laya[serve]"` then `LAYA_DEVICE=cuda LAYA_PRELOAD=1 laya-serve` (`LAYA_API_KEY` for a bearer) | `http://host:8000/v1` | `typed-decisions`, `multilingual`, `english` (add them manually — Laya serves no `/models`) | 512-token context: set **max state chars ≈ 1200** on each model. Ships over-confident — leave **[calibrated] unset** and let the readiness job fit a temperature on your labels. |
-| [JevK5](https://github.com/allebee/jevk5) (Apache-2.0) | `jevk5-serve --model alibiserikbay/JevK5 --port 8090` | `http://host:8090/v1` | `alibiserikbay/JevK5` | Applies its own calibration temperature server-side — flag **[calibrated]** if you trust the card. The GGUF build runs under `llama-server`: register that one as an OpenAI-compatible chat endpoint (Digby's logprob readout), not as systemone. |
-| [NeoHorse-Jev-4B](https://huggingface.co/TokenRhythm/NeoHorse-Jev-4B) (Apache-2.0) | `neohorse-decision serve --model-dir … --port 8080` (`NEOHORSE_API_KEY` bearer) | `http://host:8080/v1` | the served model id | No `/v1/models` — add the id manually; CUDA BF16 required; takes one image. |
-| [openjev](https://huggingface.co/openjev/openjev) | vLLM serving `POST /v1/systemone` (see the model card) | `http://host:<port>/v1` | the served model id | **Licence CC BY-NC 4.0 (non-commercial)** — register it for testing only unless you hold a licence. |
-
-Then **Test** the endpoint (GET `/models` — a 404 is tolerated when you listed
-the models yourself — followed by one typed `noul` + `choice` through
-`POST /systemone`; it proves the answer parses, not that it is calibrated),
-and open Model roles → Decision gate → **Decision backends per purpose**:
-
-1. Add the new model as a **challenger** (per purpose, or in "Default
-   challengers"). Challengers are asked in parallel with the primary and only
-   ever add shadow telemetry rows — they never answer, never act, and add no
-   latency: a slow one keeps running in the background under its own
-   `DECISION_GATE_CHALLENGER_TIMEOUT_MS` (default 5 s) and records its row
-   when it settles (`challenger_timeout` on expiry). At most
-   `DECISION_GATE_CHALLENGER_MAX` (default 2) run per decision.
-2. Wait for the worker's readiness job (every 6 h): the **Comparison** table
-   fills with one row per (purpose, backend) — labelled n, agreement, act-band
-   precision, Brier, ECE, AUROC, p50/p95 latency and fail rate on the SAME
-   outcome labels as TypeSafe Jev.
-3. **Promote to primary** when the challenger's row holds the flip bars. On a
-   purpose that runs in `act`, act drops to shadow until the readiness job
-   re-stamps this backend (≤ 6 h); thresholds fitted on the old backend are
-   never carried over.
-
-Kill switches: `DECISION_GATE_PURPOSE_BACKENDS_DISABLED=1` (ignore the
-per-purpose primaries — the seat chain answers everything),
-`DECISION_GATE_CHALLENGERS_DISABLED=1` (no challenger calls),
-`DECISION_GATE_CHALLENGER_DETACH_DISABLED=1` (wait the old 400 ms grace and
-cut slow challengers at once, as before 2026-09-26),
-`DECISION_GATE_SYSTEMONE_NOUL_CRITERIA_DISABLED=1` (stop filling absent
-`noul` criteria for registry servers — Laya requires them),
-`DECISION_GATE_TEMP_AUTOFIT_DISABLED=1` (the job stops writing temperature
-fits per backend). Everything fails open: a bad backends row is the plain
-seat chain, and challengers can only add telemetry.
-
-#### Laya behind LiteLLM (a typed-decision proxy serving e.g. `laya`)
-
-A LiteLLM proxy can front Laya as a **typed-decision model on the chat
-route**: `POST <base URL>/chat/completions` with `{ model, messages:[{ role:
-"user", content: <state> }], questions }` (Digby's question map, unchanged)
-answers with an OpenAI chat completion whose `message.content` is a JSON
-envelope `{ result: { answers, usage, model } }`. On such a proxy
-`/v1/systemone` does not exist and a normal chat call with `logprobs` is
-refused ("a typed-decision model, not a chat model"), so the model must be
-flagged, not guessed:
-
-> **⚠ A typed-decision route on a gateway is a TYPED-DECISION SERVICE — never
-> target it with bare chat completions.** A bare
-> completion (with or without `logprobs`) is refused by the gateway's own
-> guard, in ~30 ms, HTTP 400, body verbatim: `litellm.BadRequestError:
-> laya is a typed-decision model, not a chat model. Send "questions":
-> {key: {...}} ... or "preset": ...`. The guard fires BEFORE logprobs is
-> considered, so an `allowed_openai_params` pin cannot bypass it and no model
-> can read token logprobs out of it — only the questions shape above answers
-> (200 in ~80 ms, class probabilities in `result.answers.{key}`). The runtime
-> LEARNS this: when a decision-gate logprob-readout leg 400s with that guard
-> body, the same leg is retried over the questions shape and the spec is
-> latched for later asks — so an unflagged registration self-heals on its first
-> ask. The `decision:'systemone_chat'` flag (below) remains the declarative
-> first choice; a utility-shaped chat sibling is NOT a logprob-readout candidate
-> either (500, invalid response object). The learned
-> latch is reported by the admin decision-readiness API (`GET
-> /admin/model-roles/decision-readiness` — the `typedDecisionLatched` field;
-> no dedicated frontend surface yet) and can be cleared with `POST
-> /admin/model-roles/decision-latch/clear` (`{}` forgets every learned spec,
-> `{ "spec": "label:model" }` one) — after flagging the model properly or
-> retiring the endpoint.
-
-1. If the proxy also serves chat models (the usual LiteLLM case — one
-   endpoint listing `laya` next to the chat / embedding ids), keep the
-   endpoint as **OpenAI-compatible chat** and, on the decision model's row in
-   the Endpoints dialog, tick **[typed decisions]** and set **max state chars
-   ≈ 3800** (the proxy silently truncates the state at 1,024 input tokens;
-   Digby then cuts first and stamps `stateTruncated`). Leave **[calibrated]**
-   unset — Laya's `confidence` is 1 − normalised entropy; Digby puts every
-   non-Jev systemone backend's confidence on the max-probability scale
-   (`DECISION_GATE_CONFIDENCE_NORMALIZE_DISABLED=1` keeps the server value)
-   and the readiness job fits a temperature on your labels.
-2. If the proxy serves ONLY decision models, register it with Server type
-   **Typed-decision proxy** (`systemone_chat`) instead; Test then requires
-   `GET /models` and probes the first listed model through the chat route.
-3. Model roles → Decision gate → add `<label>:laya` as a challenger (or
-   the seat Test button / the model's **Verify** button run one typed noul +
-   choice through the chat route).
-
-**A typed-decision route on a plain chat endpoint.** A
-LiteLLM-style gateway registered as Server type **OpenAI-compatible** lists
-its decision routes next to chat models. The endpoint **Test** button is
-kind-aware for them: a model flagged **[typed decisions]** (or kind
-"decision", or a decision id like `laya`) is never sent the 1-token chat
-probe — a chat sibling answers the auth probe and the decision model is
-probed with one typed decision through the chat route; when the endpoint has
-no chat sibling, the typed-decision probe is the verdict. A model that
-answers the chat probe with the proxy's typed-decision **usage guide** (a
-400) is automatically re-probed with the decision shape — a pass renders as
-*Connected* with a note naming the model and suggesting the **[typed
-decisions]** flag, never as a broken endpoint. The per-model **Verify**
-button and the Decision-gate seat Test drive decision-kind models through
-the questions map too (never the logprob readout's plain chat call).
-
-**Sampled-state corpus + the offline cascade ruler.** Decision rows keep only
-a hash of the state. To collect a fine-tuning / eval set, set
-`DECISION_GATE_STATE_SAMPLE_RATE` (0..1, default 0 = off) or a per-purpose
-`DECISION_GATE_STATE_SAMPLE_RATE_<PURPOSE>`: a drawn ask writes one extra
-`loop_metrics` row (`decision_gate_state`, the state cut at
-`DECISION_GATE_STATE_SAMPLE_MAX_CHARS` = 12 000) that the readiness job prunes
-after `DECISION_GATE_STATE_RETENTION_DAYS` (28). Export it as laya-evals JSONL
-(`{ state, questions, expected, tags }`) with
-`npm run decision-gate:export -- --purpose=wake_triage --days=28 > out.jsonl`
-(inside the image: `node dist/scripts/decision-gate-export.js …`). Once a
-challenger has ≥ 1 week of paired rows, `npm run decision-gate:cascade --
---days=14 --purpose=wake_triage --first='<label>:<modelId>' --margin=0.03`
-prints, per confidence cutoff τ, how much of the purpose the cheap first leg
-could answer at ≤ 10 % in-band error (exact-binomial Learn-then-Test at level
-0.05, fixed-sequence strict→loose) without being worse than the primary by
-more than the margin. There is **no act-path cascade** yet — the table is the
-ruler an act-path cascade would be admitted against.
 
 ## Web search (optional)
 

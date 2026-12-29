@@ -17,10 +17,9 @@ jest.mock('../platform/supervisor.service', () => ({ __esModule: true, classifyS
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-  CHECK_STATES, PROGRESS_KEYS, ETA_TEXT, keyedProgress, depthChipFor, checkStateForLateOutcome, depthMetadataFor, escalationPlan, attachGuestStateChips,
-} from './compute-policy-wiring';
+  CHECK_STATES, PROGRESS_KEYS, ETA_TEXT, keyedProgress, depthChipFor, checkStateForLateOutcome, depthMetadataFor, escalationPlan, attachGuestStateChips, presetPlan,
+} from './depth-wiring';
 import { streamQuerySchema } from '../digby.validation';
-import { presetPlan } from '../platform/compute-policy-gate';
 import { depthBudgetFor } from '../platform/depth-budget';
 
 const FIXTURE = path.resolve(__dirname, '../../../../../frontend/lib/depth-ux-contract.json');
@@ -138,6 +137,6 @@ describe('depth-ux seam contract — the harness writes the fixture\'s names', (
   it('machine origins: the harness stamps one of the fixture\'s origins on machine rows', () => {
     for (const origin of contract.machineOrigins) expect(typeof origin).toBe('string');
     expect(contract.machineOrigins).toEqual(['schedule', 'hook', 'machine', 'agent', 'webhook']);
-    expect(SERVICE_SRC).toContain("origin: args.messageOrigin && args.messageOrigin !== 'user' ? args.messageOrigin : 'machine'");
+    expect(SERVICE_SRC).toContain('...(args.messageOrigin && !args.continuation ? { origin: args.messageOrigin');
   });
 });

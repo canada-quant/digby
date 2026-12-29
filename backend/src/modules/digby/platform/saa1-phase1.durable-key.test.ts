@@ -13,8 +13,6 @@
  */
 import { hookBatchKey } from './hook-source-policy';
 import type { SuppressionLaterLabel } from './hook-source-policy';
-import { stashDecision, stashExtra } from './decision-gate';
-import { WAKE_TRIAGE_CONTROL_EXTRA } from './wake-triage-request';
 import {
   batchKeyOf,
   buildDurableLabelIndex,
@@ -252,47 +250,5 @@ describe('buildDurableLabelIndex', () => {
     ]);
     expect(idx.size).toBe(1);
     expect(idx.get('h|a')).toEqual({ delivered: false, acted: false });
-  });
-});
-
-/**
- * THE EMIT SIDE. The join tests above prove that IF the key is on both sides it
- * joins exactly. These prove the key actually SURVIVES the emit path — it rides
- * `DecisionStash.extra`, which `stashDecision` compacts and `stashExtra` reads
- * back before `labelOneMachineRunOutcome` stamps it onto the outcome row. A key
- * that compaction strips would leave the label side empty and the coverage at
- * zero, silently.
- */
-describe('the key survives the emit path (stash -> outcome)', () => {
-  const stash = (extra: Record<string, unknown>) =>
-    stashDecision(
-      {
-        id: 'dec-1', purpose: 'wake_triage', mode: 'act', backend: 'test',
-        answers: { needs_turn_now: { type: 'noul', noul: 0.9 } }, decidedAt: new Date().toISOString(),
-      } as never,
-      'wake_triage',
-      { extra },
-    );
-
-  it('round-trips the batch key through stashDecision -> stashExtra unchanged', () => {
-    const key = hookBatchKey(HOOK, ['aaaaaaaa', 'bbbbbbbb'])!;
-    const s = stash({ hookBatch: key });
-    expect(s).not.toBeNull();
-    expect(stashExtra(s)).toMatchObject({ hookBatch: key });
-  });
-
-  it('keeps the key when it rides beside the control-sample extra', () => {
-    const key = hookBatchKey(HOOK, ['aaaaaaaa'])!;
-    const s = stash({ ...WAKE_TRIAGE_CONTROL_EXTRA, hookBatch: key });
-    const back = stashExtra(s);
-    expect(back.hookBatch).toBe(key);
-    // the pre-existing control flag is not displaced by the new key
-    for (const k of Object.keys(WAKE_TRIAGE_CONTROL_EXTRA)) expect(back).toHaveProperty(k);
-  });
-
-  it('a key is never silently dropped for being too long (the 80-char clamp holds)', () => {
-    const key = hookBatchKey(HOOK, ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'])!;
-    const back = stashExtra(stash({ hookBatch: key }));
-    expect(back.hookBatch).toBe(key); // byte-identical both sides
   });
 });

@@ -139,7 +139,7 @@ export function pageRecallTtlSec(env: NodeJS.ProcessEnv = process.env): number {
   return Math.max(0, Math.floor(n)) * 60;
 }
 
-/** Kill switch: WEB_PIPE_PAGE_RECALL_DISABLED=1 turns the seam off entirely. Pure. */
+/** Pure check: a zero/negative WEB_PIPE_PAGE_RECALL_TTL_MIN turns page recall off. */
 export function pageRecallDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.WEB_PIPE_PAGE_RECALL_DISABLED === '1' || pageRecallTtlSec(env) <= 0;
+  return pageRecallTtlSec(env) <= 0;
 }

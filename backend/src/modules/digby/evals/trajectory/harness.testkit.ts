@@ -231,14 +231,8 @@ export async function runTrial(c: TrajectoryCase, opts: TrialOptions): Promise<T
       usage,
       emit: () => {},
       isCancelled: () => timedOut || (opts.stopRequested?.() ?? false),
-      ...(opts.mode === 'live' && opts.effort !== 'max' ? { effortCap: 'high' } : {}),
+      effortTier: opts.mode === 'live' && opts.effort !== 'max' ? 'interactive' : 'max',
     };
-    if (opts.mode === 'live' && humanTurn) {
-      try {
-        const { humanTurnProviderExtra } = await import('../../chat-agent/human-turn-effort');
-        Object.assign(input, humanTurnProviderExtra(model, false));
-      } catch { /* prod's human-turn effort cut is best-effort here */ }
-    }
     const result = await trialStore.run(rt, () => (c.role === 'checker'
       ? agent.runChatWorker(input, 'cross_checker')
       : agent.runCodingAgent(input)));

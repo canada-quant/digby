@@ -221,7 +221,6 @@ beforeEach(() => {
   mockAwaitAnswer.mockReset();
   __resetSeatInvalidRequestLatchesForTests();
   delete process.env.PARALLEL_READ_TOOLS_DISABLED;
-  delete process.env.WEB_PIPE_DEADLINE_DISABLED;
 });
 
 describe('Wave 9B Class 1.1 — batch pause after ask_user, user denial, or staged confirmation', () => {

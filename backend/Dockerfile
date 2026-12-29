@@ -237,8 +237,7 @@ RUN --mount=type=cache,id=npm-backend-prod,target=/root/.npm npm ci --only=produ
 COPY --chown=1001:1001 prisma ./prisma/
 COPY --chown=1001:1001 prisma.config.ts ./
 # dist/ carries src/scripts/* too (tsconfig include src/**/*) — the ops CLIs
-# that must run INSIDE the image ship here, e.g. the decision-gate readiness
-# ruler: `node dist/scripts/decision-gate-fit-temperature.js --stamp`
+# that must run INSIDE the image ship here (e.g. `node dist/scripts/licence.js`).
 # (2026-09-25: there is no scripts/ dir and no tsx in this stage on purpose).
 COPY --from=build --chown=1001:1001 /app/dist ./dist
 COPY --from=build --chown=1001:1001 /app/node_modules/.prisma ./node_modules/.prisma

@@ -9,14 +9,6 @@
 // config/database → config/env) and its shadow-mode seat lookup
 // (model-roles.service → middleware/error-handler → config/env) both
 // process.exit(1) without env vars. Gate behaviour: *.decision-gate.test.ts.
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  decide: jest.fn(async () => null),
-  decisionMode: () => 'off',
-  decisionThreshold: (_p: string, fallback: number) => fallback,
-  recordDecisionOutcome: jest.fn(),
-  confidenceOf: () => 0,
-}));
 
 jest.mock('../../../utils/logger', () => ({
   __esModule: true,

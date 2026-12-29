@@ -39,8 +39,6 @@ import {
 import { BROWSER_SERVICE_ENABLED, sessionBrowserAvailable } from './session-browser-client';
 import { glmChat, glmConfigured, stripThink } from './glm-client';
 import { BrowserDriver, BrowserTarget } from './types';
-import { decide, decisionMode, decisionThreshold, recordDecisionOutcome } from '../platform/decision-gate';
-import type { DecideResult } from '../platform/decision-gate';
 
 /** Minimum agent version that ships the local Playwright browser (legacy Mac gate). */
 const MIN_LOCAL_BROWSER_VERSION = [0, 2, 0];
@@ -239,12 +237,8 @@ const CLOUD_DESC_INTERACTIVE =
   'the first navigate): clicks, typing, scrolling and screenshots work within the session, so ' +
   'it also suits interactive tasks on public sites that need no login.';
 
-/** One-line forms for the decision gate's compact criteria (≤200-char budget). */
-const CLOUD_GATE_READ_ONLY = ' READ-ONLY here: no clicks/typing.';
-const CLOUD_GATE_INTERACTIVE = ' Interactive here: clicks/typing enabled.';
-
 /**
- * The cloud ceiling as knowable BEFORE any navigate (both one-liners, '' when
+ * The cloud ceiling as knowable BEFORE any navigate ('' when
  * the driver cannot report). A fresh driver answers 'disabled-by-config' when
  * CLOUD_BROWSER_CDP is off, and 'unavailable' when interactive mode is enabled
  * but no live session has been established yet — only the first is a permanent
@@ -252,16 +246,16 @@ const CLOUD_GATE_INTERACTIVE = ' Interactive here: clicks/typing enabled.';
  * a test double or a driver without the optional method must not make us
  * assert a ceiling we did not measure.
  */
-function cloudCeiling(): { desc: string; gate: string } {
+function cloudCeiling(): { desc: string } {
   let cap: string | undefined;
   try {
     cap = new CloudBrowserDriver().interactionCapability?.();
   } catch {
-    return { desc: '', gate: '' };
+    return { desc: '' };
   }
-  if (cap === 'disabled-by-config') return { desc: CLOUD_DESC_READ_ONLY, gate: CLOUD_GATE_READ_ONLY };
-  if (cap) return { desc: CLOUD_DESC_INTERACTIVE, gate: CLOUD_GATE_INTERACTIVE };
-  return { desc: '', gate: '' };
+  if (cap === 'disabled-by-config') return { desc: CLOUD_DESC_READ_ONLY };
+  if (cap) return { desc: CLOUD_DESC_INTERACTIVE };
+  return { desc: '' };
 }
 
 const LOCAL_DESC =
@@ -296,16 +290,6 @@ const COMPUTER_DESC_OBSERVE =
   "what's open, verify an app's state). If the task needs to ACT on the desktop, do NOT choose " +
   'COMPUTER — choose cloud or local and report the limitation.';
 
-// One-sentence summaries of the three *_DESC blocks for the decision gate's
-// CHOICE criteria (purpose 'browser_driver'; ≤ 200 chars each — the gate
-// reads a small state, not the full routing prompt).
-const CLOUD_GATE_SUMMARY =
-  "Hosted cloud browser with residential proxies and anti-bot handling: public websites, research and scraping; no access to the user's accounts, cookies or private sessions.";
-const LOCAL_GATE_SUMMARY =
-  "Digby's own Chromium on the user's Mac (persistent Digby profile, signed in wherever the user logged in through Digby): clicks, types, scrolls; not their everyday browser.";
-const COMPUTER_GATE_SUMMARY =
-  "The user's real desktop seen and driven like a person: ONLY for native desktop apps, reading their screen, or when they explicitly name their separate Chrome/Safari/app/screen — never hijack for plain web forms.";
-
 /** Ticket ea3ad8a8 — the HOSTED hardened browser: Digby's own pinned-Chromium
  *  container, ONE persistent context per session (own cookies/cache, saved
  *  across runs). The destination for users with NO paired desktop agent. */
@@ -315,9 +299,6 @@ const HOSTED_DESC =
   'a real interactive Chromium that can click, type, select dropdowns, scroll, switch tabs, and fill multi-step ' +
   'forms directly inside Digby\u2019s Browser panel without taking over the user\u2019s desktop. Prefer HOSTED ' +
   'for interactive web tasks, forms, onboarding portals, and sites needing a login whenever DESKTOP is not open.';
-
-const HOSTED_GATE_SUMMARY =
-  "Digby's persistent In-App Cloud Browser (real Chromium, saved cookies, live takeover & credential form): best choice for interactive web tasks, forms, and portals when desktop sidebar is not open.";
 
 function desktopLabelFor(client: DesktopSidebarPresence | null): string {
   if (!client) return 'Digby In-App Browser';
@@ -344,22 +325,6 @@ function desktopDescFor(client: DesktopSidebarPresence | null): string {
     'desktop app or their separate Chrome/Safari window (choose COMPUTER) or explicit Chrome CDP-attach (choose LOCAL).'
   );
 }
-
-function desktopGateSummaryFor(client: DesktopSidebarPresence | null): string {
-  const plat = client?.platform || 'mac';
-  if (isClientBrowserPlatformMobile(plat)) {
-    return `Native ${desktopLabelFor(client)} embedded in the user's active Digby mobile app: real local IP, persistent cookies, instant touch takeover; #1 default for interactive web tasks on mobile.`;
-  }
-  return "Native Safari/WebKit In-App Browser embedded in the user's open Digby macOS app sidebar: real IP, native cookies, forms/dropdowns, instant live takeover; #1 default for all web browsing & forms on Mac.";
-}
-
-const DRIVER_GATE_INSTRUCTIONS =
-  'Which destination should run this browser/computer task? ' +
-  'Choose desktop first whenever the user\u2019s native Digby In-App Browser (Mac sidebar or active iOS/Android app) is available for web browsing, forms, portals, logins, or anti-bot pages; ' +
-  'choose hosted (Digby\u2019s persistent In-App Cloud Browser) when desktop is unavailable for interactive web tasks, forms, portals, or logins without hijacking the user\u2019s Mac screen; ' +
-  'choose cloud for public read-only web tasks needing no login; ' +
-  'choose local for paired-computer Playwright tasks or explicit Chrome CDP-attach; ' +
-  'choose computer ONLY when the task requires a native desktop app, reading/acting on their screen, or when they explicitly name their separate Chrome/Safari/app/screen/Mac.';
 
 /**
  * Reason about which driver fits. Returns the chosen driver, its kind, and a short
@@ -527,7 +492,7 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
   });
 
   // ── Explicit target override (caller/user asked for a specific surface) ──
-  // Deterministic: skips GLM / decision-gate guesswork and guarantees `in_app`
+  // Deterministic: skips GLM guesswork and guarantees `in_app`
   // or `cloud` NEVER hijack the user's Mac screen via computer_task.
   const target = opts.target && opts.target !== 'auto' ? opts.target : null;
   if (target === 'in_app') {
@@ -575,7 +540,7 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
 
   const options: string[] = [];
   // 8fe9429c: an observe-only session describes the COMPUTER destination with
-  // its camera-only ceiling so the router (GLM / decision gate) cannot pick it
+  // its camera-only ceiling so the GLM router cannot pick it
   // for an interactive desktop task — the capability limit is named up front.
   const computerDesc = opts.computerInputMode === 'observe' ? COMPUTER_DESC_OBSERVE : COMPUTER_DESC;
   // 5f69fdc4: the same treatment for CLOUD — its real interaction ceiling is
@@ -589,70 +554,6 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
   if (hostedOk) options.push(HOSTED_DESC);
   if (computerOk) options.push(computerDesc);
   const allowed = [desktopOk ? '"desktop"' : null, localAgentId ? '"local"' : null, '"cloud"', hostedOk ? '"hosted"' : null, computerOk ? '"computer"' : null].filter(Boolean).join('|');
-
-  // Decision gate (2026-09-24, purpose 'browser_driver'): a typed CHOICE over
-  // the SAME available destinations before the 30 s GLM reasoning call.
-  // shadow = ask, then let GLM choose as before and record GLM's pick next to
-  // the gate's; act = route on a confident pick — never to a destination that
-  // is not actually available (the same guard the GLM path applies). The gate
-  // can only remove work: any error here falls through to the GLM path.
-  let gate: DecideResult | null = null;
-  // E6 (2026-09-25): SHADOW runs the gate CONCURRENTLY with the GLM call (the
-  // nlp.ts pattern) — the 2026-09-24 site awaited decide() in every mode and
-  // added the readout's ~0.8 s to a user-facing path for a row that only gets
-  // compared afterwards. Only ACT awaits first (a confident pick skips GLM).
-  // The outcome is recorded once BOTH have settled.
-  let gatePending: Promise<DecideResult | null> | null = null;
-  const settleGate = async (): Promise<DecideResult | null> => {
-    if (gate) return gate;
-    if (!gatePending) return null;
-    gate = await gatePending.catch(() => null);
-    gatePending = null;
-    return gate;
-  };
-  try {
-    const mode = decisionMode('browser_driver');
-    if (mode !== 'off') {
-      const criteria: Record<string, string> = {
-        ...(desktopOk ? { desktop: desktopGateSummaryFor(desktopClient) } : {}),
-        cloud: CLOUD_GATE_SUMMARY + ceiling.gate,
-        ...(localAgentId ? { local: LOCAL_GATE_SUMMARY } : {}),
-        ...(hostedOk ? { hosted: HOSTED_GATE_SUMMARY } : {}),
-        ...(computerOk ? { computer: COMPUTER_GATE_SUMMARY } : {}),
-      };
-      const ask = decide(
-        {
-          task: message.slice(0, 2000),
-          mac_browser_available: !!localAgentId,
-          computer_use_available: computerOk,
-          ...(desktopOk ? { desktop_sidebar_available: true } : {}),
-          ...(hostedOk ? { hosted_browser_available: true } : {}),
-        },
-        { driver: { type: 'choice', instructions: DRIVER_GATE_INSTRUCTIONS, criteria } },
-        { purpose: 'browser_driver', timeoutMs: 2000 },
-      );
-      if (mode === 'act') gate = await ask;
-      else gatePending = ask;
-      const pick = gate?.answers.driver;
-      // E2 (2026-09-25): the RESULT's mode gates acting (an uncalibrated backend answers as 'shadow').
-      if (gate?.mode === 'act' && pick && pick.type === 'choice' && pick.confidence >= decisionThreshold('browser_driver', 0.7)) {
-        const choice = pick.choice;
-        const available = (choice === 'desktop' && desktopOk) || choice === 'cloud' || (choice === 'local' && !!localAgentId) || (choice === 'hosted' && hostedOk) || (choice === 'computer' && computerOk);
-        if (available) {
-          recordDecisionOutcome(gate, 'browser_driver', { question: 'driver', actual: null, acted: true });
-          logger.info(`browser router: decision gate chose ${choice} (confidence ${pick.confidence.toFixed(2)}) — skipping GLM reasoning`);
-          if (choice === 'desktop') return desktop(`Using your native ${desktopLabelFor(desktopClient)} for this task (decision gate).`);
-          if (choice === 'local') return local('Using your Mac browser for this task (decision gate).');
-          if (choice === 'hosted') return hosted();
-          if (choice === 'computer') return computer('Using your Mac directly (computer use) for this task (decision gate).');
-          return { driver: new CloudBrowserDriver(), kind: 'cloud', reason: 'Using the cloud browser for this task (decision gate).', localStatus };
-        }
-        logger.debug(`browser router: decision gate chose "${choice}", which is not available — falling through to GLM`);
-      }
-    }
-  } catch (e: any) {
-    logger.debug(`browser router: decision gate failed open: ${e?.message || e}`);
-  }
 
   try {
     const res = await glmChat({
@@ -706,8 +607,6 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
             : chosen === 'hosted' ? 'Using Digby\u2019s own hosted browser for this task.'
               : 'Using the cloud browser for this task.');
     logger.info(`browser router: chose ${chosen} — ${reason}`);
-    // E6: the shadow gate settles here — after GLM — so it never delays the pick.
-    recordDecisionOutcome(await settleGate(), 'browser_driver', { question: 'driver', actual: chosen, acted: false });
     if (chosen === 'desktop') return desktop(reason);
     if (chosen === 'local') return local(reason);
     if (chosen === 'hosted') return hosted();
@@ -716,11 +615,9 @@ export async function selectBrowserDriver(userId: string, message: string, opts:
   } catch (e: any) {
     logger.warn(`browser router: reasoning failed, defaulting to the paired Mac: ${e?.message || e}`);
     if (desktopOk) {
-      recordDecisionOutcome(await settleGate(), 'browser_driver', { question: 'driver', actual: 'desktop', acted: false, note: 'GLM reasoning failed — defaulted to the live Digby macOS sidebar browser' });
       return desktop();
     }
     const defaulted: 'local' | 'computer' = localAgentId ? 'local' : 'computer';
-    recordDecisionOutcome(await settleGate(), 'browser_driver', { question: 'driver', actual: defaulted, acted: false, note: 'GLM reasoning failed — defaulted to the paired Mac' });
     return defaulted === 'local'
       ? local('Your Mac browser is connected, so using it.')
       : computer('Your Mac is connected (computer use), so using it.');

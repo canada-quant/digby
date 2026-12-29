@@ -94,12 +94,9 @@ export interface MetricStamp {
    *  run's model — 'explicit' | 'project' | 'preference' | 'seat' | 'stamp' — so run_spend
    *  reads "what governed" without a join (the API costs panel's governance line). */
   modelSource?: string;
-  /** A4 machine-firing effort step-down (2026-10-04, coding/machine-firing-effort.ts):
-   *  the reasoning_effort the lead seat was given for a SCHEDULE / HOOK firing
-   *  ('high' | 'max' | … | 'default' = no effort param sent), stamped on the run's
-   *  run_spend + run_tokens rows only, so spend per effort is a plain GROUP BY. */
+  /** Legacy spend metadata fields (pre-Wave 2 effort step-down rows may still carry them). */
   reasoningEffort?: string;
-  /** A4: why — 'all_complete_board' (stepped down) | 'board_open' | 'no_plan' (kept). */
+  /** Legacy effort step-down reason (pre-Wave 2 rows). */
   effortReason?: string;
   /** GOAL-PRIORITY-SPEND (2026-10-20, platform/goal-spend.ts): the goal the run's spend is attributed to — the
    *  lane chat's charterGoalId (else its charter todo's goal), so per-goal spend is a plain filter on

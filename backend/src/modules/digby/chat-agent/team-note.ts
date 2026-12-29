@@ -15,7 +15,7 @@
  * Pure leaf.
  */
 
-import type { Lane } from '../platform/turn-plan';
+import type { Lane } from './depth-wiring';
 
 export interface TeamMember {
   role: 'lead' | 'checker' | 'colleague';

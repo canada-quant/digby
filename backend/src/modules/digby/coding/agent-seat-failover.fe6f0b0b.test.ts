@@ -496,30 +496,38 @@ describe('provider cooldown breaker (autonomy loop #3) — a rate-limited provid
 
   });
 
-describe('lead-effort A/B — effortCap reaches the request (2026-10-04)', () => {
-  it("caps the built-in seat's 'max' to 'high' on the lead AND on the failover seat", async () => {
+describe('Wave 2 effort policy — effortTier & explicit effortCap reach lead and failover seats', () => {
+  it("interactive effortTier lowers built-in 'max' to 'high' on the lead AND on the failover seat", async () => {
     queueIncidentTurns(4);
-    await runCodingAgent(makeInput('spark:spark-glm-5.3-flash', { effortCap: 'high' }));
+    await runCodingAgent(makeInput('spark:spark-glm-5.3-flash', { effortTier: 'interactive' }));
     const efforts = mockRunModelTurn.mock.calls.map((c: any[]) => c[0]?.extra?.reasoning_effort);
-    // the failover built-in glm-5.3 sends 'max' by itself — the cap lowers it to 'high'
+    // the failover built-in glm-5.3 sends 'max' by itself — interactive tier runs it at 'high'
     expect(efforts[4]).toBe('high');
     expect(efforts.every((e: unknown) => e === undefined || e === 'high')).toBe(true);
   });
 
-  it("no cap = today's request (the built-in keeps 'max')", async () => {
+  it("explicit benchmark effortCap lowers built-in 'max' to 'high' on the lead AND failover seat", async () => {
+    queueIncidentTurns(4);
+    await runCodingAgent(makeInput('spark:spark-glm-5.3-flash', { effortCap: 'high' }));
+    const efforts = mockRunModelTurn.mock.calls.map((c: any[]) => c[0]?.extra?.reasoning_effort);
+    expect(efforts[4]).toBe('high');
+    expect(efforts.every((e: unknown) => e === undefined || e === 'high')).toBe(true);
+  });
+
+  it("default coding profile keeps 'max' on lead and failover", async () => {
     queueIncidentTurns(4);
     await runCodingAgent(makeInput('spark:spark-glm-5.3-flash'));
     expect(mockRunModelTurn.mock.calls[4][0]?.extra?.reasoning_effort).toBe('max');
   });
 
-  it("peerResearch chat checkers honor explicit effortCap: 'high', while unclocked peers and plain coding workers keep 'max'", async () => {
+  it("peerResearch chat checkers honor interactive effortTier ('high'), while unclocked peers and plain coding workers keep 'max'", async () => {
     mockRunModelTurn.mockResolvedValueOnce({ content: 'checked', toolCalls: [], finishReason: 'stop' });
-    await runChatPeer(makeInput('glm-5.3', { effortCap: 'high' }));
+    await runChatPeer(makeInput('glm-5.3', { effortTier: 'interactive' }));
     expect(mockRunModelTurn.mock.calls[0][0]?.extra?.reasoning_effort).toBe('high');
 
     mockRunModelTurn.mockClear();
     mockRunModelTurn.mockResolvedValueOnce({ content: 'deep', toolCalls: [], finishReason: 'stop' });
-    await runChatPeer(makeInput('glm-5.3'));
+    await runChatPeer(makeInput('glm-5.3', { effortTier: 'max' }));
     expect(mockRunModelTurn.mock.calls[0][0]?.extra?.reasoning_effort).toBe('max');
 
     mockRunModelTurn.mockClear();

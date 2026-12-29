@@ -54,9 +54,6 @@ export const ARCHIVE_SEARCH_TIMEOUT_MS = 1500;
 /** The label a cold hit carries in the search_memory output. */
 export const ARCHIVED_LABEL = '[archived]';
 
-/** Kill switch: the cap sweep deletes (today's behaviour) instead of archiving. */
-export function memoryArchiveDisabled(): boolean { return process.env.MEMORY_ARCHIVE_DISABLED === '1'; }
-
 /** The columns an eviction moves hot → cold: digby_memory minus the embedding. */
 export const ARCHIVE_MOVED_COLUMNS: readonly string[] = [
   'id', 'scope_type', 'scope_id', 'user_id', 'source', 'ref', 'title', 'content', 'created_at', 'last_hit_at',
@@ -354,7 +351,7 @@ export async function runMemoryArchiveRetention(opts?: {
   let hotBatches = 0;
   let hotCapped = false;
   let hotError: string | undefined;
-  const archiveHotArchived = archiveExists && !memoryArchiveDisabled();
+  const archiveHotArchived = archiveExists;
   try {
     const hotProbe = await prisma.$queryRawUnsafe<Array<{ ok: boolean }>>(HOT_EXISTS_SQL);
     if (Array.isArray(hotProbe) && hotProbe[0]?.ok) {

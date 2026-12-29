@@ -198,3 +198,63 @@ export function routeMessageHeuristic(input: AutoRouteInput): AutoRouteDecision 
       : 'default ensemble';
   return { level: 'thinking', reasonKey: 'default_ensemble', suggestCode, needsWorkspace, reason: `${reason}${codeReason}` };
 }
+
+/** Code-selected reason on every routed message. */
+export type AutoRouteReasonKey = HeuristicReasonKey | DeepResearchDenyReason;
+/** Why Level 3 was not allowed (the clamp's reason). */
+export type DeepResearchDenyReason = 'quota_exhausted' | 'quota_unavailable' | 'guest_no_research' | 'supervisor_no_research' | 'channel_floor' | 'chatless_no_research';
+/** The clamp tag a deny reason stamps on routing.clamped. */
+export type DeepResearchClamp = 'quota' | 'supervisor' | 'channel_floor' | 'chatless';
+export function clampFor(reasonKey: DeepResearchDenyReason): DeepResearchClamp {
+  if (reasonKey === 'supervisor_no_research') return 'supervisor';
+  if (reasonKey === 'channel_floor') return 'channel_floor';
+  if (reasonKey === 'chatless_no_research') return 'chatless';
+  return 'quota';
+}
+export type AutoRouteSegment = 'user' | 'guest' | 'telegram' | 'machine' | 'supervisor';
+export type ModeSource = 'picked' | 'default' | 'restored';
+export const MODE_SOURCES: readonly ModeSource[] = ['picked', 'default', 'restored'];
+
+export function normalizeModeSource(v: unknown): ModeSource | undefined {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return (MODE_SOURCES as readonly string[]).includes(s) ? (s as ModeSource) : undefined;
+}
+
+export function routingSourceNote(modeSource?: ModeSource): 'user_picked' | 'user_default' | 'user_explicit' {
+  if (modeSource === 'picked') return 'user_picked';
+  if (modeSource === 'default' || modeSource === 'restored') return 'user_default';
+  return 'user_explicit';
+}
+
+export interface AutoRouteOutcome extends Omit<AutoRouteDecision, 'reasonKey'> {
+  source: 'heuristic';
+  reasonKey: AutoRouteReasonKey;
+  heuristicLevel: RoutableLevel;
+  clamped?: DeepResearchClamp;
+  requestedLevel?: RoutableLevel;
+}
+
+export interface AutoRouteOpts extends AutoRouteInput {
+  sessionId?: string;
+  allowDeepResearch?: boolean;
+  allowDeepResearchReason?: DeepResearchDenyReason;
+  segment?: AutoRouteSegment;
+  modeSource?: ModeSource;
+  requestedMode?: string;
+}
+
+/** Pure heuristic routing with post-pick deep-research allowance clamp. */
+export async function routeMessageAuto(input: AutoRouteOpts): Promise<AutoRouteOutcome> {
+  const heuristic = routeMessageHeuristic(input);
+  const base: AutoRouteOutcome = { ...heuristic, source: 'heuristic', heuristicLevel: heuristic.level };
+  if (input.allowDeepResearch !== false || base.level !== 'deep_research') return base;
+  const reasonKey: DeepResearchDenyReason = input.allowDeepResearchReason ?? 'quota_exhausted';
+  return {
+    ...base,
+    level: 'thinking',
+    requestedLevel: 'deep_research',
+    clamped: clampFor(reasonKey),
+    reasonKey,
+    reason: `${base.reason} — demoted to Ensemble (${reasonKey.replace(/_/g, ' ')})`,
+  };
+}

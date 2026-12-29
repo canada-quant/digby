@@ -138,18 +138,6 @@ export async function renewRefusalBriefingLine(userId: string | null | undefined
   }
 }
 
-/** Rollout self-governance (2026-09-27): "Decision gate (auto-rollout ON): 2 purposes
- *  moved to act …; parked …; ready and waiting for your answer …" — the automaton's
- *  week, harness-stated; null when quiet. Never throws. */
-export async function decisionRolloutBriefingLine(): Promise<string | null> {
-  try {
-    const { rolloutBriefingLine } = await import('../platform/decision-gate-rollout');
-    return await rolloutBriefingLine();
-  } catch {
-    return null;
-  }
-}
-
 /** Nightly live-chat audit (2026-10-04): "Live-chat audit (last 24 h): N human turns · Quick lane … · replay
  *  agreement … · ⚠ regression tickets …" — admin accounts only (the audit spans every user). `maxAgeMs` bounds
  *  how old the audit row may be (default: the audit module's own 36 h). Never throws. */
@@ -993,7 +981,7 @@ export async function generateOwnerBriefing(args: OwnerBriefingArgs): Promise<bo
     // only while fresh); a project supervisor's briefing is about its one project.
     const fleetHeadScoped = !briefingFleetHeadScopeDisabled();
     const fleetOnlyHeadsOff = fleetHeadScoped && scope !== 'fleet';
-    const [switchLine, latchLine, refusalLine, rolloutLine, auditLine] = await Promise.all([
+    const [switchLine, latchLine, refusalLine, auditLine] = await Promise.all([
       supervisorSwitchBriefingLine(),
       // 2026-09-27: a seat latched off by a deterministic rejection is stated the
       // same way — the owner reads which seat is unusable and what runs instead.
@@ -1002,13 +990,10 @@ export async function generateOwnerBriefing(args: OwnerBriefingArgs): Promise<bo
       // self-armed watches the governor stopped — owner-visible even when no
       // supervisor consumed the alarm (supervisor OFF, goal-less project).
       renewRefusalBriefingLine(args.userId),
-      // Rollout self-governance (2026-09-27): the decision-gate automaton's flips /
-      // parks / open owner asks of the week are stated by the harness too.
-      fleetOnlyHeadsOff ? Promise.resolve(null) : decisionRolloutBriefingLine(),
       // Nightly live-chat audit (2026-10-04): the real-chat health numbers + regression tickets, admins only.
       fleetOnlyHeadsOff ? Promise.resolve(null) : liveChatAuditLine(args.userId, fleetHeadScoped ? FLEET_HEAD_AUDIT_FRESH_MS : undefined),
     ]);
-    const candidates = [['switch', switchLine], ['latch', latchLine ? `⚠︎ ${latchLine}` : null], ['refusal', refusalLine], ['rollout', rolloutLine], ['audit', auditLine]] as const;
+    const candidates = [['switch', switchLine], ['latch', latchLine ? `⚠︎ ${latchLine}` : null], ['refusal', refusalLine], ['audit', auditLine]] as const;
     // owner 2026-10-21 (head dedupe): a head line repeats only when it changed or its repeat window passed.
     const headDedupe = !briefingHeadDedupeDisabled();
     const headAt = Date.now();

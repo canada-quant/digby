@@ -185,7 +185,7 @@ describe('role definitions (drift guard)', () => {
       project_supervisor: '',             // Project-supervisor preflight 2026-09-14: NO hardcoded id — inheritsFrom 'supervisor' (see the inheritance block below)
       double_checker: 'deepseek-flash',   // chat-agent.service.ts CROSS_CHECKERS[0] — ONE secondary seat for L2 + the L3 council (owner 2026-09-15; was chat_cross_checker + council_logician)
       triple_checker: 'glm-5.3',          // chat-agent.service.ts COUNCIL_MODELS.glm (was council_professor)
-      coding_default: 'glm-5.3',          // coding-data.service resolveStampedCodingModel fallback
+      coding_default: '',                 // Cohesion Wave 3: deprecated legacy seat — inheritsFrom 'chat_orchestrator' (ONE unified primary Digby lead for chats & workspaces)
       coding_helper: 'qwen3.6-27b',       // coding-model.ts HELPER_MODEL + pipe SUMMARY_MODELs
       coding_reviewer: '',                // roadmap item 4: NO hardcoded id — inheritsFrom 'double_checker' (independent review by default)
       coding_architect: '',               // roadmap item 4: followsSession — the delegating lane's own model (delegation.ts tier rule)
@@ -202,7 +202,6 @@ describe('role definitions (drift guard)', () => {
       kids: 'qwen3.6-flash',              // qwen-kid.integration.ts KID_MODEL
       asr: '',                            // speech.ts built-in STT chain (STT_BASE_URL → DashScope qwen3-asr-flash)
       tts: '',                            // speech.ts built-in DashScope qwen3-tts-flash (was OpenAI tts-1)
-      decision: 'jev',                    // platform/decision-gate.ts DECISION_BUILT_IN_JEV — TypeSafe Jev (TYPESAFE_API_KEY), readout fallback on deepseek-flash (2026-09-24)
       image_generate: 'qwen-image-3.0',   // image-generate.ts IMAGE_DEFAULT_MODEL — DashScope, 4 s / $0.03 at 1024², edits (2026-09-24)
       video_generate: 'wan2.7-t2v',       // video-generate.ts VIDEO_DEFAULT_MODEL — DashScope, 5 s 720p ≈ 90 s (2026-11-16)
     });
@@ -248,8 +247,9 @@ describe('project_supervisor seat (inherits from supervisor)', () => {
     expect(def).toMatchObject({ persona: 'Project Supervisor', defaultModel: '', inheritsFrom: 'supervisor' });
     expect(def.description).toMatch(/fan out workers/i);
     expect(def.description).not.toMatch(/ticket [0-9a-f]{8}|2026-09-13|58% zero-tool/i);
-    // Four seats inherit (chat_quick → coding_helper, dynamic roster 2026-10-03; project_supervisor → supervisor; coding_reviewer → double_checker, roadmap item 4; grounding → computer_vision, AGT-6), and no parent itself inherits (one hop).
-    expect(MODEL_ROLES.filter(r => r.inheritsFrom).map(r => r.key)).toEqual(['chat_quick', 'project_supervisor', 'coding_reviewer', 'grounding']);
+    // Five seats inherit (chat_quick → coding_helper; project_supervisor → supervisor; coding_default → chat_orchestrator, Cohesion Wave 3; coding_reviewer → double_checker; grounding → computer_vision), and no parent itself inherits (one hop).
+    expect(MODEL_ROLES.filter(r => r.inheritsFrom).map(r => r.key)).toEqual(['chat_quick', 'project_supervisor', 'coding_default', 'coding_reviewer', 'grounding']);
+    expect(MODEL_ROLES.find(r => r.key === 'chat_orchestrator')!.inheritsFrom).toBeUndefined();
     expect(MODEL_ROLES.find(r => r.key === 'double_checker')!.inheritsFrom).toBeUndefined();
     expect(MODEL_ROLES.find(r => r.key === 'supervisor')!.inheritsFrom).toBeUndefined();
     expect(NON_CHAT_ROLES.has('project_supervisor')).toBe(false);
@@ -504,8 +504,6 @@ describe('seat vocabulary (owner 2026-09-15)', () => {
       'coding_default', 'coding_helper', 'coding_reviewer', 'coding_architect', 'coding_explorer', 'utility', 'embeddings', 'rerank',
       // 2026-09-22 capability seats + speech seats (AGT-6: grounding listed right after computer_vision, the seat it follows)
       'vision_describe', 'pdf_ocr', 'browser_agent', 'computer_vision', 'grounding', 'kids', 'asr', 'tts',
-      // 2026-09-24 decision seat (platform/decision-gate.ts)
-      'decision',
       // 2026-09-24 image generator seat (image-generate.ts)
       'image_generate',
       // 2026-11-16 video generator seat (video-generate.ts) — appended LAST
@@ -605,16 +603,18 @@ describe('custom fallbacks (owner 2026-09-15 "add custom fallback")', () => {
     expect(await resolveRoleFallback('double_checker')).toBe('');
   });
 
-  it('resolveRoleFallback follows inheritsFrom within the same call shape (project_supervisor → supervisor, coding_reviewer → double_checker, grounding → computer_vision) and NEVER crosses the streaming/non-streaming boundary for chat_quick → coding_helper', async () => {
+  it('resolveRoleFallback follows inheritsFrom within the same call shape (coding_default → chat_orchestrator, project_supervisor → supervisor, coding_reviewer → double_checker, grounding → computer_vision) and NEVER crosses the streaming/non-streaming boundary for chat_quick → coding_helper', async () => {
     statefulStore({
       roles: { supervisor: 'moonshot-plan:k3.1-pro' },
       fallbacks: {
+        chat_orchestrator: 'dashscope-plan:kimi-k3-fallback',
         supervisor: 'dashscope-plan:glm-5.4',
         double_checker: 'dashscope-plan:qwen4-max',
         computer_vision: 'dashscope-plan:qwen3.6-vl',
         coding_helper: 'gw:fast-nonstreaming',
       },
     });
+    expect(await resolveRoleFallback('coding_default')).toBe('dashscope-plan:kimi-k3-fallback');
     expect(await resolveRoleFallback('project_supervisor')).toBe('dashscope-plan:glm-5.4');
     expect(await resolveRoleFallback('coding_reviewer')).toBe('dashscope-plan:qwen4-max');
     expect(await resolveRoleFallback('grounding')).toBe('dashscope-plan:qwen3.6-vl');
@@ -625,15 +625,46 @@ describe('custom fallbacks (owner 2026-09-15 "add custom fallback")', () => {
     statefulStore({
       roles: { supervisor: 'moonshot-plan:k3.1-pro' },
       fallbacks: {
+        chat_orchestrator: 'dashscope-plan:kimi-k3-fallback',
+        coding_default: 'dashscope-plan:coding-only-fallback',
         supervisor: 'dashscope-plan:glm-5.4',
         project_supervisor: 'dashscope-plan:deepseek-v4.1-flash-1214',
         coding_helper: 'gw:fast-nonstreaming',
         chat_quick: 'gw:quick-streaming',
       },
     });
+    expect(await resolveRoleFallback('coding_default')).toBe('dashscope-plan:coding-only-fallback');
     expect(await resolveRoleFallback('project_supervisor')).toBe('dashscope-plan:deepseek-v4.1-flash-1214');
     expect(await resolveRoleFallback('supervisor')).toBe('dashscope-plan:glm-5.4');
     expect(await resolveRoleFallback('chat_quick')).toBe('gw:quick-streaming');
+  });
+
+  it('Cohesion Wave 3: coding_default is deprecated and inherits chat_orchestrator when unset while still honoring explicit overrides', async () => {
+    const def = MODEL_ROLES.find(r => r.key === 'coding_default')!;
+    expect(def).toMatchObject({
+      persona: 'Workspace default (legacy)',
+      defaultModel: '',
+      inheritsFrom: 'chat_orchestrator',
+      deprecated: true,
+      fallbackable: true,
+    });
+    // Unset coding_default follows chat_orchestrator's built-in default (kimi-k3).
+    statefulStore(null);
+    clearModelRoleCache();
+    expect(await resolveRoleModel('coding_default')).toBe('kimi-k3');
+    expect(roleDefaultModel('coding_default', {})).toBe('kimi-k3');
+    // Updating chat_orchestrator immediately updates unset coding_default — zero chat-vs-workspace drift.
+    await updateModelRoles({ chat_orchestrator: 'glm-5.3' });
+    expect(await resolveRoleModel('coding_default')).toBe('glm-5.3');
+    const view = (await listModelRoles()).find(r => r.key === 'coding_default')!;
+    expect(view).toMatchObject({ defaultModel: 'glm-5.3', effective: 'glm-5.3', override: null, deprecated: true });
+    // An existing explicit admin override on coding_default still wins over chat_orchestrator.
+    await updateModelRoles({ coding_default: 'deepseek-flash' });
+    expect(await resolveRoleModel('coding_default')).toBe('deepseek-flash');
+    expect(await resolveRoleModel('chat_orchestrator')).toBe('glm-5.3');
+    // Clearing coding_default returns it to following chat_orchestrator.
+    await updateModelRoles({ coding_default: '' });
+    expect(await resolveRoleModel('coding_default')).toBe('glm-5.3');
   });
 
   it('the CODING DEFAULT seat takes a custom fallback (ticket fe6f0b0b) — the main coding seat failover reads it', async () => {
@@ -796,31 +827,33 @@ describe('listModelRoles viewerPick (feedback e5298647)', () => {
   const markExplicit = (model: string) => mockStoreGet.mockImplementation(async (_ns: string[], key: string) => (key === 'codingModelExplicit' ? { model, at: '2026-09-28T00:00:00.000Z', via: 'settings' } : null));
 
   it('surfaces the viewer\'s EXPLICIT shadowing pick on the coding_default row only, when it stamps a DIFFERENT model than the seat', async () => {
-    mockPrefFindUnique.mockResolvedValue({ codingModel: 'kimi-k3' });
-    mockResolveOneCodingPick.mockResolvedValue('kimi-k3');
-    markExplicit('kimi-k3');
+    // coding_default inherits chat_orchestrator ('kimi-k3') when unset, so 'deepseek-flash' shadows it.
+    mockPrefFindUnique.mockResolvedValue({ codingModel: 'deepseek-flash' });
+    mockResolveOneCodingPick.mockResolvedValue('deepseek-flash');
+    markExplicit('deepseek-flash');
     const roles = await listModelRoles('owner-1');
-    expect(codingDefaultRow(roles).viewerPick).toEqual({ stored: 'kimi-k3', resolved: 'kimi-k3' });
+    expect(codingDefaultRow(roles).viewerPick).toEqual({ stored: 'deepseek-flash', resolved: 'deepseek-flash' });
     expect(roles.filter((r: any) => r.viewerPick)).toHaveLength(1);
     expect(mockPrefFindUnique).toHaveBeenCalledWith({ where: { userId: 'owner-1' }, select: { codingModel: true } });
   });
 
   it('an UNMARKED stored value never shadows (the seat governs it) — the pre-2026-09-28 "any resolvable pref is a pick" trap; SEAT_GOVERNS_SESSIONS_DISABLED=1 restores it', async () => {
-    mockPrefFindUnique.mockResolvedValue({ codingModel: 'kimi-k3' });
-    mockResolveOneCodingPick.mockResolvedValue('kimi-k3');
+    mockPrefFindUnique.mockResolvedValue({ codingModel: 'deepseek-flash' });
+    mockResolveOneCodingPick.mockResolvedValue('deepseek-flash');
     expect(codingDefaultRow(await listModelRoles('owner-1')).viewerPick).toBeUndefined();
     expect(mockResolveOneCodingPick).not.toHaveBeenCalled();
     process.env.SEAT_GOVERNS_SESSIONS_DISABLED = '1';
     try {
-      expect(codingDefaultRow(await listModelRoles('owner-1')).viewerPick).toEqual({ stored: 'kimi-k3', resolved: 'kimi-k3' });
+      expect(codingDefaultRow(await listModelRoles('owner-1')).viewerPick).toEqual({ stored: 'deepseek-flash', resolved: 'deepseek-flash' });
     } finally {
       delete process.env.SEAT_GOVERNS_SESSIONS_DISABLED;
     }
   });
 
   it('stays quiet when the pick resolves to the SAME model as the seat effective (a default-valued pref row is not a visible shadow)', async () => {
-    mockPrefFindUnique.mockResolvedValue({ codingModel: 'glm-5.2' }); // column default — aliases forward to glm-5.3
-    mockResolveOneCodingPick.mockResolvedValue('glm-5.3');
+    mockPrefFindUnique.mockResolvedValue({ codingModel: 'kimi-k3' }); // matches inherited chat_orchestrator default ('kimi-k3')
+    mockResolveOneCodingPick.mockResolvedValue('kimi-k3');
+    markExplicit('kimi-k3');
     const roles = await listModelRoles('owner-1');
     expect(codingDefaultRow(roles).viewerPick).toBeUndefined();
   });
@@ -846,11 +879,11 @@ describe('listModelRoles viewerPick (feedback e5298647)', () => {
   });
 
   it('updateModelRoles threads the viewer through, so the save response keeps the shadow signal', async () => {
-    mockPrefFindUnique.mockResolvedValue({ codingModel: 'kimi-k3' });
-    mockResolveOneCodingPick.mockResolvedValue('kimi-k3');
-    markExplicit('kimi-k3');
+    mockPrefFindUnique.mockResolvedValue({ codingModel: 'deepseek-flash' });
+    mockResolveOneCodingPick.mockResolvedValue('deepseek-flash');
+    markExplicit('deepseek-flash');
     const roles = await updateModelRoles({ double_checker: 'deepseek-flash' }, 'owner-1');
-    expect(codingDefaultRow(roles).viewerPick).toEqual({ stored: 'kimi-k3', resolved: 'kimi-k3' });
+    expect(codingDefaultRow(roles).viewerPick).toEqual({ stored: 'deepseek-flash', resolved: 'deepseek-flash' });
   });
 });
 
@@ -1023,10 +1056,9 @@ describe('updateModelRoles', () => {
     delete process.env.ZAI_API_KEY;
     try {
       const status = listProviderKeyStatus();
-      // Exactly the built-in seat providers, in UI order (+ TypeSafe for the Decision gate, 2026-09-24,
-      // + BrightData for web search, 2026-10-20 — the panel showed every model key while an instance silently had no search).
+      // Exactly the built-in seat providers, in UI order (+ BrightData for web search, 2026-10-20 — the panel showed every model key while an instance silently had no search).
       expect(status.map(s => s.envKey)).toEqual([
-        'MOONSHOT_API_KEY', 'DEEPSEEK_API_KEY', 'ZAI_API_KEY', 'DASHSCOPE_API_KEY', 'TYPESAFE_API_KEY', 'BRIGHTDATA_API_TOKEN',
+        'MOONSHOT_API_KEY', 'DEEPSEEK_API_KEY', 'ZAI_API_KEY', 'DASHSCOPE_API_KEY', 'BRIGHTDATA_API_TOKEN',
       ]);
       expect(status.find(s => s.envKey === 'MOONSHOT_API_KEY')).toMatchObject({
         present: true, provider: expect.stringContaining('Moonshot'),
@@ -1626,51 +1658,6 @@ describe('Image generator seat (2026-09-24)', () => {
     expect(keys.find(k => k.envKey === 'DASHSCOPE_API_KEY')!.serves.join(' ')).toContain('qwen-image-3.0 (Image generator default)');
     expect(keys.find(k => k.envKey === 'ZAI_API_KEY')!.serves.join(' ')).toContain('glm-image');
     expect(JSON.stringify(keys)).not.toContain('sk-d');
-  });
-});
-
-// ── Open-weight decision-model plan D/F (2026-09-26): the decision seat's rule
-// as an exported helper + the per-purpose effective primary accessor ─────────
-describe('assertDecisionSpecAssignable + effectivePrimarySpec (plan D/F, 2026-09-26)', () => {
-  const svc = () => require('./model-roles.service') as typeof import('./model-roles.service');
-
-  it('assertDecisionSpecAssignable: the decision built-ins and "" pass; a chat built-in / bare id 400s naming the vocabulary; a registry spec passes only when it resolves', async () => {
-    await expect(svc().assertDecisionSpecAssignable('jev')).resolves.toBeUndefined();
-    await expect(svc().assertDecisionSpecAssignable('deepseek-flash')).resolves.toBeUndefined();
-    await expect(svc().assertDecisionSpecAssignable('')).resolves.toBeUndefined();
-    await expect(svc().assertDecisionSpecAssignable('kimi-k3')).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('not offered for the "Decision gate" seat') });
-    mockResolveRegistryModel.mockResolvedValueOnce(null);
-    await expect(svc().assertDecisionSpecAssignable('laya:typed-decisions')).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('does not resolve') });
-    mockResolveRegistryModel.mockResolvedValueOnce({ ...REG, label: 'laya', model: 'typed-decisions', coding: false, providerShape: 'systemone' });
-    await expect(svc().assertDecisionSpecAssignable('laya:typed-decisions')).resolves.toBeUndefined();
-    // Laya follow-up (2026-09-26): a typed-decision model flagged on an openai_chat endpoint (prod exampleorg-litellm:exampleaccel-laya) is assignable too.
-    mockResolveRegistryModel.mockResolvedValueOnce({ ...REG, label: 'exampleorg-litellm', model: 'exampleaccel-laya', coding: false, providerShape: 'openai_chat', decision: 'systemone_chat' });
-    await expect(svc().assertDecisionSpecAssignable('exampleorg-litellm:exampleaccel-laya')).resolves.toBeUndefined();
-    // The seat save goes through the same rule (a non-[coding] registry model is fine here; a chat built-in is not).
-    mockResolveRegistryModel.mockResolvedValue({ ...REG, label: 'laya', model: 'typed-decisions', coding: false, providerShape: 'systemone' });
-    await expect(updateModelRoles({ decision: 'laya:typed-decisions' }, 'u1')).resolves.toBeTruthy();
-    await expect(updateModelRoles({ decision: 'kimi-k3' }, 'u1')).rejects.toMatchObject({ statusCode: 400 });
-  });
-
-  it('effectivePrimarySpec: the per-purpose primary from the backends row wins over the seat; no row / unknown purpose / store failure → the seat model', async () => {
-    const { clearDecisionBackendsConfigCache } = require('../platform/decision-gate-backends') as typeof import('../platform/decision-gate-backends');
-    try {
-      mockStoreGet.mockImplementation(async (_ns: string[], key: string) => {
-        if (key === 'config') return { roles: { decision: 'deepseek-flash' } };
-        if (key === 'backends') return { purposes: { wake_triage: { primary: 'laya:typed-decisions' } } };
-        return null;
-      });
-      clearDecisionBackendsConfigCache();
-      expect(await svc().effectivePrimarySpec('wake_triage')).toBe('laya:typed-decisions');
-      expect(await svc().effectivePrimarySpec('auto_route')).toBe('deepseek-flash');
-      expect(await svc().effectivePrimarySpec('probe')).toBe('deepseek-flash');
-      // A backends-row read failure is fail-open to the seat model (the roles row is cached).
-      clearDecisionBackendsConfigCache();
-      mockStoreGet.mockImplementation(async (_ns: string[], key: string) => { if (key === 'backends') throw new Error('db down'); return key === 'config' ? { roles: { decision: 'deepseek-flash' } } : null; });
-      expect(await svc().effectivePrimarySpec('wake_triage')).toBe('deepseek-flash');
-    } finally {
-      clearDecisionBackendsConfigCache();
-    }
   });
 });
 

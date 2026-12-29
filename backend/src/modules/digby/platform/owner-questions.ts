@@ -2086,7 +2086,7 @@ async function flagOwnerQuestionCore(input: FlagOwnerQuestionInput, trace: Owner
   // lookup failure files the card unannotated (fail toward delivery).
   // Kill switch OWNER_PRIOR_DECISION_RECALL_DISABLED=1.
   let priorMatch: import('./owner-interrupt-economy').PriorDecisionMatch | null = null;
-  if (economy && !economy.ownerPriorDecisionRecallDisabled() && !supersedesDeclared && !carriesSecrets && !consoleSpec && expected.type !== 'credential') {
+  if (economy && !supersedesDeclared && !carriesSecrets && !consoleSpec && expected.type !== 'credential') {
     try {
       priorMatch = await economy.findPriorOwnerDecision(prisma, { chatId: input.chatId, userId: input.userId }, question);
     } catch (err: any) {
@@ -2557,7 +2557,7 @@ async function flagOwnerQuestionCore(input: FlagOwnerQuestionInput, trace: Owner
   // whether the supervisor could decide it itself under the standing
   // directives — never a refusal. Kill switch OWNER_ASK_VS_DECIDE_ADVISORY_DISABLED=1.
   let advisory: string | undefined;
-  if (economy && input.machineTriggered === true && !economy.ownerAskVsDecideAdvisoryDisabled()) {
+  if (economy && input.machineTriggered === true) {
     let supervisorFiler: boolean | null = null;
     try {
       const chat = await (prisma as any).crossModelChat?.findUnique?.({ where: { id: input.chatId }, select: { isSupervisor: true } });
@@ -4542,7 +4542,7 @@ export async function answerOwnerQuestion(
   // real answer (and the prior option, when this card offers it), stamped
   // with its provenance. Kill switch OWNER_PRIOR_DECISION_RECALL_DISABLED=1.
   let sameAsBefore: { reply: string; option: OwnerQuestionOption | null; stamp: string } | null = null;
-  if (process.env.OWNER_PRIOR_DECISION_RECALL_DISABLED !== '1' && String(row.question ?? '').includes(PRIOR_DECISION_MARK)) {
+  if (String(row.question ?? '').includes(PRIOR_DECISION_MARK)) {
     try {
       const economy = await import('./owner-interrupt-economy');
       const parsed = economy.parsePriorDecisionAnnotation(row.question);

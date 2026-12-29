@@ -87,7 +87,6 @@ import { maximalProjectBrief } from './project-brief.fixtures';
 import { loadProjectBrief, clearProjectBriefCache } from './project-brief.loader';
 import { lintComposedPrompt, lintPromptText } from './prompt-hygiene';
 import { frameworkFactsBlock, FRAMEWORK_FACTS_MAX_CHARS, FRAMEWORK_FACTS_HEADING } from './framework-facts';
-import { DECISION_PURPOSES } from './decision-gate-modes';
 import { coreDoctrine, CORE_STANDING_DIRECTIVES, CORE_RULE_IDS } from './core-doctrine';
 import { fleetSupervisorRoleProfile, projectSupervisorRoleProfile, retireAutoArchiveClause } from './role-profiles';
 import {
@@ -346,16 +345,12 @@ describe('budgets + facts', () => {
     expect(projectSupervisorRoleProfile({ projectName: 'Apollo', projectId: 'p', fleetSupervisorChatId: null, hookEventTypes: PROJECT_SUPERVISOR_HOOK_EVENT_TYPES }).length).toBeLessThanOrEqual(LAYER_BUDGETS.role);
   });
 
-  it('the facts block fits its cap with EVERY registered purpose in act, names them, and carries ONE dated header', () => {
-    const all = DECISION_PURPOSES.map(p => p.purpose);
-    const f = frameworkFactsBlock({ actPurposes: all, asOf: new Date('2026-09-27T00:00:00Z') });
+  it('the facts block fits its cap and carries ONE dated header', () => {
+    const f = frameworkFactsBlock({ asOf: new Date('2026-09-27T00:00:00Z') });
     expect(f.length).toBeLessThanOrEqual(FRAMEWORK_FACTS_MAX_CHARS);
     expect(f.endsWith('…')).toBe(false); // never clipped at the cap
-    for (const p of ['wake_triage', 'sweep_triage', 'supervisor_turn_noop']) expect(f).toContain(p);
     expect(f.split('\n')[0]).toBe(`${FRAMEWORK_FACTS_HEADING} 2026-09-27 (live values composed at prompt time)`);
     expect((f.match(/\b20\d\d-\d\d-\d\d\b/g) ?? []).length).toBe(1);
-    const none = frameworkFactsBlock({ actPurposes: [] });
-    expect(none).toContain('none — every purpose is shadow');
   });
 
   it('the core states every rule id once', () => {
@@ -490,7 +485,7 @@ describe('budgets + facts', () => {
 
   it('the compression kept every core section anchor the lesson writer appends under, in order', () => {
     const core = coreDoctrine('fleet');
-    const anchors = ['## Standing owner directives', '## Precedence', '## Directive scope', '## Decision-gate outcomes', '## Evidence rules', '## Task lifecycle'];
+    const anchors = ['## Standing owner directives', '## Precedence', '## Directive scope', '## Evidence rules', '## Task lifecycle'];
     const at = anchors.map(a => core.indexOf(`\n${a}`) >= 0 ? core.indexOf(`\n${a}`) : core.indexOf(a));
     expect(at.every(i => i >= 0)).toBe(true);
     expect([...at].sort((a, b) => a - b)).toEqual(at);

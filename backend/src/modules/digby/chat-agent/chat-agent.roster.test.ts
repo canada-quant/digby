@@ -6,7 +6,6 @@
  * session roster row lives there).
  */
 
-const mockComputePlanTimeoutMs = 50;
 const mockCrossCheckLateWaitMs = 50;
 
 jest.mock('../../../utils/logger', () => ({
@@ -122,21 +121,6 @@ jest.mock('../mcp-search', () => ({
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
 jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
-// N4 (2026-09-25): the checker-site router's gate call + outcome recorder at
-// the boundaries — decide() is a controllable promise (the zero-latency
-// contract: shadow never awaits it), the recorder captures the finalize facts.
-const mockDecide: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/decision-gate'),
-  decide: (...a: any[]) => mockDecide(...a),
-}));
-const mockRecordCheckerOutcome: jest.Mock = jest.fn();
-jest.mock('./checker-route-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('./checker-route-gate'),
-  recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
-}));
 jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
@@ -295,25 +279,6 @@ jest.mock('../platform/loop-metrics.service', () => ({
   },
 }));
 
-// ── Compute policy seams (this file's own mocks) ────────────────────────────
-// The gate module is Module A's (a preset-returning stub in this worktree);
-// every call is controllable here. late-crosscheck is captured at its dynamic
-// import; notify_user (account-tools) and the drafts_agree label likewise.
-const mockPlan: jest.Mock = jest.fn();
-const mockAgree: jest.Mock = jest.fn(async () => ({ agree: null, p: null, mode: 'off' }));
-const mockRevision: jest.Mock = jest.fn(async () => ({ material: true, changed: [], source: 'fallback' }));
-jest.mock('../platform/compute-policy-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/compute-policy-gate'),
-  decideComputePlan: (...a: any[]) => mockPlan(...a),
-  decideDraftsAgree: (...a: any[]) => mockAgree(...a),
-  decideRevisionMaterial: (...a: any[]) => mockRevision(...a),
-  // The D0 ask ceiling the ACT path races the plan against (read per run at
-  // chat-agent.service.ts `computePolicyTimeoutMs()`): 50 ms here, not the
-  // contract's 1 200 ms — a resolved mockPlan always wins this race (microtask
-  // before any timer), and the never-resolving slow-gate test settles in 50 ms.
-  computePolicyTimeoutMs: () => mockComputePlanTimeoutMs,
-}));
 // The finalize's late-draft grace (chat-agent.service.ts races the checker
 // promise against CROSS_CHECK_LATE_WAIT_MS before shipping the first answer):
 // 50 ms here, not the production 10 s. There is no env for it; everything
@@ -322,15 +287,6 @@ jest.mock('../coding/agent-profiles', () => ({
   __esModule: true,
   ...jest.requireActual('../coding/agent-profiles'),
   CROSS_CHECK_LATE_WAIT_MS: mockCrossCheckLateWaitMs,
-}));
-// Dynamic roster phase 2 (2026-10-03): the turn plan is controllable at its module boundary.
-const mockTurnPlan: jest.Mock = jest.fn(async () => null);
-const mockCanary: jest.Mock = jest.fn(async () => false);
-jest.mock('../platform/turn-plan', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/turn-plan'),
-  decideTurnPlan: (...a: any[]) => mockTurnPlan(...a),
-  turnPlanCanaryIncludes: (...a: any[]) => mockCanary(...a),
 }));
 const mockRunLate: jest.Mock = jest.fn(async () => ({ outcome: 'no_draft' }));
 jest.mock('./late-crosscheck', () => ({
@@ -350,22 +306,6 @@ const mockReadMachineCaps: jest.Mock = jest.fn(async () => ({ dailyFirings: { us
 jest.mock('./machine-caps', () => ({
   __esModule: true,
   readMachineCaps: (...a: any[]) => mockReadMachineCaps(...a),
-}));
-const mockLabelDraftsAgree: jest.Mock = jest.fn(() => true);
-// cp/labels (2026-09-26): the finalize `facts` row goes through the same adapter module.
-const mockLabelFacts: jest.Mock = jest.fn(() => true);
-jest.mock('./compute-policy-labels', () => ({
-  __esModule: true,
-  ...jest.requireActual('./compute-policy-labels'), // draftsAgreeLabelMaterial / draftsAgreeMeta stay REAL (pure)
-  labelDraftsAgree: (...a: any[]) => mockLabelDraftsAgree(...a),
-  labelComputePolicyFacts: (...a: any[]) => mockLabelFacts(...a),
-}));
-// cp/labels: the reask_5m hook is a dynamic import off the request path — captured here.
-const mockLabelReask: jest.Mock = jest.fn(async () => 'labelled');
-jest.mock('./compute-policy-label-hooks', () => ({
-  __esModule: true,
-  labelReaskForChat: (...a: any[]) => mockLabelReask(...a),
-  labelThumbsForMessage: jest.fn(async () => 'labelled'),
 }));
 
 // Non-empty prior history: skips the up-front title block (whose 12s race
@@ -425,9 +365,8 @@ jest.mock('../memory/context-store', () => ({
 import { startDetachedChatRun } from './chat-agent.service';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
 import { isRunActive, subscribeRun } from '../coding/live-runs';
-import { presetPlan } from '../platform/compute-policy-gate';
 import { modelFamily } from '../model-endpoints/model-catalog';
-import { applyRosterTurn, sessionRosterNamespace, SESSION_ROSTER_KEY } from './session-roster';
+import { sessionRosterNamespace, SESSION_ROSTER_KEY } from './session-roster';
 
 const BASE = { message: 'the question', mode: 'single_thinking' as const };
 const agentMock = runCodingAgent as jest.Mock;
@@ -452,7 +391,7 @@ const persistedMeta = () => mockPrisma.crossModelMessage.create.mock.calls.map((
 const metricRows = (kind: string) => mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).filter((r: any) => r.kind === kind);
 const callInTool = (input: any) => (input?.extraTools ?? []).find((t: any) => t?.schema?.function?.name === 'call_in');
 const rosterPuts = (chatId: string) => mockStorePut.mock.calls.filter(([ns, key]: any[]) => ns.join(':') === sessionRosterNamespace(chatId).join(':') && key === SESSION_ROSTER_KEY);
-const ENV = ['CALL_IN_DISABLED', 'SESSION_ROSTER_DISABLED', 'SESSION_ROSTER_STICKY_LEAD_DISABLED', 'TEAM_NOTE_DISABLED', 'DECISION_GATE_MODE_TURN_PLAN', 'DECISION_GATE_MODE_COMPUTE_POLICY'];
+const ENV = ['CALL_IN_DISABLED'];
 
 beforeEach(() => {
   redisStore.clear();
@@ -466,9 +405,6 @@ beforeEach(() => {
   mockStore.clear();
   mockRosterConfigRow.current = {};
   for (const k of ENV) delete process.env[k];
-  mockPlan.mockImplementation(async (i: any) => presetPlan(i.requestedMode));
-  mockAgree.mockImplementation(async () => ({ agree: null, p: null, mode: 'off' }));
-  mockRevision.mockImplementation(async () => ({ material: true, changed: [], source: 'fallback' }));
   mockRunLate.mockImplementation(async () => ({ outcome: 'no_draft' }));
   agentMock.mockReset();
   workerMock.mockReset();
@@ -480,10 +416,6 @@ beforeEach(() => {
   mockPrisma.crossModelMessage.findFirst = jest.fn(async () => null);
   mockPrisma.crossModelMessage.update = jest.fn(async (q: any) => q);
   mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title' }));
-  mockTurnPlan.mockReset();
-  mockTurnPlan.mockImplementation(async () => null);
-  mockCanary.mockReset();
-  mockCanary.mockImplementation(async () => false);
 });
 afterAll(() => { for (const k of ENV) delete process.env[k]; });
 
@@ -585,8 +517,6 @@ describe('team note (roster 2026-10-06 D-3)', () => {
 });
 
 describe('session roster (roster 2026-10-06 D-1)', () => {
-  const researchRoster = (lead = 'glm-5.3') => applyRosterTurn(null, { messageId: 'm0', planLane: 'research', ranLane: 'research', lead, checker: null, colleagues: [], callIn: null });
-
   it('SHADOW (default): a human turn on a chat row writes the roster + one session_roster row; the row records the read', async () => {
     await runTurn({ mode: 'single_thinking', chatId: 'chat-r1' });
     await waitFor(() => rosterPuts('chat-r1').length > 0);
@@ -610,45 +540,5 @@ describe('session roster (roster 2026-10-06 D-1)', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(mockStorePut.mock.calls.filter(([ns]: any[]) => ns[1] === 'roster')).toEqual([]);
     expect(metricRows('session_roster')).toEqual([]);
-  });
-
-  it('ACTS for a canary user: the Quick guard reads the SESSION lane while the ask keeps the legacy lane; a non-canary user reads the legacy lane', async () => {
-    mockStore.set(`${sessionRosterNamespace('chat-r2').join(':')}|${SESSION_ROSTER_KEY}`, researchRoster());
-    mockRosterConfigRow.current = { rosterCanaryUserIds: ['u1'] };
-    await runTurn({ mode: 'thinking', chatId: 'chat-r2' });
-    expect(mockTurnPlan.mock.calls[0][1].priorLane).toBe('research'); // the guard
-    expect(mockTurnPlan.mock.calls[0][0].priorLane).toBeNull(); // the decision state (the last answer's own lane — none here)
-    expect(persistedMeta().depth.roster).toMatchObject({ mode: 'shadow', acts: true, priorLane: 'research', source: 'roster', sessionLaneBefore: 'research' });
-    mockRosterConfigRow.current = {};
-    await runTurn({ mode: 'thinking', chatId: 'chat-r2' });
-    expect(mockTurnPlan.mock.calls[1][1].priorLane).toBeNull();
-    expect(persistedMeta().depth.roster).toMatchObject({ acts: false, source: 'legacy' });
-  });
-
-  it('the session lead STICKS: a pick that only marginally beats the lead the session ran on keeps it; SESSION_ROSTER_STICKY_LEAD_DISABLED=1 lets it switch', async () => {
-    await runTurn({ mode: 'single_thinking', chatId: 'chat-seat' });
-    const seat = agentMock.mock.calls[0][0].model as string;
-    const pickSpec = modelFamily(seat) === 'glm' ? 'deepseek-flash' : 'glm-5.3';
-    process.env.DECISION_GATE_MODE_TURN_PLAN = 'act';
-    mockRosterConfigRow.current = { sessionRoster: 'act' };
-    const plan = {
-      lane: 'standard', act: false, mode: 'act', reason: 'lane standard', cls: null,
-      roster: { lead: seat, leadPool: 'lead', checker: null, colleagues: [], reason: '' },
-      modelPick: {
-        spec: pickSpec, changed: true, seat, reason: 'faster', expectedTtftMs: 9_000, seatUtility: 4.0, mode: 'act', act: true,
-        ranked: [{ spec: pickSpec, utility: 4.2, ttftP50Ms: 9_000, quality: 4.5, n: 10 }, { spec: seat, utility: 4.0, ttftP50Ms: 30_000, quality: 4.5, n: 10 }],
-      },
-      stash: { id: 'tp-s', purpose: 'turn_plan', mode: 'act', backend: 'Jev', answers: {}, decidedAt: 'x' },
-    };
-    mockTurnPlan.mockImplementation(async () => plan);
-    mockStore.set(`${sessionRosterNamespace('chat-r3').join(':')}|${SESSION_ROSTER_KEY}`, applyRosterTurn(null, { messageId: 'm0', planLane: 'standard', ranLane: 'standard', lead: seat, checker: null, colleagues: [], callIn: null }));
-    agentMock.mockClear();
-    await runTurn({ mode: 'single_thinking', chatId: 'chat-r3' });
-    expect(agentMock.mock.calls[0][0].model).toBe(seat);
-    expect(persistedMeta().depth.roster).toMatchObject({ acts: true, sticky: 'kept_seat' });
-    process.env.SESSION_ROSTER_STICKY_LEAD_DISABLED = '1';
-    agentMock.mockClear();
-    await runTurn({ mode: 'single_thinking', chatId: 'chat-r3' });
-    expect(agentMock.mock.calls[0][0].model).toBe(pickSpec);
   });
 });

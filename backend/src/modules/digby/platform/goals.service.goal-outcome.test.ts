@@ -417,14 +417,11 @@ describe('part 4 of GOAL-UNPLANNED — goal_transition / todo_transition rows', 
     expect(metrics('goal_transition').slice(-1)[0].meta).toEqual(expect.objectContaining({ from: 'done', to: 'active', actorKind: 'harness' }));
   });
 
-  it('a user-anchored goal_update records actorKind user; no row when the status does not change; the kill switch stops every row', async () => {
+  it('a user-anchored goal_update records actorKind user; no row when the status does not change', async () => {
     db.goals.push(goalRow({ premises: [] }));
     await updateGoal({ userId: OWNER, goalId: GOAL, status: 'blocked', blockedReason: 'waiting on node-a' });
     expect(metrics('goal_transition')[0].meta).toEqual(expect.objectContaining({ from: 'active', to: 'blocked', actorKind: 'user' }));
     await updateGoal({ userId: OWNER, goalId: GOAL, progressNote: 'still waiting' });
-    expect(metrics('goal_transition')).toHaveLength(1);
-    process.env.GOAL_TRANSITION_METRICS_DISABLED = '1';
-    await updateGoal({ userId: OWNER, goalId: GOAL, status: 'active' });
     expect(metrics('goal_transition')).toHaveLength(1);
   });
 

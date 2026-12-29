@@ -39,7 +39,6 @@ jest.mock('./loop-metrics.service', () => ({
 import {
   markPreemptedInflight,
   buildInflightPreemptBlock,
-  inflightPreemptDisabled,
   INFLIGHT_PREEMPT_WINDOW_MS,
   getSupervisorState,
   applyStateUpdate,
@@ -83,13 +82,6 @@ describe('markPreemptedInflight', () => {
     // No row was created for the plain chat, and no upsert targeted it.
     expect(await getSupervisorState('plain-chat')).toEqual(expect.objectContaining({ inflightPreemptAt: '' }));
     expect(mockPrisma.supervisorState.upsert.mock.calls.every((c: any[]) => c[0].where.chatId !== 'plain-chat')).toBe(true);
-  });
-
-  it('the kill switch suppresses the marker entirely', async () => {
-    process.env.SUPERVISOR_INFLIGHT_PREEMPT_DISABLED = '1';
-    expect(inflightPreemptDisabled()).toBe(true);
-    await markPreemptedInflight(CHAT);
-    expect(mockPrisma.supervisorState.upsert).not.toHaveBeenCalled();
   });
 
   it('never throws on a DB failure (fail-open — the preempt path never blocks)', async () => {
@@ -182,13 +174,6 @@ describe('buildInflightPreemptBlock', () => {
     await seedMarker();
     mockPrisma.toolIntent.findMany.mockResolvedValueOnce([]);
     expect(await buildInflightPreemptBlock(CHAT, { now: NOW })).toBe('');
-  });
-
-  it('kill switch on → no block, no journal read', async () => {
-    await seedMarker();
-    process.env.SUPERVISOR_INFLIGHT_PREEMPT_DISABLED = '1';
-    expect(await buildInflightPreemptBlock(CHAT, { now: NOW })).toBe('');
-    expect(mockPrisma.toolIntent.findMany).not.toHaveBeenCalled();
   });
 
   it('review P2 regression: POST-stamp rows can never crowd out the interrupted run (bounded window, no false "UNSETTLED: none")', async () => {

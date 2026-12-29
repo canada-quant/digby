@@ -4411,7 +4411,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       recordTopologyDecision(ev);
       return JSON.stringify({
         verdict: ev.decision.verdict, rule: ev.decision.rule, target: ev.decision.target ?? null, reason: ev.decision.reason,
-        ambiguous: ev.decision.ambiguous === true, gateChoice: ev.gateChoice, enforce: sessionTopologyEnforce(), partialIndex: ev.index.partial,
+        ambiguous: ev.decision.ambiguous === true, enforce: sessionTopologyEnforce(), partialIndex: ev.index.partial,
         candidates: ev.decision.candidates ?? [], lanes: renderLaneIndex(ev.index),
       }, null, 1);
     }

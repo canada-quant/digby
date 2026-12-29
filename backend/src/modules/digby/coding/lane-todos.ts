@@ -3,11 +3,8 @@
  *
  * Three harness decisions share one read — the todos ASSIGNED to a lane chat:
  *
- *  T7-1 (labnode.md #4): the A4 machine-firing effort step-down
- *       (machine-firing-effort.ts) dropped a brand-new 4.5-h build to 'high'
- *       because the PREVIOUS run's plan board was all-complete. A firing that
- *       starts NEW work — its prompt names a todo, or the lane holds an
- *       actionable assigned todo — is not a cadence tick on a finished board.
+ *  T7-1 (labnode.md #4): detects when a lane firing starts NEW work (its prompt
+ *       names a todo, or the lane holds an actionable assigned todo).
  *  T7-9 (labnode.md #12): assigned todos were worked for hours while still
  *       'pending' (startedAt NULL) — the board, the brief and the supervisor
  *       read stale state. A lane run that starts on its CHARTER todo, or on a

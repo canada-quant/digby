@@ -1,57 +1,25 @@
 /**
  * Self-audit churn containment (tt-rd audit 2026-09-27, findings
- * self-audit-churn-1/2/6) — the DETERMINISTIC half of the coding loop's
- * pre-finish self-audit decision. Dependency-light leaf: pure functions over
- * {plan, receipts, verify state} plus env readers; the ONLY side-effecting
- * export (receiptRuleAutoDemoted) reads a store flag through a dynamic import
- * and fails open to "not demoted".
+ * self-audit-churn-1/2/6) — deterministic pre-finish self-audit rules.
+ * Dependency-light leaf: pure functions over {plan, receipts, verify state}
+ * plus env readers; the ONLY side-effecting export (receiptRuleAutoDemoted)
+ * reads a store flag through a dynamic import and fails open to "not demoted".
  *
- * WHY (verified in the audit, 14 d of prod rows):
- *   - the harness audit round fired on ~100 % of eligible finishes and found
- *     nothing 95 % of the time (fleet 4,857 rounds on 7,009 coding runs;
- *     unevidenced actual=true 20 / false 396); the only skip mechanism was
- *     the Jev `self_audit` purpose — shadow and anti-predictive (AUROC 0.232);
- *   - lanes on a recurring cadence ended their OWN plan with a "Self-audit …"
- *     step, then took the harness round on top (ddd26be0: 224 audits / 244
- *     runs) because the cross-run dedupe signature embedded the step TEXT,
- *     which carried firing / window ids that changed every tick;
- *   - the 2026-09-27 backtest measured the deterministic rule "every
- *     completed step under review is receipt-joined ∧ the last verify passed"
- *     at 54.1 % coverage with 2.4 % reopen [1.0, 5.6] against a ~1.8 % base —
- *     it lived only in scripts/framework-audit/backtest-agent-decisions.js.
- *
- * WHAT (all kill-switched, all fail-open to the audit FIRING):
+ * WHAT (all fail-open to the audit FIRING):
  *   1. DUPLICATE-STEP skip — the lane's own completed self-audit / re-verify
  *      step + ≥1 ok evidence-bearing receipt this run ⇒ the audit already
  *      happened; the harness round is a second pass (unconditional).
  *   2. TEXT-INSENSITIVE dedupe signature — goal + acceptance criteria +
  *      id:status per step (never step text), so a firing-number edit does not
  *      re-arm.
- *   3. RECEIPT RULE — the backtest's ECT step 0, ported verbatim (receiptJoin /
- *      stepNouns / KIND_RULES). Mode SELF_AUDIT_RECEIPT_RULE_MODE=shadow|act
+ *   3. RECEIPT RULE — deterministic check over completed steps + ok receipts +
+ *      last verify state. Mode SELF_AUDIT_RECEIPT_RULE_MODE=shadow|act
  *      (default shadow — every decision is recorded, nothing skipped).
- *      In act, a 1-in-10
- *      CONTROL sample (runId hex tail) still runs the round with control:true
- *      so the reopen rate keeps being labelled; a store flag written by the
- *      demotion evaluator (evaluateReceiptRuleDemotion — control reopen rate
- *      above base + 2 pt over ≥ 30 control rows) forces act → shadow.
- *
- * Fixer 2026-09-27 (review of the first cut):
- *   - finding 3: a BLOCKED step is the audit round's other job ("re-confirm
- *     each BLOCKED step's blocker is still real"), so the rule never skips a
- *     blocked-plan board — reason `blocked_steps`, `blockedSteps` on the verdict.
- *   - finding 4: the verify-TREE comparison needs a real git capture; the
- *     caller (agent.ts) takes it ONLY in act and ONLY once every cheaper term
- *     passes, through verify-state.ts captureWorktreeTree (no environmental-red
- *     pickup); in act an UNKNOWN tree never skips (`requireTreeMatch` →
- *     `verify_tree_unknown`), in shadow it is simply not compared
- *     (`treeCompared:false` on the verdict / row).
- *   - finding 5: every evaluated round that RUNS (shadow, or act with a
- *     non-skip verdict) gets a harness outcome label — loop_metrics
- *     `self_audit_shadow {wouldSkip, reopened, …}` — and
- *     evaluateReceiptRulePromotion / checkReceiptRulePromotion turn those rows
- *     into the promotion readout (store key `readiness`); control rows stay
- *     the act-period demotion bar. The flip itself remains the env.
+ *      In act, a 1-in-10 CONTROL sample (runId hex tail) still runs the round
+ *      with control:true so the reopen rate keeps being labelled; a store flag
+ *      written by the demotion evaluator (evaluateReceiptRuleDemotion —
+ *      control reopen rate above base + 2 pt over ≥ 30 control rows) forces
+ *      act → shadow.
  */
 
 import type { ToolReceipt } from './run-receipts';
@@ -267,12 +235,25 @@ export const RECEIPT_RULE_DEMOTE_MIN_ROWS = 30;
 
 export interface ReceiptRuleDemotionVerdict { demote: boolean; n: number; reopenRate: number; bar: number }
 
+/** Pure: ids of steps currently marked completed (snapshot before a self-audit round). */
+export function completedStepIds(steps: ReadonlyArray<{ id: string | number; status: string }>): string[] {
+  return steps.filter((s) => s.status === 'completed').map((s) => String(s.id));
+}
+
+/** Pure: true when any step completed before the self-audit round is no longer completed afterward. */
+export function selfAuditReopened(
+  completedBefore: readonly string[],
+  stepsAfter: ReadonlyArray<{ id: string | number; status: string }>,
+): boolean {
+  if (!completedBefore.length) return false;
+  const afterById = new Map(stepsAfter.map((s) => [String(s.id), s.status]));
+  return completedBefore.some((id) => afterById.has(id) && afterById.get(id) !== 'completed');
+}
+
 /**
  * Pure demotion evaluator over the CONTROL rows (the 1-in-10 rounds the rule
  * would have skipped but ran anyway): demote when n ≥ 30 and the control
- * reopen rate exceeds base + margin. Same shape as the decision-gate
- * auto-demote (a measured act-period rate against a bar), without Wilson —
- * the sample is small and the bar is deliberately conservative.
+ * reopen rate exceeds base + margin.
  */
 export function evaluateReceiptRuleDemotion(controlRows: ReadonlyArray<{ reopened: boolean | null }>): ReceiptRuleDemotionVerdict {
   const labelled = controlRows.filter(r => r.reopened !== null);

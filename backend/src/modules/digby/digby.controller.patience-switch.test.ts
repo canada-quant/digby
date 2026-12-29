@@ -60,7 +60,7 @@ jest.mock('./chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => fal
 jest.mock('./chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
 jest.mock('./coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
 jest.mock('./platform/loop-metrics.service', () => ({ ...jest.requireActual('./platform/loop-metrics.service'), recordLoopMetric: jest.fn() }));
-jest.mock('./platform/auto-router-gate', () => ({ ...jest.requireActual('./platform/auto-router-gate'), shadowAutoRouteAgainst: jest.fn(async () => {}), routeMessageAuto: jest.fn() }));
+jest.mock('./platform/auto-router', () => ({ ...jest.requireActual('./platform/auto-router'), routeMessageAuto: jest.fn() }));
 jest.mock('./chat-agent/chat-agent.service', () => ({ startDetachedChatRun: jest.fn(), chatAgentRunKey: jest.fn(() => 'agent-key') }));
 jest.mock('./coding/live-runs', () => ({ isRunActive: jest.fn(() => false), subscribeRun: jest.fn(() => null) }));
 jest.mock('./platform/supervisor-switch', () => ({

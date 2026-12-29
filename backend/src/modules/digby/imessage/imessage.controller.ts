@@ -898,14 +898,10 @@ export class IMessageController {
   }
 
   /**
-   * POST /imessage/send — send an iMessage. Body: { to, text, device?, decisionId? }.
-   * `decisionId` (E5, 2026-09-25) is the confirm card's parked imessage_send
-   * decision: tapping Send labels it CONFIRMED (actual:true) before the
-   * dispatch — the user's intent is the label, not the dispatch's fate.
-   * Telemetry only; a missing / expired id changes nothing about the send.
+   * POST /imessage/send — send an iMessage. Body: { to, text, device? }.
    */
   async send(req: Request, res: Response) {
-    const { to, text, device, decisionId } = req.body || {};
+    const { to, text, device } = req.body || {};
     // Body `device` wins (the UI sends it there); fall back to ?device= for
     // query-string callers. REVIEW B1: without this the send silently went to
     // the DEFAULT Mac while the UI attributed it to the selected one.
@@ -914,11 +910,6 @@ export class IMessageController {
     if (!to || !text || typeof to !== 'string' || typeof text !== 'string') {
       res.status(400).json({ success: false, error: '"to" (phone/email) and "text" are required' });
       return;
-    }
-    if (typeof decisionId === 'string' && decisionId) {
-      void import('./send-draft-outcome')
-        .then((m) => m.recordSendDraftOutcome(req.user!.id, decisionId, 'confirmed'))
-        .catch(() => false);
     }
     try {
       const data = await agentBroker.dispatch(picked.agent.id, 'send_message', { to, text }, DISPATCH_TIMEOUT_MS, { capability: 'imessage' });
@@ -930,10 +921,8 @@ export class IMessageController {
   }
 
   /**
-   * POST /imessage/draft-outcome — the confirm card was DISMISSED without a
-   * send (E5, 2026-09-25). Body: { decisionId, outcome: 'declined' }. Labels the
-   * parked imessage_send decision actual:false. Idempotent and fail-open:
-   * an unknown / expired / already-labelled id answers `recorded:false`.
+   * POST /imessage/draft-outcome — legacy confirm-card dismiss endpoint kept
+   * as a no-op for older mobile clients.
    */
   async draftOutcome(req: Request, res: Response) {
     const { decisionId, outcome } = req.body || {};
@@ -941,12 +930,7 @@ export class IMessageController {
       res.status(400).json({ success: false, error: '"decisionId" and outcome "declined" are required' });
       return;
     }
-    let recorded = false;
-    try {
-      const { recordSendDraftOutcome } = await import('./send-draft-outcome');
-      recorded = await recordSendDraftOutcome(req.user!.id, decisionId, 'declined');
-    } catch { recorded = false; }
-    res.json({ success: true, data: { recorded } });
+    res.json({ success: true, data: { recorded: false } });
   }
 
   // ── Agent transport (X-Agent-Token authenticated) ─────────────────────────────

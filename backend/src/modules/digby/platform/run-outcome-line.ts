@@ -1440,18 +1440,12 @@ export interface RunClaimsRecord {
   undeclaredSample?: string[];
 }
 
-/** RUN_OUTCOME_CLAIMS_LINE_DISABLED=1|true|on — no CLAIMS line (read per call). */
-export function runOutcomeClaimsLineDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = String(env.RUN_OUTCOME_CLAIMS_LINE_DISABLED ?? '').trim().toLowerCase();
-  return v === '1' || v === 'true' || v === 'on';
-}
-
 /** A model-typed claim ref, made safe for a one-line digest: id-ish characters only, bounded. */
 const claimRefToken = (ref: unknown): string => String(ref ?? '').replace(/[^\w#.:/@-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || '?';
 
-/** Build the CLAIMS line from a finish_run record ('' when there is none or the switch is on). Pure. */
-export function buildRunClaimsLine(rec: RunClaimsRecord | null | undefined, env: NodeJS.ProcessEnv = process.env): string {
-  if (!rec || typeof rec !== 'object' || runOutcomeClaimsLineDisabled(env)) return '';
+/** Build the CLAIMS line from a finish_run record ('' when there is none). Pure. */
+export function buildRunClaimsLine(rec: RunClaimsRecord | null | undefined): string {
+  if (!rec || typeof rec !== 'object') return '';
   const n = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
   if (rec.source === 'auto') {
     // No finish_run call (review fix 2026-10-20): NOTHING in the run's answer was checked — never an

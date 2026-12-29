@@ -50,7 +50,24 @@
  * task-kind leaf it imports is pure at load too — the ingest requires this module from /app/dist).
  */
 
-import { isTaskKind, TaskKind } from './task-kind';
+export type TaskKind = 'writing' | 'code' | 'analysis' | 'lookup' | 'advice' | 'planning' | 'explain';
+/** Order is part of the pinned contract (the Python twin KINDS in scripts/e2e/model-bench.py must equal it). */
+export const TASK_KINDS: readonly TaskKind[] = ['writing', 'code', 'analysis', 'lookup', 'advice', 'planning', 'explain'];
+
+export function isTaskKind(v: unknown): v is TaskKind {
+  return typeof v === 'string' && (TASK_KINDS as readonly string[]).includes(v);
+}
+
+/** Question GROUP → kind map (the Python twin is scripts/e2e/model-bench.py GROUP_KIND). */
+export const BENCH_GROUP_KIND: Readonly<Record<string, TaskKind>> = {
+  writing: 'writing', paste: 'writing', lang: 'writing',
+  code: 'code',
+  math: 'analysis', opinion: 'analysis', complex: 'analysis',
+  lookup: 'lookup', trivia: 'lookup', news: 'lookup', local: 'lookup', shopping: 'lookup', tools: 'lookup',
+  health: 'advice', money: 'advice', advice: 'advice', compare: 'advice',
+  plan: 'planning',
+  explain: 'explain', howto: 'explain', homework: 'explain', cooking: 'explain',
+};
 
 export const MODEL_BENCH_STORE_NS: string[] = ['instance', 'model-bench'];
 export const MODEL_BENCH_STORE_KEY = 'scorecard';

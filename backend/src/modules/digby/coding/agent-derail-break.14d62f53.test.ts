@@ -176,10 +176,10 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 
-// ── The incident's path (worktree-relative, exactly as the lane's read_file
-//    calls carried it) — a REAL file on main since 8b113c521 (dynamic roster
-//    phase 2); the failing session's checkout simply predated it ──────────
-const TURN_PLAN_LABELS = 'backend/src/modules/digby/chat-agent/turn-plan-labels.ts';
+// ── Re-adjudicated Wave 1 (turn-plan-labels.ts deleted with decision models):
+//    pinned to depth-wiring.ts in the same chat-agent/ directory so the honest-errno
+//    stale-worktree ENOENT contract stays pinned against a live repo file ──
+const TURN_PLAN_LABELS = 'backend/src/modules/digby/chat-agent/depth-wiring.ts';
 
 let REPO = '';
 let STALE = '';
@@ -237,22 +237,17 @@ describe('ticket 14d62f53 — stale-base read_file ENOENT streak: honest-errno c
     expect(out).toMatch(/^Tool read_file failed: path is outside the worktree: \/etc\/hostname/);
   });
 
-  it('control (c): read_file on the REAL turn-plan-labels.ts in THIS main-synced worktree SUCCEEDS — returning exactly the bytes the stale lane was hunting (the label writer the TPL1005 run was working on)', async () => {
+  it('control (c): read_file on the REAL file in THIS main-synced worktree SUCCEEDS', async () => {
     const out = await executeCodingTool(mkCtx(REPO), 'read_file', { path: TURN_PLAN_LABELS });
     expect(out).not.toMatch(/^Tool read_file failed:/);
     expect(out.length).toBeGreaterThan(0);
-    expect(out).toContain('export function labelTurnPlan');
-    expect(out).toContain('TURN_PLAN_ESCALATION_WINDOW_MS');
-    // The class seam, ranged so the assertion is cap-proof: the label
-    // writer's signature line is DERIVED from the full read above (not
-    // hardcoded), so the pin tracks edits to the file instead of staling
-    // (ticket 14d62f53 follow-up: a +4-line edit once moved the pinned
-    // line and broke this suite).
-    const sigLine = out.split('\n').findIndex((l) => l.includes('export function labelTurnPlan')) + 1;
+    expect(out).toContain('export function presetPlan');
+    expect(out).toContain('STAKES_WAIT_MS_DEFAULT');
+    const sigLine = out.split('\n').findIndex((l) => l.includes('export function presetPlan')) + 1;
     expect(sigLine).toBeGreaterThan(0);
     const ranged = await executeCodingTool(mkCtx(REPO), 'read_file', { path: TURN_PLAN_LABELS, start_line: sigLine, end_line: sigLine });
     expect(ranged).toMatch(/^\d+\t/);
-    expect(ranged).toContain('export function labelTurnPlan');
+    expect(ranged).toContain('export function presetPlan');
   });
 
   it('breaker trip-math components (d) — the rendered ENOENT texts are failure-shaped (the streak gate) and the filed "lane\'s reasoning named search_memory" note is the intent-mismatch weight: 2 same-tool failures + 1 intent-mismatch = 3 → the FIRST trip, exactly two filed texts', async () => {

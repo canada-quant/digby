@@ -75,9 +75,6 @@ export const PLATFORM_OBSERVE_TOOLS: ReadonlySet<string> = new Set([
   // claim only this executed read can evidence — its {ok, latencyMs, error}
   // envelope IS the observation; the admin-gate refusal receipts ok:false.
   'test_model_role',
-  // the decision-gate status read (rollout self-governance, 2026-09-27): "purpose X
-  // is shadow / parked / act" is a claim only this executed read can evidence.
-  'get_decision_gate_status',
   // the delegation ledger's reads (build 2026-10-11 DL-1): "the lane I started finished / failed" read from the
   // ledger is a fleet-state observation exactly like get_chat_status — the reads that now replace those polls.
   'task_get', 'task_list',

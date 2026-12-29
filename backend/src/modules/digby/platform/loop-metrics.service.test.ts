@@ -172,10 +172,6 @@ describe('LOOP_METRIC_KINDS', () => {
       // injection, value = items injected, meta { trigger, chars, sources, candidates }.
       CODING_MEMORY_INJECTED: 'coding_memory_injected',
       SUGGESTED_QUESTIONS_QUALITY: 'suggested_questions_quality',
-      DECISION_GATE: 'decision_gate', // 2026-09-24 decision seat (platform/decision-gate.ts): phases 'decision' / 'outcome'
-      DECISION_GATE_STATE: 'decision_gate_state', // 2026-09-26 Laya follow-up: the opt-in sampled-state corpus row (pruned by the readiness cron)
-      DECISION_GATE_BACKEND_DOWN: 'decision_gate_backend_down', // audit budgets-cost-6 (2026-09-26): a decision backend latched on 401/403 / recovered / an all-legs-failed ask
-      DECISION_GATE_LIFECYCLE_RETIRED: 'decision_gate_lifecycle_retired', // DECISION-GATE-LIFECYCLE (2026-10-20): a shadow purpose set off past its reviewBy or as non-converging
       COMPUTE_POLICY: 'compute_policy', // 2026-09-26 depth-UX compute policy (platform/compute-policy-gate.ts): ONE row per human turn — the DepthPlan + DepthBudget it ran under
       // I1 shrink guard (repo-integrity remediation 2026-09-09): one row per
       // git_commit refusal, value = flagged files, meta { files, allowShrink }.
@@ -680,8 +676,6 @@ describe('LOOP_METRIC_KINDS', () => {
       NO_PROGRESS_BRAKE: 'no_progress_brake',
       MEMORY_STORE_DEDUPED: 'memory_store_deduped',
       // roster 2026-10-06 Team B: B-1 turn-plan hygiene (supervisor skip) + B-2 retired human-turn asks
-      TURN_PLAN_HYGIENE: 'turn_plan_hygiene',
-      DECISION_ASK_RETIRED: 'decision_ask_retired',
       DELEGATE_BACKGROUND: 'delegate_background',
       // build 2026-10-08 F: the typed finish_run SHADOW record + its agreement with the old prose detectors
       FINISH_RUN: 'finish_run',

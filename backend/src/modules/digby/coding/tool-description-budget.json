@@ -18,7 +18,6 @@
     "schedule_message": 879,
     "schedule_self": 1233,
     "set_chat_autonomy": 892,
-    "set_decision_gate_mode": 806,
     "start_coding_session": 849,
     "stop_run": 824,
     "store_secret": 1059,

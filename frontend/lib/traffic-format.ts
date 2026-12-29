@@ -97,6 +97,5 @@ export const SPEND_KIND_LABELS: Record<string, string> = {
   visitor: 'Guests (attributed to a visitor)',
   guest: 'Guests (no visitor id)',
   chatless: 'Signed-in, no chat (e.g. Telegram)',
-  decision_gate: 'Decision gate (no chat)',
   other: 'Other (deleted chats, kids, unattributed)',
 };

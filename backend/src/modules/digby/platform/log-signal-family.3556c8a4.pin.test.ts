@@ -86,42 +86,6 @@ describe('bb6a3aa3 — the severed-stream recovery notice is tagged external', (
   });
 });
 
-// ── d883ae45 — a designed backend fall-through is external, not a fault ──────
-describe('d883ae45 — the decision-gate fall-through warn is tagged external', () => {
-  const src = read('./decision-gate.ts');
-
-  it('the emit site uses the OBJECT form with logClass: external', () => {
-    // Object form is load-bearing (5ae52ca3): a two-arg logger.warn(message,
-    // meta) would splat the meta into the message and destroy the tag exactly
-    // on the rows that carry provider prose.
-    expect(src).toContain('logger.warn({\n    level: \'warn\',');
-    expect(src).toContain('logClass: \'external\',');
-    // …and NOT the old positional form.
-    expect(src).not.toContain('logger.warn(`decision-gate[${purpose}]: earlier leg(s) failed');
-  });
-
-  it('the message text is unchanged — the ticket fingerprint keeps matching', () => {
-    expect(src).toContain('decision-gate[${purpose}]: earlier leg(s) failed, ${answered} answered — ${legErrors.map(scrubLegError).join(\' | \')}');
-    expect(src).toContain('(further fall-throughs in loop_metrics decision_gate meta.legErrors)');
-  });
-
-  it('the per-instance trace survives on loop_metrics — the tag hides no degradation', () => {
-    // The message points AT the metric row; that row (not this warn) is the
-    // measurable trace. Tagging the notice cannot lose it.
-    expect(src).toContain('legErrors');
-    expect(src).toContain('onAllLegsFailed');
-  });
-
-  it('the throttle and the decision are untouched — still one row per 5 min', () => {
-    expect(src).toContain('if (Date.now() - lastFallThroughWarnAt < 5 * 60_000) return;');
-  });
-
-  it('a genuinely dead chain still raises its OWN untagged warn (nothing widened)', () => {
-    // all-legs-failed is a real fault and must stay sweep-visible.
-    expect(src).toContain('all_legs_failed');
-  });
-});
-
 // ── the sweep predicate really honours the tag, and still convicts a fault ───
 describe('the sweep predicate — external rows are non-fault, untagged warn rows still convict', () => {
   it('a logClass external row is treated as NON-fault', () => {
@@ -137,52 +101,5 @@ describe('the sweep predicate — external rows are non-fault, untagged warn row
     expect(isNonFaultLogRow({ context: { source: 'coding-agent' } })).toBe(false);
     expect(isNonFaultLogRow({ context: undefined })).toBe(false);
     expect(isNonFaultLogRow({ context: { logClass: 'unhandled' } })).toBe(false);
-  });
-});
-// ── FAMILY 281d04c2 / member 53f7a5dc (2026-11-09) ───────────────────────────
-/**
- * `decision-gate[turn_plan]: no backend answered in <n>ms — llm-exampleorg … timeout`
- * recurred across 3 distinct hours (8 rows / 24 h at filing). VERDICT: REAL
- * INTERNAL FAULT — DELIBERATELY NOT DEMOTED.
- *
- * The live rows name the cause themselves: every timed-out leg carries
- * `[loop stall: N ms late, loop 100% busy]` and the row ends
- * "deadline exhausted before the next leg (cause: event-loop stall in this
- * process)". That is this process saturating its own event loop until the
- * decision legs blow their deadlines — a genuine degradation of the harness's
- * own judgment path, not a designed outcome and not a dependency we don't
- * control. Silencing it would blind the fleet to a real self-inflicted stall.
- *
- * The alarm path is already correct and independent: the same row lands on
- * loop_metrics `decision_gate_backend_down` and infra-watch raises
- * [INFRA ALERT — decision backend down] from it (4d476b9a exempts ONLY
- * stall-CONFIRMED rows from the backend-down streak — the exemption is about
- * not mislabelling a stall as a dead backend, not about hiding the stall).
- */
-describe('281d04c2 / 53f7a5dc — the decision-gate all-failed row stays a sweep-visible FAULT', () => {
-  it('the emit call is still an UNTAGGED logger.warn (never logExternal/logHandled)', () => {
-    const src = read('./decision-gate.ts');
-    const at = src.indexOf(']: no backend answered in ${ms}ms — ');
-    expect(at).toBeGreaterThan(0);
-    const line = src.slice(src.lastIndexOf('logger.', at), at);
-    expect(line).toContain('logger.warn(`decision-gate[');
-    // A demotion here would be the defect, not the fix.
-    expect(src).not.toContain('logExternal(`decision-gate[');
-    expect(src).not.toContain('logHandled(`decision-gate[');
-  });
-
-  it('the fingerprint vocabulary the sweep keys on is unchanged', () => {
-    const src = read('./decision-gate.ts');
-    expect(src).toContain('no backend answered in ${ms}ms — ${errors.join(\' | \')}');
-    expect(src).toContain('(cause: ${allFailedCauseText(attribution.cause)})');
-  });
-
-  it('the STALL evidence is preserved on the row — it is what makes this a true positive', () => {
-    // The row carries the per-leg timing + loop-busy attribution, so a future
-    // reader can tell "provider down" from "we stalled", and the detector's
-    // recall is not blunted by a coarser message.
-    const src = read('./decision-gate.ts');
-    expect(src).toContain('stall: { cause: attribution.cause, retried: attribution.stallRetried');
-    expect(src).toContain('loopBusyMs: attribution.loopBusyMs');
   });
 });

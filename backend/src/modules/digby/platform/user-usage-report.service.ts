@@ -52,9 +52,11 @@ async function readBillingAccountSummary(_userId: string): Promise<any> {
   return null;
 }
 const dailySpendCapUsd = (): number | null => null;
-import { DECISION_SPEND_PROFILE, decisionCallUsd, decisionPriceFor } from './decision-gate-pricing';
 import { bareToSpecMap, canonicalSpendModelKey } from './spend-model-keys';
 import { PRICES, turnCostUsd } from '../coding/cost';
+
+/** Historical `loop_metrics.meta.profile` value for retired decision-gate rows (kept for 30d rolling history). */
+const LEGACY_DECISION_SPEND_PROFILE = 'decision';
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -656,7 +658,7 @@ export function buildUserUsageReport(input: BuildUsageReportInput): UserUsageRep
       if (trig === 'interactive') acc.interactiveRuns += cnt;
       else if (trig === 'scheduled') acc.scheduledRuns += cnt;
       else acc.automatedRuns += cnt;
-      if (prof === DECISION_SPEND_PROFILE) {
+      if (prof === LEGACY_DECISION_SPEND_PROFILE) {
         harnessOverhead.decisionCalls += cnt;
         harnessOverhead.decisionUsd += v;
       } else if (prof === 'reflection_council') {
@@ -669,13 +671,13 @@ export function buildUserUsageReport(input: BuildUsageReportInput): UserUsageRep
       totalTokensIn += v;
       totalTokensCached += cached;
       trigAcc.tokensTotal += v;
-      if (prof === DECISION_SPEND_PROFILE) harnessOverhead.decisionTokens += v;
+      if (prof === LEGACY_DECISION_SPEND_PROFILE) harnessOverhead.decisionTokens += v;
       else if (prof === 'reflection_council') harnessOverhead.reflectionTokens += v;
     } else if (r.kind === 'run_tokens_out') {
       acc.tokensOut += v;
       totalTokensOut += v;
       trigAcc.tokensTotal += v;
-      if (prof === DECISION_SPEND_PROFILE) harnessOverhead.decisionTokens += v;
+      if (prof === LEGACY_DECISION_SPEND_PROFILE) harnessOverhead.decisionTokens += v;
       else if (prof === 'reflection_council') harnessOverhead.reflectionTokens += v;
     }
   }
@@ -1012,7 +1014,7 @@ export function buildUserUsageReport(input: BuildUsageReportInput): UserUsageRep
     const mMap = new Map<string, { model: string; profile: 'main' | 'decision'; inTok: number; cachedTok: number; outTok: number; inCnt: number; outCnt: number; estimated: boolean }>();
     for (const r of input.modelRows ?? []) {
       const recorded = String(r.model || 'unknown').trim() || 'unknown';
-      const isDecision = r.profile === DECISION_SPEND_PROFILE;
+      const isDecision = r.profile === LEGACY_DECISION_SPEND_PROFILE;
       const canonical = isDecision ? recorded : canonicalSpendModelKey(recorded, bareMap);
       const key = `${isDecision ? 'decision' : 'main'}:${canonical}`;
       let acc = mMap.get(key);
@@ -1036,10 +1038,11 @@ export function buildUserUsageReport(input: BuildUsageReportInput): UserUsageRep
     byModel = [...mMap.values()]
       .map((m) => {
         const reg = m.model.includes(':') ? (regPrices.get(m.model) ?? null) : undefined;
-        const usd =
-          m.profile === 'decision'
-            ? decisionCallUsd(decisionPriceFor(m.model, { registryPrice: reg ?? null }), m.inTok, m.outTok)
-            : turnCostUsd(m.model, { promptTokens: m.inTok, completionTokens: m.outTok, cachedTokens: m.cachedTok, estimated: m.estimated }, reg);
+        const usd = turnCostUsd(
+          m.model,
+          { promptTokens: m.inTok, completionTokens: m.outTok, cachedTokens: m.cachedTok, estimated: m.estimated },
+          reg,
+        );
         const tokTotal = Math.round(m.inTok + m.outTok);
         const tIn = Math.round(m.inTok);
         const tCached = Math.round(m.cachedTok);
@@ -1240,7 +1243,7 @@ export async function getUserUsageReport(
   );
   const modelSql = isAdmin
     ? loopMetricsUnionSql(
-        `t.model, t.kind, CASE WHEN t.profile = '${DECISION_SPEND_PROFILE}' THEN '${DECISION_SPEND_PROFILE}' ELSE NULL END AS profile, COUNT(*)::int AS cnt, SUM(t.val)::float AS v, SUM(t.cached_val)::float AS cached, BOOL_OR(t.estimated) AS estimated`,
+        `t.model, t.kind, CASE WHEN t.profile = '${LEGACY_DECISION_SPEND_PROFILE}' THEN '${LEGACY_DECISION_SPEND_PROFILE}' ELSE NULL END AS profile, COUNT(*)::int AS cnt, SUM(t.val)::float AS v, SUM(t.cached_val)::float AS cached, BOOL_OR(t.estimated) AS estimated`,
         `1, 2, 3`,
         null,
       )
@@ -1443,7 +1446,7 @@ export async function getUserUsageReport(
     const customSpecs = new Set<string>();
     for (const r of modelRows) {
       const recorded = String(r.model || '');
-      const canonical = r.profile === DECISION_SPEND_PROFILE ? recorded : canonicalSpendModelKey(recorded, bareToSpec);
+      const canonical = r.profile === LEGACY_DECISION_SPEND_PROFILE ? recorded : canonicalSpendModelKey(recorded, bareToSpec);
       if (canonical.includes(':')) customSpecs.add(canonical);
     }
     if (customSpecs.size > 0) {

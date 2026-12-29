@@ -13,7 +13,7 @@ import {
   fitColleagueDeadline, fittedDispatchCeiling, runBoundedColleague, COUNCIL_DISPATCH_CEILING_MS, COUNCIL_FINAL_TURN_GRACE_MS,
   researchRungColleagueFitDisabled, type CouncilTimer,
 } from './council-dispatch';
-import { researchRungDeadlineMs } from './compute-policy-wiring';
+import { researchRungDeadlineMs } from './depth-wiring';
 
 describe('fitColleagueDeadline / fittedDispatchCeiling', () => {
   const RUNG_BUDGET = { maxBackgroundMs: 15 * 60_000 };

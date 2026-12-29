@@ -38,7 +38,7 @@ import { dispatchOnlyTurnTools } from './dispatch-turn';
 import { sovereignStrictMode } from '../platform/sovereign-strict';
 import { bindTelemetryRunSession, bindTracePrivacy, chatRunTelemetryIdDisabled, currentTelemetryRunId, currentTraceScope, runWithTelemetryRun } from '../../../utils/run-telemetry-context';
 import { traceRun } from '../../../utils/telemetry/telemetry';
-import { unbackedDispatchClaimIds, inventedReceiptIds, unbackedClaimNotice, unbackedFreshnessClaim, unbackedFreshnessNotice, unbackedFreshnessRetryDisabled, unbackedActionClaims, unbackedActionNotice, unbackedActionRetryDisabled, filterHonestReferences, residualUnbackedClaims, rewriteUnbackedClaims, unbackedClaimRewriteDisabled, noActionToolNote, noActionToolNoteDisabled, stripNoActionToolNote, actedSinceTurn, NO_ACTION_TOOL_NOTE, unbackedMachineWakeDisabled, toolNounCitedIds, inventedToolNounIds, unbackedCredentialClaims, citedOwnReceiptIds, groundFollowThroughCitations, followThroughIdGroundingDisabled, inventedReceiptSpans, receiptTripleGroundingDisabled, receiptTripleEnforceDisabled, receiptToolMismatches, tripleAggregateLogLevel, artifactAttributionMismatches } from './unbacked-claim';
+import { unbackedDispatchClaimIds, inventedReceiptIds, unbackedClaimNotice, unbackedFreshnessClaim, unbackedFreshnessNotice, unbackedFreshnessRetryDisabled, unbackedActionClaims, unbackedActionNotice, unbackedActionRetryDisabled, filterHonestReferences, residualUnbackedClaims, rewriteUnbackedClaims, unbackedClaimRewriteDisabled, noActionToolNote, noActionToolNoteDisabled, stripNoActionToolNote, actedSinceTurn, NO_ACTION_TOOL_NOTE, unbackedMachineWakeDisabled, toolNounCitedIds, inventedToolNounIds, unbackedCredentialClaims, citedOwnReceiptIds, groundFollowThroughCitations, followThroughIdGroundingDisabled, inventedReceiptSpans, receiptTripleGroundingDisabled, receiptToolMismatches, tripleAggregateLogLevel, artifactAttributionMismatches } from './unbacked-claim';
 // BRIEFING-UNVERIFIED-FILTER (supervisor SOTA round 3, 2026-10-20): the action-class footnote + owner-briefing
 // filter for the claims the integrity check could not verify on a supervisor machine wake (pure leaf).
 import { actionClassAnnotateDisabled, briefingUnverifiedFilterDisabled, collectUnverifiedClaims, placeUnverifiedFootnote, renderUnverifiedClaimsFootnote, runMadeNoToolCall, stripUnverifiedFootnote, zeroToolDispatchQuotes, type UnverifiedClaim } from '../platform/unverified-claims';
@@ -58,7 +58,7 @@ import { futureClockReplaceEnabled } from '../platform/future-clock-policy';
 // not built): on-screen input claims vs the run's computer_task results — observe-only (a counts-only row) unless
 // COMPUTER_TASK_CLAIM_ANNOTATE_ENABLED=1.
 import { checkComputerTaskClaims, computerTaskClaimAnnotateEnabled, computerTaskClaimCheckDisabled, computerTaskClaimMetricMeta, computerTaskClaimRowWorthy, computerTaskCallsInputFree, renderComputerTaskClaimAnnotation, COMPUTER_TASK_CLAIM_METRIC, COMPUTER_TASK_CLAIM_SEAM, COMPUTER_TASK_CLAIM_STRIKE } from './computer-task-claims';
-import { detectStruckNoteRepeat, explicitNoopPredicate, loadPriorAssistantNote, priorNoteStruckBlockDisabled, renderPriorNoteStruckBlock, renderRepeatAnnotation, renderRepeatRejectBackNotice, repeatLineageStamp, repeatRejectBackSkip, repeatTargetOf, struckNoteRepeatDisabled, withoutNoMentionSentence, REPEAT_LINEAGE_META_KEY, STRUCK_NOTE_REPEAT_METRIC, type PriorNote, type RepeatAnnotatedOutcome, type RepeatLineageStamp, type RepeatSkip } from './struck-note-repeat';
+import { detectStruckNoteRepeat, explicitNoopPredicate, loadPriorAssistantNote, renderPriorNoteStruckBlock, renderRepeatAnnotation, renderRepeatRejectBackNotice, repeatLineageStamp, repeatRejectBackSkip, repeatTargetOf, struckNoteRepeatDisabled, withoutNoMentionSentence, REPEAT_LINEAGE_META_KEY, STRUCK_NOTE_REPEAT_METRIC, type PriorNote, type RepeatAnnotatedOutcome, type RepeatLineageStamp, type RepeatSkip } from './struck-note-repeat';
 import { findUnbackedWebFailureClaim } from './phantom-tool-claim';
 import { ownerStateReadRetryDisabled, stripUnreadStateNote, unreadStateClaimProse, unreadStateNoteText, unreadStateNotice, withUnreadStateNoteParts, UNREAD_STATE_NOTE } from './unread-state-note';
 import { scrubDeliveredRowContent, stripAnswerScaffolding } from './answer-scaffolding';
@@ -106,9 +106,9 @@ import { applyHarnessReceipts, harnessReceiptsMeta, harnessReceiptsView, stripMo
 // chat-agent-run-args.ts and chat-queue-drain.ts. This file keeps the turn (runChatAgentTurn) and the detached-run
 // launcher (startDetachedChatRun) and stays the public entry: everything it exported is re-exported here.
 import {
-  titlePinGuard, isBenchAccountUser, inlineVerdictMeta, COMPUTE_POLICY_PURPOSE, MACHINE_WAKE_EMPTY_NOTE,
+  titlePinGuard, isBenchAccountUser, inlineVerdictMeta, MACHINE_WAKE_EMPTY_NOTE,
   READ_ONLY_TOOL_RE, ORCHESTRATOR_MODEL, VISION_ORCHESTRATOR_MODEL, CROSS_CHECKERS, countPlatformToolCalls,
-  platformToolNamesCalled, CROSS_CHECK_SIMPLE_WAIT_MS, CROSS_CHECK_SIMPLE_CARD_GRACE_MS, DRAFTS_AGREE_ACT_P,
+  platformToolNamesCalled, CROSS_CHECK_SIMPLE_WAIT_MS, CROSS_CHECK_SIMPLE_CARD_GRACE_MS,
   GUEST_TITLE_COMPLETE_WAIT_MS, reconcileWithCrossCheck, SEAT_LABELS, SEAT_CARD_KEYS, SEAT_MODEL_LABELS,
   summarizeToolEvidence, isGuardChromeText, countHumanVisibleMessages, slimChatModelCards,
   unverifiedActEvidenceProbe,
@@ -116,7 +116,7 @@ import {
 import type { CouncilSeat } from './chat-turn-helpers';
 export {
   MACHINE_WAKE_EMPTY_NOTE, READ_ONLY_TOOL_RE, countPlatformToolCalls, platformToolNamesCalled,
-  DRAFTS_AGREE_ACT_P, GUEST_TITLE_COMPLETE_WAIT_MS, SEAT_LABELS, SEAT_CARD_KEYS, SEAT_MODEL_LABELS,
+  GUEST_TITLE_COMPLETE_WAIT_MS, SEAT_LABELS, SEAT_CARD_KEYS, SEAT_MODEL_LABELS,
   toolResultPhrase, summarizeToolEvidence, slimChatModelCards, unverifiedActEvidenceProbe,
 } from './chat-turn-helpers';
 import {
@@ -198,7 +198,7 @@ import { machineWakePreamble, OWNER_DIGEST_KIND } from './machine-wake';
 // audit 2026-10-08 W6-1: the continuity slice of a supervisor machine wake (pure leaf).
 import { selectWakeContinuityHistory, wakeLedgerDiffActive } from '../platform/wake-material-rule';
 import {
-  OWNER_TURN_READ_BOUND_MS, OWNER_TURN_READ_CEILING_MS, ownerHistoryV2Disabled, ownerLedgerDiffDisabled, ownerThreadEntriesFromRows,
+  OWNER_TURN_READ_BOUND_MS, OWNER_TURN_READ_CEILING_MS, ownerLedgerDiffDisabled, ownerThreadEntriesFromRows,
   ownerTurnReadFailOpen, pendingConfirmationNoteFrom, renderOwnerThreadBlock, selectOwnerTurnHistory, startOwnerTurnRead,
   type OwnerTurnRead, type OwnerTurnRow,
 } from '../platform/owner-turn-history';
@@ -207,14 +207,12 @@ import { isOwnerDispatchRun } from '../platform/agent-send-header';
 // of 1757b07d): the same leaf the fleet read path uses, so one authority
 // decides "is this agent send my child reporting back?" on both sides.
 import { isChildSessionRelaySend } from '../platform/child-session-relay';
-import { humanTurnEffort, humanTurnProviderExtra, effortProviderExtra, leadEffortArm, resolveLowStakesEffortCap } from './human-turn-effort';
+import { resolveEffortTier, type EffortTier } from '../coding/effort-policy';
 import { evaluateQuickLaneEscalation, hasReplayUnsafeToolCall, resolveQuickEscalationTarget } from './quick-lane-escalation';
 import { buildIntentSteering } from './intent-steering';
 import { buildPlainToolFailureMeta, buildTurnToolSummary } from './tool-telemetry';
 import { isAnySupervisorChat } from '../platform/supervision-scope';
 import { readMachineCaps } from './machine-caps';
-// N9 (2026-09-25): type-only — the machine-wake effort gate itself is a dynamic import (decision-gate's static graph reaches config/env).
-import type { WakeEffortGate } from '../platform/wake-effort';
 import { renderResumeBriefNote } from './deploy-resume-brief';
 import { quickLaneBrief } from './quick-lane-note';
 // Self-host setup hardening (2026-10-20): the Quick lane brief must not order a search on an instance with none.
@@ -243,9 +241,6 @@ import { getSupervisorState, formatStateForWake, appendDirective, closeAskOnRepl
 import { loadKpisForSupervisorChat } from '../platform/kpi-register.service';
 import { kpiReplyFooter } from '../platform/kpi-of-record';
 import { runBoundedColleague, fitColleagueDeadline, fittedDispatchCeiling, researchRungColleagueFitDisabled, councilPresetColleagueFitDisabled, COUNCIL_DISPATCH_CEILING_MS, researchNoWallClock, isLateCouncilFinding, councilDispatchStallMs, councilReasoningOnlyMs, councilLateStragglerWaitMs, createSeatProgress, noteSeatProgress, seatIdleMs, COUNCIL_TOOL_IN_FLIGHT_GRACE_MS, type CouncilProgressEvent } from './council-dispatch';
-import { decideTurnPlan, turnPlanDisabled, turnPlanMetadata, turnPlanCanaryIncludes, TURN_PLAN_PRIOR_TURNS, TURN_PLAN_TIMEOUT_MS, TURN_PLAN_PURPOSE, type TurnPlan } from '../platform/turn-plan';
-import { turnPlanFromMetadata, turnPlanSupervisorSkipDisabled, ranRosterOf, TURN_PLAN_HYGIENE_KIND } from './turn-plan-labels';
-import { skipRetiredHumanAsk } from '../platform/human-turn-retirement';
 import { QUICK_SEAT_ROLE, LEAD_BUILTIN_FALLBACK_ORDER } from '../coding/helper-seat';
 import { armLateCouncilAddendum } from './council-late-addendum';
 import { buildBoardDigestBlock, buildLaneBoardBlock } from '../platform/board-digest.service';
@@ -260,43 +255,23 @@ import { routeMessageHeuristic, detectCodeIntent } from '../platform/auto-router
 // proactive-offer and follow-up-chip blocks every orchestrator doctrine carries,
 // plus the action-chip counter for the 'chat_platform_usage' metric. PURE LEAF.
 import { countActionChips } from './capability-doctrine';
-import { followupBackstopDisabled, generateBackstopFollowUps, type FollowUpRichContext } from './followups-backstop';
-// WI-C (2026-09-25): type-only — the outcome label itself is a dynamic import at finalize.
-import { decide, decisionMode, type DecideResult, type DecisionStash, type DecisionMode } from '../platform/decision-gate';
-// N4 (2026-09-25): the Level 2 checker-site router — purpose checker_route
-// asked beside the isSimpleQuestion regex (shadow), labelled from the turn's facts.
+import { generateBackstopFollowUps, type FollowUpRichContext } from './followups-backstop';
+// Depth UX & answer-first harness wiring (pure, decision-free leaf).
 import {
-  buildCheckerRouteRequest, checkerRouteDisabled, checkerRouteVerdict, recordCheckerRouteOutcome,
-  CHECKER_ROUTE_PURPOSE, CHECKER_ROUTE_TIMEOUT_MS, type CheckerRunFacts,
-} from './checker-route-gate';
-// Compute policy (2026-09-26, docs/DEPTH_UX_SOTA_2026-09-26.md §4/§5 — branch
-// cp/harness): the per-turn DepthPlan (preset / gate / escalation), the
-// answer-first injector rule, drafts_agree + revision_material at the reconcile,
-// the check_state pill events, the Dig-deeper chip and the DepthBudget hook.
-// The gate module (platform/compute-policy-gate) is Module A's; every call here
-// fails open to the preset plan.
-import {
-  decideComputePlan, decideDraftsAgree, decideRevisionMaterial, presetPlan, normalizeDepthPreset, stakesWaitMs,
-  computePolicyTimeoutMs, computePolicyDisabled, recordComputePolicyTelemetry, draftsAgreeThreshold,
-  type DepthPlan, type RevisionMaterialVerdict, type ComputeSegment,
-} from '../platform/compute-policy-gate';
+  presetPlan, normalizeDepthPreset, stakesWaitMs, recordComputePolicyTelemetry, evaluateRevisionMaterial,
+  injectorWaitMs, blockingCheckerGateMs, finalizeDraftWaitMs,
+  shouldSpawnChecker, keyedProgress, depthChipFor, answerFirstDisabled, digDeeperDisabled, nextRungForPlan, depthMetadataFor, escalationPlan,
+  escalationUserNote, parallelCrossCheckNote,
+  researchRungDeadlineMs, DEEPER_FINDINGS_KIND, DEEPER_FINDINGS_TITLE,
+  machinePresetPlan, stampEscalation, type CheckStatePayload, type DepthChip, computePolicyEnforcementStamp,
+  withoutSupervisorChecker, checkerSameModelAsLead, isTrivialAnswer,
+  type DepthPlan, type RevisionMaterialVerdict, type ComputeSegment, type DepthTurnFacts,
+} from './depth-wiring';
 import { depthBudgetFor, backgroundBoundMs, depthBudgetBackgroundBoundDisabled, type DepthBudget } from '../platform/depth-budget';
 // Supervisor OFF switch (owner 2026-09-26): the plain-chat machine-run backstop
 // — agent messages / webhooks / queue drains into a switched-off supervisor
 // chat start no run (the message stays queued; a human turn is never refused).
 import { supervisorWakeSkipById } from '../platform/supervisor-switch';
-import {
-  answerFirstDisabled, digDeeperDisabled, injectorWaitMs, blockingCheckerGateMs, finalizeDraftWaitMs,
-  shouldSpawnChecker, keyedProgress, depthChipFor, nextRungForPlan, depthMetadataFor, escalationPlan,
-  escalationUserNote, parallelCrossCheckNote, PLAN_LABEL_ATTACH_MS, researchRungBudgetDisabled,
-  researchRungDeadlineMs, DEEPER_FINDINGS_KIND, DEEPER_FINDINGS_TITLE, computePolicyMachineDisabled,
-  machinePresetPlan, applyMachineRails, machineGateSpawnsChecker, computePolicyMachineActEnabled,
-  shadowMachineAct, stampEscalation, type CheckStatePayload, type DepthChip, computePolicyEnforcementStamp,
-  supervisorCheckerSkipDisabled, withoutSupervisorChecker, checkerSameModelAsLead, checkerSameModelGuardDisabled,
-  isTrivialAnswer,
-} from './compute-policy-wiring';
-import { labelDraftsAgree, labelComputePolicyFacts, draftsAgreeLabelMaterial, draftsAgreeMeta, type ComputePolicyTurnFacts } from './compute-policy-labels';
-import { pickAvoidingFamily, checkerFamilyGuardDisabled } from '../platform/model-pick';
 import { actingSpec, resolveRolePicks, resolveRolePicksBounded, type RolePickRequest, type RolePickResult } from '../platform/role-pick';
 import { quickWebCapDecision, rolePickDecision } from '../platform/roster-policy';
 import { quickWebToolCaps, webToolClassOf, type WebToolCaps } from '../coding/web-tool-cap';
@@ -304,7 +279,7 @@ import { modelFamily } from '../model-endpoints/model-catalog';
 // Dynamic roster phase 4 (roster 2026-10-06 Team D): the persisted SESSION ROSTER (D-1), the lead's call_in tool (D-2)
 // and the per-answer team note (D-3). Pure leaves + fail-open I/O — off / error restores today's turn.
 import {
-  readSessionRosterForTurn, saveSessionRosterTurn, guardPriorLane, applyStickyLead, stickyLeadDisabled, ranLaneOf,
+  readSessionRosterForTurn, saveSessionRosterTurn, ranLaneOf,
   newRosterTrace, rosterDepthRecord, sessionRosterMetricMeta, type RosterRead,
 } from './session-roster';
 import {
@@ -325,14 +300,9 @@ import { teamNoteFor, teamNoteDisabled } from './team-note';
 function stripModelContextBlock(text: string): string {
   return String(text || '').replace(/\[YOUR MODEL CONTEXT[^\]]*\][\s\S]*?\[\/YOUR MODEL CONTEXT\]\s*/gi, '').trim();
 }
-// Roster 2026-10-06 (Team A): the turn plan decides DEPTH — the checker by lane (A-2), the lane fail-open (A-4); the
-// research route itself runs at the controller (A-3) and hands its answered plan in as args.turnPlanPrefetched.
 import { answerGroundingFromParts } from '../memory/answer-grounding';
 import { imessageDraftSkipReason, toolNamesCalled } from '../imessage/draft-skip';
-import { laneDepthFor, applyLaneDepth, laneCheckerModelFor, laneDepthRowMeta, laneCheckerFollowUpDisabled, LANE_DEPTH_METRIC, ttftLaneStamp, standardLaneThinkingBudget, type LaneDepthAccess, type LaneDepthRunDecision } from '../platform/lane-depth';
-// 2026-10-20: the A-2 checker drop's follow-up hysteresis (the Quick guard's session rule) — see prefetchedSessionLane.
-import { QUICK_LANE_FOLLOW_UP_CEILING } from '../platform/quick-lane-guards';
-import type { Lane } from '../platform/turn-plan';
+import { ttftLaneStamp, standardLaneThinkingBudget } from '../platform/lane-depth';
 // Web tools whose calls count as grounding for the 'chat_search_usage' loop
 // metric and the answer card's webSearchUsed flag.
 const WEB_GROUNDING_TOOLS = new Set(['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe']);
@@ -1557,26 +1527,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   if (args.routing) send('routing', args.routing);
   send('progress', { message: STATUS.orienting, stage: 'context' });
 
-  // ── Dynamic roster: the TURN PLAN (phase 2, 2026-10-03 — owner chose option B,
-  // docs/DYNAMIC_ROSTER_PLAN_2026-10-03.md). ONE batched turn_plan ask per human
-  // turn — lane (quick / standard / checked / research, asked in both option
-  // orders) + stakes / live-web / contested / multi-step / breadth — fired NOW so
-  // it runs alongside the context load. SHADOW: never awaited on the answer path;
-  // the plan rides metadata.depth.turnPlan for the labels. ACT: only a confident
-  // QUICK lane changes the run (below, at the plan point). Never a machine turn
-  // or a Dig-deeper rung. TURN_PLAN_DISABLED=1 = no ask.
-  // roster 2026-10-06 B-1 (label hygiene): NEVER on a supervisor-class chat — the plan
-  // never acts there (turnPlanMayAct below), and its window-close "held" labels were
-  // 59 % of the readiness sample. The chat's supervisor flags are read IN PARALLEL with
-  // the prior-turn reads (off the answer path); a skip writes one turn_plan_hygiene row.
-  // TURN_PLAN_SUPERVISOR_SKIP_DISABLED=1 asks again, as segment 'supervisor' (the
-  // readiness ruler's never-READY partition) with the record stamped supervisor:true.
-  const turnPlanFiredAt = Date.now();
   // ── Session roster (roster 2026-10-06 D-1, chat-agent/session-roster.ts): the chat's persisted roster is read ONCE,
-  // bounded (ROSTER_READ_TIMEOUT_MS), beside the turn plan. When it ACTS for the sender (store mode act, or a canary
-  // user) the Quick guard's priorLane is the roster's session lane (hysteresis) and the model pick keeps the session's
-  // lead within a margin; in shadow it is only recorded. Human turns on a chat row only; never throws.
-  // SESSION_ROSTER_DISABLED=1 = no read, no write.
+  // bounded (ROSTER_READ_TIMEOUT_MS). Human turns on a chat row only; never throws.
   const rosterTrace = newRosterTrace();
   const sessionRosterRead: Promise<RosterRead | null> = !machineTriggeredArgs && !args.escalation && chatId && userId
     ? readSessionRosterForTurn(chatId, userId).then((r) => (rosterTrace.read = r)).catch(() => null)
@@ -1600,69 +1552,6 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         recoveryForMessageId: effectiveExcludeMessageId ?? null,
       })
     : Promise.resolve(null);
-  // Roster 2026-10-06 A-3: a plan the controller already asked (research routing) is reused — one ask per turn.
-  const turnPlanPromise: Promise<TurnPlan | null> | null = (!machineTriggeredArgs && !args.escalation && !turnPlanDisabled())
-    ? args.turnPlanPrefetched ? Promise.resolve(args.turnPlanPrefetched) : (async (): Promise<TurnPlan | null> => {
-      const priorUserWhere = { chatId: chatId!, role: 'user' as const, ...(effectiveExcludeMessageId ? { id: { not: effectiveExcludeMessageId } } : {}) };
-      const [priorRows, lastAnswer, turnIndex, chatFlags] = chatId
-        ? await Promise.all([
-          prisma.crossModelMessage.findMany({ where: priorUserWhere, orderBy: { createdAt: 'desc' }, take: TURN_PLAN_PRIOR_TURNS, select: { content: true } }).catch(() => [] as Array<{ content: string }>),
-          prisma.crossModelMessage.findFirst({ where: { chatId, role: 'assistant' }, orderBy: { createdAt: 'desc' }, select: { metadata: true } }).catch(() => null),
-          prisma.crossModelMessage.count({ where: priorUserWhere }).catch(() => 0),
-          supervisorRowPromise,
-        ])
-        : [[] as Array<{ content: string }>, null, 0, null] as const;
-      const supervisorChat = chatFlags?.isSupervisor === true || chatFlags?.isProjectSupervisor === true;
-      if (supervisorChat && !turnPlanSupervisorSkipDisabled()) {
-        recordLoopMetric({ kind: TURN_PLAN_HYGIENE_KIND, sessionId: chatId ?? undefined, meta: { event: 'supervisor_skip', fleet: chatFlags?.isSupervisor === true } });
-        return null;
-      }
-      // Ghost mode (owner 2026-10-22): the turn plan is a CLOUD decision call
-      // carrying the message text — a ghost chat never sends its content to the
-      // decision backend (privacy: the whole posture is "this content only
-      // reaches the designated self-hosted endpoint"). Same hygiene-row shape.
-      // integ/ghost-composer review fix: a chatId-less GHOST send (a guest, or
-      // the signed-in createChat-failure fallback — args.ghost, no row to read)
-      // skips it too — the row read never saw those. This per-send arm is
-      // inert under CHAT_GHOST_MODE_DISABLED=1, like the run's own ghostRun.
-      if (chatFlags?.ghostMode === true || (!chatId && args.ghost === true && !ghostModeDisabled())) {
-        recordLoopMetric({ kind: TURN_PLAN_HYGIENE_KIND, sessionId: chatId ?? undefined, meta: { event: 'ghost_skip' } });
-        return null;
-      }
-      const priorLane = turnPlanFromMetadata(lastAnswer?.metadata)?.lane ?? null;
-      // roster 2026-10-06 D-1: the Quick guard reads the SESSION lane when the roster acts (the ask's state keeps the
-      // last answer's own lane — the decision's inputs stay comparable with its calibration).
-      const guard = guardPriorLane(await sessionRosterRead, priorLane);
-      rosterTrace.legacyPriorLane = priorLane;
-      rosterTrace.priorLaneRead = guard.lane;
-      rosterTrace.source = guard.source;
-      const images = args.userImages?.length ?? 0;
-      const documents = Math.max(0, (args.attachmentMeta?.length ?? 0) - images) + (args.documentText ? 1 : 0);
-      return decideTurnPlan(
-        { message, priorUserTurns: [...priorRows].reverse().map(r => String(r.content ?? '')), images, documents, priorLane, turnIndex, ...(chatId ? { chatId } : {}), sessionId: chatId ?? undefined, segment: supervisorChat ? 'supervisor' : userId ? (args.channel === 'telegram' ? 'telegram' : 'user') : 'guest', userId: userId ?? null },
-        { messageChars: String(message ?? '').length, images, documents, mode: String(mode), escalation: false, supervisor: supervisorChat, machine: false, requestedMode: String(mode), codeIntent: !!detectCodeIntent(String(message ?? '')), priorLane: guard.lane },
-      );
-    })().catch(() => null)
-    : null;
-  // 2026-10-20 (lane depth A-2 follow-up hysteresis): the session lane the checker drop reads is the SAME lane the
-  // Quick guard read — rosterTrace.priorLaneRead, set by the in-run ask above. A plan the controller PREFETCHED (the
-  // research route, A-3) skipped that read, so the last answer's lane is read here, beside the context load (one
-  // indexed query), through the same guardPriorLane. Recorded apart from rosterTrace (which reports what the Quick
-  // guard read). LANE_CHECKER_FOLLOW_UP_DISABLED=1 ⇒ no read (the checker drop then ignores the session anyway).
-  let prefetchedSessionLane: Lane | null = null;
-  const prefetchedSessionLaneRead: Promise<void> | null = args.turnPlanPrefetched && turnPlanPromise && chatId && !laneCheckerFollowUpDisabled()
-    ? (async () => {
-      const lastAnswer = await prisma.crossModelMessage.findFirst({ where: { chatId, role: 'assistant' }, orderBy: { createdAt: 'desc' }, select: { metadata: true } }).catch(() => null);
-      prefetchedSessionLane = guardPriorLane(await sessionRosterRead, turnPlanFromMetadata(lastAnswer?.metadata)?.lane ?? null).lane;
-    })().catch(() => undefined)
-    : null;
-  const laneSessionLane = (): Lane | null => rosterTrace.priorLaneRead ?? prefetchedSessionLane;
-  // The lane the applied lane decision actually read (the finalize row reports THAT one, not a later read).
-  let lanePriorUsed: Lane | null = null;
-  // build 2026-10-08 A2b (coding/tool-diet.ts): a NON-blocking view of the plan for the lane-aware starting tool
-  // set — the agent reads it at run start and again at run end; nothing waits on it here.
-  let turnPlanSettled: TurnPlan | null = null;
-  void turnPlanPromise?.then((p) => { turnPlanSettled = p; });
 
   // ── Shared chat context (bit-identical with the legacy pipeline) ────────────
   // MUST run BEFORE the user message persists: persisting first put the current
@@ -1809,7 +1698,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // the owner-turn block below (the reasoning lives there).
   const ownerTypedSupervisorTurn = isSupervisorChat && !!chatId && !!userId && !args.machineWake
     && (!args.messageOrigin || args.messageOrigin === 'user');
-  const ownerHistoryV2On = ownerTypedSupervisorTurn && !ownerHistoryV2Disabled();
+  const ownerHistoryV2On = ownerTypedSupervisorTurn;
   const ownerLedgerDiffOn = ownerTypedSupervisorTurn && !ownerLedgerDiffDisabled();
   const ownerRowsRead: OwnerTurnRead<{ history: OwnerTurnRow[]; thread: OwnerTurnRow[] }> | null = ownerHistoryV2On && chatId
     ? startOwnerTurnRead(import('../platform/owner-turn-history.loader')
@@ -1842,29 +1731,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     ghostEndpoint.spec ? Promise.resolve('') : resolveRoleFallbackForRun('triple_checker'),
   ]);
   roleSeatsPromise.catch(() => undefined);
-  // Wave 10C: overlap seatUnservableReason(seatOrchestrator), turnPlanCanaryIncludes,
-  // and laneDepthFor with buildChatQueryContext so pre-model checks never sit serially
-  // on the TTFT critical path after context hydration.
+  // Wave 10C: overlap seatUnservableReason(seatOrchestrator) with buildChatQueryContext
+  // so pre-model checks never sit serially on the TTFT critical path after context hydration.
   const runIsMachineTriggered = args.machineWake === true || machineOriginRun(args);
   const ghostSingleModel = ghostRun && !!ghostEndpoint.spec;
   const ghostPinned = ghostSingleModel;
   const isCouncilMode = !ghostSingleModel && (mode === 'deep_research' || mode === 'deep_research_all');
-  const laneTurn = !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !args.escalation;
-  const laneAccessPromise: Promise<LaneDepthAccess | null> = laneTurn
-    ? laneDepthFor(userId ?? null).catch(() => null)
-    : Promise.resolve(null);
-  const turnPlanCanaryPromise: Promise<boolean> = (
-    !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !isCouncilMode && !args.escalation && !ghostPinned
-    && decisionMode(TURN_PLAN_PURPOSE) !== 'act'
-  )
-    ? assistantLeadModelPromise
-      .then((picked) => {
-        const row = picked?.model && supervisorRow ? { ...supervisorRow, leadModel: picked.model } : supervisorRow;
-        if (chatLeadOverrideForRun(row)) return false;
-        return turnPlanCanaryIncludes(userId ?? null).catch(() => false);
-      })
-      .catch(() => false)
-    : Promise.resolve(false);
   const orchestratorSeatProblemPromise: Promise<{ ok: true; problem: string | null } | { ok: false; err: unknown }> = Promise.all([
     roleSeatsPromise,
     assistantLeadModelPromise,
@@ -2111,10 +1983,10 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // surface and the block's wording); a plain chat's machine wake (a schedule_message firing on a user's chat) is
   // untouched — integrity-check wording never lands in a note the user reads as their own chat.
   const struckRepeatSeam = isSupervisorChat && (args.machineWake === true || runIsMachineTriggered) && !!userId && !!chatId;
-  const priorNote: PriorNote | null = struckRepeatSeam && !(struckNoteRepeatDisabled() && priorNoteStruckBlockDisabled())
+  const priorNote: PriorNote | null = struckRepeatSeam
     ? await loadPriorAssistantNote(chatId!, new Date(startedAt))
     : null;
-  const priorNoteStruckBlock = priorNote && !priorNoteStruckBlockDisabled() ? renderPriorNoteStruckBlock(priorNote) : '';
+  const priorNoteStruckBlock = priorNote ? renderPriorNoteStruckBlock(priorNote) : '';
 
   // ── Model-roles resolution (Digby Edge) ─────────────────────────────────────
   // `orchestratorSeatKey`, `assistantLeadModelPromise`, and `roleSeatsPromise`
@@ -2217,14 +2089,6 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         const argAt = args.userTurnAt instanceof Date ? args.userTurnAt : new Date(args.userTurnAt);
         const rowAt = prePersistedUserMessage.createdAt;
         userTurnAt = rowAt && rowAt.getTime() < argAt.getTime() ? rowAt : argAt;
-      }
-      if (!runIsMachineTriggered && !isSupervisorChat && userId) {
-        const authorId = (!args.messageOrigin || args.messageOrigin === 'user')
-          ? (args.authorUserId ?? userId)
-          : null;
-        void import('./compute-policy-label-hooks')
-          .then((m) => m.labelReaskForChat({ chatId, authorId, sentAt: prePersistedUserMessage.sentAt, sessionId: runSessionId }))
-          .catch(() => {});
       }
       void prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
       if (isSupervisorChat && userId && (!args.messageOrigin || args.messageOrigin === 'user')) {
@@ -2343,17 +2207,6 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       // (machineWake:true) instead of doubling the baked preamble above.
       ...(args.machineWakeOriginalMessage ? { machineMessage: args.machineWakeOriginalMessage } : {}),
     };
-    // Compute policy `reask_5m` (cp/labels 2026-09-26, design §4 D2): a HUMAN
-    // send ≤ 5 min after the chat's last answer labels THAT answer's decision.
-    // `sentAt` is captured BEFORE the new user row exists so the read below can
-    // never see this send as the "previous" row; fire-and-forget off the
-    // request path, never a throw (COMPUTE_POLICY_LABELS_DISABLED=1).
-    if (!runIsMachineTriggered && !isSupervisorChat && userId) {
-      const sentAt = new Date();
-      void import('./compute-policy-label-hooks')
-        .then((m) => m.labelReaskForChat({ chatId, authorId, sentAt, sessionId: runSessionId }))
-        .catch(() => {});
-    }
     // MERGE-1 cutover kill-window fix (2026-11-05): when this turn carries
     // queued rows, the transcript row and their consumption commit as ONE
     // write. A kill before the commit leaves them queued (no loss); a kill
@@ -2663,14 +2516,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // reconcile wait; deep/council questions keep the full CROSS_CHECK_* caps.
   const regexSimpleQuestion = args.machineWake !== true
     && routeMessageHeuristic({ content: ctx.queryMessage, hasWorkspace: false }).level === 'single_thinking';
-  let isSimpleQuestion = regexSimpleQuestion;
-  // N4 (2026-09-25): the same judgment as a typed decision (purpose
-  // checker_route, questions depth + needs_live_web) asked CONCURRENTLY with
-  // the regex once the checker is known to run (below) — shadow never waits;
-  // the outcome is labelled at finalize from what the turn actually did.
-  let checkerRoutePromise: Promise<DecideResult | null> | null = null;
-  let checkerRouteActed = false;
-  let checkerEffort: 'high' | 'max' = 'max';
+  const isSimpleQuestion = regexSimpleQuestion;
+  const checkerEffort: 'high' | 'max' = 'max';
 
   // ── L2 cross-checkers — run IN PARALLEL with the orchestrator (2026-07-16;
   // was a serial blocking pre-step that added up to the full checker deadline
@@ -2721,202 +2568,44 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     ? args.machineWake === true
     : (args.machineWake === true || machineOriginRun(args));
 
-  // ── Compute policy: the turn's DepthPlan (2026-09-26, design §4 D0) ──────
-  // The three levels survive as PRESETS (presetPlan(mode)); a human turn in a
-  // plain chat asks the compute_policy gate (Module A) CONCURRENTLY with the
-  // lead's start. Only a purpose CONFIGURED to act (decisionMode === 'act') is
-  // awaited here — bounded by COMPUTE_PLAN_TIMEOUT_MS, with headers + 'init'
-  // already out — because only an ACT plan can change the tuple that runs. In
-  // SHADOW / OFF the preset runs AT ONCE (nothing sits on the first-token
-  // path — design §4 D0 "off the request path"; review 2026-09-26 M4) and the
-  // gate's answer (decisionId / answers / mode) is attached at finalize for
-  // labels. The kill switch (COMPUTE_POLICY_DISABLED=1) and any error ⇒ the
-  // preset, exactly today's tuple. An escalation run carries its own plan
-  // (source 'escalation').
-  // Owner 2026-09-26 ("default all chats to auto even supervisors and fleet
-  // supervisors"): supervisor-class chats AND machine-triggered runs ask the
-  // SAME gate now. Their fallback is the MACHINE preset (machinePresetPlan —
-  // lead max, no checker, no wait, no council: byte-for-byte what such a run
-  // got by construction before), and whatever the gate returns passes the
-  // machine rails (applyMachineRails): never a checker WAIT (the stakes wait
-  // is for humans), never an auto-started council, lead max (only the
-  // wake_effort purpose lowers it), a checker only when the gate ACTED to add
-  // one — it runs behind the answer and reconciles late. Shadow ⇒ the machine
-  // preset. The segment ('supervisor' | 'machine' | 'user' | 'guest') rides
-  // decideComputePlan → decide() as meta.segment on the decision, challenger
-  // and (via the stash) outcome rows, and the 'compute_policy' row carries
-  // machine + segment; the readiness ruler partitions machine / supervisor
-  // rows into their own never-READY groups (decision-gate-fit
-  // NON_HUMAN_SEGMENTS; audit 2026-09-26 — before that the ruler read only
-  // the pooled decision_gate rows). COMPUTE_POLICY_MACHINE_DISABLED=1 keeps machine runs off
-  // the gate (preset rails only). The `mode` a machine wake arrives with is
-  // already its preset fallback (types.ts storedModeToPreset: a stored 'auto'
-  // ⇒ the L2 preset; a legacy stored level ⇒ that level).
-  // `ghostSingleModel` and `isCouncilMode` were hoisted above `buildChatQueryContext` (Wave 10C).
-  // The owner's stakes bound (STAKES_WAIT_MS env, default 90 s) and the D0 ask
-  // ceiling are read PER RUN from the real gate (Module A) — never a boot-time const.
+  // ── Depth plan (pure deterministic presets + escalations) ────────────────
   const STAKES_WAIT_MS = stakesWaitMs();
-  const COMPUTE_PLAN_TIMEOUT_MS = computePolicyTimeoutMs();
   const depthPreset = normalizeDepthPreset(mode);
   const planSegment: ComputeSegment = isSupervisorChat ? 'supervisor' : runIsMachineTriggered ? 'machine' : args.channel === 'telegram' ? 'telegram' : userId ? 'user' : 'guest';
-  // The machine rails apply to a machine-triggered run that SKIPS the checker
-  // by construction (the 2026-09-22 default). Under the legacy
-  // MACHINE_TURN_CROSSCHECK_ENABLED=1 switch a hook / agent turn keeps its
-  // preset checker + the old gate byte-for-byte — that turn takes the plain
-  // preset path (still asked as machine:true for the row).
   const usesMachineRails = runIsMachineTriggered && machineTurnSkipsChecker;
-  const machineRails = { answerFirstOff: answerFirstDisabled() };
-  // Owner 2026-10-06: supervisor-class chats never run the Double Checker (compute-policy-wiring withoutSupervisorChecker).
-  const supervisorNoChecker = isSupervisorChat && !supervisorCheckerSkipDisabled();
+  const supervisorNoChecker = isSupervisorChat;
   const fallbackPlan = (reason?: string): DepthPlan => usesMachineRails
     ? machinePresetPlan(depthPreset, reason ? `machine ${reason}` : undefined)
     : (supervisorNoChecker ? withoutSupervisorChecker(presetPlan(depthPreset, reason)) : presetPlan(depthPreset, reason));
-  let plan: DepthPlan = fallbackPlan();
-  let planPromise: Promise<DepthPlan> | null = null;
-  if (args.escalation) {
-    plan = escalationPlan(args.escalation.rung, STAKES_WAIT_MS);
-  } else if (!computePolicyDisabled() && !(runIsMachineTriggered && computePolicyMachineDisabled())) {
-    // Ghost mode (owner 2026-10-22): the compute-policy gate is a CLOUD
-    // decision call carrying the message text — a ghost chat never sends its
-    // content to the decision backend. The preset runs, exactly the
-    // gate-error path (privacy over depth-tuning; the roster picks are
-    // ghost-pinned off below anyway).
-    if (ghostRun) {
-      logger.info(`chat-agent: ghost chat ${chatId ?? 'guest'} — compute-policy gate skipped (private posture)`, { source: 'chat-agent' });
-    } else {
-    try {
-      const priorUserTurns = ctx.conversationHistory.filter(h => h.role === 'user').slice(-2).map(h => String(h.content || '').slice(0, 1000));
-      planPromise = decideComputePlan({
-        message: ctx.queryMessage.slice(0, 4000), priorUserTurns,
-        attachmentCount: (args.userImages?.length ?? 0) + (args.attachmentMeta?.length ?? 0),
-        chatId: chatId ?? undefined, userId: userId ?? undefined, guest: !userId,
-        machine: runIsMachineTriggered, segment: planSegment,
-        // A machine lane never earns a background council (the rails drop it anyway).
-        requestedMode: mode, allowDeepResearch: !!userId && !runIsMachineTriggered, sessionId: runSessionId,
-      })
-        .then(p => (usesMachineRails ? applyMachineRails(p, machineRails) : p))
-        // A compute_policy ACT plan never governs a machine / supervisor turn until
-        // that segment has its own readiness (audit 2026-09-26 supervisors-auto-5).
-        .then(p => ((usesMachineRails || isSupervisorChat) && !computePolicyMachineActEnabled() ? shadowMachineAct(p, fallbackPlan()) : p))
-        .then(p => (supervisorNoChecker ? withoutSupervisorChecker(p) : p))
-        .catch(() => fallbackPlan('preset (gate error)'));
-      if (decisionMode(COMPUTE_POLICY_PURPOSE) === 'act') {
-        const TIMED_OUT = Symbol('plan-timeout');
-        const raced = await Promise.race([planPromise, new Promise<typeof TIMED_OUT>(res => setTimeout(() => res(TIMED_OUT), COMPUTE_PLAN_TIMEOUT_MS).unref())]);
-        if (raced !== TIMED_OUT && raced && typeof raced === 'object') plan = raced as DepthPlan;
-        else logger.info(`chat-agent: compute plan not in within ${COMPUTE_PLAN_TIMEOUT_MS}ms — preset ${mode} stands`);
-      }
-    } catch (err: any) {
-      logger.warn(`chat-agent: compute plan failed (${err?.message ?? err}) — preset ${mode} stands`, { source: 'chat-agent' });
-      plan = fallbackPlan('preset (gate error)');
-    }
-    }
-  }
-  // ── Dynamic roster: the QUICK lane (turn_plan in ACT, 2026-10-03) ─────────
-  // Only a purpose CONFIGURED to act awaits the turn plan here — bounded by
-  // what is left of TURN_PLAN_TIMEOUT_MS since it was fired before the context
-  // load (usually already in); shadow never waits. A confident quick lane on an
-  // eligible human turn swaps the preset for the Quick answers seat: Level 1
-  // shape, no checker, the quick profile, thinking off. Supervisor chats,
-  // machine turns, councils and Dig-deeper rungs never take it; an unservable
-  // quick model keeps the preset. QUICK_LANE_DISABLED=1 kills it on its own.
-  let turnPlan: TurnPlan | null = null;
+  let plan: DepthPlan = args.escalation
+    ? escalationPlan(args.escalation.rung, STAKES_WAIT_MS)
+    : fallbackPlan();
   let quickLaneModel: string | null = null;
   let quickEscalatedToLead = false;
-  // The act CANARY (2026-10-03 hardening): a listed user's eligible turn takes the Quick lane while the purpose is still shadow.
-  // A chat PINNED to a lead model (crossmodel_chats.leadModel — the user's / owner's explicit pick) never takes an
-  // automatic swap: neither the Quick lane nor the per-turn model pick (2026-10-04; explicit choices win).
   const chatLeadPinned = !!chatLeadOverrideForRun(leadOverrideRow);
-  // `ghostPinned`, `laneTurn`, `turnPlanCanaryPromise`, and `laneAccessPromise` were
-  // hoisted above `buildChatQueryContext` (Wave 10C) to overlap context hydration.
-  const turnPlanMayAct = !!turnPlanPromise && !isSupervisorChat && !runIsMachineTriggered && !isCouncilMode && !args.escalation && !chatLeadPinned && !ghostPinned
-    && (decisionMode(TURN_PLAN_PURPOSE) === 'act' || await turnPlanCanaryPromise);
-  // ── Lane depth (roster 2026-10-06 A-2 / A-4, platform/lane-depth.ts): on a human plain-chat turn the turn plan's LANE
-  // may set the checker (standard ⇒ none, checked ⇒ one) and, with no usable answer, the lane fail-open runs "standard
-  // on the seat". Per-feature store flags + the operator's configured canary (empty by default); every failure keeps
-  // the preset. Never a supervisor chat,
-  // a machine wake, a Dig-deeper rung or a council run (the research LANE routes at the controller, A-3). A chat pinned
-  // to a lead model keeps its pin (the pin is the lead MODEL, never the depth).
-  // laneTurn = a human plain-chat turn the lane_depth row describes (a research-routed council included);
-  // laneEligible = one whose checker / fail-open the lane may set (never a council run).
-  const laneEligible = laneTurn && !isCouncilMode;
-  const laneAccess: LaneDepthAccess | null = await laneAccessPromise;
-  const laneAwait = laneEligible && !!laneAccess && (laneAccess.acts.checker || laneAccess.acts.failOpen);
-  let laneDecision: LaneDepthRunDecision | null = null;
-  if (turnPlanPromise && (turnPlanMayAct || laneAwait)) {
-    const left = Math.max(0, TURN_PLAN_TIMEOUT_MS + 300 - (Date.now() - turnPlanFiredAt));
-    const TP_TIMED_OUT = Symbol('turn-plan-timeout');
-    const raced = await Promise.race([turnPlanPromise, new Promise<typeof TP_TIMED_OUT>(res => setTimeout(() => res(TP_TIMED_OUT), left).unref())]);
-    if (raced !== TP_TIMED_OUT && raced) {
-      turnPlan = raced as TurnPlan;
-      if (turnPlanMayAct && turnPlan.act && turnPlan.roster?.lead) {
-        const problem = await seatUnservableReason(turnPlan.roster.lead, runUserId).catch(() => 'servability probe failed');
-        if (!problem) quickLaneModel = turnPlan.roster.lead;
-        else logger.warn(`chat-agent: quick lane model ${turnPlan.roster.lead} unservable (${problem}) — preset ${mode} stands`, { source: 'chat-agent' });
-      }
-    } else if (raced === TP_TIMED_OUT) {
-      logger.info(`chat-agent: turn plan not in within ${left}ms — preset ${mode} stands`);
-    }
-  }
-  // Lane depth A-2 / A-4 (before the pick: the family guard below reads plan.spawnChecker). The Quick lane wins.
-  if (laneAwait && laneAccess && !quickLaneModel) {
-    // A prefetched plan's session-lane read ran beside the context load; a follow-up waits for it at most 300 ms (a slow
-    // read = no hysteresis, never a slower turn). Every other turn reads whatever is already in.
-    if (prefetchedSessionLaneRead && (turnPlan?.cls?.followUp ?? 0) >= QUICK_LANE_FOLLOW_UP_CEILING) {
-      await Promise.race([prefetchedSessionLaneRead, new Promise<void>((res) => setTimeout(res, 300).unref())]);
-    }
-    lanePriorUsed = laneSessionLane();
-    laneDecision = applyLaneDepth({ plan, turnPlan, access: laneAccess, eligible: true, priorLane: lanePriorUsed });
-    if (laneDecision.applied) {
-      plan = laneDecision.plan;
-      mode = plan.preset;
-      logger.info(`chat-agent: LANE DEPTH ${laneDecision.applied} — lane ${plan.lane}, checker ${plan.spawnChecker ? 'on' : 'off'} (${laneDecision.why})`, { source: 'chat-agent' });
-    }
-  }
+  const pickedLeadModel: string | null = null;
   // Deprecate automatic hardcoded parallel Double Checker spawning on normal
-  // turns. Placed BEFORE rolePicks / pickAvoidingFamily so no downstream
-  // routing hook swaps the lead expecting an auto-spawned parallel checker.
-  // Keep legacy 'verify' escalation handling only if a stale client explicitly
-  // sends rung === 'verify'.
+  // turns. Keep legacy 'verify' escalation handling only if a stale client
+  // explicitly sends rung === 'verify'.
   const legacyVerifyEscalation = args.escalation?.rung === 'verify';
   if (!legacyVerifyEscalation && !isCouncilMode && (plan.spawnChecker || plan.checkerWaitMs > 0)) {
     plan = { ...plan, spawnChecker: false, checkerWaitMs: 0 };
   }
-  // Integration order (roster 2026-10-06): lane depth (A) → session sticky lead (D) → role picks (C) → family guard + lead pick.
-  // roster 2026-10-06 D-1: the SESSION's lead stays when the pick would swap it for a model only marginally better
-  // (a lead swap throws the provider's prompt cache away) — only when the roster acts for this sender; the family guard
-  // below still applies. SESSION_ROSTER_STICKY_LEAD_DISABLED=1 never sticks.
-  if (turnPlan?.modelPick && rosterTrace.read?.acts && rosterTrace.read.roster?.last.lead && !stickyLeadDisabled()) {
-    const sticky = applyStickyLead(turnPlan.modelPick, rosterTrace.read.roster.last.lead);
-    if (sticky.stuck) {
-      rosterTrace.sticky = sticky.stuck;
-      turnPlan = { ...turnPlan, modelPick: { ...turnPlan.modelPick, ...sticky.pick } };
-    }
-  }
-  // ── ROLE picks (roster 2026-10-06 C-3, platform/role-pick.ts): the Quick model, the Double Checker and the council
-  // colleagues chosen per turn from their Auto pools with the lead pick's utility (quality − wait − failures − cost)
-  // and the family rule (a checker / colleague never shares the lead's family). Store mode `rolePick` (shadow by
-  // default: recorded as `role_pick` loop metrics, never awaited) + the `rolePickCanaryUserIds` canary; an ACTING turn
-  // waits ≤ ROLE_PICK_WAIT_MS, else the seats run. Human plain chats only — never a supervisor chat, a machine turn
-  // or a chat pinned to a lead model. ROLE_PICK_DISABLED=1 = seats only. Every picked model falls back to its seat.
+  // ── ROLE picks (roster 2026-10-06 C-3, platform/role-pick.ts) ─────────────
   let rolePicks: RolePickResult | null = null;
-  // Checker fallback: the admin's custom fallback for the seat, or the SEAT itself once a picked checker runs.
   let checkerFallbackModel = doubleCheckerFallback;
-  // Wave 10C: overlap quickWebCapDecision with role-pick resolution / servability probes
-  // so store policy lookup never sits serially on the Quick-lane TTFT path.
   const quickWebCapPromise = quickLaneModel
     ? quickWebCapDecision(userId ?? null).catch(() => null)
     : Promise.resolve(null);
-  // Which harness pick replaced the seat checker this turn (role pick C-3 wins over the lane pool A-2); null = the seat.
   let checkerPickedBy: 'role' | 'lane' | null = null;
   if (!isSupervisorChat && !runIsMachineTriggered && !chatLeadPinned && !ghostPinned) {
-    const rawLead = quickLaneModel ?? (turnPlan?.modelPick?.act && turnPlan.modelPick.changed ? turnPlan.modelPick.spec : seatOrchestrator);
+    const rawLead = quickLaneModel ?? seatOrchestrator;
     const rolePickReq: RolePickRequest = {
-      userId: userId ?? null, lead: rawLead, stakes: turnPlan?.cls?.stakes ?? null, images: (args.userImages?.length ?? 0) > 0,
+      userId: userId ?? null, lead: rawLead, stakes: null, images: (args.userImages?.length ?? 0) > 0,
       quick: quickLaneModel ? { seat: quickLaneModel } : null,
       checker: legacyVerifyEscalation && plan.spawnChecker && !quickLaneModel ? { seat: seatDoubleChecker } : null,
       colleagues: null,
-      sessionId: runSessionId, lane: quickLaneModel ? 'quick' : (turnPlan?.lane ?? null),
+      sessionId: runSessionId, lane: quickLaneModel ? 'quick' : null,
     };
     if (rolePickReq.quick || rolePickReq.checker || rolePickReq.colleagues) {
       const rpDecision = await rolePickDecision(userId ?? null).catch(() => null);
@@ -2952,31 +2641,6 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       councilModels[slot] = spec;
     }
   }
-  // ── Per-turn MODEL PICK (2026-10-04, platform/model-pick.ts; owner: "shouldn't the decision model decide any model
-  // it wants for the specific task") — on a standard / checked turn the turn plan names the best MEASURED open model
-  // for the task; when that pick ACTS (store mode act, or a canary user in shadow) it leads instead of the seat. The
-  // seat finishes the turn if the picked model fails (fallback chain below). AUTO_MODEL_PICK_DISABLED=1 kills it.
-  let pickedLeadModel: string | null = null;
-  // A turn that will run the Double Checker keeps the second opinion INDEPENDENT (2026-10-05): the pick never shares
-  // the checker's model family (platform/model-pick.ts pickAvoidingFamily; MODEL_PICK_CHECKER_FAMILY_GUARD_DISABLED=1).
-  const turnPick = turnPlan?.modelPick && plan.spawnChecker && !checkerFamilyGuardDisabled()
-    ? pickAvoidingFamily(turnPlan.modelPick, modelFamily(crossCheckers[0] ?? seatDoubleChecker), modelFamily)
-    : turnPlan?.modelPick ?? null;
-  // The answer row records the guarded pick (what the turn actually led with), not the raw one.
-  if (turnPlan?.modelPick && turnPick && turnPick !== turnPlan.modelPick) turnPlan = { ...turnPlan, modelPick: { ...turnPlan.modelPick, ...turnPick } };
-  // turnPlanMayAct (roster 2026-10-06): the lane-depth await may fill turnPlan on a PINNED chat — the pick never swaps a pin.
-  if (!quickLaneModel && turnPlanMayAct && turnPlan?.modelPick?.act && turnPick?.changed && turnPick.spec !== seatOrchestrator && !ghostPinned) {
-    const problem = await seatUnservableReason(turnPick.spec, runUserId).catch(() => 'servability probe failed');
-    if (!problem) {
-      pickedLeadModel = turnPick.spec;
-      logger.info(`chat-agent: MODEL PICK — ${pickedLeadModel} leads instead of ${seatOrchestrator} (${turnPick.reason})`, { source: 'chat-agent' });
-    } else {
-      logger.warn(`chat-agent: picked model ${turnPick.spec} unservable (${problem}) — the seat leads`, { source: 'chat-agent' });
-    }
-  }
-  // roster 2026-10-06 C-4 (coding/web-tool-cap.ts): the Quick lane's harness web budget — 1 search + 1 page read, then
-  // answer. Store mode `quickWebCap` (shadow by default: counted only) + `quickWebCapCanaryUserIds`;
-  // QUICK_LANE_WEB_CAP_DISABLED=1 = off.
   let quickWebCaps: WebToolCaps | null = null;
   let quickWebCapCanary = false;
   if (quickLaneModel) {
@@ -2984,139 +2648,45 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     if (d && d.mode !== 'off') { quickWebCaps = quickWebToolCaps(d.acts ? 'act' : 'shadow'); quickWebCapCanary = d.canary; }
   }
   if (quickLaneModel) {
-    logger.info(`chat-agent: QUICK lane — ${quickLaneModel} (preset ${mode} → single_thinking; ${turnPlan?.reason ?? ''})`, { source: 'chat-agent' });
+    logger.info(`chat-agent: QUICK lane — ${quickLaneModel} (preset ${mode} → single_thinking)`, { source: 'chat-agent' });
     mode = 'single_thinking';
     plan = { ...plan, preset: 'single_thinking', spawnChecker: false, checkerWaitMs: 0, council: 'none', lane: 'quick' };
   }
-  // ── GHOST = ONE LEAD INFERENCE (owner ruling 2026-11-03) ──────────────────
-  // HARD short-circuit, placed AFTER every plan mutation above (the
-  // compute-policy gate, the Dig-deeper rung, lane depth, the Quick lane) and
-  // BEFORE anything below reads the plan to decide the roster — the checker
-  // decision (`shouldSpawnChecker`), the checker_route ask, the checker spawn
-  // and every checker status line / pill all sit downstream of this line.
-  //
-  // Why it is needed at all: #1888 routed EVERY ghost leg to the designated
-  // endpoint but still RAN them, so a ghost 'thinking' turn spawned a Double
-  // Checker (the plan said `spawnChecker: true` from the preset, and the seat
-  // resolved to the ghost spec) and streamed "Digby is digging in — the Double
-  // Checker is researching alongside…". The owner retired that on 2026-11-03:
-  // ghost mode must make ONE private inference on the abliterated endpoint and
-  // nothing else — no checker, no ensemble, no council, whatever the depth,
-  // the routing or the decision gate asked for.
-  //
-  // `ghostRun && ghostEndpoint.spec` (NOT plain `ghostRun`): with no live
-  // designation the chat keeps the normal lineup and the honest notice — the
-  // privacy posture never bricks the chat (the long-standing ghost rule).
-  // (`ghostSingleModel` itself is declared above, beside `isCouncilMode`.)
   if (ghostSingleModel) {
     const before = `preset ${plan.preset}, checker ${plan.spawnChecker ? 'on' : 'off'}, council ${plan.council === 'none' ? 'none' : plan.council}`;
     plan = ghostSingleModelPlan(plan);
     logger.info(`chat-agent: GHOST one-lead-inference — ${before} collapsed to a single answer on ${ghostEndpoint.spec} (chat ${chatId ?? `guest/${args.sessionId ?? 'anon'}`})`, { source: 'chat-agent' });
   }
-  // Lane depth A-2: a lane-checked turn takes its checker from the checker POOL in a different family than the lead
-  // (the pool follows the double_checker seat until an admin configures one ⇒ the seat; any error ⇒ the seat).
-  // Roster C-3 (Team C's utility pick for the checker) replaces laneCheckerModelFor at this seam.
-  let laneCheckerSpec: string | null = null;
-  if (laneDecision?.applied === 'checker' && plan.spawnChecker && checkerPickedBy !== 'role' && !ghostPinned) {
-    const lc = await laneCheckerModelFor(pickedLeadModel ?? seatOrchestrator, seatDoubleChecker).catch(() => null);
-    if (lc && lc.spec !== seatDoubleChecker) {
-      const problem = await seatUnservableReason(lc.spec, runUserId).catch(() => 'servability probe failed');
-      if (!problem) {
-        crossCheckers = [lc.spec];
-        laneCheckerSpec = lc.spec;
-        checkerPickedBy = 'lane';
-        checkerFallbackModel = doubleCheckerFallback || seatDoubleChecker;
-        logger.info(`chat-agent: LANE checker ${lc.spec} instead of the seat ${seatDoubleChecker} (${lc.why})`, { source: 'chat-agent' });
-      }
-    }
-  }
-  // A pool checker that fails falls back to the admin's custom fallback, else the double_checker seat itself (fail-open).
-  // (the shared checkerFallbackModel above: a picked checker — role or lane pool — falls back to the custom fallback, else the seat.)
   const budget: DepthBudget = depthBudgetFor(plan);
-  // Dig-deeper RESEARCH rung (audit H2, 2026-09-26): the council runs INLINE
-  // on the tapper's stream (mode='deep_research' from the controller; nothing
-  // consumes `plan.council:'background'`), so `budget.maxBackgroundMs` is
-  // enforced through the council profiles' FINAL-TURN deadline — the lead
-  // gets the budget, a colleague / clone what is LEFT of it at dispatch. The
-  // L3 PRESET is untouched (plain backstops). No USD hook exists since
-  // 2026-09-27 (owner: no hidden cost caps). DEPTH_BUDGET_DISABLED=1
-  // restores the previous behaviour.
-  const researchRungBudgeted = args.escalation?.rung === 'research' && !researchRungBudgetDisabled();
-  // Deep research has NO wall clock (owner 2026-10-20, council-dispatch.ts researchNoWallClock): the preset, the
-  // research lane and the rung run unclocked — no rung rail, no colleague fit, no per-attempt fit, no council deadline;
-  // the stream stall watchdog + the progress-based dispatch wait + the step caps bound the council instead.
-  // RESEARCH_NO_WALL_CLOCK_DISABLED=1 ⇒ every clock below exactly as before.
+  const researchRungBudgeted = args.escalation?.rung === 'research';
   const researchUnclocked = researchNoWallClock();
-  // The rung's wall-clock rail also honours the umbrella DEPTH_BUDGET_BACKGROUND_BOUND_DISABLED (maxBackgroundMs applied nowhere).
   const rungDeadlineArmed = !researchUnclocked && researchRungBudgeted && !depthBudgetBackgroundBoundDisabled();
-  // audit 2026-10-08 W4-8 (council-dispatch.ts fitColleagueDeadline): on the rung a colleague / clone deadline is also
-  // fitted inside the lead's dispatch wait so its forced final report lands BEFORE the wait ends.
   const rungColleagueFit = rungDeadlineArmed && !researchRungColleagueFitDisabled();
-  // The preset's per-attempt colleague fit (dispatch closure below) — off on a budgeted rung (its own fit) and under the switch.
   const presetAttemptFit = !researchUnclocked && !rungDeadlineArmed && !councilPresetColleagueFitDisabled();
   const councilDeadlineFor = (kind: 'lead' | 'colleague' | 'clone'): number | undefined => {
     if (researchUnclocked) return undefined;
-    // The preset (no rung budget): colleagues / clones are still fitted inside the 12-min dispatch wait — their plain
-    // 30 / 15-min backstops guaranteed a timeout + restart (council-dispatch.ts councilPresetColleagueFitDisabled).
     if (!rungDeadlineArmed) return kind !== 'lead' && !councilPresetColleagueFitDisabled() ? fitColleagueDeadline(councilBackstopMs(kind)) : undefined;
     const ms = researchRungDeadlineMs(councilBackstopMs(kind), budget, Date.now() - startedAt, false);
     return rungColleagueFit && kind !== 'lead' ? fitColleagueDeadline(ms) : ms;
   };
-  // The checker-side bounds (audit 2026-09-26, settings-switches-5): the knob
-  // was stamped on every row and applied nowhere. It now bounds the Double
-  // Checker's harness kill (+ its 300 s self-wrap) and the late reconcile wait
-  // THROUGH their existing cap (CROSS_CHECK_HARD_MS), never past it — the
-  // default equals the cap, so nothing changes unless an operator shortens the
-  // env. DEPTH_BUDGET_BACKGROUND_BOUND_DISABLED=1 (or DEPTH_BUDGET_DISABLED=1)
-  // ⇒ the caps alone; the same switch also unarms the research rung's council
-  // deadline above.
   const checkerBound = backgroundBoundMs(budget, CROSS_CHECK_HARD_MS);
   const checkerHardMs = checkerBound.ms;
-  // The Dig-deeper research rung is the ONE background council today (nothing
-  // consumes `plan.council:'background'`); its lead bound is the rail above.
   const isBackgroundCouncil = isCouncilMode && args.escalation?.rung === 'research';
   const councilLeadBound: { ms: number; source: 'depth_budget' | 'cap' | 'disabled' } = (() => {
     if (!isBackgroundCouncil) return { ms: COUNCIL_LEAD_BACKSTOP_MS, source: 'cap' as const };
-    // No wall clock: the rung's lead runs unbounded (the telemetry row stamps backgroundBoundMs null).
     if (researchUnclocked) return { ms: Number.POSITIVE_INFINITY, source: 'disabled' as const };
     const ms = councilDeadlineFor('lead');
     if (ms === undefined) return { ms: COUNCIL_LEAD_BACKSTOP_MS, source: 'disabled' as const };
     return { ms, source: ms < COUNCIL_LEAD_BACKSTOP_MS ? 'depth_budget' as const : 'cap' as const };
   })();
-  // A machine-triggered run whose plan the gate ACTED to give a checker
-  // (post-rails): the checker runs BEHIND the answer — answer-first, wait 0.
-  const gateSpawnedOnMachine = machineGateSpawnsChecker(plan, usesMachineRails);
-  // ANSWER-FIRST (design §5 step 1): the lead never blocks on the Double
-  // Checker — except the stakes path (plan.checkerWaitMs ≤ STAKES_WAIT_MS) —
-  // and the delivered row is revised late. Only a PERSISTED row can receive a
-  // late revision, so guests (no chatId) keep today's bounded behaviour, and
-  // ANSWER_FIRST_DISABLED=1 restores today's 300 s gate byte-for-byte.
-  const answerFirst = !answerFirstDisabled() && !!chatId && (!machineTurnSkipsChecker || gateSpawnedOnMachine);
-  // Checker spawn keys on the PLAN (design §5 step 1: "no longer keyed on
-  // mode==='thinking'") — the L2 preset says spawn, the L1 preset says not,
-  // the gate in ACT may flip either way; the council never spawns; a machine
-  // turn spawns ONLY a checker the gate acted to add (never from its preset).
-  // A "second opinion" from the LEAD'S OWN MODEL is not a second opinion (2026-11-06).
-  // On a single-model self-host (digby.example.test: every seat -> examplegateway:spark-red-snow-…) the
-  // Double Checker resolved to the SAME model as the lead, so an Auto "Checked" turn paid a
-  // full second inference (traced: completionMs 204 283) that could not disagree, while the
-  // lane line promised "the Double Checker is researching alongside…". This doctrine line
-  // already says the checker is "a DIFFERENT frontier model" — the guard makes it true.
-  // Decided AFTER the lead/checker picks so it sees what the turn will actually run.
+  const answerFirst = !!chatId && !machineTurnSkipsChecker && !answerFirstDisabled();
   const leadSpecForChecker = quickLaneModel ?? pickedLeadModel ?? seatOrchestrator;
-  // Wave 10C: overlap adaptive-history provider context lookup with checker-pool resolution.
   const useAdaptiveHistory = !isSupervisorChat && Array.isArray(ctx.untruncatedHistory) && ctx.untruncatedHistory.length > 0;
   const prefetchedOrchestratorContextCharsPromise: Promise<number | null> | null = (useAdaptiveHistory && !args.userImages?.length)
     ? resolveProviderForRun(leadSpecForChecker, runUserId)
       .then((p) => (typeof p?.contextChars === 'number' ? p.contextChars : null))
       .catch(() => null)
     : null;
-  // Autonomous checker architecture: resolve the admin-selected Checker models
-  // pool (falling back to legacy double_checker + triple_checker seats when no
-  // pool is stored). Automatic hardcoded parallel Double Checker spawning is
-  // deprecated — Main Digby decides autonomously via `consult_checkers`
-  // when/how many/which checker models to invoke, and Dig deeper unleashes ALL
-  // configured checker models in parallel with full tools & full context.
   const isDeepResearchMode = mode === 'deep_research' || mode === 'deep_research_all';
   const skipCheckerPoolResolve = ghostSingleModel
     || (!isCouncilMode && !isDeepResearchMode && !legacyVerifyEscalation && (isSupervisorChat || runIsMachineTriggered || !!quickLaneModel));
@@ -3131,9 +2701,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       ],
       unservable: (spec) => seatUnservableReason(spec, runUserId),
     }).catch(() => []);
-  const checkerSameModel = !checkerSameModelGuardDisabled() && checkerSameModelAsLead(leadSpecForChecker, crossCheckers[0]);
+  const checkerSameModel = checkerSameModelAsLead(leadSpecForChecker, crossCheckers[0]);
   const wantsChecker = legacyVerifyEscalation
-    && shouldSpawnChecker({ plan, machineTurnSkipsChecker: machineTurnSkipsChecker && !gateSpawnedOnMachine, checkerSeatProblem: null, isCouncil: isCouncilMode, ghost: ghostSingleModel, checkerSameModel });
+    && shouldSpawnChecker({ plan, machineTurnSkipsChecker, checkerSeatProblem: null, isCouncil: isCouncilMode, ghost: ghostSingleModel, checkerSameModel });
   const checkerSeatProblem = wantsChecker
     ? await seatUnservableReason(crossCheckers[0], runUserId)
     : null;
@@ -3142,56 +2712,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     send('progress', { message: STATUS.checker.unavailable, stage: 'query' });
   }
   const spawnChecker = wantsChecker && !checkerSeatProblem;
-  // Dynamic non-vendor card labels for metadata.modelLabels / complete event.
   const dynamicModelLabels: Record<string, string> = {};
-  // The pill state this turn ends in (metadata.check + the check_state event).
   let checkState: CheckStatePayload | null = null;
-  // drafts_agree at first answer (D1): the decision + whether it ACTED (skipped
-  // the reconcile) — labelled from the reconcile's own material verdict.
-  let draftsAgreeResult: Awaited<ReturnType<typeof decideDraftsAgree>> | null = null;
-  let draftsAgreeActed = false;
   if (args.escalation?.rung === 'research') {
     if (!ghostSingleModel) send('progress', keyedProgress('deeper_findings_started'));
   }
   if (plan.spawnChecker && !spawnChecker && checkerSameModel) checkState = { state: 'skipped' };
-
-  // N4 checker-site router (shadow by default): fire the typed request now,
-  // beside the regex verdict already taken. Only human Level 2 turns that
-  // actually run the checker are judged (a machine turn / unservable seat
-  // has nothing to place). Fail-open: any error ⇒ the regex stands.
-  // roster 2026-10-06 B-2: retired on HUMAN turns (AUROC 0.553 on the 2026-10-06 readout; the regex placed the
-  // checker on every human turn in shadow) — a human turn answers as OFF (the regex verdict stands) with one
-  // decision_ask_retired row. Kill switches: DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED=1 /
-  // DECISION_GATE_CHECKER_ROUTE_HUMAN_RETIRE_LIFTED=1.
-  const checkerRouteBaseMode = spawnChecker && !checkerRouteDisabled() ? decisionMode(CHECKER_ROUTE_PURPOSE) : 'off';
-  const checkerRouteMode = checkerRouteBaseMode !== 'off' && !runIsMachineTriggered
-    && skipRetiredHumanAsk(CHECKER_ROUTE_PURPOSE, { site: 'checker', segment: planSegment, sessionId: runSessionId })
-    ? 'off' : checkerRouteBaseMode;
-  if (checkerRouteMode !== 'off') {
-    try {
-      const lastUserTurn = [...ctx.conversationHistory].reverse().find(h => h.role === 'user')?.content;
-      const { state, questions } = buildCheckerRouteRequest({ message: ctx.queryMessage, lastUserTurn });
-      checkerRoutePromise = decide(state, questions, { purpose: CHECKER_ROUTE_PURPOSE, timeoutMs: CHECKER_ROUTE_TIMEOUT_MS, sessionId: runSessionId }).catch(() => null);
-      if (checkerRouteMode === 'act') {
-        // ACT (designed, default off): only a purpose CONFIGURED to act is
-        // awaited here (bounded by the gate's own timeout) — a shadow purpose
-        // never adds latency. Acting itself still keys on the RESULT's mode
-        // (E2: an uncalibrated answer comes back 'shadow' and does nothing).
-        // A confident simple_lookup takes the 75 s checker path and a checker
-        // at 'high'; a confident contestable forces the full wait; the
-        // checker is never skipped.
-        const v = checkerRouteVerdict(await checkerRoutePromise);
-        if (v.actSimple !== null) {
-          isSimpleQuestion = v.actSimple;
-          checkerEffort = v.actSimple ? 'high' : 'max';
-          checkerRouteActed = true;
-          logger.info(`chat-agent: checker-site router ACT — depth=${v.depth} (${v.depthConfidence?.toFixed(2)}) → ${v.actSimple ? 'simple path, checker at high' : 'full wait'} (regex said ${regexSimpleQuestion ? 'simple' : 'deep'})`);
-        }
-      }
-    } catch (err: any) {
-      logger.warn(`chat-agent: checker-site router failed (${err?.message ?? err}) — regex verdict stands`, { source: 'chat-agent' });
-    }
-  }
 
   // Machine turns skip the L2 cross-checker (machineTurnSkipsChecker above): a
   // checker draft on a fleet-event digest is noise the supervisor then
@@ -3294,12 +2820,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
             // DepthBudget.maxBackgroundMs shortens both the self-wrap and the
             // harness kill below (never lengthens either).
             profile: { ...chatProfile('thinking', false), runDeadlineMs: Math.min(CROSS_CHECK_SOFT_MS, checkerHardMs) },
-            // DeepSeek V4 Pro peer thinking config (owner 2026-09-03): the
-            // 0813 GA snapshot supports reasoning_effort 'max' with thinking
-            // enabled — full-depth reasoning for the independent answer.
-            // Built-in ids only: a custom-endpoint seat ('<label>:…' — a label
-            // may start with "deepseek") must not get DeepSeek-only params.
-            providerExtra: (!m.includes(':') && m.startsWith('deepseek')) ? { reasoning_effort: checkerEffort, thinking: { type: 'enabled' } } : undefined,
+            effortTier: 'max',
             doctrineOverride: checkerDoctrine,
             emit: checkerEmit,
             isCancelled: () => !!args.isCancelled?.() || checkerStopRequested,
@@ -3326,7 +2847,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         // (doubleCheckerFallback || seatDoubleChecker), and on a single-model self-host
         // that seat IS the lead's own model — which would restore the exact defect this
         // guard exists to prevent, behind the same "independent check" promise.
-        const fallbackSameAsLead = !checkerSameModelGuardDisabled() && checkerSameModelAsLead(leadSpecForChecker, checkerFallbackModel);
+        const fallbackSameAsLead = checkerSameModelAsLead(leadSpecForChecker, checkerFallbackModel);
         if (fallbackSameAsLead && checkerFallbackModel) {
           logger.info(`chat-agent: ${SEAT_LABELS.double} fallback skipped — it resolves to the lead's own model ${String(checkerFallbackModel)} (a second inference that cannot disagree)`, { source: 'chat-agent' });
         }
@@ -3340,7 +2861,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
           const recovered = !fb.modelErrored && !!(fb.finalText || '').trim();
           recordLoopMetric({
             kind: LOOP_METRIC_KINDS.SEAT_FALLBACK, sessionId: runSessionId, stamp: chatMetricStamp,
-            meta: { seat: 'double_checker', failedSeat, fallbackModel: model, recovered, reason, customFallback: !!doubleCheckerFallback && checkerFallbackModel === doubleCheckerFallback, ...(checkerPickedBy === 'role' ? { rolePicked: true } : {}), ...(laneCheckerSpec ? { lane: 'checked', laneChecker: laneCheckerSpec } : {}), toolCalls: (result.parts || []).filter((p: any) => p?.type === 'tool_call').length },
+            meta: { seat: 'double_checker', failedSeat, fallbackModel: model, recovered, reason, customFallback: !!doubleCheckerFallback && checkerFallbackModel === doubleCheckerFallback, ...(checkerPickedBy === 'role' ? { rolePicked: true } : {}), toolCalls: (result.parts || []).filter((p: any) => p?.type === 'tool_call').length },
           });
           if (recovered) result = fb;
         }
@@ -3640,6 +3161,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
         permissionMode: 'auto', model, projectName: 'chat', branch: 'chat',
         peerResearch: true,
+        effortTier: 'max',
         userTurnAt,
         history: peerHist.history,
         ...(peerTurnCtx ? { turnContext: peerTurnCtx } : {}),
@@ -4088,10 +3610,6 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     triggerKind: args.messageOrigin === 'schedule' || args.messageOrigin === 'hook'
       ? args.messageOrigin
       : (args.machineWake === true || machineOriginRun(args) ? 'machine' : 'user'),
-    // E5 cost stamp (2026-09-25): the shadow decision that gated this wake
-    // (args.decision — wake_triage / delta_material) rides the turn's run_spend
-    // row as meta.decisionId so shed cost joins exactly.
-    ...(args.decision?.id ? { decisionId: args.decision.id } : {}),
     // Patience plan 1a (2026-09-25): cost per level without joins — the
     // resolved level + how it was chosen ride run_spend / run_tokens too.
     mode,
@@ -4109,58 +3627,6 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // Chatless authenticated turns (/v1/chat/completions, /v1/responses, /a2a, Telegram chatless)
   // have no crossmodel_chats row, so stamp billUserId explicitly for org spend budgets & chargeback.
   else if (!chatId && userId) turnSpendStamp = { ...chatMetricStamp, billUserId: userId };
-  // N9 (2026-09-25): machine-wake reasoning-effort score (decision-gate purpose
-  // `wake_effort`, platform/wake-effort.ts; SHADOW by default). The gate runs
-  // CONCURRENTLY with the orchestrator call — never awaited before it, so no
-  // latency is added — and this run's finalize labels the score from what the
-  // wake actually did. Owner 2026-09-26 ("default all chats to auto even
-  // supervisors"): the 2026-09-22 owner LOCK is lifted — resolveActEffort()
-  // applies a calibrated act answer through the normal store mode + READY
-  // admission; DECISION_GATE_WAKE_EFFORT_ACT_ENABLED=0 is the HARD DISABLE
-  // (unset = allowed). User turns never touch it. Fail-open throughout.
-  // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09, fleet scope): the Fleet and Project
-  // Supervisor seats are NEVER handed to the reduction seams below. The enforcement of record is
-  // the single provider seam in coding/agent.ts applyRunProviderExtras (it runs AFTER every cap,
-  // so even a future knob cannot win); these guards stop the reductions being COMPUTED, which
-  // keeps run_spend/telemetry honest and avoids paying for a wake_effort decision whose answer
-  // can never be applied to a supervisor seat.
-  const wakeEffortGate: WakeEffortGate | null = runIsMachineTriggered && !isSupervisorChat
-    ? await import('../platform/wake-effort')
-      .then((m) => m.startWakeEffortGate({
-        message: args.message,
-        origin: args.messageOrigin && args.messageOrigin !== 'user' ? args.messageOrigin : 'machine',
-        chatKind: isFleetSupervisorChat ? 'fleet_supervisor' : isProjectSupervisorChat ? 'project_supervisor' : 'lane',
-        historyMessages: ctx.conversationHistory.length,
-        hasImages: !!orchestratorImages?.length,
-        model: orchestratorModel,
-        sessionId: runSessionId,
-      }))
-      .catch(() => null)
-    : null;
-  const wakeEffortActEffort = wakeEffortGate ? await wakeEffortGate.resolveActEffort().catch(() => null) : null;
-  // Lead-effort A/B (owner 2026-10-04) + low-stakes single-step standard cap:
-  // straightforward, low-stakes, single-step human standard turns cap reasoning_effort to 'low'
-  // while complex/multi-step/contested/checked/research/supervisor/machine turns keep high/max.
-  const leadEffortAbArm = (isSupervisorChat
-    || args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user')
-    || quickLaneModel || isCouncil || (plan.leadEffort === 'max' && plan.source !== 'preset'))
-    ? null
-    : leadEffortArm(`${chatId ?? runSessionId}:${args.userTurnAt ? new Date(args.userTurnAt as any).getTime() : startedAt}`);
-  const lowStakesEffortCap = (isSupervisorChat
-    || runIsMachineTriggered
-    || !!quickLaneModel
-    || isCouncil
-    || spawnChecker
-    || !!args.escalation
-    || leadEffortAbArm !== 'high'
-    || (plan.leadEffort === 'max' && plan.source !== 'preset'))
-    ? null
-    : resolveLowStakesEffortCap(turnPlan?.cls, {
-        message: args.message,
-        hasAttachments: Boolean(args.userImages?.length || args.attachmentMeta?.length || args.documentText),
-        mode,
-      });
-  const effectiveEffortCap: 'low' | 'high' | null = lowStakesEffortCap ?? (leadEffortAbArm === 'high' ? 'high' : null);
   const interactivePlainHumanChat = !isSupervisorChat && !runIsMachineTriggered && !isCouncil && !args.continuation;
   const userProvidedYoutubeUrl = /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch|shorts|live)|youtu\.be\/)/i.test(String(args.message ?? ''));
   const resolveAttemptWebPipeBounds = () => ({
@@ -4204,22 +3670,18 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       const peerTurnCtx = [ctx.turnVolatileContext || '', peerHist.omittedNotice].filter(Boolean).join('\n\n');
       const peerHasVision = req.vision && !!args.userImages?.length && await modelSupportsVisionForRun(req.model, runUserId).catch(() => false);
       const interactiveCheck = typeof req.windowMs === 'number';
-      const peerEffort = interactiveCheck ? humanTurnEffort() : 'max';
-      const peerProviderExtra = (!req.model.includes(':') && req.model.startsWith('deepseek'))
-        ? { reasoning_effort: peerEffort, thinking: { type: 'enabled' } }
-        : (interactiveCheck ? humanTurnProviderExtra(req.model, false).providerExtra : undefined);
+      const peerEffortTier: EffortTier = interactiveCheck ? 'interactive' : 'max';
       return runChatWorker({
         worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
         permissionMode: 'auto', model: req.model, projectName: 'chat', branch: 'chat',
         peerResearch: true,
+        effortTier: peerEffortTier,
         userTurnAt,
         history: peerHist.history,
         ...(peerTurnCtx ? { turnContext: peerTurnCtx } : {}),
         userMessage: queryMessage,
         ...(peerHasVision ? { userImages: args.userImages } : {}),
         profile: { ...chatProfile('thinking', false), maxSteps: req.maxSteps, ...(typeof req.windowMs === 'number' ? { runDeadlineMs: req.windowMs } : {}) },
-        ...(peerProviderExtra ? { providerExtra: peerProviderExtra } : {}),
-        ...(interactiveCheck && peerEffort !== 'max' ? { effortCap: peerEffort } : {}),
         doctrineOverride: req.doctrine,
         emit: req.emit,
         isCancelled: req.isCancelled,
@@ -4352,16 +3814,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         hasProject: Boolean(ctx.projectId && ctx.projectId !== 'chat'),
         projectName: ctx.projectName ?? null,
         historyTurns: ctx.conversationHistory.length,
-        turnPlanCls: turnPlan?.cls
-          ? {
-              stakes: turnPlan.cls.stakes ?? undefined,
-              contested: turnPlan.cls.contested ?? undefined,
-              multiStep: turnPlan.cls.multiStep ?? undefined,
-              followUp: turnPlan.cls.followUp ?? undefined,
-              pQuick: turnPlan.cls.laneProbs?.quick,
-              pStd: turnPlan.cls.laneProbs?.standard,
-            }
-          : null,
+        turnPlanCls: null,
         heuristicMode: mode,
         locale: ctx.uiLocale,
       })
@@ -4385,13 +3838,20 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // custom fallback (a supervisor chat's, not coding_default's) and file
     // seat_fallback rows under it.
     seatRole: quickLaneModel ? QUICK_SEAT_ROLE : orchestratorSeatKey,
-    // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09, fleet scope): the Fleet and
-    // Project Supervisor seats never have their effort reduced by any tier — wake_effort
-    // act, CHAT_HUMAN_TURN_EFFORT, the lead-effort A/B cap or a machine-firing cap. The
-    // agent loop restores each selected model's highest SUPPORTED setting AFTER those caps,
-    // on the lead seat and on every failover leg (coding/supervisor-max-effort.ts). Keyed on
-    // the shared supervisor-chat predicate (both kinds), never on seat-key plumbing.
-    supervisorMaxEffort: isSupervisorChat,
+    // Explicit reasoning-effort policy (`coding/effort-policy.ts`):
+    //   - Quick lane → 'fast'
+    //   - Fleet/Project Supervisor (human & machine), Deep Research / Dig deeper, or machine wake → 'max'
+    //   - Interactive human plain-chat lead turn → 'interactive' ('high')
+    // Computed per attempt so a Quick→Lead mid-turn escalation promotes cleanly from 'fast' to 'interactive'.
+    effortTier: resolveEffortTier({
+      fastSeat: Boolean(quickLaneModel),
+      profileKind: profile.kind,
+      isSupervisor: isSupervisorChat,
+      role: quickLaneModel ? QUICK_SEAT_ROLE : orchestratorSeatKey,
+      machineTriggered: args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user'),
+      deepResearch: isCouncil || Boolean(args.escalation) || mode === 'deep_research' || mode === 'deep_research_all',
+    }),
+    ...(isSupervisorChat ? { isSupervisor: true } : {}),
     // build 2026-10-08 D-2: the turn's idempotency anchor (every attempt of THIS turn shares it — a requeue, a retry).
     intentScopeAnchor: args.continuation ? `cont:${args.continuation.taskId}:${args.continuation.round}`
       : args.escalation ? `esc:${args.escalation.ofMessageId}:${args.escalation.rung}` : intentAnchorRowId,
@@ -4404,14 +3864,6 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     ...(attemptWebPipe.webPipeMaxSources ? { webPipeMaxSources: attemptWebPipe.webPipeMaxSources } : {}),
     ...(attemptWebPipe.webPipeMaxBatchQueries ? { webPipeMaxBatchQueries: attemptWebPipe.webPipeMaxBatchQueries } : {}),
     youtubeSttAllowed,
-    // build 2026-10-08 A2b: the turn plan's lane picks the starting tool set (the plan already computed — no new ask).
-    // Promote 'quick' → 'standard' whenever an active Quick turn escalated/fell back to Lead.
-    toolLaneHint: () => {
-      const hint = toolLaneHintFromPlan(turnPlan ?? turnPlanSettled);
-      return hint && quickEscalatedToLead && hint.lane === 'quick'
-        ? { ...hint, lane: 'standard', needsLiveWeb: Math.max(hint.needsLiveWeb ?? 1, 1) }
-        : hint;
-    },
     userTurnAt,
     // WI-D: every lead loop of this turn (first attempt, empty retry, seat
     // fallback, leak retry) records into the ONE turn ledger — a retry no
@@ -4446,35 +3898,6 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // Owner-dispatch (2026-10-01): user-classified but UNATTENDED — keys the
     // long transient-backoff table in the agent loop (unattendedRun), nothing else.
     ...(args.machineWake !== true && isOwnerDispatchRun({ origin: args.messageOrigin, ownerDispatch: args.ownerDispatch, userTurnAt: args.userTurnAt }) ? { ownerDispatch: true } : {}),
-    // Human-typed turns are LATENCY-bound (owner 2026-09-22, after a 10-minute
-    // wait for "have you served glm5.3?": 48 h p50 655 s / p90 851 s from
-    // question to answer across the supervisor chats, 14 of 19 over five
-    // minutes — the orchestrator itself thinking at reasoning_effort 'max'
-    // over ~215k tokens of context). A HUMAN turn on a built-in glm/deepseek
-    // seat answers at CHAT_HUMAN_TURN_EFFORT (default 'high' ≈ 3 min/turn vs
-    // 'max' ≈ 12 on glm-5.3); machine wakes keep 'max' (nobody is waiting).
-    // Compute policy: a confident STAKES plan (or an escalation rung) keeps the
-    // lead at 'max' — i.e. omits the human-turn 'high' override (effort 'max'
-    // is the provider default; effortProviderExtra sends nothing for it).
-    // Owner-dispatch (2026-10-01) keeps the RAW origin read here: the 'high'
-    // cut exists because a human is waiting IN this chat; a dispatched lane is
-    // not watched live (the owner waits on the supervisor), and coding lanes
-    // never apply the cut — so the lane keeps 'max' like any agent send.
-    ...(quickLaneModel || (plan.leadEffort === 'max' && plan.source !== 'preset')
-      ? {}
-      : (lowStakesEffortCap === 'low'
-        ? effortProviderExtra(orchestratorModel, 'low')
-        : humanTurnProviderExtra(orchestratorModel, args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user')))),
-    // Lead-effort A/B (owner 2026-10-04) + low-stakes standard cap: caps the lead's already-sent effort
-    // (custom endpoints included — the cut above never reaches them).
-    ...(effectiveEffortCap ? { effortCap: effectiveEffortCap } : {}),
-    // (DELETED 2026-09-27 — owner: "no cost caps anywhere in the framework
-    // unless set by a user at the project settings level".) The DepthBudget
-    // USD rail — `forceFinalTurn` on the turn ledger crossing maxUsd ($0.25)
-    // — is gone: no human turn, Dig-deeper rung or machine run is ever ended
-    // or refused on cost. The turn ledger stays a record (depth.spentUsd).
-    // N9: the owner-armed act path only (null otherwise) — re-evaluated per call so a seat fallback (kimi-k3 / custom) never receives the param.
-    ...(quickLaneModel ? {} : effortProviderExtra(orchestratorModel, wakeEffortActEffort)),
     // Machine wakes aren't latency-bound and live-or-die by continuity: give
     // them a deeper transcript slice (their own prior notes are their state).
     // The upstream loaders honor machineWake too (buildChatQueryContext →
@@ -5097,7 +4520,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   // supervisor chat is NEVER touched per the 2026-10-20 pin).
   if (isSupervisorChat && runIsMachineTriggered && chatId && !args.isCancelled?.() && result.modelErrored !== true && !supervisorHarnessReceiptsDisabled()) {
     try {
-      const { isRealActionTool } = await import('../platform/decision-outcome-labels');
+      const { isRealActionTool } = await import('../platform/platform-tool-names');
       const { supervisorReportUpIsAction } = await import('../coding/schedule-cadence');
       // A project supervisor's send to the owner's Fleet Supervisor is a REPORT-UP (the doctrine's third
       // close shape), never a lane action — unless SUPERVISOR_REPORT_UP_IS_ACTION=1 restores the old count.
@@ -5359,7 +4782,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         const actMismatches = tripleMismatches.filter((mm) => mm.grade === 'act' && mm.span);
         const observeMismatches = tripleMismatches.filter((mm) => mm.grade !== 'act' || !mm.span);
         // (ticket f05b38c1) ENFORCEMENT — act-grade only, pre-delivery.
-        if (actMismatches.length && !receiptTripleEnforceDisabled()) {
+        if (actMismatches.length) {
           const spans = actMismatches
             .map((mm) => ({ cls: mm.claimClass ?? 'change', phrase: mm.phrase.slice(0, 120), start: mm.span![0], end: mm.span![1], source: 'dispatch' as const }))
             .filter((s) => s.end > s.start);
@@ -5391,7 +4814,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
               verb: mm.verb, ...(mm.noun ? { noun: mm.noun } : {}),
               expectedTools: [...mm.expectedTools], actualTool: mm.actualTool, receiptId: mm.receiptId,
               leg: 'machine', phrase: mm.phrase, grade: mm.grade,
-              ...(actMismatches.includes(mm) && !receiptTripleEnforceDisabled() ? { enforced: true } : {}),
+              ...(actMismatches.includes(mm) ? { enforced: true } : {}),
             },
           });
         }
@@ -5537,7 +4960,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       if (tripleMismatches.length) {
         const actMismatches = tripleMismatches.filter((mm) => mm.grade === 'act' && mm.span);
         const observeMismatches = tripleMismatches.filter((mm) => mm.grade !== 'act' || !mm.span);
-        if (actMismatches.length && !receiptTripleEnforceDisabled()) {
+        if (actMismatches.length) {
           const spans = actMismatches
             .map((mm) => ({ cls: mm.claimClass ?? 'change', phrase: mm.phrase.slice(0, 120), start: mm.span![0], end: mm.span![1], source: 'dispatch' as const }))
             .filter((s) => s.end > s.start);
@@ -5565,7 +4988,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
               verb: mm.verb, ...(mm.noun ? { noun: mm.noun } : {}),
               expectedTools: [...mm.expectedTools], actualTool: mm.actualTool, receiptId: mm.receiptId,
               leg: 'human', phrase: mm.phrase, grade: mm.grade,
-              ...(actMismatches.includes(mm) && !receiptTripleEnforceDisabled() ? { enforced: true } : {}),
+              ...(actMismatches.includes(mm) ? { enforced: true } : {}),
             },
           });
         }
@@ -5988,11 +5411,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   let inlineRevisionVerdict: RevisionMaterialVerdict | null = null;
   const inlineRevisionIsMaterial = async (reconciled: string): Promise<boolean> => {
     try {
-      // deferShadowAsk (audit gate-runtime-4): a diff-decided verdict's SHADOW
-      // ask rides v.pending instead of delaying the swap — finalize reads the
-      // stash if it has landed and patches the row when it lands later.
-      // FSN1021: whether the harness line is present is the harness's decision, never a checker change.
-      const v = await decideRevisionMaterial(harnessLinesOff(raw), harnessLinesOff(reconciled), { chatId: chatId ?? undefined, deferShadowAsk: true });
+      const v = evaluateRevisionMaterial(harnessLinesOff(raw), harnessLinesOff(reconciled));
       inlineRevisionVerdict = v;
       checkState = v.material ? { state: 'updated', changed: v.changed } : { state: 'checked' };
       if (!v.material) logger.info(`chat-agent L2: reconcile changed wording only (${v.source}) — the delivered draft stands, Checked ✓`);
@@ -6050,33 +5469,19 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         new Promise<string>(res => setTimeout(() => res(''), finalizeWaitMs).unref()),
       ]).catch(() => '');
       if (block && raw.trim() && !args.isCancelled?.()) {
-        try {
-          // Ghost mode (owner 2026-10-22): the drafts-agree ask ships BOTH
-          // texts to the cloud decision backend — a ghost run never sends
-          // its answer/drafts anywhere but the designated endpoint. The
-          // deterministic reconcile still runs; only the decision ASK skips.
-          draftsAgreeResult = ghostRun ? null : await decideDraftsAgree({ leadFinal: harnessLinesOff(raw).slice(0, 3000), checkerDraft: block.slice(0, 3000), chatId: chatId ?? undefined, machine: machineTriggeredRun });
-        } catch { draftsAgreeResult = null; }
-        if (draftsAgreeResult?.mode === 'act' && draftsAgreeResult.agree === true && (draftsAgreeResult.p ?? 0) >= draftsAgreeThreshold() - 1e-9) {
-          draftsAgreeActed = true;
-          crossCheckMerged = true; // the draft was weighed against the answer — the check completed
-          checkState = { state: 'checked' };
-          logger.info(`chat-agent L2 (answer-first): drafts agree (p=${draftsAgreeResult.p?.toFixed(2)}, act) — reconcile pass skipped, Checked ✓`);
-        } else {
-          // The second opinion is IN — it is being weighed, not "on its way" (status-voice.ts STATUS.checker.weighing).
-          send('progress', { message: STATUS.checker.weighing, stage: 'synthesis' });
-          const reconcilePromise = reconcileWithCrossCheck({
-            model: orchestratorModel, question: queryMessage, draft: harnessLinesOff(raw), block,
-            sessionId: runSessionId, projectId: ctx.projectId || 'chat', userId: runUserId,
-            ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}),
-            userTurnAt, isCancelled: args.isCancelled,
-            timeoutMs: machineTriggeredRun ? CROSS_CHECK_LATE_RECONCILE_MACHINE_MS : CROSS_CHECK_LATE_RECONCILE_MS, path: 'inline',
-            usage: turnUsage,
-          }).catch(() => '');
-          lateCrossCheckArmed = !!chatId && !args.isCancelled?.();
-          if (lateCrossCheckArmed) { lateReconcilePromise = reconcilePromise; lateReconcileBlock = block; checkState = { state: 'checking' }; }
-          logger.info(`chat-agent L2 (answer-first): draft in — reconcile pass runs into the persisted row${lateCrossCheckArmed ? '' : ' (not armed)'}`);
-        }
+        // The second opinion is IN — it is being weighed, not "on its way" (status-voice.ts STATUS.checker.weighing).
+        send('progress', { message: STATUS.checker.weighing, stage: 'synthesis' });
+        const reconcilePromise = reconcileWithCrossCheck({
+          model: orchestratorModel, question: queryMessage, draft: harnessLinesOff(raw), block,
+          sessionId: runSessionId, projectId: ctx.projectId || 'chat', userId: runUserId,
+          ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}),
+          userTurnAt, isCancelled: args.isCancelled,
+          timeoutMs: machineTriggeredRun ? CROSS_CHECK_LATE_RECONCILE_MACHINE_MS : CROSS_CHECK_LATE_RECONCILE_MS, path: 'inline',
+          usage: turnUsage,
+        }).catch(() => '');
+        lateCrossCheckArmed = !!chatId && !args.isCancelled?.();
+        if (lateCrossCheckArmed) { lateReconcilePromise = reconcilePromise; lateReconcileBlock = block; checkState = { state: 'checking' }; }
+        logger.info(`chat-agent L2 (answer-first): draft in — reconcile pass runs into the persisted row${lateCrossCheckArmed ? '' : ' (not armed)'}`);
       } else if (!block) {
         lateCrossCheckArmed = !!chatId && !args.isCancelled?.();
         if (lateCrossCheckArmed) checkState = { state: 'checking' };
@@ -6281,7 +5686,6 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     && !args.continuation
     && !ctx.followUpsSuppressed
     && !isBenchUserForFollowUps
-    && !followupBackstopDisabled()
     && finalText.trim().length > 0
     && !isHarnessErrorNote(finalText);
   let backstopAttempted = false;
@@ -6970,7 +6374,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
             ...(repeatSkip && rejectBackCycle ? { guardCycle: rejectBackCycle } : {}),
             ...(struckRepeatLineage ? { lineage: struckRepeatLineage.via } : {}),
             priorMessageId: repeatPrior.id.slice(0, 8), priorStruck: repeatPrior.struck, priorSpent: !!repeatPrior.repeatSpent, struckClaims: repeatPrior.struckClaims.length,
-            priorBlock: !priorNoteStruckBlockDisabled(),
+            priorBlock: true,
             ...(supervisorScope ? { supervisorScope } : {}),
           },
         });
@@ -7375,56 +6779,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       });
     }
   }
-  // Compute policy (review 2026-09-26 M4): in SHADOW / OFF the plan ask never
-  // sat on the request path — the preset ran. Attach the gate's answer
-  // (decisionId / answers / mode / shadow source) here, bounded by
-  // PLAN_LABEL_ATTACH_MS, so the decision still gets its labels (escalated /
-  // reask / thumbs) on this row's metadata.depth and the compute_policy row.
-  // The tuple that RAN is never rewritten after the fact.
-  // Roster 2026-10-06: a lane-governed plan (source turn_plan / lane_fail_open) keeps its source but still carries the
-  // compute_policy decision identity for its labels.
-  if (planPromise && (plan.source === 'preset' || plan.source === 'turn_plan' || plan.source === 'lane_fail_open')) {
-    const late = await Promise.race([
-      planPromise,
-      new Promise<null>(res => setTimeout(() => res(null), PLAN_LABEL_ATTACH_MS).unref()),
-    ]).catch(() => null);
-    if (late && typeof late === 'object' && late.decisionId) {
-      plan = {
-        ...plan,
-        decisionId: late.decisionId,
-        ...(late.answers ? { answers: late.answers } : {}),
-        // The gate's stash + segment ride too (audit 2026-09-26 telemetry-readiness-5 / -9): the
-        // facts row / persisted compact decision used to read backend 'unknown' in shadow, and the
-        // finalize `facts` label stamps meta.segment on the SHADOW path too (the common case today).
-        ...(late.stash ? { stash: late.stash } : {}),
-        ...(late.segment ? { segment: late.segment } : {}),
-        mode: late.mode,
-        ...(late.source === 'gate_shadow' && plan.source === 'preset' ? { source: 'gate_shadow' as const, reason: late.reason } : {}),
-      };
-    }
-  }
-  // Compute policy telemetry (2026-09-26): ONE 'compute_policy' row per turn
-  // (the plan that ran, its source and budget — since the owner's 2026-09-26
-  // "all chats Auto" directive machine wakes and supervisor turns write it too,
-  // stamped machine + segment for the per-segment plan / TTFT read; the
-  // readiness ruler does NOT read this kind — it partitions on the
-  // meta.segment the decision_gate rows carry, see the compute-plan block) and
-  // ONE 'ux_ttft' row per non-machine turn — the TTFT baseline the design's
-  // every later claim needs (§5 step 0). Fire-and-forget.
-  // The row itself is written by Module A (platform/compute-policy-gate.ts
-  // recordComputePolicyTelemetry — the ONE writer of kind 'compute_policy');
-  // the harness adds what only it knows: guest / machine / segment, the
-  // escalation rung, the pill.
-  // Telemetry honesty (audit 2026-09-26 supervisors-auto-4): a machine row
-  // carries the effort the lead was actually sent (`leadEffortSent` — the
-  // wake_effort act value when the seat takes the param, else the plan's)
-  // and, fail-open and bounded, the caps that DO govern it (`caps`: daily
-  // firings + the user-set PROJECT spend cap, or null). The former
-  // `budgetEnforced: false` stamp died with the USD rail (2026-09-27 — no
-  // cost caps).
   const enforcementStamp = computePolicyEnforcementStamp({
     machine: runIsMachineTriggered, supervisor: isSupervisorChat, council: isCouncilMode,
-    leadEffortSent: wakeEffortActEffort && effortProviderExtra(orchestratorModel, wakeEffortActEffort).providerExtra ? wakeEffortActEffort : plan.leadEffort,
+    leadEffortSent: plan.leadEffort,
   });
   const machineCaps = runIsMachineTriggered && chatId
     ? await readMachineCaps(chatId).catch(() => null)
@@ -7436,103 +6793,22 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       guest: !userId, machine: runIsMachineTriggered, segment: planSegment,
       ...(args.escalation ? { escalationRung: args.escalation.rung } : {}), ...(checkState ? { check: checkState.state } : {}),
       ...enforcementStamp, ...(machineCaps ? { caps: machineCaps } : {}),
-      // The bound this turn's background job ACTUALLY ran under (audit
-      // 2026-09-26 — budget.maxBackgroundMs alone recorded a number nothing
-      // applied): the lead deadline on a background council, else the
-      // checker's harness kill; `backgroundTimeout` when it fired — the
-      // Double Checker card carries the deadline error, or a background
-      // council outlived its lead bound (harness-measured; the late
-      // reconcile's own timeout lands on its crosscheck_late_reconcile row).
       backgroundBoundMs: isBackgroundCouncil ? (Number.isFinite(councilLeadBound.ms) ? councilLeadBound.ms : null) : checkerHardMs,
       backgroundBoundSource: isBackgroundCouncil ? councilLeadBound.source : checkerBound.source,
       ...((String(models[SEAT_CARD_KEYS.double]?.error ?? '').startsWith('cross-check deadline') || (isBackgroundCouncil && Date.now() - startedAt > councilLeadBound.ms)) ? { backgroundTimeout: true } : {}),
     },
   });
-  // P3 (2026-10-05): hoisted out of the block below — the message-side turnPlan record
-  // now carries the same synthetic flag. Machine-guarded (machine turns write no UX_TTFT
-  // row and no turn-plan labels) and memoized inside isBenchAccountUser, so the hoist
-  // costs a machine finalize nothing.
-  // The turn's completion instant — taken before the (bounded) turn-plan await below so completionMs never absorbs it.
   const turnCompletedAt = Date.now();
   const isBenchUser = runIsMachineTriggered ? false : await isBenchAccountUser(userId);
-  // Dynamic roster (2026-10-03): the turn plan this answer was planned under —
-  // already in by now in practice (fired before the context load); bounded so a
-  // hung ask never holds the finalize. Persisted on metadata.depth.turnPlan for
-  // the Dig-deeper / re-ask / thumbs / window-close labels. (audit 2026-10-08 W4-1b:
-  // resolved BEFORE the ux_ttft row so that row is keyed by the turn plan's lane.)
-  const turnPlanFinal: TurnPlan | null = turnPlan ?? (turnPlanPromise
-    ? await Promise.race([turnPlanPromise, new Promise<null>(res => setTimeout(() => res(null), 1500).unref())]).catch(() => null)
-    : null);
   if (!runIsMachineTriggered) {
-    // audit 2026-10-08 W4-1b: EVERY human turn's row carries the lane the model pick evaluates (platform/lane-depth.ts
-    // ttftLaneStamp) + what ran — before, only canary / Quick / research turns did and the pick's prod latency starved.
-    const ttftLane = ttftLaneStamp(plan, turnPlanFinal);
-    // P1.1 (owner handoff 2026-10-05): bench-account rows are synthetic, never prod latency
-    // evidence. Stamped at write so the reader (platform/model-evidence.ts loadFresh) can
-    // exclude them — and by account in SQL for rows written before this flag existed.
+    const ttftLane = ttftLaneStamp(plan);
     recordLoopMetric({
       kind: LOOP_METRIC_KINDS.UX_TTFT, sessionId: runSessionId, stamp: chatMetricStamp,
       value: firstChunkAt ? firstChunkAt - startedAt : undefined, unit: 'ms',
-      // leadModel on EVERY row (2026-10-04): the per-turn model pick's prod latency evidence (platform/model-evidence.ts).
-      // webToolCalls (roster 2026-10-06 C-2): the tool-aware latency evidence (platform/model-evidence.ts V2).
-      // taskKind (2026-10-20, task-aware pick): the turn's USABLE job type (platform/task-kind.ts) or null — the prod
-      // rows a per-(model, kind) readout groups on.
-      meta: { mode, preset: plan.preset, leadModel: orchestratorModel, webToolCalls: countWebToolCalls(result.parts), ...(ttftLane.laneSource === 'legacy' ? (plan.lane ? { lane: plan.lane } : {}) : ttftLane), ...(pickedLeadModel ? { modelPicked: true } : {}), ...((effectiveEffortCap ?? leadEffortAbArm) ? { effortArm: effectiveEffortCap ?? leadEffortAbArm } : {}), ...(firstChunkAt ? { ttftMs: firstChunkAt - startedAt, ...(modelFirstBeatAt ? { preModelMs: modelFirstBeatAt - startedAt, modelMs: firstChunkAt - modelFirstBeatAt, ...(leadRequestAt ? { leadRequestAtMs: leadRequestAt - startedAt, requestToBeatMs: modelFirstBeatAt - leadRequestAt } : {}) } : {}) } : { noChunk: true }), completionMs: turnCompletedAt - startedAt, guest: !userId, taskKind: turnPlanFinal?.taskKind?.usable ? turnPlanFinal.taskKind.kind : null, ...(isBenchUser ? { synthetic: true } : {}), ...(ghostRun ? { ghost: true } : {}) },
+      meta: { mode, preset: plan.preset, leadModel: orchestratorModel, webToolCalls: countWebToolCalls(result.parts), ...ttftLane, ...(pickedLeadModel ? { modelPicked: true } : {}), ...(firstChunkAt ? { ttftMs: firstChunkAt - startedAt, ...(modelFirstBeatAt ? { preModelMs: modelFirstBeatAt - startedAt, modelMs: firstChunkAt - modelFirstBeatAt, ...(leadRequestAt ? { leadRequestAtMs: leadRequestAt - startedAt, requestToBeatMs: modelFirstBeatAt - leadRequestAt } : {}) } : {}) } : { noChunk: true }), completionMs: turnCompletedAt - startedAt, guest: !userId, taskKind: null, ...(isBenchUser ? { synthetic: true } : {}), ...(ghostRun ? { ghost: true } : {}) },
     });
   }
-  // roster 2026-10-06 B-1: the record says what RAN — `modelPick.act` = the pick led this run
-  // (pickedLeadModel), `wouldAct` = the plan's verdict, `ran` = lane / lead / checker /
-  // colleagues that actually ran (the lead after any vision swap or seat fallback; the Double
-  // Checker seat only when it spawned; council colleagues that produced a card). The label
-  // writer's counterfactual rule reads `ran.lane`. TURN_PLAN_APPLIED_STAMP_DISABLED=1 ⇒ the
-  // would-act record (turnPlanMetadata ignores `applied`).
-  const turnPlanApplied = turnPlanFinal ? {
-    pickApplied: !!pickedLeadModel,
-    ran: ranRosterOf({
-      quick: !!quickLaneModel, council: isCouncilMode, checkerSpawned: spawnChecker,
-      lead: orchestratorModel,
-      checker: (models[SEAT_CARD_KEYS.double] as any)?.modelUsed ?? crossCheckers[0] ?? null,
-      colleagues: [SEAT_CARD_KEYS.double, SEAT_CARD_KEYS.triple].map(k => (models[k] as any)?.modelUsed),
-    }),
-  } : null;
-  const turnPlanMeta = runIsMachineTriggered ? null : turnPlanMetadata(turnPlanFinal ? { ...turnPlanFinal, act: !!quickLaneModel } : null, turnPlanApplied);
-  // P3 (2026-10-05): same synthetic flag as the UX_TTFT row — the turn_plan label
-  // reader (turn-plan-labels.ts labelTurnPlan) excludes these rows from fit so
-  // bench/e2e answers can never move turn_plan's act-band/auto-demote evidence.
-  // Spread AFTER turnPlanMetadata(): it whitelists fields, so an input-side
-  // synthetic field would be silently dropped. Runs on the same memoized
-  // isBenchAccountUser probe as P1.1.
-  // roster 2026-10-06 B-1: a supervisor-chat record (asked only under TURN_PLAN_SUPERVISOR_SKIP_DISABLED=1) is stamped
-  // supervisor:true — its labels are written excludeFromFit (turn-plan-labels.ts).
-  const turnPlanMetaStamped = turnPlanMeta && (isBenchUser || isSupervisorChat)
-    ? { ...turnPlanMeta, ...(isBenchUser ? { synthetic: true } : {}), ...(isSupervisorChat ? { supervisor: true } : {}) }
-    : turnPlanMeta;
-  // Roster 2026-10-06 (Team A): ONE `lane_depth` row per eligible human turn — the turn plan's lane, the checker /
-  // research decision it implies (recorded in every mode: the readiness evidence for widening the act flags), what
-  // acted and what RAN. Telemetry only; never throws.
-  if (laneTurn) {
-    try {
-      recordLoopMetric({
-        kind: LANE_DEPTH_METRIC, sessionId: runSessionId, stamp: chatMetricStamp,
-        meta: {
-          ...laneDepthRowMeta({
-            access: laneAccess, turnPlan: turnPlanFinal, decision: laneDecision, ranPlan: plan, ranChecker: spawnChecker,
-            checkerModel: spawnChecker ? (String(models[SEAT_CARD_KEYS.double]?.modelUsed || '') || crossCheckers[0]) : null, segment: planSegment,
-            routedLevel: args.routing?.level ?? null, keywordReasonKey: args.routing?.reasonKey ?? null,
-            researchRouted: args.routing?.source === 'turn_plan', priorLane: laneDecision ? lanePriorUsed : laneSessionLane(),
-          }),
-          ...(isBenchUser ? { synthetic: true } : {}),
-        },
-      });
-    } catch { /* telemetry never breaks a turn */ }
-  }
-  // Compute policy `facts` (cp/labels 2026-09-26, design §4 D2): what THIS
-  // turn measurably did — the checker-route vocabulary (lead tool rounds, web
-  // calls, final length, checker spawned / merged). Persisted on
-  // metadata.depth.facts (the later reask / thumbs / late-tap labels derive
-  // the same depth actual from it) and written as the decision's finalize
-  // row after the assistant row persists below. Never on machine turns.
-  const computePolicyFacts: ComputePolicyTurnFacts | null = runIsMachineTriggered ? null : {
+  const computePolicyFacts: DepthTurnFacts | null = runIsMachineTriggered ? null : {
     leadToolCalls: Array.isArray(result.parts) ? result.parts.filter((p: any) => p?.type === 'tool_call').length : 0,
     webToolCalls: countWebToolCalls(result.parts),
     finalChars: finalText.length,
@@ -7572,45 +6848,6 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       machine: args.machineWake === true || machineOriginRun(args),
     },
   });
-  // N4 (2026-09-25): label the checker-site router's decision from what THIS
-  // turn measurably did — the lead's tool rounds, web calls, final length and
-  // whether the Double Checker's draft was merged. Fire-and-forget; an empty
-  // orchestrator finalize evidences nothing (actual null).
-  // Audit 2026-09-26 (docs-drift-12): under answer-first a heavy turn whose draft
-  // lands AFTER the lead's loop used to label depth null at finalize ("depth
-  // unknown") — the merge happens minutes later in the late reconcile. When the
-  // late pass is armed the label is DEFERRED to its settle with checkerMerged
-  // upgraded from the outcome (revised / unchanged / addendum = the draft
-  // reached the answer).
-  let deferredCheckerRouteFacts: CheckerRunFacts | null = null;
-  if (checkerRoutePromise) {
-    const facts: CheckerRunFacts = {
-      regexSimple: regexSimpleQuestion,
-      leadToolCalls: Array.isArray(result.parts) ? result.parts.filter((p: any) => p?.type === 'tool_call').length : 0,
-      webToolCalls: countWebToolCalls(result.parts),
-      finalChars: finalText.length,
-      checkerMerged: crossCheckMerged,
-      lateArmed: lateCrossCheckArmed,
-    };
-    if (answerFirst && lateCrossCheckArmed && !crossCheckMerged && !orchestratorEmpty) {
-      deferredCheckerRouteFacts = facts;
-    } else {
-      void checkerRoutePromise
-        .then((r) => recordCheckerRouteOutcome(r, facts, { sessionId: runSessionId, acted: checkerRouteActed, failed: orchestratorEmpty }))
-        .catch(() => {});
-    }
-  }
-  // Decision-outcome label (WI-C, 2026-09-25): a machine wake that carried a
-  // shadow decision stash (hooks.service wake_triage / fireDue delta_material
-  // via fireScheduleTarget) labels that decision from what THIS run did —
-  // mutating platform tools, evidence calls, note class. Fire-and-forget; an
-  // empty orchestrator finalize evidences nothing (actual stays null).
-  if (args.decision) {
-    const decisionStash = args.decision;
-    void import('../platform/decision-outcome-labels')
-      .then((m) => m.labelMachineRunOutcome(decisionStash, { parts: result.parts, finalText, sessionId: runSessionId, failed: orchestratorEmpty }))
-      .catch(() => {});
-  }
   // audit 2026-10-08 W6: a SUPERVISOR run's finalize advances its wake-ledger
   // high-water mark (completed machine wakes only — the next diff starts where
   // this wake's state was read) and labels the material-gate verdict that let
@@ -7673,18 +6910,6 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       }))
       .catch(() => {});
   }
-
-  // N9 (2026-09-25): the machine-wake effort score's outcome — the run's own
-  // behaviour (no-op / note / action) plus its harness-measured length and the
-  // turn ledger's cost. Fire-and-forget; never throws into the finalize.
-  if (wakeEffortGate) {
-    const snap = (() => { try { return turnUsage?.snapshot(); } catch { return undefined; } })();
-    void wakeEffortGate.label({
-      parts: result.parts, finalText, sessionId: runSessionId, failed: orchestratorEmpty,
-      runMs: Date.now() - orchestratorT0, costUsd: snap?.totalCostUsd, turns: snap?.turns,
-    }).catch(() => {});
-  }
-
 
   // Persist the ASSISTANT row (the user row was written at run start).
   // canvasIds/canvasCount persist so the inline reopen chip survives reload
@@ -8033,16 +7258,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // deeper run — the "Deeper findings" kind + the message it deepened.
     // (no `budget.enforced` since 2026-09-27 — there is no USD rail to
     // describe; older rows may still carry it, readers ignore it.)
-    depth: depthMetadataFor(plan, budget, spentUsdAtFinalize, computePolicyFacts, turnPlanMetaStamped),
-    // cp/labels: the INLINE reconcile's verdict persists like the late path's
-    // (material / source / decisionId + the gate's compact stash) so a later
-    // thumbs / tap can label revision_material from the row alone.
-    // drafts_agree (2026-09-26): an ACTED decision (reconcile skipped) persists its
-    // compact stash here so a later thumbs / tap can label it acted:true
-    // (labelDraftsAgreeFromMetadata) — the E12 auto-demote window was blind to
-    // acted asks before this.
-    ...(checkState ? { check: { ...checkState, at: new Date().toISOString(), ...inlineVerdictMeta(inlineRevisionVerdict as RevisionMaterialVerdict | null), ...draftsAgreeMeta(draftsAgreeResult, draftsAgreeActed) } } : {}),
-    ux: { ...(firstChunkAt ? { firstChunkAt: new Date(firstChunkAt).toISOString(), ttftMs: firstChunkAt - startedAt } : {}), completionMs: Date.now() - startedAt, ...((effectiveEffortCap ?? leadEffortAbArm) ? { effortArm: effectiveEffortCap ?? leadEffortAbArm } : {}) },
+    depth: depthMetadataFor(plan, budget, spentUsdAtFinalize, computePolicyFacts),
+    ...(checkState ? { check: { ...checkState, at: new Date().toISOString(), ...inlineVerdictMeta(inlineRevisionVerdict) } } : {}),
+    ux: { ...(firstChunkAt ? { firstChunkAt: new Date(firstChunkAt).toISOString(), ttftMs: firstChunkAt - startedAt } : {}), completionMs: Date.now() - startedAt },
     ...(args.escalation ? { kind: DEEPER_FINDINGS_KIND, escalationOf: args.escalation.ofMessageId, escalationRung: args.escalation.rung, title: DEEPER_FINDINGS_TITLE } : {}),
     ...(chips.length ? { chips } : {}),
     // Spark B21: a machine wake cancelled mid-run (user preemption / Stop) is
@@ -8598,7 +7816,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     if (userId && !isSupervisorChat && !runIsMachineTriggered) {
       void saveSessionRosterTurn(chatId, {
         messageId: assistantRowId,
-        planLane: turnPlanFinal?.cls ? turnPlanFinal.lane : null,
+        planLane: null,
         ranLane: rosterRanLane,
         lead: orchestratorModel,
         checker: rosterChecker ?? (consultedCheckers[0]?.model ?? null),
@@ -8640,27 +7858,6 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       for (const askMessageId of args.ownerAskMessageIds ?? []) {
         void closeAskOnReply(chatId, userId, { askMessageId, replyMessageId, source: 'machine_wake' }).catch(() => {});
       }
-    }
-    // Audit gate-runtime-4: the inline verdict's deferred SHADOW ask landed
-    // AFTER the row persisted without its stash ⇒ one bounded patch of
-    // metadata.check.verdict so a later thumbs / tap can still label it.
-    // Never on the response path; a failed patch changes nothing.
-    const inlineVerdictAtPersist = inlineRevisionVerdict as RevisionMaterialVerdict | null;
-    const pendingShadowAsk = inlineVerdictAtPersist?.pending;
-    if (assistantRowId && inlineVerdictAtPersist && pendingShadowAsk && !inlineVerdictMeta(inlineVerdictAtPersist).verdict?.decision) {
-      const rowId = assistantRowId;
-      const v = inlineVerdictAtPersist;
-      void pendingShadowAsk.then(async () => {
-        const meta = inlineVerdictMeta(v).verdict;
-        if (!meta?.decision) return;
-        const row = await prisma.crossModelMessage.findUnique({ where: { id: rowId }, select: { metadata: true } }).catch(() => null);
-        const current = (row?.metadata && typeof row.metadata === 'object') ? row.metadata as Record<string, any> : null;
-        if (!current?.check || current.check.verdict?.decision) return;
-        await prisma.crossModelMessage.update({
-          where: { id: rowId },
-          data: { metadata: sanitizePgJson({ ...current, check: { ...current.check, verdict: { ...(current.check.verdict ?? {}), ...meta } } }) as object },
-        });
-      }).catch((err: any) => logger.warn(`chat-agent: revision_material stash patch skipped (${err?.message ?? err})`, { source: 'chat-agent' }));
     }
     // Pre-delivery action-guard strike feedback (ticket 51ed3a65): inject the
     // guard-returned correction as a user-role harness message AFTER the
@@ -8707,30 +7904,6 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // controller did after runQueryPipeline returned).
     contextService.saveToSessionHistory(args.sessionId, message, assistantContent)
       .catch(err => logger.error('chat-agent: session history persist failed:', err));
-  }
-  // Compute policy `facts` row (cp/labels 2026-09-26): ONE finalize label per
-  // human turn's compute_policy decision — never `escalated` (that is the
-  // tap's), never on machine turns / escalation runs (no decision). Written for
-  // GUEST turns too (audit 2026-09-26 guest-persistence-2: it sat inside the
-  // chatId branch, so a third of the gate's decisions were permanently
-  // unlabelled) — stamped guest + segment so the readiness ruler can keep them
-  // out of the window-closed-negative rule (a guest can never escalate).
-  // Fire-and-forget through Module B's adapter → Module A's writer.
-  if (!runIsMachineTriggered && plan.decisionId) {
-    labelComputePolicyFacts({
-      decisionStash: plan.stash ?? { id: plan.decisionId, answers: plan.answers, mode: plan.mode },
-      facts: computePolicyFacts, requestedPreset: depthPreset,
-      turn: {
-        ...(firstChunkAt ? { ttftMs: firstChunkAt - startedAt } : {}), completionMs: Date.now() - startedAt,
-        ...(typeof spentUsdAtFinalize === 'number' ? { spentUsd: spentUsdAtFinalize } : {}),
-        council: plan.council, ...(checkState ? { checkState: checkState.state } : {}), ...(args.escalation ? { escalationRung: args.escalation.rung } : {}),
-      },
-      acted: plan.source === 'gate_act', failed: orchestratorEmpty, sessionId: runSessionId,
-      guest: !userId, segment: planSegment,
-      // A turn whose Dig-deeper chip was never shown can never pair with an escalated:true —
-      // its facts row is tagged excludeFromFit (audit telemetry-readiness-9).
-      escalatable: !depthChipDisabled,
-    });
   }
 
   // ── Stale-title repair (legacy parity — adversarial review M2) ───────────
@@ -9053,32 +8226,13 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
             }
           } catch (e: any) { logger.warn(`iMessage recipient resolve failed (non-blocking): ${e?.message || e}`, { source: 'chat-agent' }); }
         }
-        // E5 (2026-09-25): a draft carrying a DEFERRED imessage_send decision
-        // parks it (Redis, short TTL) and hands the card its id — the card's
-        // Send / Cancel writes the outcome row (send-draft-outcome.ts). A
-        // failed park falls back to the classification-time row so every
-        // decision still pairs with one outcome.
-        let decisionId: string | undefined;
-        if (finalDraft.decision) {
-          try {
-            const { stashSendDraftDecision } = await import('../imessage/send-draft-outcome');
-            if (userId && await stashSendDraftDecision(userId, finalDraft.decision)) decisionId = finalDraft.decision.id;
-          } catch { decisionId = undefined; }
-          if (!decisionId) {
-            try {
-              const { reconstructDecision, recordDecisionOutcome } = await import('../platform/decision-gate');
-              recordDecisionOutcome(reconstructDecision(finalDraft.decision), 'imessage_send', { question: 'send', actual: true, acted: false, note: 'draft surfaced; modal label unavailable' });
-            } catch { /* telemetry never breaks the draft */ }
-          }
-        }
         send('imessage-draft', {
           to: finalDraft.to,
           displayName: finalDraft.displayName,
           text: finalDraft.text,
           resolved: finalDraft.resolved,
-          ...(decisionId ? { decisionId } : {}),
         });
-        logger.info(`iMessage draft surfaced (reasoning-based) for userId=${userId} resolved=${finalDraft.resolved}${decisionId ? ` decision=${decisionId}` : ''}`);
+        logger.info(`iMessage draft surfaced (reasoning-based) for userId=${userId} resolved=${finalDraft.resolved}`);
       }
     } catch (e: any) {
       logger.warn(`iMessage send classification failed (non-blocking): ${e?.message || e}`, { source: 'chat-agent' });
@@ -9356,12 +8510,6 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // raced promise would read as "no draft"); the kill switch keeps today's.
     const pendingCheckers = answerFirst && checkersUnbounded ? checkersUnbounded : checkersPromise;
     const rowId = assistantRowId;
-    const draftsAgreeStash = draftsAgreeResult;
-    // WI-D: hold the turn ledger across the detached late pass — the checker's
-    // own loop already holds it while running, but the late RECONCILE loop
-    // starts after this function's finally has closed the caller's hold;
-    // without this hold the turn would settle (and write run_spend) before the
-    // reconcile pass recorded.
     turnUsage?.retain();
     void import('./late-crosscheck')
       .then((m) => m.runLateCrossCheck({
@@ -9397,62 +8545,15 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         // Off the request path — the reconcile gets the wider late bound
         // (first live rows ran 150–165 s against the 150 s inline cap).
         reconcile: (o) => reconcileWithCrossCheck({ ...o, ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), timeoutMs: machineTriggeredRun ? CROSS_CHECK_LATE_RECONCILE_MACHINE_MS : CROSS_CHECK_LATE_RECONCILE_MS, path: 'late', usage: turnUsage }),
-        // Compute policy (design §4 D1b): revision_material decides rewrite
-        // ("Updated · what changed") vs "Checked ✓"; a conversation_moved
-        // material change lands as an ADDENDUM under the newer turn. The
-        // drafts_agree decision (D1, shadow) is labelled from the same verdict —
-        // read DIRECTION-AWARE (draftsAgreeLabelMaterial, 2026-09-26): only a
-        // claim of the lead's answer removed / replaced or a polarity / negation /
-        // recommendation flip is "disagree"; additions-only is "agree"; a
-        // fallback verdict labels nothing (it used to be "any change ⇒ disagree").
-        decideRevision: (prev, next) => decideRevisionMaterial(prev, next, { chatId, ghost: ghostRun }),
-        // drafts_agree on the LATE path too (audit 2026-09-26 telemetry-readiness-6 /
-        // gate-runtime-3): the inline site only sees a draft that lands within
-        // CROSS_CHECK_LATE_WAIT_MS of the lead final; a draft that lands later
-        // is judged here before the reconcile (never twice — the late pass
-        // skips the ask when the inline site already asked / pre-started).
-        ...(!draftsAgreeStash && !draftsAgreeActed ? {
-          decideAgree: async (leadFinal: string, checkerDraft: string) => {
-            // Ghost mode (owner 2026-10-22): same rule as the inline site —
-            // never ship ghost answer/draft text to the decision backend.
-            if (ghostRun) return { mode: 'shadow' as const, agree: null, p: null, act: false };
-            const v = await decideDraftsAgree({ leadFinal: leadFinal.slice(0, 3000), checkerDraft: checkerDraft.slice(0, 3000), chatId: chatId ?? undefined, machine: machineTriggeredRun });
-            return { ...v, act: v.mode === 'act' && v.agree === true && (v.p ?? 0) >= DRAFTS_AGREE_ACT_P };
-          },
-        } : {}),
-        onOutcome: (o) => {
-          const stash = draftsAgreeStash ?? o.draftsAgree ?? null;
-          const acted = draftsAgreeStash ? draftsAgreeActed : !!o.draftsAgree?.act;
-          if (stash && (o.outcome === 'revised' || o.outcome === 'unchanged' || o.outcome === 'addendum')) {
-            labelDraftsAgree({
-              decisionId: stash.decisionId, p: stash.p, mode: stash.mode as DecisionMode, stash: stash.stash as DecisionStash | undefined,
-              material: draftsAgreeLabelMaterial(o), changed: o.verdict?.changed ?? [], acted, sessionId: runSessionId, label: 'reconcile', source: 'late_check',
-            });
-          }
-          if (deferredCheckerRouteFacts && checkerRoutePromise) {
-            const merged = o.outcome === 'revised' || o.outcome === 'unchanged' || o.outcome === 'addendum';
-            const facts = { ...deferredCheckerRouteFacts, checkerMerged: deferredCheckerRouteFacts.checkerMerged || merged };
-            deferredCheckerRouteFacts = null;
-            void checkerRoutePromise.then((r) => recordCheckerRouteOutcome(r, facts, { sessionId: runSessionId, acted: checkerRouteActed, failed: false })).catch(() => {});
-          }
-        },
+        decideRevision: async (prev, next) => evaluateRevisionMaterial(prev, next),
       }))
       .catch((err: any) => {
         logger.warn(`chat-agent: late cross-check scheduling failed (non-fatal): ${err?.message ?? err}`, { source: 'chat-agent' });
-        if (deferredCheckerRouteFacts && checkerRoutePromise) {
-          const facts = deferredCheckerRouteFacts; deferredCheckerRouteFacts = null;
-          void checkerRoutePromise.then((r) => recordCheckerRouteOutcome(r, facts, { sessionId: runSessionId, acted: checkerRouteActed, failed: false })).catch(() => {});
-        }
       })
       .finally(() => turnUsage?.release());
   } else if (lateCrossCheckArmed) {
     // Armed but nothing to revise (no row id) — clear the flag so nothing polls forever.
     if (chatId && assistantRowId) await prisma.crossModelMessage.update({ where: { id: assistantRowId }, data: { metadata: sanitizePgJson({ ...(metadata as object), pendingCrossCheck: false }) as object } }).catch(() => {});
-  }
-  if (deferredCheckerRouteFacts && checkerRoutePromise) {
-    // The late pass never started — write the finalize-time label as before.
-    const facts = deferredCheckerRouteFacts; deferredCheckerRouteFacts = null;
-    void checkerRoutePromise.then((r) => recordCheckerRouteOutcome(r, facts, { sessionId: runSessionId, acted: checkerRouteActed, failed: orchestratorEmpty })).catch(() => {});
   }
 
   // ── Dig deeper finalize (compute policy 2026-09-26) ─────────────────────

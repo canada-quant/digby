@@ -30,47 +30,6 @@ const mockRolesService = {
 };
 jest.mock('./model-roles.service', () => mockRolesService);
 
-// Decision-gate mode store (WI-S, 2026-09-25) — same admin gate as the seats.
-const mockDecisionModes = {
-  getDecisionModeConfig: jest.fn(async () => ({ purposes: [], gateDisabled: false })),
-  updateDecisionModes: jest.fn(async () => ({ purposes: [], gateDisabled: false })),
-};
-jest.mock('../platform/decision-gate-modes', () => mockDecisionModes);
-
-// Flip-readiness stamp (E1, 2026-09-25) — read-only, same admin gate.
-const mockDecisionReadiness = {
-  getDecisionReadinessView: jest.fn(async () => ({ purposes: null, stampedAt: null, bars: { minLabels: 200 }, stampDisabled: false, howTo: 'x' })),
-};
-jest.mock('../platform/decision-gate-readiness', () => mockDecisionReadiness);
-
-// DOI-17 (2026-09-28): the readiness GET composes the answering process's
-// 401/403 auth-latch view from the gate core; mocked like its siblings (the
-// real module boots axios + loop-metrics).
-const latchView = { latches: [{ key: 'https://api.typesafe.ai::jev-1.13.0', spec: 'jev', backend: 'TypeSafe Jev', status: 403, since: '2026-09-28T10:00:00.000Z', at: '2026-09-28T10:00:00.000Z', until: '2026-09-28T10:01:30.000Z', holding: true, probing: false, relatches: 0, remainingMs: 60000 }], cooldownMs: 90000, scope: 'process', at: '2026-09-28T10:00:30.000Z' };
-// Review 3c18284e (condition 6): the LEARNED typed-decision latch view + the unlatch write,
-// mocked like the auth-latch view above.
-const typedLatchView = { specs: [{ spec: 'examplegateway:exampleaccel-laya', firstSeenAt: '2026-10-20T22:00:00.000Z' }], max: 64, at: '2026-10-20T22:00:30.000Z' };
-const mockDecisionGate = {
-  decisionBackendLatchView: jest.fn((): any => latchView),
-  typedDecisionLatchView: jest.fn((): any => typedLatchView),
-  unlatchTypedDecisionSpec: jest.fn((_spec: string) => true),
-  clearTypedDecisionLatch: jest.fn(),
-  clearDecisionBackendCache: jest.fn(),
-};
-jest.mock('../platform/decision-gate', () => mockDecisionGate);
-
-// Per-purpose primary + challenger backends (open-weight decision-model plan
-// C/F, 2026-09-26) — same admin gate; the module boots loop-metrics/env lazily,
-// but is mocked here like its siblings.
-const backendsView = { config: { purposes: {} }, candidates: [{ spec: 'jev', kind: 'systemone', label: 'TypeSafe Jev', calibrated: true, servable: true }], purposes: [], seatModel: 'jev', seatFallback: '', challengerMax: 2, challengerGraceMs: 400 };
-const mockDecisionBackends = {
-  getDecisionBackendsConfig: jest.fn(async () => backendsView),
-  updateDecisionBackends: jest.fn(async () => backendsView),
-  // Integration seam (b): the controller hands this to the modes GET / PUT as `primarySpecFor`.
-  resolveEffectivePrimarySpec: jest.fn(async (_purpose: string) => 'jev'),
-};
-jest.mock('../platform/decision-gate-backends', () => mockDecisionBackends);
-
 // The verify handler's parse battery (2026-09-15). MUST be mocked: the real
 // module eagerly imports model-roles.service's UNBOUNDED graph (error-handler
 // → config/env, which process.exit(1)s in this env-less test process).
@@ -125,8 +84,8 @@ const next = jest.fn();
 
 beforeEach(() => jest.clearAllMocks());
 
-const handlers = ['list', 'create', 'update', 'remove', 'test', 'probe', 'verify', 'roles', 'updateRoles', 'testRole', 'decisionModes', 'updateDecisionModes', 'decisionReadiness', 'decisionBackends', 'updateDecisionBackends', 'autoPools', 'updateAutoPools', 'reflectionCouncil', 'updateReflectionCouncil'] as const;
-const allServiceFns = () => [...Object.values(mockService), ...Object.values(mockRolesService), ...Object.values(mockDecisionModes), ...Object.values(mockDecisionReadiness), ...Object.values(mockDecisionBackends), mockAutoPools.getAutoPoolsConfig, mockAutoPools.resolveEffectivePools, mockAutoPools.updateAutoPools, mockCatalog.listChatModelCatalog, mockVerifyEndpointModel, mockCouncil.resolveReflectionCouncil, mockCouncil.updateReflectionCouncil];
+const handlers = ['list', 'create', 'update', 'remove', 'test', 'probe', 'verify', 'roles', 'updateRoles', 'testRole', 'autoPools', 'updateAutoPools', 'reflectionCouncil', 'updateReflectionCouncil'] as const;
+const allServiceFns = () => [...Object.values(mockService), ...Object.values(mockRolesService), mockAutoPools.getAutoPoolsConfig, mockAutoPools.resolveEffectivePools, mockAutoPools.updateAutoPools, mockCatalog.listChatModelCatalog, mockVerifyEndpointModel, mockCouncil.resolveReflectionCouncil, mockCouncil.updateReflectionCouncil];
 
 describe('admin gating', () => {
   for (const h of handlers) {
@@ -238,76 +197,6 @@ describe('model roles handlers (ADMIN)', () => {
     req.body = { roles: { coding_helper: 'my-ollama:qwen3:32b' } };
     await controller.updateRoles(req, res, next);
     expect(mockRolesService.updateModelRoles).toHaveBeenCalledWith({ coding_helper: 'my-ollama:qwen3:32b' }, 'u1', { fallbacks: {}, warnings: [] });
-  });
-
-  it('decisionModes returns the store/env/effective view; updateDecisionModes hands the modes map + admin id to the store (WI-S)', async () => {
-    const res = mkRes();
-    await controller.decisionModes(mkReq('ADMIN'), res, next);
-    expect(mockDecisionModes.getDecisionModeConfig).toHaveBeenCalledTimes(1);
-    // Integration seam (b) (2026-09-26): the GET / PUT carry the effective-primary resolver so admission
-    // refuses act when the READY stamp was measured on another backend.
-    const getOpts = (mockDecisionModes.getDecisionModeConfig as jest.Mock).mock.calls[0][0];
-    expect(typeof getOpts?.primarySpecFor).toBe('function');
-    await expect(getOpts.primarySpecFor('wake_triage')).resolves.toBe('jev');
-    expect(mockDecisionBackends.resolveEffectivePrimarySpec).toHaveBeenCalledWith('wake_triage');
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: { purposes: [], gateDisabled: false } });
-    const res2 = mkRes();
-    const req = mkReq('ADMIN');
-    req.body = { modes: { wake_triage: 'act', self_audit: '' } };
-    await controller.updateDecisionModes(req, res2, next);
-    expect(mockDecisionModes.updateDecisionModes).toHaveBeenCalledWith({ wake_triage: 'act', self_audit: '' }, 'u1', expect.objectContaining({ primarySpecFor: expect.any(Function) }));
-    expect(res2.json).toHaveBeenCalledWith({ success: true, data: { purposes: [], gateDisabled: false } });
-  });
-
-  it('decisionReadiness returns the flip-readiness stamp view (E1) + the process latch view (DOI-17) + the LEARNED typed-decision latch view (3c18284e) — read-only, nothing else touched', async () => {
-    const res = mkRes();
-    await controller.decisionReadiness(mkReq('ADMIN'), res, next);
-    expect(mockDecisionReadiness.getDecisionReadinessView).toHaveBeenCalledTimes(1);
-    expect(mockDecisionGate.decisionBackendLatchView).toHaveBeenCalledTimes(1);
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: { purposes: null, stampedAt: null, bars: { minLabels: 200 }, stampDisabled: false, howTo: 'x', latches: latchView, typedDecisionLatched: typedLatchView } });
-    for (const fn of [...Object.values(mockService), ...Object.values(mockRolesService), ...Object.values(mockDecisionModes)]) expect(fn).not.toHaveBeenCalled();
-  });
-
-  it('clearTypedDecisionLatch: { spec } unlatches ONE learned spec (cleared:true); {} forgets ALL (all:true) — both drop the cached chains and return the remaining view (3c18284e)', async () => {
-    const res = mkRes();
-    const req = mkReq('ADMIN');
-    req.body = { spec: 'examplegateway:exampleaccel-laya' };
-    await controller.clearTypedDecisionLatch(req, res, next);
-    expect(mockDecisionGate.unlatchTypedDecisionSpec).toHaveBeenCalledWith('examplegateway:exampleaccel-laya');
-    expect(mockDecisionGate.clearTypedDecisionLatch).not.toHaveBeenCalled();
-    expect(mockDecisionGate.clearDecisionBackendCache).toHaveBeenCalledTimes(1);
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: { cleared: true, remaining: typedLatchView } });
-    const res2 = mkRes();
-    await controller.clearTypedDecisionLatch(mkReq('ADMIN'), res2, next);
-    expect(mockDecisionGate.clearTypedDecisionLatch).toHaveBeenCalledTimes(1);
-    expect(res2.json).toHaveBeenCalledWith({ success: true, data: { cleared: false, all: true, remaining: typedLatchView } });
-  });
-
-  it('decisionBackends returns the { config, candidates, purposes } view; updateDecisionBackends hands the body + admin id to the store; errors flow to next (plan C/F 2026-09-26)', async () => {
-    const res = mkRes();
-    await controller.decisionBackends(mkReq('ADMIN'), res, next);
-    expect(mockDecisionBackends.getDecisionBackendsConfig).toHaveBeenCalledTimes(1);
-    expect(res.json).toHaveBeenCalledWith({ success: true, data: backendsView });
-    expect(res.json.mock.calls[0][0].data).toEqual(expect.objectContaining({ config: expect.any(Object), candidates: expect.any(Array), purposes: expect.any(Array) }));
-    const res2 = mkRes();
-    const req = mkReq('ADMIN');
-    // The documented "promote challenger" shape rides through untouched.
-    req.body = { purposes: { wake_triage: { primary: 'laya:typed-decisions', challengers: ['deepseek-flash', 'jev'] } }, defaultChallengers: ['jev'] };
-    await controller.updateDecisionBackends(req, res2, next);
-    expect(mockDecisionBackends.updateDecisionBackends).toHaveBeenCalledWith(req.body, 'u1');
-    expect(res2.json).toHaveBeenCalledWith({ success: true, data: backendsView });
-    // A missing body is an empty patch (the service 400s it) — never a crash.
-    const res3 = mkRes();
-    const req3 = mkReq('ADMIN');
-    req3.body = undefined;
-    await controller.updateDecisionBackends(req3, res3, next);
-    expect(mockDecisionBackends.updateDecisionBackends).toHaveBeenLastCalledWith({}, 'u1');
-    const err = Object.assign(new Error('Unknown decision-gate purpose "nope"'), { statusCode: 400 });
-    mockDecisionBackends.updateDecisionBackends.mockRejectedValueOnce(err);
-    const res4 = mkRes();
-    await controller.updateDecisionBackends(mkReq('ADMIN'), res4, next);
-    expect(next).toHaveBeenCalledWith(err);
-    for (const fn of [...Object.values(mockService), ...Object.values(mockRolesService), ...Object.values(mockDecisionModes), ...Object.values(mockDecisionReadiness)]) expect(fn).not.toHaveBeenCalled();
   });
 
   it('testRole passes role + candidate model through', async () => {

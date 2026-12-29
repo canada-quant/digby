@@ -86,9 +86,9 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
 import {
-  ackMaterialGateDrain, buildWakeLedgerBlock, classifyUserRow, clampHighWaterMark, clearWakeLedgerCache, closeStashesForGateSkip, computeWakeLedgerDiff,
-  jevVerdictFromStash, ledgerSafeHead, materialGateForDrain, materialGateForHook, materialGateForSweep, onSupervisorRunFinalized, readPsCoveredProjects, readWakeHighWaterMark,
-  recordMaterialGateAgreement, recordWakeHighWaterMark, transcriptHighWaterMark,
+  ackMaterialGateDrain, buildWakeLedgerBlock, classifyUserRow, clampHighWaterMark, clearWakeLedgerCache, computeWakeLedgerDiff,
+  ledgerSafeHead, materialGateForDrain, materialGateForHook, materialGateForSweep, onSupervisorRunFinalized, readPsCoveredProjects, readWakeHighWaterMark,
+  recordWakeHighWaterMark, transcriptHighWaterMark,
 } from './supervisor-wake-ledger';
 import { emptyWakeLedgerDiff, renderWakeLedgerDiff } from './wake-material-rule';
 
@@ -281,23 +281,7 @@ describe('materialGateForSweep / materialGateForDrain', () => {
   });
 });
 
-describe('agreement, outcome, ack, stash close', () => {
-  it('jevVerdictFromStash reads the act question of each purpose', () => {
-    expect(jevVerdictFromStash({ purpose: 'wake_triage', answers: { needs_turn_now: { type: 'noul', noul: 0.04 } } })).toEqual({ purpose: 'wake_triage', question: 'needs_turn_now', p: 0.04, quiet: true });
-    expect(jevVerdictFromStash({ purpose: 'drain_triage', answers: { disposition: { type: 'choice', choice: 'act_now' } } })).toMatchObject({ choice: 'act_now', quiet: false });
-    expect(jevVerdictFromStash({ purpose: 'supervisor_turn_noop', answers: {} })).toMatchObject({ question: 'will_act', quiet: null });
-    expect(jevVerdictFromStash(null)).toBeNull();
-  });
-
-  it('recordMaterialGateAgreement writes ONE row with every Jev purpose (stash + siblings) and agree = (quiet === ¬material)', () => {
-    recordMaterialGateAgreement(
-      { origin: 'sweep', chatId: SUP, mode: 'act', skip: true, verdict: { material: false, reasons: [], heartbeat: false, sinceMin: 60, floorHours: 4 } },
-      [{ purpose: 'sweep_triage', answers: { needs_turn_now: { type: 'noul', noul: 0.6 } }, also: [{ purpose: 'supervisor_turn_noop', answers: { will_act: { type: 'noul', noul: 0.1 } } }] }, null],
-    );
-    const row = mockRecordLoopMetric.mock.calls.map((c) => c[0]).find((r) => r.kind === 'supervisor_material_gate_agreement');
-    expect(row).toMatchObject({ value: 1, meta: { origin: 'sweep', material: false, skipped: true, jev: [{ purpose: 'sweep_triage', quiet: false, agree: false }, { purpose: 'supervisor_turn_noop', quiet: true, agree: true }] } });
-  });
-
+describe('outcome and ack', () => {
   it('onSupervisorRunFinalized advances the mark after a completed machine wake and labels the pending verdict with the run\'s REAL actions', async () => {
     rawRows.prevSummaries = [];
     await materialGateForHook({ targetChatId: SUP, rows: [{ eventType: 'run_completed', payload: { sourceChatId: LANE_DRIVE, summary: DRIVE_1614 } }], alarm: false });
@@ -322,17 +306,6 @@ describe('agreement, outcome, ack, stash close', () => {
     expect(writes[0].content).toContain('report A');
     expect(writes[1]).toMatchObject({ role: 'assistant', metadata: { origin: 'material-gate-ack', kind: 'material_gate_ack' } });
     expect(mockDeletePending).toHaveBeenCalledTimes(2);
-  });
-
-  it('closeStashesForGateSkip writes one unlabelled outcome per stash and sibling', async () => {
-    const { stashDecision } = await import('./decision-gate');
-    const sibling = stashDecision({ id: 'tn-1', mode: 'shadow', backend: 'TypeSafe Jev', ms: 9, answers: { will_act: { type: 'noul', noul: 0.1 } } }, 'supervisor_turn_noop')!;
-    const primary = { ...stashDecision({ id: 'st-1', mode: 'shadow', backend: 'TypeSafe Jev', ms: 9, answers: { needs_turn_now: { type: 'noul', noul: 0.2 } } }, 'sweep_triage')!, also: [sibling] };
-    mockRecordLoopMetric.mockReset();
-    await closeStashesForGateSkip([primary, null], SUP, 'sweep');
-    const outcomes = mockRecordLoopMetric.mock.calls.map((c) => c[0]).filter((r) => r?.meta?.phase === 'outcome');
-    expect(outcomes.map((r) => `${r.meta.purpose}:${r.meta.question}:${r.meta.actual}`).sort()).toEqual(['supervisor_turn_noop:will_act:null', 'sweep_triage:needs_turn_now:null']);
-    expect(outcomes[0].meta.note).toBe('not started: material gate skip (sweep)');
   });
 });
 
@@ -591,15 +564,6 @@ describe('FLEET-PS-FIRST — the fleet diff leaves PS-covered projects\' progres
     const fired = mockPrisma.chatSchedule.count.mock.calls.map((c: any[]) => c[0].where.sessionId.in);
     expect(fired[fired.length - 1]).toEqual(['lane-p2']);
     expect(renderWakeLedgerDiff(d)).toContain('Progress in 1 project(s) with their own project supervisor (1 chat(s)) is left to those supervisors and omitted here: 1 run(s) finished · 1 PR(s) · 1 todo(s) done · 1 other ledger row(s). Their alarms reach you only as a delayed [PS ESCALATION]');
-  });
-
-  it('the kill switch restores the full fleet diff', async () => {
-    process.env.FLEET_DIFF_PS_COVERED_EXCLUDE_DISABLED = '1';
-    const d = (await computeWakeLedgerDiff(FLEET, since, new Date(NOW_ISO)))!;
-    expect(d.runsFinished.map((r) => r.chatId).sort()).toEqual(['lane-p1', 'lane-p2']);
-    expect(d.artifacts).toHaveLength(2);
-    expect(d.psCovered).toBeUndefined();
-    expect(renderWakeLedgerDiff(d)).not.toContain('with their own project supervisor');
   });
 
   it('readPsCoveredProjects: the project toggle, an enabled run_completed project hook and the PS switch; any error ⇒ empty', async () => {

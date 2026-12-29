@@ -8,7 +8,8 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
-import { BUSY_REARM_MIN } from './firing-superseded-gate';
+/** Busy re-arm interval (minutes) used when computing parked duration for schedule telemetry. */
+const BUSY_REARM_MIN = 3;
 import {
   MAX_FIRES_PER_SESSION_PER_DAY, SECONDS_PER_DAY, CAP_HEADROOM_WARN_FRACTION, MIN_INTERVAL_SEC, FIRES_KEY,
   emitHookEventSafe,

@@ -98,7 +98,7 @@ export const FINISH_RUN_METRIC = 'finish_run';
 export const FINISH_RUN_AGREEMENT_METRIC = 'finish_run_agreement';
 /** The isolated nudge turn's wall-clock bound (a timeout ⇒ auto-finish, recorded). */
 export const FINISH_RUN_NUDGE_TIMEOUT_MS = 120_000;
-/** The nudge turn lowers an effort the seat ALREADY sends to this level (effort-cap.ts never adds the param). */
+/** The nudge turn lowers an effort the seat ALREADY sends to this level (effort-policy.ts never adds the param). */
 export const FINISH_RUN_NUDGE_EFFORT_CAP = 'high' as const;
 /** A flood of claims must not soak the matcher (claims-block parity). */
 export const MAX_FINISH_CLAIMS = 25;
@@ -612,7 +612,7 @@ const TYPE_RECEIPT_TOOLS: Record<FinishClaimType, ReadonlySet<string>> = {
   email_sent: new Set<string>(),
   file_change: new Set(['git_commit', 'git_push']),
   // FR-3: lane control / owner questions / cards / grants — receipts whose ids envelope is often empty (heads name the id)
-  state_update: new Set(['stop_run', 'dismiss_owner_question', 'cancel_confirmation', 'approve_request', 'set_chat_autonomy', 'set_chat_instructions', 'set_decision_gate_mode',
+  state_update: new Set(['stop_run', 'dismiss_owner_question', 'cancel_confirmation', 'approve_request', 'set_chat_autonomy', 'set_chat_instructions',
     // audit 94f608c1 (2026-10-16): the supervisor-state mutations now mint
     // receipts (run-receipts SUPERVISOR_STATE_RECEIPT_TOOLS) — an archive
     // (ids.chatId), an owner-question flag (ids.questionId) and a state save
@@ -726,7 +726,6 @@ export function readResultTokens(tool: string, result: string): string[] {
     for (const m of text.replace(REF_UUID_G, ' ').matchAll(REF_HEX_G)) if (/[0-9]/.test(m[0])) add(`id:${m[0].toLowerCase()}`);
     for (const m of text.matchAll(REF_PR_G)) add(`pr:${Number(m[1])}`);
     for (const m of text.matchAll(RESULT_PR_JSON_G)) add(`pr:${Number(m[1])}`);
-    if (tool === 'get_decision_gate_status') for (const m of text.matchAll(SNAKE_WORD_G)) add(`w:${m[0]}`);
   } catch { /* tolerant */ }
   return [...out];
 }

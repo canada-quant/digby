@@ -25,16 +25,7 @@ import type { UsageAccumulator } from '../coding/cost';
 // (its static graph reaches config/env and would kill the jest worker of every
 // suite that imports this service): the set 'chat_platform_usage' counts against.
 import { PLATFORM_TOOL_NAMES } from '../platform/platform-tool-names';
-// WI-C (2026-09-25): type-only — the outcome label itself is a dynamic import at finalize.
-import { type DecisionPurpose } from '../platform/decision-gate';
-// Compute policy (2026-09-26, docs/DEPTH_UX_SOTA_2026-09-26.md §4/§5 — branch
-// cp/harness): the per-turn DepthPlan (preset / gate / escalation), the
-// answer-first injector rule, drafts_agree + revision_material at the reconcile,
-// the check_state pill events, the Dig-deeper chip and the DepthBudget hook.
-// The gate module (platform/compute-policy-gate) is Module A's; every call here
-// fails open to the preset plan.
-import { DRAFTS_AGREE_DEFAULT_THRESHOLD, type RevisionMaterialVerdict } from '../platform/compute-policy-gate';
-import { compactDecisionStash } from './compute-policy-wiring';
+import { type RevisionMaterialVerdict } from './depth-wiring';
 
 // Session titles (2026-09-27): a human-pinned title is never repaired — the
 // where-clause of both CAS title writes carries titlePinned:false.
@@ -65,23 +56,15 @@ export const isBenchAccountUser = async (userId: string | null | undefined): Pro
 };
 
 /**
- * cp/labels (2026-09-26): the INLINE reconcile's revision_material verdict as
- * persisted on metadata.check.verdict — the same shape late-crosscheck's
- * revisionVerdictMeta writes (material / source / decisionId + the gate's
- * compact stash), so a later thumbs / Dig-deeper tap can label the decision
- * from the row alone. Pure; {} when no inline verdict was taken.
+ * The INLINE reconcile's revision_material verdict as persisted on
+ * metadata.check.verdict — the same shape late-crosscheck's
+ * revisionVerdictMeta writes (material / source / contradicts). Pure; {} when
+ * no inline verdict was taken.
  */
 export function inlineVerdictMeta(v: RevisionMaterialVerdict | null): { verdict?: Record<string, unknown> } {
   if (!v) return {};
-  const decision = v.stash ? compactDecisionStash(v.stash) : null;
-  return { verdict: { material: v.material, source: v.source, ...(typeof v.contradicts === 'boolean' ? { contradicts: v.contradicts } : {}), ...(v.decisionId ? { decisionId: v.decisionId } : {}), ...(decision ? { decision } : {}) } };
+  return { verdict: { material: v.material, source: v.source, ...(typeof v.contradicts === 'boolean' ? { contradicts: v.contradicts } : {}) } };
 }
-// The compute_policy decision purpose: Module A (branch cp/gate) registers
-// 'compute_policy' in the DecisionPurpose union + the modes registry; until that
-// merge the cast is the seam — decisionMode() resolves any purpose name through
-// store → env (DECISION_GATE_MODE_COMPUTE_POLICY) → the default ('shadow';
-// 'off' under NODE_ENV=test), so the harness never awaits a non-act ask.
-export const COMPUTE_POLICY_PURPOSE = 'compute_policy' as DecisionPurpose;
 
 /**
  * Rollout watch 2026-09-14: a machine wake whose model turn came back empty
@@ -159,13 +142,6 @@ export const CROSS_CHECK_SIMPLE_WAIT_MS = 75_000;
 // reconcile entirely, keeping only this short grace so a fast checker's
 // More-info card still fills.
 export const CROSS_CHECK_SIMPLE_CARD_GRACE_MS = 2_000;
-// Compute policy (2026-09-26, design §4 D1): a drafts_agree answer at or above
-// the purpose's acting bar, in ACT, skips the reconcile pass ("Checked ✓").
-// The bar is draftsAgreeThreshold() at the call site (DECISION_GATE_THRESHOLD_
-// DRAFTS_AGREE, default this constant) — the SAME value decideDraftsAgree's
-// `agree` and decision-gate inActBand use, so the acted set and the E12 act
-// band stay identical (drafts_agree label semantics, 2026-09-26).
-export const DRAFTS_AGREE_ACT_P = DRAFTS_AGREE_DEFAULT_THRESHOLD;
 /** Guest title (2026-09-26): how long 'complete' waits for a still-running
  *  up-front title chain on a guest's FIRST turn — the echo on 'complete' is the
  *  guest client's only second chance (no title endpoint for sessions). */

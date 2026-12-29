@@ -134,17 +134,6 @@ const mockDeepseekBalanceProbe: jest.Mock = jest.fn(async () => 'ok total=25 USD
 jest.mock('./utils/utility-llm', () => ({
   probeDeepSeekBalance: (...args: any[]) => mockDeepseekBalanceProbe(...args),
 }));
-// Decision-gate flip-readiness job (E1 in-process, 2026-09-25) — lazy-imported
-// by its handler; mocked so the dispatch + kill-switch tests stay boundary-only.
-const mockDecisionGateReadiness: jest.Mock = jest.fn(async () => 'rows 0, purposes 17, ready 0, stamped, 14 d window, 3 ms');
-const mockDecisionGateRollout: jest.Mock = jest.fn(async () => 'flipped 0, refused 0, asked 0, parked 0, inconsistencies 0, evaluated 21, 2 ms');
-jest.mock('./modules/digby/platform/decision-gate-rollout', () => ({
-  ...jest.requireActual('./modules/digby/platform/decision-gate-rollout'),
-  runDecisionGateRolloutOnce: (...args: any[]) => mockDecisionGateRollout(...args),
-}));
-jest.mock('./modules/digby/platform/decision-gate-readiness.job', () => ({
-  runDecisionGateReadinessOnce: (...args: any[]) => mockDecisionGateReadiness(...args),
-}));
 // User-added MCP servers health sweep (ticket e294f9a4) — lazy-imported by its handler.
 // First-party visitor analytics maintenance (owner 2026-10-07) — lazy-imported by its handler; boundary-only.
 const mockVisitorAnalyticsMaintenance: jest.Mock = jest.fn(async () => 'retention: -0 events, -0 visitors; rollup: 2 day(s), 3 row(s)');
@@ -441,8 +430,6 @@ describe('startWorker', () => {
 describe('durable cron wiring (Phase 3)', () => {
   const EXPECTED_JOBS: Array<[string, number]> = [
     // (news-prefetch 900 s was retired with the dedicated news service, 2026-12-11.)
-    // Audit 2026-09-26 (H1): the compute_policy window-closed negative writer.
-    ['compute-policy-window-closer', 600],
     // Session topology (2026-09-27): the +24 h placement labels + the observe-only R6 retire scan.
     ['session-topology-outcomes', 21600],
     // TD-1 (Cluster 5, 2026-11-03): the observe-only scan of in_progress todos with NO assignee —
@@ -484,8 +471,6 @@ describe('durable cron wiring (Phase 3)', () => {
     ['log-signal-sweep', 3600],
     ['deepseek-balance-probe', 3600],
     ['drive-watch-renew', 86400],
-    ['decision-gate-readiness', 21600],
-    ['decision-gate-rollout', 3600],
     // User-added MCP servers (ticket e294f9a4): the health / self-healing re-probe sweep.
     ['user-mcp-health', 300],
     // First-party visitor analytics (owner 2026-10-07): visit_events retention + the per-user spend rollup.
@@ -699,30 +684,6 @@ describe('durable cron wiring (Phase 3)', () => {
     delete process.env.DEEPSEEK_BALANCE_PROBE_DISABLED;
     await handlers['deepseek-balance-probe']();
     expect(mockDeepseekBalanceProbe).toHaveBeenCalledTimes(1);
-
-    // …and decision-gate-readiness (E1 in-process, 2026-09-25) honors
-    // DECISION_GATE_READINESS_JOB_DISABLED=1 and passes the job's one-line
-    // summary through to cron_jobs.lastStatus (DB-only — NOT volume-bound, so
-    // the 0-slot cron-only box A may claim it; the Postgres lease keeps it to
-    // ONE worker per firing).
-    expect(VOLUME_BOUND_CRON_JOBS.has('decision-gate-readiness')).toBe(false);
-    process.env.DECISION_GATE_READINESS_JOB_DISABLED = '1';
-    await handlers['decision-gate-readiness']();
-    expect(mockDecisionGateReadiness).not.toHaveBeenCalled();
-    delete process.env.DECISION_GATE_READINESS_JOB_DISABLED;
-    await expect(handlers['decision-gate-readiness']()).resolves.toBe('rows 0, purposes 17, ready 0, stamped, 14 d window, 3 ms');
-    expect(mockDecisionGateReadiness).toHaveBeenCalledTimes(1);
-
-    // …and decision-gate-rollout (rollout self-governance, 2026-09-27) honors
-    // DECISION_GATE_ROLLOUT_JOB_DISABLED=1 and passes its summary through the
-    // same way (DB-only — NOT volume-bound).
-    expect(VOLUME_BOUND_CRON_JOBS.has('decision-gate-rollout')).toBe(false);
-    process.env.DECISION_GATE_ROLLOUT_JOB_DISABLED = '1';
-    await handlers['decision-gate-rollout']();
-    expect(mockDecisionGateRollout).not.toHaveBeenCalled();
-    delete process.env.DECISION_GATE_ROLLOUT_JOB_DISABLED;
-    await expect(handlers['decision-gate-rollout']()).resolves.toBe('flipped 0, refused 0, asked 0, parked 0, inconsistencies 0, evaluated 21, 2 ms');
-    expect(mockDecisionGateRollout).toHaveBeenCalledTimes(1);
 
     // …and user-mcp-health (ticket e294f9a4) honors USER_MCP_DISABLED=1 and
     // USER_MCP_HEALTH_DISABLED=1, and passes the sweep summary through

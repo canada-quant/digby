@@ -86,28 +86,6 @@ jest.mock('../platform/loop-metrics.service', () => ({
   countSeatFallbacksByRole: (...a: any[]) => mockCountSeatFallbacks(...a),
 }));
 
-// Laya follow-up (2026-09-26): a decision model (systemone / systemone_chat shape, or the per-model
-// decision:'systemone_chat' flag on an openai_chat endpoint) is verified with ONE typed-decision probe through the
-// decision gate's own client (dynamic import) instead of the four-shape battery — mocked here.
-const mockProbeSystemOne = jest.fn(async (..._a: any[]): Promise<any> => ({ ok: true, target: 't', latencyMs: 4, detail: 'typed decision OK' }));
-// Review 3c18284e (condition 6): the runtime's LEARNED typed-decision latch, mirrored locally —
-// the verifier consults isTypedDecisionSpec + the latch arm of registryDecisionTransport.
-const mockLatchedTypedDecisionSpecs = new Set<string>();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  probeSystemOneServer: (...a: any[]) => mockProbeSystemOne(...a),
-  // Ticket 2df5ed65: verifyEndpointModel resolves the transport through the
-  // same single source of truth as the run path (shape > flag > kind > latch).
-  registryDecisionTransport: (reg: { providerShape?: unknown; decision?: unknown; kind?: unknown }, latchedSpec?: string) =>
-    reg.providerShape === 'systemone' ? 'systemone'
-      : (reg.providerShape === 'systemone_chat' || reg.decision === 'systemone_chat' || reg.kind === 'decision') ? 'chat'
-        : (latchedSpec && mockLatchedTypedDecisionSpecs.has(latchedSpec)) ? 'chat'
-          : null,
-  isTypedDecisionSpec: (spec: string) => mockLatchedTypedDecisionSpecs.has(String(spec || '')),
-  latchTypedDecisionSpec: (spec: string) => { mockLatchedTypedDecisionSpecs.add(String(spec || '').trim()); },
-  clearTypedDecisionLatch: () => { mockLatchedTypedDecisionSpecs.clear(); },
-}));
-
 jest.mock('axios');
 import axios from 'axios';
 const mockedAxios = axios as jest.Mocked<typeof axios>;
@@ -362,73 +340,5 @@ describe('verifyEndpointModel — the four-shape parse battery (Nebius B300)', (
     expect(result.results[1].ok).toBe(true);
     expect(result.results[2].ok).toBe(true);
     expect(result.results[3].ok).toBe(true);
-  });
-});
-
-describe('verifyEndpointModel — decision models (Laya follow-up, 2026-09-26)', () => {
-  // The file-level beforeEach resetAllMocks() wipes the mock's implementation — re-arm the probe per test.
-  beforeEach(() => { mockProbeSystemOne.mockResolvedValue({ ok: true, target: 't', latencyMs: 4, detail: 'typed decision OK' }); });
-
-  it('a model flagged decision:"systemone_chat" on an openai_chat endpoint (exampleorg-litellm:exampleaccel-laya) gets ONE typed-decision probe over the chat transport — the four-shape battery (which the proxy 400s) never runs', async () => {
-    mockResolveRegistryModel.mockResolvedValue({ ...REG, label: 'exampleorg-litellm', model: 'exampleaccel-laya', coding: false, baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg', providerShape: 'openai_chat', decision: 'systemone_chat', maxStateChars: 3800 });
-    const result = await verifyEndpointModel('exampleorg-litellm:exampleaccel-laya');
-    expect(result).toEqual({ model: 'exampleorg-litellm:exampleaccel-laya', results: [{ shape: 'decision', ok: true, latencyMs: 4, detail: 'typed decision OK' }] });
-    expect(mockProbeSystemOne).toHaveBeenCalledWith({ baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg', model: 'exampleaccel-laya', transport: 'chat' });
-    expect(mockedAxios.post).not.toHaveBeenCalled();
-  });
-
-  it('a systemone_chat-shape endpoint model probes over the chat transport; a systemone-shape one over /systemone; an unflagged openai_chat model still runs the four-shape battery', async () => {
-    mockResolveRegistryModel.mockResolvedValue({ ...REG, providerShape: 'systemone_chat' });
-    await verifyEndpointModel(SPEC);
-    expect(mockProbeSystemOne).toHaveBeenLastCalledWith(expect.objectContaining({ transport: 'chat' }));
-    mockResolveRegistryModel.mockResolvedValue({ ...REG, providerShape: 'systemone' });
-    await verifyEndpointModel(SPEC);
-    expect(mockProbeSystemOne).toHaveBeenLastCalledWith(expect.objectContaining({ transport: 'systemone' }));
-    expect(mockedAxios.post).not.toHaveBeenCalled();
-    mockProbeSystemOne.mockClear();
-    mockResolveRegistryModel.mockResolvedValue({ ...REG, providerShape: 'openai_chat' });
-    mockAllProbes();
-    const result = await verifyEndpointModel(SPEC);
-    expect(result.results.map(r => r.shape)).toEqual(['chat_stream', 'utility', 'embeddings', 'rerank']);
-    expect(mockProbeSystemOne).not.toHaveBeenCalled();
-  });
-
-  it('a probe that throws is a scrubbed ok:false decision row, never a rejection', async () => {
-    mockResolveRegistryModel.mockResolvedValue({ ...REG, providerShape: 'openai_chat', decision: 'systemone_chat' });
-    mockProbeSystemOne.mockRejectedValueOnce(new Error('boom Bearer sk-nebius'));
-    const result = await verifyEndpointModel(SPEC);
-    expect(result.results[0]).toMatchObject({ shape: 'decision', ok: false });
-    expect(JSON.stringify(result)).not.toContain('sk-nebius');
-  });
-
-  // Review 3c18284e (condition 6): the LEARNED latch reaches the Verify button — an unflagged
-  // openai_chat spec this process learned is typed-decision (guard 400 on its logit leg) gets
-  // the ONE typed-decision probe over the chat transport, not the four-shape battery that
-  // "verified broken while healthy".
-  it('an UNFLAGGED model whose spec the runtime LATCHED as typed-decision (ticket 3c18284e: guard 400 observed on its logit leg) verifies over the chat transport — the four-shape battery never runs; unlatched, the same spec runs the battery', async () => {
-    mockLatchedTypedDecisionSpecs.clear();
-    mockResolveRegistryModel.mockResolvedValue({ ...REG, label: 'examplegateway', model: 'exampleaccel-laya', coding: false, baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg', providerShape: 'openai_chat' });
-    mockProbeSystemOne.mockClear();
-    mockLatchedTypedDecisionSpecs.add('examplegateway:exampleaccel-laya');
-    const result = await verifyEndpointModel('examplegateway:exampleaccel-laya');
-    expect(result).toEqual({ model: 'examplegateway:exampleaccel-laya', results: [{ shape: 'decision', ok: true, latencyMs: 4, detail: 'typed decision OK' }] });
-    expect(mockProbeSystemOne).toHaveBeenCalledWith({ baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg', model: 'exampleaccel-laya', transport: 'chat' });
-    expect(mockedAxios.post).not.toHaveBeenCalled();
-    // Unlatched (the admin reset): the same unflagged spec is the plain chat battery again.
-    mockLatchedTypedDecisionSpecs.clear();
-    mockProbeSystemOne.mockClear();
-    mockAllProbes();
-    const result2 = await verifyEndpointModel('examplegateway:exampleaccel-laya');
-    expect(result2.results.map(r => r.shape)).toEqual(['chat_stream', 'utility', 'embeddings', 'rerank']);
-    expect(mockProbeSystemOne).not.toHaveBeenCalled();
-  });
-
-  it('ticket 2df5ed65 — a DECISION-KIND model (unflagged, kind "decision" or a decision id like exampleaccel-laya) gets the ONE typed-decision probe too, never the four-shape chat battery: the battery\'s plain call draws its usage-guide 400 and a healthy model verified "broken"', async () => {
-    // kind:'decision' from modelKindOf (explicit kind or the id heuristic) — no decision flag, no dedicated shape.
-    mockResolveRegistryModel.mockResolvedValue({ ...REG, label: 'exampleorg-litellm', model: 'exampleaccel-laya', coding: false, baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg', providerShape: 'openai_chat', kind: 'decision' });
-    const result = await verifyEndpointModel('exampleorg-litellm:exampleaccel-laya');
-    expect(result).toEqual({ model: 'exampleorg-litellm:exampleaccel-laya', results: [{ shape: 'decision', ok: true, latencyMs: 4, detail: 'typed decision OK' }] });
-    expect(mockProbeSystemOne).toHaveBeenCalledWith({ baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg', model: 'exampleaccel-laya', transport: 'chat' });
-    expect(mockedAxios.post).not.toHaveBeenCalled();
   });
 });

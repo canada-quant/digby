@@ -174,8 +174,8 @@ Dig deeper is for an answer you already have and want taken further.
 
 A **ghost** conversation runs exactly one model — the administrator's
 designated private endpoint — so a rung that would buy a second opinion or a
-council is not available there. Ghost mode wins over depth, Auto routing and
-the decision gate alike: a ghost turn is one lead inference, full stop. Dig
+council is not available there. Ghost mode wins over depth and Auto routing
+alike: a ghost turn is one lead inference, full stop. Dig
 deeper in a ghost conversation therefore does not add models and does not
 promise findings that will not come; it just asks the same private model to go
 further. See [Ghost mode](GHOST_MODE.md).
@@ -242,23 +242,12 @@ is gone; the time bound on a deeper council still applies.
 
 ## For operators
 
-The mechanism behind this page is the **compute policy**: a calibrated
-decision model (the Decision gate seat) answers four typed questions about
-each message — depth, stakes, need for live web, research request — at send
-time, one more when both drafts are in (do the drafts agree?) and one when a
-revision lands (was the change material?). Every question ships in **shadow**
-first: the policy behaves exactly like the presets until an administrator
-flips a purpose to **act** in Account → Admin → Endpoints → Model roles →
-Decision gate (purposes **Compute policy**, **Drafts agree**, **Revision
-material**), and only after the readiness report marks it ready. Kill
-switches (`COMPUTE_POLICY_DISABLED`, `ANSWER_FIRST_DISABLED`,
-`DIG_DEEPER_DISABLED`, `DEPTH_BUDGET_DISABLED`,
-`RESEARCH_REQUEST_AUTOSTART_DISABLED` (removed 2026-12-05, RSW-1 t37 —
-the ENABLED opt-in alone decides), `UX_BEACON_DISABLED` (removed
-2026-12-05, RSW-1 t39 — the beacon records permanently) on the server;
-`DEPTH_BUDGET_RESEARCH_RUNG_DISABLED` was removed 2026-10-30 — the rung
-rail is always on)
-each restore the previous behaviour on their own; see
-`.env.example`. (The former frontend build-time switch
-`NEXT_PUBLIC_DEPTH_UX_DISABLED` is retired with the picker — it was never
-forwarded into the frontend build and its picker paths are deleted.)
+Main Digby decides when to consult configured **Checker models** via
+`consult_checkers` (configured in **Admin → Models & endpoints → Model roles →
+Checker models**), and **Dig deeper** launches all configured Checker models
+alongside Digby in parallel. Server-side kill switches (`ANSWER_FIRST_DISABLED`,
+`CALL_IN_DISABLED`, `DEPTH_BUDGET_DISABLED`, `DIG_DEEPER_DISABLED`,
+`UX_BEACON_DISABLED`) are documented in `.env.example`.
+(The former frontend build-time switch `NEXT_PUBLIC_DEPTH_UX_DISABLED` is
+retired with the picker — it was never forwarded into the frontend build and
+its picker paths are deleted.)

@@ -32,8 +32,6 @@ import { CHANNEL_LABELS, PAID_CHANNELS, Channel } from './attribution';
 import { visitorAnalyticsDisabled } from './visitor.service';
 
 const DAY_MS = 86_400_000;
-/** The synthetic run_spend session of decision-gate calls with no chat (platform/decision-gate-pricing.ts). */
-export const DECISION_GATE_SPEND_SESSION = 'decision-gate';
 /** The live/rollup split sits this many days before today's UTC midnight (loop_metrics keeps 30). */
 export const SPEND_SPLIT_DAYS = 28;
 /** The rollup cron rebuilds at most this many past days per firing (loop_metrics retention − 1). */
@@ -106,7 +104,6 @@ export function resolveSpendSql(p: SqlParams, from: Date, to: Date): string {
            WHEN lm."sessionId" LIKE 'anon-%' AND ve."visitorId" IS NOT NULL THEN 'visitor'
            WHEN lm."sessionId" LIKE 'anon-%' THEN 'guest'
            WHEN lm."sessionId" LIKE 'chatless-%' THEN 'chatless'
-           WHEN lm."sessionId" = '${DECISION_GATE_SPEND_SESSION}' THEN 'decision_gate'
            ELSE 'other' END AS kind,
       COALESCE(CASE WHEN c."userId" IS NOT NULL THEN NULLIF(lm."meta"->>'billUserId', '') END, c."userId", ve."visitorId", '') AS sid
     FROM "loop_metrics" lm

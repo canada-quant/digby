@@ -77,11 +77,9 @@ jest.mock('./platform/loop-metrics.service', () => ({
   ...jest.requireActual('./platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordMetric(...a),
 }));
-const mockShadow: jest.Mock = jest.fn(async () => {});
 const mockRoute: jest.Mock = jest.fn();
-jest.mock('./platform/auto-router-gate', () => ({
-  ...jest.requireActual('./platform/auto-router-gate'),
-  shadowAutoRouteAgainst: (...a: any[]) => mockShadow(...a),
+jest.mock('./platform/auto-router', () => ({
+  ...jest.requireActual('./platform/auto-router'),
   routeMessageAuto: (...a: any[]) => mockRoute(...a),
 }));
 const mockStartDetachedChatRun: jest.Mock = jest.fn();
@@ -94,17 +92,6 @@ jest.mock('./chat-agent/chat-agent.service', () => ({
 }));
 jest.mock('./message-as-answer', () => ({ resolveParkedQuestionWithOwnerText: jest.fn(async () => ({ resolved: false })) }));
 jest.mock('./coding/live-runs', () => ({ isRunActive: jest.fn(() => false), subscribeRun: jest.fn(() => null) }));
-const mockLabelEscalated: jest.Mock = jest.fn(() => 'escalated');
-const mockLabelRevisionFromMeta: jest.Mock = jest.fn(() => false);
-jest.mock('./chat-agent/compute-policy-labels', () => ({
-  __esModule: true,
-  labelComputePolicyEscalated: (...a: any[]) => mockLabelEscalated(...a),
-  // cp/labels: a tap on an 'updated' row also labels revision_material; the facts ride from metadata.depth.facts.
-  labelRevisionMaterialFromMetadata: (...a: any[]) => mockLabelRevisionFromMeta(...a),
-  // audit drafts-agree-label-semantics: a tap on an acted (skipped-reconcile) row labels drafts_agree too.
-  labelDraftsAgreeFromMetadata: jest.fn(() => false),
-  factsFromDepthMetadata: (meta: any) => (meta?.depth?.facts ?? null),
-}));
 
 import controller from './digby.controller';
 import * as chatGateMock from './chat-agent/chat-gate';
@@ -178,22 +165,19 @@ describe('early header flush (design §5 step 0)', () => {
 describe('Dig deeper — escalationOf', () => {
   const assistantRow = (metadata: any, createdAt = new Date()) => ({ id: MSG, chatId: CHAT, role: 'assistant', metadata, createdAt });
 
-  it('an unchecked (L1) answer → 1-step RESEARCH rung: mode deep_research, the ORIGINAL question, escalation {ofMessageId, rung research}, routingSource escalation, no router, no label window, quota reserved, the escalated label written', async () => {
-    mockFindMessage.mockResolvedValue(assistantRow({ mode: 'single_thinking', depth: { plan: { preset: 'single_thinking', spawnChecker: false }, decision: { id: 'cp-9', answers: { depth: { type: 'choice', choice: 'ordinary', confidence: 0.6, probabilities: {} } }, mode: 'shadow' } } }));
+  it('an unchecked (L1) answer → 1-step RESEARCH rung: mode deep_research, the ORIGINAL question, escalation {ofMessageId, rung research}, routingSource escalation, no router, quota reserved', async () => {
+    mockFindMessage.mockResolvedValue(assistantRow({ mode: 'single_thinking', depth: { plan: { preset: 'single_thinking', spawnChecker: false } } }));
     const res = mkRes();
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'Dig deeper', mode: 'auto', chatId: CHAT, escalationOf: MSG, modeSource: 'picked' } }), res, jest.fn());
     await flush();
     expect(mockRoute).not.toHaveBeenCalled();
-    expect(mockShadow).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun).toHaveBeenCalledTimes(1);
     expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ mode: 'deep_research', message: ORIGINAL_Q, chatId: CHAT, escalation: { ofMessageId: MSG, rung: 'research' }, routingSource: 'escalation' });
     expect(mockStartDetachedChatRun.mock.calls[0][0].routing).toBeUndefined();
-    expect(mockLabelEscalated).toHaveBeenCalledTimes(1);
-    expect(mockLabelEscalated.mock.calls[0][0]).toMatchObject({ rung: 'research', sessionId: CHAT, decisionStash: { id: 'cp-9' } });
     expect(mockReserve).toHaveBeenCalledWith('u1');
   });
 
-  it('audit 2026-10-03: a tap on a chat the caller cannot WRITE is refused before the answer row is read or any label is written', async () => {
+  it('audit 2026-10-03: a tap on a chat the caller cannot WRITE is refused before the answer row is read', async () => {
     (chatGateMock.chatWriteAccessGranted as jest.Mock).mockReturnValueOnce(false);
     mockFindMessage.mockResolvedValue(assistantRow({ mode: 'single_thinking' }));
     const res = mkRes();
@@ -202,8 +186,6 @@ describe('Dig deeper — escalationOf', () => {
     expect(events(res).find((e: any) => e.type === 'error')?.data.code).toBe('ESCALATION_NOT_FOUND');
     expect(mockFindMessage).not.toHaveBeenCalled();
     expect(mockFindFirstMessage).not.toHaveBeenCalled();
-    expect(mockLabelEscalated).not.toHaveBeenCalled();
-    expect(mockLabelRevisionFromMeta).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
   });
 
@@ -214,7 +196,6 @@ describe('Dig deeper — escalationOf', () => {
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'x', mode: 'thinking', chatId: CHAT, escalationOf: MSG } }), res, jest.fn());
     await flush();
     expect(events(res).find((e: any) => e.type === 'error')?.data.code).toBe('ESCALATION_SUPERVISOR');
-    expect(mockLabelEscalated).not.toHaveBeenCalled();
     expect(mockReserve).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
   });
@@ -239,7 +220,6 @@ describe('Dig deeper — escalationOf', () => {
     expect(err?.data.message).toContain('No deeper looks left today (0 of 5');
     expect(mockAllowance).toHaveBeenCalledWith({ userId: 'u1', strict: true });
     expect(mockReserve).not.toHaveBeenCalled();
-    expect(mockLabelEscalated).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
     // 1-step Dig deeper: an L1 answer also escalates straight to research and respects the allowance
     mockFindMessage.mockResolvedValue(assistantRow({ mode: 'single_thinking' }));
@@ -276,7 +256,6 @@ describe('Dig deeper — escalationOf', () => {
     expect(res.flushHeaders).toHaveBeenCalledTimes(1);
     expect(res.writableEnded).toBe(true);
     expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
-    expect(mockLabelEscalated).not.toHaveBeenCalled();
   });
 
   it('a row in ANOTHER chat / a user row / a missing row → ESCALATION_NOT_FOUND', async () => {

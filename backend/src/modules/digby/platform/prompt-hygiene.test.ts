@@ -136,7 +136,7 @@ describe('prompt hygiene — every generated GENERIC prompt is clean', () => {
   it('the core doctrine, the facts block (all purposes act) and the role profile, each alone', () => {
     assertClean(lintPromptText({ source: 'core', text: coreDoctrine('fleet'), layer: 'core', projectNames: PROJECTS, allow: ALLOW }), 'core (fleet)');
     assertClean(lintPromptText({ source: 'core', text: coreDoctrine('project'), layer: 'core', projectNames: PROJECTS, allow: ALLOW }), 'core (project)');
-    const facts = frameworkFactsBlock({ actPurposes: ['wake_triage', 'sweep_triage', 'drain_triage', 'imessage_send', 'auto_route', 'supervisor_turn_noop', 'compute_policy', 'wake_effort'] });
+    const facts = frameworkFactsBlock();
     assertClean(lintPromptText({ source: 'facts', text: facts, layer: 'facts', datedHeaderAllowed: true, projectNames: PROJECTS, allow: ALLOW }), 'facts');
     assertClean(lintPromptText({ source: 'fleet supervisor#role', text: fleetSupervisorRoleProfile(), layer: 'role', projectNames: PROJECTS, allow: ALLOW }), 'fleet role profile');
   });

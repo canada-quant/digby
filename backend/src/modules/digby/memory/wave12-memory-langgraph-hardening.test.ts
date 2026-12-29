@@ -42,7 +42,6 @@ jest.mock('../../../utils/logger', () => ({
 import { storeGet, storeListNamespace, storePut } from './context-store';
 import { applyStateOps, type OpsSpec } from './state-ops';
 import { parseModelJson, repairModelJson, salvageTruncatedJson } from './model-json';
-import { classifyTurnMemorySignals } from './neural-memory-gate';
 import {
   getUserWritingStyle,
   invalidateWritingStyleCacheForUser,
@@ -141,41 +140,6 @@ describe('Wave-12 P1 — Memory, Context Store & LangGraph Hardening', () => {
       const repaired = repairModelJson('{"note":"trailing\\\\\\"');
       expect(typeof repaired).toBe('string');
       expect(repaired.length).toBeGreaterThan(0);
-    });
-  });
-
-  describe('neural-memory-gate strict numeric coercion', () => {
-    it('does not treat null/non-numeric rerank scores as 0 topic shift', async () => {
-      const res = await classifyTurnMemorySignals(
-        {
-          currentMessage: 'Continue with the deployment plan',
-          priorExchange: 'User: Let us deploy the service',
-        },
-        {
-          decide: async () => null,
-          rerank: async () => [{ index: 0, score: null as unknown as number }],
-        },
-      );
-      expect(res).toBeNull();
-    });
-
-    it('rejects out-of-range decision-gate noul scores (>1 or <0)', async () => {
-      const res = await classifyTurnMemorySignals(
-        {
-          currentMessage: 'Continue with the deployment plan',
-          priorExchange: 'User: Let us deploy the service',
-        },
-        {
-          decide: async () => ({
-            answers: {
-              unrelated_new_topic: { type: 'noul', noul: 1.5 },
-              needs_user_location: { type: 'noul', noul: -0.2 },
-            },
-          }),
-          rerank: async () => [],
-        },
-      );
-      expect(res).toBeNull();
     });
   });
 

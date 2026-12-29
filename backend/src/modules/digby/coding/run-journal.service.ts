@@ -34,11 +34,6 @@ import prisma from '../../../config/database';
 import { utilityChat } from '../../../utils/utility-llm';
 import logger from '../../../utils/logger';
 import { trackBackground } from '../../../utils/background-tasks';
-// N3 (2026-09-25): decision-gate purpose `coding_memory_fold`, journal leg —
-// shadow by default (label = whether a journal row was actually written);
-// act skips the 45 s distillation when the gate is confident the run is not
-// journal-worthy. See coding-memory-fold-gate.ts.
-import { codingMemoryFoldGateWaitsFirst, consultCodingMemoryFoldGate, labelCodingMemoryFold } from './coding-memory-fold-gate';
 
 /** The fields read at run start (filesTouched stays in the DB, out of the prompt block). */
 export interface RunJournalEntryShape {
@@ -109,24 +104,6 @@ export function writeRunJournalEntryAsync(input: {
       // Junk guard: nothing meaningful was asked or produced — no junk entries.
       if (userMsg.length + final.length < 20) return;
 
-      // N3: the journal leg of the fold gate (one noul, journal_worthy). Shadow:
-      // started here and never awaited (it rides alongside the distillation;
-      // the label lands via the promise). Act: awaited first (≤ 3 s, background
-      // path) so a confidently unworthy run can skip the distillation.
-      // Fail-open — a null gate ⇒ the distillation runs exactly as before.
-      // Acting keys on the RESULT's mode inside the gate module (E2).
-      const gateP = consultCodingMemoryFoldGate({
-        legs: ['journal'], userMessage: userMsg, assistantSummary: final, toolsUsed: input.toolsUsed,
-        sessionId: input.chatId, trigger: input.triggerKind,
-      });
-      if (codingMemoryFoldGateWaitsFirst() && (await gateP).skip.journal) {
-        labelCodingMemoryFold(gateP, 'journal', 'skipped', input.chatId, `trigger=${input.triggerKind}`);
-        return;
-      }
-      /** N3 label: what the leg measurably did (set on every exit below). */
-      let journalOutcome: 'changed' | 'noop' | 'failed' = 'failed';
-      const labelJournal = () => labelCodingMemoryFold(gateP, 'journal', journalOutcome, input.chatId, `trigger=${input.triggerKind}`);
-
       const prompt = `You maintain the RUN JOURNAL of an AI coding chat: one compact factual entry per run, so FUTURE runs in this chat know what earlier runs did, decided, and learned.
 
 Distill the run below into JSON using ONLY these inputs — never invent facts, paths, or decisions that are not stated or directly implied by them.
@@ -158,13 +135,7 @@ Empty arrays are fine. Keep every string under 160 characters. Observations must
       const observations = (typeof parsed.observations === 'string' ? parsed.observations : '').trim().slice(0, 400);
       // Distillation produced nothing usable → no row (also covers the
       // utilityChat '' failure path without a wasted insert).
-      if (!goal && !outcome) {
-        // N3 label: an empty raw answer is the utility failure path (unknown);
-        // a non-empty answer that distilled to nothing is a noop.
-        journalOutcome = raw.trim() ? 'noop' : 'failed';
-        labelJournal();
-        return;
-      }
+      if (!goal && !outcome) return;
       // Machine/hook no-op runs are noise — keep the journal high-signal.
       // P6 (v1#36): an idle run that OBSERVED something (metrics, statuses) is
       // no longer skipped — the observation IS the signal (metric trajectory
@@ -172,8 +143,6 @@ Empty arrays are fine. Keep every string under 160 characters. Observations must
       if ((input.triggerKind === 'machine' || input.triggerKind === 'hook')
         && outcomeIndicatesNoop(outcome) && !keyDecisions.length && !filesTouched.length && !failures.length
         && !observations) {
-        journalOutcome = 'noop';
-        labelJournal();
         return;
       }
 
@@ -191,8 +160,6 @@ Empty arrays are fine. Keep every string under 160 characters. Observations must
           tokensUsed: input.tokensUsed ?? null,
         },
       });
-      journalOutcome = 'changed';
-      labelJournal();
     } catch (err: any) {
       logger.warn(`run-journal: write for chat ${input.chatId} failed (non-fatal): ${err.message}`);
     }

@@ -255,12 +255,6 @@ describe('ticket 61d33af9 — the stream handler (controller testRoleStream, the
 
   // The controller's static import surface, mocked like the detect test.
   jest.mock('./model-endpoints.service', () => ({ getEndpoint: jest.fn() }));
-  jest.mock('../platform/decision-gate-modes', () => ({}));
-  jest.mock('../platform/decision-gate-readiness', () => ({}));
-  jest.mock('../platform/decision-gate-backends', () => ({}));
-  jest.mock('../platform/decision-gate-registry', () => ({}));
-  jest.mock('../platform/decision-gate-rollout', () => ({}));
-  jest.mock('../platform/decision-gate-spend', () => ({ decisionSpendByPurpose24h: jest.fn() }));
   jest.mock('./endpoint-verifier', () => ({ __esModule: true, verifyEndpointModel: jest.fn() }));
   const streamController = require('./model-endpoints.controller').default;
 

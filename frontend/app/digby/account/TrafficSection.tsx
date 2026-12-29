@@ -117,7 +117,7 @@ export function SourcesView({ data }: { data: TrafficSources }) {
             </tbody>
           </table>
         </div>
-        <p className="text-[11px] text-muted-foreground">&ldquo;Unknown&rdquo; = accounts with no visitor record (signed up before capture shipped, or blocked it). &ldquo;Unattributed&rdquo; cost = guests without a visitor id, chatless turns, decision-gate calls with no chat, Digby Kids and deleted chats.</p>
+        <p className="text-[11px] text-muted-foreground">&ldquo;Unknown&rdquo; = accounts with no visitor record (signed up before capture shipped, or blocked it). &ldquo;Unattributed&rdquo; cost = guests without a visitor id, chatless turns, Digby Kids and deleted chats.</p>
       </div>
 
       {data.campaigns.length > 0 && (

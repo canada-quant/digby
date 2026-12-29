@@ -5,7 +5,6 @@
  * seats, backstops and per-seat profiles. chat-agent.service.ts re-exports the public ones; import from there.
  */
 
-import { githubFileReadToolDisabled } from '../coding/integration-tool-schema';
 import { microsoftGraphToolsEnabled } from '../coding/integration-tool-schema'; // AGT-3: the Microsoft 365 line in userAppsBlock
 import { crossCheckArtifactGroundingRule, crossCheckFleetScopeNote, crossCheckLaneClockNote, crossCheckVerifySilenceRule } from './cross-check-scope';
 import { CONSULT_CHECKERS_TOOL } from './consult-checkers';
@@ -35,7 +34,7 @@ You have CALLABLE TOOLS for the user's connected apps — use them whenever the 
 - Slack: slack_search / slack_list_channels / slack_get_channel_history
 - Discord: discord_list_guilds / discord_list_channels / discord_channel_history / discord_list_dms
 - Asana: asana_search / asana_list_tasks / asana_list_projects
-- GitHub: github_search_code${githubFileReadToolDisabled() ? "" : " / github_get_file_contents (read a file on the default branch — the direct check before saying code does not exist)"} / github_list_issues / github_get_issue / github_list_prs
+- GitHub: github_search_code / github_get_file_contents (read a file on the default branch — the direct check before saying code does not exist) / github_list_issues / github_get_issue / github_list_prs
 - X (Twitter): x_search / x_get_user_profile / x_get_trends — these read PUBLIC X data and work whether or not the user connected their own X account. If a result says "X READ DEGRADED", X's anti-bot blocked the read — that is a platform-side failure, NEVER a sign the user's X is disconnected; fall back to search_engine with a site:x.com query and say so honestly (ticket f609ec35)
 - Xero: xero_get_organisation / xero_get_contacts / xero_get_invoices
 - Banking (Plaid): plaid_get_accounts / plaid_get_balances / plaid_get_transactions

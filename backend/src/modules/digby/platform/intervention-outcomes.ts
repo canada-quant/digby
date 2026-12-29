@@ -78,11 +78,6 @@ export function interventionOutcomesDisabled(): boolean {
   return onFlag(process.env.SUPERVISOR_INTERVENTION_OUTCOMES_DISABLED);
 }
 
-/** SUPERVISOR_INTERVENTION_OUTCOMES_BLOCK_DISABLED=1: rows + labels keep flowing, the wake block is omitted. */
-export function interventionOutcomesBlockDisabled(): boolean {
-  return interventionOutcomesDisabled() || onFlag(process.env.SUPERVISOR_INTERVENTION_OUTCOMES_BLOCK_DISABLED);
-}
-
 /** The chat-agent seams (capture, block) stay silent in other suites unless a test opts in (the wake-ledger precedent). */
 function underTest(): boolean {
   return process.env.NODE_ENV === 'test' && process.env.SUPERVISOR_INTERVENTION_OUTCOMES_IN_TEST !== '1';
@@ -795,7 +790,7 @@ async function readBlock(supervisorChatId: string, now: Date): Promise<string> {
  */
 export async function buildInterventionOutcomesBlock(supervisorChatId: string, now: Date = new Date()): Promise<string> {
   try {
-    if (!supervisorChatId || interventionOutcomesBlockDisabled() || underTest()) return '';
+    if (!supervisorChatId || interventionOutcomesDisabled() || underTest()) return '';
     return await withTimeout(readBlock(supervisorChatId, now), BLOCK_READ_TIMEOUT_MS);
   } catch (err: any) {
     logger.warn(`intervention-outcomes: wake block skipped for ${supervisorChatId.slice(0, 8)} (${err?.message ?? err})`);

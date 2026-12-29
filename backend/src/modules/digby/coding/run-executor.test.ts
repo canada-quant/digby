@@ -89,6 +89,7 @@ const mockPrisma: any = {
     findMany: jest.fn(async (): Promise<any[]> => []),
   },
   // audit #8: the REAL run-state's fenced writeCheckpoint rides $executeRaw.
+  loopMetric: { findMany: jest.fn(async (): Promise<any[]> => []) },
   $executeRaw: jest.fn(async () => 1),
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
@@ -4584,56 +4585,28 @@ describe('resume after a provider limit (transient-resume.ts)', () => {
   });
 });
 
-// ── A4 MACHINE-FIRING EFFORT STEP-DOWN (2026-10-04 coding quick wins —
-// machine-firing-effort.ts): the executor judges SCHEDULE / HOOK firings only,
-// reads the plan board with the [ALL-COMPLETE BOARD] predicate
-// (schedule.service planBoardAllComplete — real here via requireActual) and
-// hands the decision to the agent as AgentRunInput.machineFiringEffort.
-describe('A4: machine-firing effort decision at claim time (2026-10-04)', () => {
+// ── Wave 2 explicit effort policy (coding/effort-policy.ts): coding & workspace
+// runs always pass `effortTier: 'max'` regardless of trigger kind or board state,
+// without querying `run_tool_profile` for a claim-time effort step-down.
+describe('Wave 2: coding & workspace runs use explicit effortTier max (no claim-time effort step-down)', () => {
   const ALL_DONE = { goal: 'g', acceptanceCriteria: [], steps: [{ id: 1, text: 'a', status: 'completed' }, { id: 2, text: 'b', status: 'completed' }], version: 2, updatedAt: '2026-10-04T00:00:00.000Z' };
-  const OPEN = { ...ALL_DONE, steps: [{ id: 1, text: 'a', status: 'completed' }, { id: 2, text: 'b', status: 'in_progress' }] };
-  const BLOCKED = { ...ALL_DONE, steps: [{ id: 1, text: 'a', status: 'completed' }, { id: 2, text: 'b', status: 'blocked' }] };
   const agentInput = () => mockRunCodingAgent.mock.calls[mockRunCodingAgent.mock.calls.length - 1][0];
-  afterEach(() => { delete process.env.MACHINE_FIRING_EFFORT_STEPDOWN_DISABLED; });
-
-  it('a schedule firing on an ALL-COMPLETE board ⇒ cap high (reason all_complete_board)', async () => {
-    mockGetPlan.mockResolvedValue(ALL_DONE);
-    await executeClaimedRun(makeClaim({ input: { message: 'tick', userId: 'u1', origin: 'schedule' } }));
-    expect(agentInput().machineFiringEffort).toEqual({ cap: 'high', reason: 'all_complete_board' });
-    expect(mockGetPlan).toHaveBeenCalledWith('s1');
-  });
-
-  it('a hook firing on an all-complete board is judged the same way', async () => {
-    mockGetPlan.mockResolvedValue(ALL_DONE);
-    await executeClaimedRun(makeClaim({ input: { message: 'child finished', userId: 'u1', origin: 'hook' } }));
-    expect(agentInput().machineFiringEffort).toEqual({ cap: 'high', reason: 'all_complete_board' });
-  });
 
   it.each([
-    ['an open board', OPEN, { cap: null, reason: 'board_open' }],
-    ['a BLOCKED board (a wait lane is never all-complete)', BLOCKED, { cap: null, reason: 'board_open' }],
-    ['no plan', null, { cap: null, reason: 'no_plan' }],
-  ])('a schedule firing with %s keeps max (recorded only)', async (_l, plan, expected) => {
-    mockGetPlan.mockResolvedValue(plan);
-    await executeClaimedRun(makeClaim({ input: { message: 'tick', userId: 'u1', origin: 'schedule' } }));
-    expect(agentInput().machineFiringEffort).toEqual(expected);
-  });
-
-  it('a human turn, an agent send and an owner-dispatched run are never judged (no field)', async () => {
+    ['schedule firing on all-complete board', { message: 'tick', userId: 'u1', origin: 'schedule' as const }],
+    ['hook firing on all-complete board', { message: 'child finished', userId: 'u1', origin: 'hook' as const }],
+    ['user turn', { message: 'please fix it', userId: 'u1', origin: 'user' as const, userTurnAt: new Date().toISOString() }],
+    ['agent send', { message: 'peer request', userId: 'u1', origin: 'agent' as const }],
+  ])('%s passes effortTier max and never queries schedule no-op effort streaks', async (_label, input) => {
     mockGetPlan.mockResolvedValue(ALL_DONE);
-    await executeClaimedRun(makeClaim({ input: { message: 'please fix it', userId: 'u1', origin: 'user', userTurnAt: new Date().toISOString() } }));
+    mockPrisma.loopMetric.findMany.mockClear();
+    await executeClaimedRun(makeClaim({ input }));
+    expect(agentInput().effortTier).toBe('max');
     expect(agentInput()).not.toHaveProperty('machineFiringEffort');
-    await executeClaimedRun(makeClaim({ input: { message: 'peer request', userId: 'u1', origin: 'agent' } }));
-    expect(agentInput()).not.toHaveProperty('machineFiringEffort');
-    await executeClaimedRun(makeClaim({ input: { message: 'owner ask relayed', userId: 'u1', origin: 'agent', ownerDispatch: true, userTurnAt: new Date().toISOString() } as any }));
-    expect(agentInput()).not.toHaveProperty('machineFiringEffort');
-  });
-
-  it('MACHINE_FIRING_EFFORT_STEPDOWN_DISABLED=1: no decision, no plan read for it, no field (today)', async () => {
-    process.env.MACHINE_FIRING_EFFORT_STEPDOWN_DISABLED = '1';
-    mockGetPlan.mockResolvedValue(ALL_DONE);
-    await executeClaimedRun(makeClaim({ input: { message: 'tick', userId: 'u1', origin: 'schedule' } }));
-    expect(agentInput()).not.toHaveProperty('machineFiringEffort');
+    const streakQueries = mockPrisma.loopMetric.findMany.mock.calls.filter(
+      (c: any[]) => c[0]?.where?.kind === 'run_tool_profile' && c[0]?.where?.meta?.path?.[0] === 'triggerKind',
+    );
+    expect(streakQueries).toHaveLength(0);
   });
 });
 
@@ -4668,21 +4641,11 @@ describe('T7 (audit 2026-10-06): first provision, new-work effort, todo promote,
     expect(String(agentInput().schedulerNotice ?? '')).toContain('WORKSPACE RE-PROVISIONED');
   });
 
-  it('T7-1: a schedule firing that STARTS new work on an all-complete board keeps the seat effort (reason new_work)', async () => {
+  it('T7-1: a schedule firing on an all-complete board keeps full max effortTier without claim-time step-down', async () => {
     mockGetPlan.mockResolvedValue(ALL_DONE);
-    mockFiringStartsNewWork.mockResolvedValue({ newWork: true, todoIds: ['1744ef36'] });
     await executeClaimedRun(makeClaim({ input: { message: 'start todo 1744ef36 — build exampleorg-agent', userId: 'u1', origin: 'schedule' } }));
-    expect(mockFiringStartsNewWork).toHaveBeenCalledWith('s1', 'start todo 1744ef36 — build exampleorg-agent');
-    expect(agentInput().machineFiringEffort).toEqual({ cap: null, reason: 'new_work' });
-  });
-
-  it('T7-1: MACHINE_FIRING_NEW_WORK_DISABLED=1 restores the step-down (the todo read is skipped)', async () => {
-    process.env.MACHINE_FIRING_NEW_WORK_DISABLED = '1';
-    mockGetPlan.mockResolvedValue(ALL_DONE);
-    mockFiringStartsNewWork.mockResolvedValue({ newWork: true, todoIds: ['1744ef36'] });
-    await executeClaimedRun(makeClaim({ input: { message: 'start todo 1744ef36', userId: 'u1', origin: 'schedule' } }));
-    expect(mockFiringStartsNewWork).not.toHaveBeenCalled();
-    expect(agentInput().machineFiringEffort).toEqual({ cap: 'high', reason: 'all_complete_board' });
+    expect(agentInput().effortTier).toBe('max');
+    expect(agentInput()).not.toHaveProperty('machineFiringEffort');
   });
 
   it('T7-9: a fresh run asks to promote its todos (machine flag from the trigger); a resume never does', async () => {

@@ -3,7 +3,7 @@
  * mapped or dropped on a chat run.
  */
 import { STATUS, chatStatusForAgentProgress, resultPhrase } from './status-voice';
-import { PROGRESS_LINES } from './compute-policy-wiring';
+import { PROGRESS_LINES } from './depth-wiring';
 import { ChatAgentSSEAdapter } from './sse-adapter';
 
 /** Every string the voice module can produce, with sample arguments. */

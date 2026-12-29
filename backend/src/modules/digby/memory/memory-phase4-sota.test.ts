@@ -152,12 +152,8 @@ import {
   selectRelevantFacts,
   USER_FACTS_MIN_SIMILARITY,
   USER_FACTS_RERANK_TIMEOUT_MS,
-} from './user-facts.service';
-import {
-  classifyTurnMemorySignals,
-  buildPriorExchangeSnippet,
   splitPreferenceClauses,
-} from './neural-memory-gate';
+} from './user-facts.service';
 import { enrichFollowUpReference } from '../chat-agent/followup-enrichment';
 import {
   consolidateFactsChunked,
@@ -536,60 +532,7 @@ describe('Pillar 6 — Chunked Map-Reduce Dream Consolidation & Rejection Normal
   });
 });
 
-describe('Pillar 7 — 2026 Regex-Free Neural Memory Gate & Batched Cross-Encoder Verification', () => {
-  it('classifies multilingual topic shift, anaphora, location, recall, and past-chat in ONE single-prefill Decision Gate call', async () => {
-    const mockDecide = jest.fn(async (_state: unknown, questions: Record<string, unknown>) => {
-      expect(Object.keys(questions)).toEqual(
-        expect.arrayContaining(['needs_user_location', 'recall_user_profile', 'references_past_chat', 'unrelated_new_topic']),
-      );
-      return {
-        answers: {
-          needs_user_location: { type: 'noul', noul: 0.92 },
-          recall_user_profile: { type: 'noul', noul: 0.03 },
-          references_past_chat: { type: 'noul', noul: 0.04 },
-          unrelated_new_topic: { type: 'noul', noul: 0.96 },
-        },
-      };
-    });
-
-    const prior = buildPriorExchangeSnippet([
-      { role: 'user', content: 'C est pour Kids in the spotlight une association a LA' },
-      { role: 'assistant', content: 'Voici une lettre pour Kids in the Spotlight.' },
-    ]);
-    const sig = await classifyTurnMemorySignals(
-      { currentMessage: 'est-ce qu il y a un skechers a mayfair mall?', priorExchange: prior },
-      { decide: mockDecide },
-    );
-    expect(mockDecide).toHaveBeenCalledTimes(1);
-    expect(sig).toMatchObject({
-      source: 'decision_gate',
-      topicShifted: true,
-      needsLocation: true,
-      recallProfile: false,
-      referencesPastChat: false,
-    });
-  });
-
-  it('falls back to cross-encoder rerank for topic-shift when decision gate returns null', async () => {
-    const sigShift = await classifyTurnMemorySignals(
-      { currentMessage: 'how do I boil an egg?', priorExchange: 'User: caviar recommendations' },
-      {
-        decide: async () => null,
-        rerank: async () => [{ index: 0, score: 0.134 }],
-      },
-    );
-    expect(sigShift).toMatchObject({ source: 'rerank', topicShifted: true });
-
-    const sigFollowup = await classifyTurnMemorySignals(
-      { currentMessage: 'what about the second option?', priorExchange: 'Assistant: 1. SKUBB 2. VARIERA' },
-      {
-        decide: async () => null,
-        rerank: async () => [{ index: 0, score: 0.448 }],
-      },
-    );
-    expect(sigFollowup).toMatchObject({ source: 'rerank', topicShifted: false });
-  });
-
+describe('Pillar 7 — Batched Cross-Encoder Verification & Follow-Up Enrichment', () => {
   it('batches semantic User Facts + contextState items in ONE rerankTexts call (killing home/homeschooling stem bugs)', async () => {
     expect(USER_FACTS_RERANK_TIMEOUT_MS).toBeGreaterThanOrEqual(2000);
     mockPrisma.userMemoryFact.count.mockResolvedValue(2);
@@ -618,10 +561,10 @@ describe('Pillar 7 — 2026 Regex-Free Neural Memory Gate & Batched Cross-Encode
       'what are the best espresso machines for home use?',
       [],
       {
-        neuralSignals: { source: 'decision_gate', needsLocation: false, recallProfile: false, topicShifted: true },
+        neuralSignals: { source: 'rerank', needsLocation: false, recallProfile: false, topicShifted: true },
         extraContextItems: [
           { id: 'ctx:summary', text: `Profile summary: ${ctxState.summary}` },
-          ...clauses.map((c, i) => ({ id: `ctx:pref:${i}`, text: `User preference: ${c}` })),
+          ...clauses.map((c: string, i: number) => ({ id: `ctx:pref:${i}`, text: `User preference: ${c}` })),
         ],
       },
     );

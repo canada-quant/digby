@@ -22,14 +22,6 @@
  *   PUT    /admin/model-roles/auto-pools     — { pools: { quick?, lead?, checker?, colleague? } } — [] / null = follow the seats
  *   GET    /admin/model-roles/reflection-council — F2 (2026-10-06): the frontier models the reflection council may seat + its default
  *   PUT    /admin/model-roles/reflection-council — { models: string[] | null } — 1–3 frontier models; [] / null = provider-diversity default
- *   GET    /admin/model-roles/decision-modes — decision-gate mode per purpose (store / env / effective) (WI-S 2026-09-25)
- *   PUT    /admin/model-roles/decision-modes — { modes: { <purpose>: off|shadow|act|'' } } — fleet-wide, no redeploy
- *   GET    /admin/model-roles/decision-readiness — the latest flip-readiness stamp per purpose + the worker job's latest STORED report (computedAt; E1 2026-09-25 — written every DECISION_GATE_READINESS_INTERVAL_MIN by the `decision-gate-readiness` cron, or on demand by `npm run decision-gate:fit -- --stamp`; never recomputed on request).
- *   GET    /admin/model-roles/decision-backends — per-purpose PRIMARY + CHALLENGER backends (plan C/F 2026-09-26): { config, candidates (built-ins + every enabled registry model, with servability), purposes (effective primary / challengers / chain / mode) }
- *   GET    /admin/model-roles/decision-registry — the decision-role registry (every purpose: tier, consumer, what act does, label, bars, caps, kill switches) joined with the live modes + the rollout automaton's view (rollout self-governance 2026-09-27)
- *   GET    /admin/model-roles/decision-rollout — the rollout automaton's switch (SystemSetting decision_gate_auto_rollout) + ledger (flips / parks / owner asks / inconsistencies) + recent auto-demotes
- *   PUT    /admin/model-roles/decision-rollout — { enabled: boolean } flips the automaton on / off fleet-wide (idempotent, audited with the admin's identity)
- *   PUT    /admin/model-roles/decision-backends — { purposes?: { <purpose>: { primary?, challengers? } }, defaultChallengers? } — fleet-wide; a PRIMARY change on an act purpose drops it to shadow (plan D). "Promote challenger" = { purposes: { p: { primary: spec, challengers: (old − spec) ∪ [old primary] } } }. Test a backend with POST /admin/model-roles/test { role: 'decision', model: spec }.
  */
 
 import { Router } from 'express';
@@ -38,8 +30,8 @@ import { validate } from '../../../middleware/validate';
 import controller from './model-endpoints.controller';
 import {
   createModelEndpointSchema, updateModelEndpointSchema, probeModelEndpointSchema, registerFrontierProviderSchema,
-  updateModelRolesSchema, testModelRoleSchema, verifyModelEndpointSchema, updateDecisionModesSchema, updateDecisionBackendsSchema, updateDecisionRolloutSchema,
-  detectModelEndpointSchema, applySeatsSchema, updateAutoPoolsSchema, updateReflectionCouncilSchema, updateGhostEndpointSchema, clearTypedDecisionLatchSchema,
+  updateModelRolesSchema, testModelRoleSchema, verifyModelEndpointSchema,
+  detectModelEndpointSchema, applySeatsSchema, updateAutoPoolsSchema, updateReflectionCouncilSchema, updateGhostEndpointSchema,
   updateServingPlansSchema, testServingPlanSchema, registerServingPlanSchema,
 } from './model-endpoints.validation';
 import servingPlansController from './serving-plans.controller';
@@ -88,23 +80,6 @@ router.put('/admin/model-roles/reflection-council', validate(updateReflectionCou
 // that powers every leg of a ghost session (GET view + PUT replace/clear).
 router.get('/admin/model-roles/ghost-endpoint', controller.ghostEndpoint.bind(controller));
 router.put('/admin/model-roles/ghost-endpoint', validate(updateGhostEndpointSchema), controller.updateGhostEndpoint.bind(controller));
-router.get('/admin/model-roles/decision-modes', controller.decisionModes.bind(controller));
-router.put('/admin/model-roles/decision-modes', validate(updateDecisionModesSchema), controller.updateDecisionModes.bind(controller));
-router.get('/admin/model-roles/decision-readiness', controller.decisionReadiness.bind(controller));
-router.get('/admin/model-roles/decision-backends', controller.decisionBackends.bind(controller));
-// Review 3c18284e (condition 6): clear the runtime's LEARNED typed-decision latch (one
-// spec, or all). The latch is process-local state the runtime derives from a guard 400;
-// this is the manual reset when the admin flags the model properly (flag/kind routing
-// then applies) or retires the endpoint. Admin-only, same gate as the reads around it.
-router.post('/admin/model-roles/decision-latch/clear', validate(clearTypedDecisionLatchSchema), controller.clearTypedDecisionLatch.bind(controller));
-router.put('/admin/model-roles/decision-backends', validate(updateDecisionBackendsSchema), controller.updateDecisionBackends.bind(controller));
-// Rollout self-governance (2026-09-27): the decision-role REGISTRY (every purpose
-// with its tier, consumer, what act does, label, bars, caps, kill switches,
-// joined with the live modes + readiness) and the rollout AUTOMATON's switch +
-// ledger. PUT { enabled } flips SystemSetting decision_gate_auto_rollout (audited).
-router.get('/admin/model-roles/decision-registry', controller.decisionRegistry.bind(controller));
-router.get('/admin/model-roles/decision-rollout', controller.decisionRollout.bind(controller));
-router.put('/admin/model-roles/decision-rollout', validate(updateDecisionRolloutSchema), controller.updateDecisionRollout.bind(controller));
 
 // ── AI SERVING PLANS (ticket 255b8910): the per-provider plan→direct quota
 //    ladder. Admin-gated like everything above; keys are WRITE-ONLY (views

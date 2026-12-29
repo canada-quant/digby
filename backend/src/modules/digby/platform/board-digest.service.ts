@@ -40,7 +40,7 @@ import { anySupervisorSwitchOff, getSupervisorSwitchState } from './supervisor-s
 import { isKpiPremise, kpiPremiseOf, renderKpiInline, renderPremiseReceiptSuffix } from './kpi-of-record';
 // FLEET-PS-FIRST (supervisor SOTA round 2, 2026-10-20): the fleet roll-up gains
 // one harness-read top-goal pace line per project (pure leaf).
-import { fleetBoardGoalPaceDisabled, pickTopGoal, renderFleetPaceLine } from './fleet-ps-first';
+import { pickTopGoal, renderFleetPaceLine } from './fleet-ps-first';
 import { loadAdoptionLadders, renderAdoptionLadderInline, type AdoptionLadder } from './adoption-ladder';
 // sup3 audit C2 (2026-09-27): a goal closed 'done' with its own target
 // premise unmet or a HOLD progress note is badged '⚠ suspect' for a week —
@@ -643,7 +643,7 @@ const msOfStamp = (v: unknown): number => {
  */
 export async function loadFleetGoalPaceLines(projectIds: string[], now: Date, deps: { goalPace?: FleetGoalPaceFn } = {}): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  if (!projectIds.length || fleetBoardGoalPaceDisabled()) return out;
+  if (!projectIds.length) return out;
   try {
     // GOAL-PRIORITY-SPEND (2026-10-20): the ranking columns ride the same read (a pre-migration schema falls
     // back to the select without them — every goal then ranks as an unset P2).
@@ -1106,7 +1106,7 @@ async function buildBoardDigestBlockCore(opts: { scope: 'project'; projectId: st
     } catch { doneBarLine = null; }
     // FLEET-PS-FIRST (2026-10-20): one top-goal pace line per project. Read AFTER the counts / suspect reads
     // (one more bounded read set); an empty map renders the pre-pace block.
-    const paceLines = fleetBoardGoalPaceDisabled() ? undefined : await loadFleetGoalPaceLines(pids, now).catch(() => undefined);
+    const paceLines = await loadFleetGoalPaceLines(pids, now).catch(() => undefined);
     // SHARED-PROJECT-DISPATCH (2026-10-20): held tickets on other accounts waiting on an admin (owner / admin
     // viewers only). Same pattern: dynamic import + fail-open null. Kill switch HELD_TICKET_ESCALATION_DISABLED=1.
     let heldTicketsLine: string | null = null;

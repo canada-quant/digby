@@ -181,7 +181,7 @@ beforeEach(() => {
 });
 
 describe('W6-2 material gate × deliverHookGroup', () => {
-  it('a NON-material supervisor group is skipped: rows skipped:no_material_change, no run, cap token refunded, debounce gate released, stashes closed', async () => {
+  it('a NON-material supervisor group is skipped: rows skipped:no_material_change, no run, cap token refunded, debounce gate released', async () => {
     mockMaterialGateForHook.mockResolvedValue(skipVerdict);
     setPendingRows([eventRow({ payload: { eventType: 'run_completed', sourceChatId: 'c-src', sourceChatTitle: 'Drive watch', summary: 'No audio yet, 09:14 AM PDT', depth: 0 } })]);
     await sweepHookEvents();
@@ -192,18 +192,15 @@ describe('W6-2 material gate × deliverHookGroup', () => {
     expect(updatesWith((d) => d?.status === 'delivered')).toHaveLength(0);
     expect(mockRefundDailyCapToken).toHaveBeenCalledWith('c-sup');
     expect(mockRedisDel).toHaveBeenCalled();
-    expect(mockRecordAgreement).toHaveBeenCalledWith(skipVerdict, [null]);
-    expect(mockCloseStashes).toHaveBeenCalledWith([], 'c-sup', 'hook');
   });
 
-  it('a MATERIAL verdict delivers as before (one run, rows delivered) and still records the agreement row', async () => {
+  it('a MATERIAL verdict delivers as before (one run, rows delivered)', async () => {
     mockMaterialGateForHook.mockResolvedValue(passVerdict);
     setPendingRows([eventRow()]);
     await sweepHookEvents();
     expect(mockFireScheduleTarget).toHaveBeenCalledTimes(1);
     expect(updatesWith((d) => d?.status === 'delivered')).toHaveLength(1);
     expect(updatesWith((d) => d?.status === HOOK_STATUS_NO_MATERIAL_CHANGE)).toHaveLength(0);
-    expect(mockRecordAgreement).toHaveBeenCalledTimes(1);
   });
 
   it('a gate that throws fails OPEN (delivers); an alarm row reaches the gate flagged alarm', async () => {

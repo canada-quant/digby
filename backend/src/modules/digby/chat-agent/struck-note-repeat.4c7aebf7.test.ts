@@ -31,7 +31,7 @@ jest.mock('../../../config/redis', () => ({ __esModule: true, default: {} }));
 import {
   struckLaneOf, noteBodyForRepeat, struckClaimLines, repeatTokens, tokenSequenceRatio, repeatSimilarity,
   detectStruckNoteRepeat, loadPriorAssistantNote, priorNoteFromRow, renderRepeatRejectBackNotice,
-  renderRepeatAnnotation, renderPriorNoteStruckBlock, struckNoteRepeatDisabled, priorNoteStruckBlockDisabled,
+  renderRepeatAnnotation, renderPriorNoteStruckBlock, struckNoteRepeatDisabled,
   REPEAT_SIMILARITY_THRESHOLD, REPEAT_NOTICE_HEADER, PRIOR_NOTE_STRUCK_HEADER, STRUCK_NOTE_REPEAT_METRIC,
   loadBearingTokens, sameLoadBearingTokens, isLaneNoteRow, REPEAT_ANNOTATION_LEAD,
   REJECT_BACK_NO_MENTION_SENTENCE, withoutNoMentionSentence,
@@ -280,13 +280,10 @@ describe('struck-note repeat — the texts', () => {
 });
 
 describe('struck-note repeat — kill switches', () => {
-  it('STRUCK_NOTE_REPEAT_DISABLED=1 / PRIOR_NOTE_STRUCK_BLOCK_DISABLED=1 read exactly "1"', () => {
+  it('STRUCK_NOTE_REPEAT_DISABLED=1 reads exactly "1"', () => {
     expect(struckNoteRepeatDisabled()).toBe(false);
-    expect(priorNoteStruckBlockDisabled()).toBe(false);
     process.env.STRUCK_NOTE_REPEAT_DISABLED = '1';
-    process.env.PRIOR_NOTE_STRUCK_BLOCK_DISABLED = '1';
     expect(struckNoteRepeatDisabled()).toBe(true);
-    expect(priorNoteStruckBlockDisabled()).toBe(true);
     process.env.STRUCK_NOTE_REPEAT_DISABLED = 'true';
     expect(struckNoteRepeatDisabled()).toBe(false);
     expect(STRUCK_NOTE_REPEAT_METRIC).toBe('struck_note_repeat');

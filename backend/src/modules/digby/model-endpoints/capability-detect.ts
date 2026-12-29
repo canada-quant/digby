@@ -64,7 +64,6 @@ import {
   DETECT_CAPABILITIES,
   applyModelDetection,
   heuristicModelKind,
-  isDecisionProviderShape,
   type DetectCapability,
   type DetectedCapabilityResult,
   type EndpointModelEntry,
@@ -93,15 +92,6 @@ export interface DetectOptions {
   modelId?: string;
   capabilities?: string[];
 }
-
-/** A model that is a TYPED-DECISION model: flagged decision:'systemone_chat', kind 'decision',
- *  or served by a decision-shaped endpoint ('systemone' / 'systemone_chat'). Pure. */
-export function isDecisionModelEntry(entry: Pick<EndpointModelEntry, 'decision' | 'kind'>, providerShape: unknown): boolean {
-  return entry.decision === 'systemone_chat' || entry.kind === 'decision' || isDecisionProviderShape(providerShape);
-}
-
-/** The probe capability set a decision model runs (the /verify call, nothing else). */
-export const DECISION_MODEL_CAPABILITIES: readonly DetectCapability[] = ['decision'];
 
 /** Models probed at once across the endpoint. */
 export const DETECT_MAX_CONCURRENT_MODELS = 4;
@@ -134,7 +124,7 @@ export function stubTools(n: number): any[] {
 const PROBE_GROUPS: DetectCapability[][] = [
   ['chat_stream', 'tool_calling', 'max_tools'],
   ['reasoning_effort', 'thinking_default', 'vision'],
-  ['embeddings', 'rerank', 'typed_decisions'],
+  ['embeddings', 'rerank'],
   ['image_generation', 'video_generation', 'context_window'],
 ];
 
@@ -547,40 +537,6 @@ async function probeRerankCap(ctx: ProbeContext): Promise<DetectedCapabilityResu
   }
 }
 
-async function probeTypedDecisions(ctx: ProbeContext): Promise<DetectedCapabilityResult> {
-  const t0 = Date.now();
-  try {
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
-    const r = await withTimeout(
-      probeSystemOneServer({ baseUrl: ctx.baseUrl, apiKey: ctx.apiKey ?? undefined, model: ctx.model, transport: 'chat' }),
-      DETECT_PROBE_TIMEOUT_MS + 500, 'the typed-decision probe',
-    );
-    if (r.ok) return row('typed_decisions', t0, { ok: true, value: true, evidence: redact(`one typed-decision question map via /chat/completions → answers envelope parsed: ${r.detail ?? 'ok'}`, ctx.apiKey) });
-    return row('typed_decisions', t0, { ok: true, value: false, evidence: redact(`one typed-decision question map via /chat/completions → not a typed-decision model: ${r.error ?? 'no answers envelope'}`, ctx.apiKey) });
-  } catch (err: any) {
-    return row('typed_decisions', t0, { ok: false, value: null, evidence: `typed-decision probe → ${redact(String(err?.message || err), ctx.apiKey)}` });
-  }
-}
-
-/** The ONE probe a decision model gets: the same typed-decision call /verify makes
- *  (endpoint-verifier.ts) over the model's own transport. */
-async function probeDecision(ctx: ProbeContext): Promise<DetectedCapabilityResult> {
-  const t0 = Date.now();
-  const transport = ctx.providerShape === 'systemone' ? 'systemone' as const : 'chat' as const;
-  const route = transport === 'systemone' ? 'POST /systemone' : 'POST /chat/completions (questions map)';
-  try {
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
-    const r = await withTimeout(
-      probeSystemOneServer({ baseUrl: ctx.baseUrl, apiKey: ctx.apiKey ?? undefined, model: ctx.model, transport }),
-      DETECT_PROBE_TIMEOUT_MS + 500, 'the typed-decision probe',
-    );
-    if (r.ok) return row('decision', t0, { ok: true, value: true, evidence: redact(`typed-decision model — one noul + choice via ${route} → answers envelope parsed: ${r.detail ?? 'ok'}; chat capabilities not applicable`, ctx.apiKey) });
-    return row('decision', t0, { ok: false, value: null, evidence: redact(`typed-decision model — one noul + choice via ${route} → ${r.error ?? 'no answers envelope'}; chat capabilities not applicable`, ctx.apiKey) });
-  } catch (err: any) {
-    return row('decision', t0, { ok: false, value: null, evidence: `typed-decision probe (${route}) → ${redact(String(err?.message || err), ctx.apiKey)}` });
-  }
-}
-
 /** Image generation is only ever probed for image-looking ids / [image] entries (spend). Pure. */
 export function looksLikeImageModel(entry: Pick<EndpointModelEntry, 'id' | 'image' | 'kind'>): boolean {
   return entry.image === true || entry.kind === 'image' || heuristicModelKind(entry.id) === 'image';
@@ -712,15 +668,10 @@ const PROBES: Record<DetectCapability, (ctx: ProbeContext) => Promise<DetectedCa
   vision: probeVision,
   embeddings: probeEmbeddingsCap,
   rerank: probeRerankCap,
-  typed_decisions: probeTypedDecisions,
   image_generation: probeImageGeneration,
   video_generation: probeVideoGeneration,
   context_window: probeContextWindow,
-  decision: probeDecision,
 };
-
-/** The decision model's own group — never part of PROBE_GROUPS (a chat model never runs it). */
-const DECISION_PROBE_GROUP: DetectCapability[] = ['decision'];
 
 /** Run one probe under its own guard: a throw or a hang becomes an ok:false row.
  * The image_generation probe carries its own budget (imageProbeTimeoutMs, 180 s
@@ -751,9 +702,7 @@ async function runProbe(cap: DetectCapability, ctx: ProbeContext): Promise<Detec
 export async function runModelProbes(ctx: ProbeContext, caps: readonly DetectCapability[]): Promise<DetectedCapabilityResult[]> {
   const want = new Set(caps);
   const results: DetectedCapabilityResult[] = [];
-  // The decision probe is its own group: detectEndpointCapabilities narrows a decision
-  // model's caps to it and strips it from a chat model's, so each model runs one side.
-  for (const group of [...PROBE_GROUPS, DECISION_PROBE_GROUP]) {
+  for (const group of PROBE_GROUPS) {
     const picked = group.filter((c) => want.has(c));
     if (!picked.length) continue;
     results.push(...await Promise.all(picked.map((c) => runProbe(c, ctx))));
@@ -763,7 +712,7 @@ export async function runModelProbes(ctx: ProbeContext, caps: readonly DetectCap
 
 // ── Applying the verdicts (pure) ─────────────────────────────────────────────
 
-const FLAG_FIELDS = ['maxTools', 'reasoningEffort', 'thinking', 'vision', 'matryoshka', 'decision', 'image', 'video', 'animate', 'contextWindow', 'kind', 'providerClass'] as const;
+const FLAG_FIELDS = ['maxTools', 'reasoningEffort', 'thinking', 'vision', 'matryoshka', 'image', 'video', 'animate', 'contextWindow', 'kind', 'providerClass'] as const;
 type FlagField = typeof FLAG_FIELDS[number];
 
 /**
@@ -810,35 +759,19 @@ export function applyDetectionToEntry(entry: EndpointModelEntry, results: Detect
   const tools = get('tool_calling');
   const chatCapable = (chat && (chat.value === 'json' || chat.value === 'raw_text')) || tools?.value === true;
 
-  // decision: set on a parsed answers envelope; cleared only when the same run
-  // proved the model is a CHAT model (a chat model must never carry the flag —
-  // decision-gate would route typed questions to it).
-  const decision = get('typed_decisions');
-  if (decision?.value === true) set('decision', 'systemone_chat');
-  else if (decision?.value === false && chatCapable) set('decision', undefined);
-
   // image: only ever SET (a failed generation may be the provider's bad minute).
   const image = get('image_generation');
   if (image?.value === true) set('image', true);
 
-  // video (2026-11-16): only ever SET, same rule — a failed render may be the
-  // provider's bad minute. A model that proves BOTH image and video keeps both
-  // flags; the kind below prefers chat → decision → image → video in that
-  // order, so an image-capable model is never re-labelled by a video probe.
+  // video: only ever SET, same rule — a failed render may be the provider's bad minute.
   const video = get('video_generation');
   if (video?.value === true) set('video', true);
 
   const cw = get('context_window');
   if (typeof cw?.value === 'number' && cw.value > 0) set('contextWindow', Math.floor(cw.value));
 
-  // 2026-09-28: the decision model's own probe (the /verify call) — a parsed envelope
-  // pins kind 'decision'; it never touches the `decision` flag (the admin's flag or the
-  // endpoint shape is what routed the model here in the first place).
-  const decisionProbe = get('decision');
-
   let kind: EndpointModelKind | null = null;
   if (chatCapable) kind = 'chat';
-  else if (decision?.value === true || decisionProbe?.value === true) kind = 'decision';
   else if (image?.value === true) kind = 'image';
   else if (video?.value === true) kind = 'video';
   else if (emb && typeof emb.value === 'number') kind = 'embeddings';
@@ -903,16 +836,7 @@ export async function detectEndpointCapabilities(endpointId: string, opts: Detec
       signals: {},
       providerShape: String(rowData.providerShape || ''),
     };
-    // 2026-09-28 (owner: "when I try and test laya endpoint in endpoint ui it errors"):
-    // a DECISION model runs ONLY the typed-decision probe (the /verify call) — the chat
-    // probes 500 on a typed-decision proxy ("'coroutine' object is not an iterator" from
-    // LiteLLM → Laya) and mean nothing there; a chat model never runs it.
-    const decisionModel = isDecisionModelEntry(entry, rowData.providerShape);
-    const entryCaps: DetectCapability[] = decisionModel
-      ? [...DECISION_MODEL_CAPABILITIES]
-      : caps.filter((c) => c !== 'decision');
-    if (decisionModel) logger.info(`capability-detect: ${ctx.spec} is a typed-decision model — chat probes skipped, decision probe only`);
-    const results = await runModelProbes(ctx, entryCaps);
+    const results = await runModelProbes(ctx, caps);
     const applied = applyDetectionToEntry(entry, results, detectedAt);
     let saved: EndpointModelEntry = applied.entry;
     try {

@@ -688,7 +688,6 @@ export interface ReapPassStats { keptUnknown: number; keptUnsaved: number; keptL
  * restores the batch-only checks.
  */
 export async function sessionBusyForReap(sessionId: string): Promise<'idle' | 'live_run' | 'bg_process' | 'unknown'> {
-  if (process.env.WORKTREE_REAP_LIVE_RECHECK_DISABLED === '1') return 'idle';
   if (processSnapshot(sessionId).some(p => p.status === 'running')) return 'bg_process';
   try {
     const rows = await prisma.agentRun.findMany({

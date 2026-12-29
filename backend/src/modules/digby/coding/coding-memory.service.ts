@@ -31,10 +31,6 @@ import { trackBackground } from '../../../utils/background-tasks';
 import { parseLearningsDoc, normalizeEntry } from './learnings-index.service';
 import { isMetaChatterCodingNote } from '../memory/unified-context-bridge';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
-// N3 (2026-09-25): decision-gate purpose `coding_memory_fold` — one prefill of
-// per-leg nouls before the legs; shadow by default (labels only), act skips a
-// leg the gate is confident has nothing to fold. See coding-memory-fold-gate.ts.
-import { codingMemoryFoldGateWaitsFirst, consultCodingMemoryFoldGate, labelCodingMemoryFold, memoryDocChanged } from './coding-memory-fold-gate';
 // 2026-10-20 memory wave: the fold, the dream and the user-prefs leg answer with per-item CHANGES
 // (memory/state-ops.ts) instead of re-emitting the whole stored object. MEMORY_STATE_OPS_DISABLED=1
 // restores the whole-object prompts / budgets / parsing below byte-for-byte.
@@ -673,27 +669,7 @@ export function updateCodingMemoryAsync(input: {
         getSessionMemory(input.sessionId),
       ]);
 
-      // N3 (2026-09-25): the fold gate — ONE prefill over the three legs'
-      // nouls, STARTED before the legs. Shadow: it rides alongside (never
-      // awaited before a leg — timing byte-identical to the pre-gate path;
-      // each leg's label lands via the promise). Act: the answer is needed
-      // before a leg can be skipped, so the legs wait (≤ 3 s, background
-      // path). Fail-open: a null gate ⇒ every leg runs exactly as before.
-      // Acting keys on the RESULT's mode inside the gate module (E2).
-      const gateP = consultCodingMemoryFoldGate({
-        legs: ['session', 'project', 'user'],
-        userMessage: input.userMessage, assistantSummary: input.assistantSummary, toolsUsed: input.toolsUsed,
-        sessionId: input.sessionId,
-        existing: {
-          sessionSummary: session?.summary ?? null, projectCommands: project.commands, projectNotes: project.notes, userPreferences: user.preferences,
-          // backlog E14 (2026-09-28): last-fold ages ride the gate state (codingMemoryFoldStateFacts).
-          sessionUpdatedAt: session?.updatedAt ?? null, projectUpdatedAt: project.updatedAt || null, userUpdatedAt: user.updatedAt || null,
-        },
-      });
-      const skip = codingMemoryFoldGateWaitsFirst() ? (await gateP).skip : { session: false, project: false, user: false, journal: false };
-
       // ── Session summary (always) ──
-      if (skip.session) labelCodingMemoryFold(gateP, 'session', 'skipped', input.sessionId);
       const sessPrompt = `You maintain a rolling summary of an AI coding session. Keep it to 4-6 sentences covering what has been built/changed and the current goal.
 
 Previous summary:
@@ -705,7 +681,7 @@ Assistant did: ${input.assistantSummary.slice(0, 800)}
 Tools used: ${input.toolsUsed.join(', ') || 'none'}
 
 Return ONLY the updated summary text (no preamble).`;
-      const newSummary = skip.session ? '' : (await utilityChat([{ role: 'user', content: sessPrompt }], {
+      const newSummary = (await utilityChat([{ role: 'user', content: sessPrompt }], {
         maxTokens: 300, temperature: 0.3, timeout: 30000, retryNotFound: true,
       })).trim();
       if (newSummary) {
@@ -713,21 +689,17 @@ Return ONLY the updated summary text (no preamble).`;
           summary: newSummary, updatedAt: new Date().toISOString(),
         } satisfies SessionCodingMemory as any);
       }
-      // N3 label: the summary text actually moved (a paraphrase nearly always does — see the gate module's caveat).
-      if (!skip.session) {
-        labelCodingMemoryFold(gateP, 'session', newSummary ? (newSummary !== (session?.summary ?? '').trim() ? 'changed' : 'noop') : 'failed', input.sessionId);
-      }
 
       // ── Project memory (only when there's something durable to learn) + user memory (tier 1:
       //    only durable, CROSS-PROJECT developer prefs). 2026-10-20 memory wave: both answer with
       //    per-item CHANGES (memory/state-ops.ts); MEMORY_STATE_OPS_DISABLED=1 runs the whole-object
       //    legs — today's code, moved below unchanged.
       if (memoryStateOpsEnabled()) {
-        await foldProjectMemoryOps(input, project, gateP, skip.project);
-        await foldUserMemoryOps(input, user, gateP, skip.user);
+        await foldProjectMemoryOps(input, project);
+        await foldUserMemoryOps(input, user);
       } else {
-        await foldProjectMemoryWholeObject(input, project, gateP, skip.project);
-        await foldUserMemoryWholeObject(input, user, gateP, skip.user);
+        await foldProjectMemoryWholeObject(input, project);
+        await foldUserMemoryWholeObject(input, user);
       }
     } catch (err: any) {
       logger.debug(`coding-memory: update failed (non-fatal): ${err.message}`);
@@ -736,12 +708,11 @@ Return ONLY the updated summary text (no preamble).`;
 }
 
 type CodingMemoryFoldInput = Parameters<typeof updateCodingMemoryAsync>[0];
-type CodingMemoryFoldGate = ReturnType<typeof consultCodingMemoryFoldGate>;
 
 // ── Whole-object legs (pre-2026-10-20; MEMORY_STATE_OPS_DISABLED=1) ──────────
-// Moved out of updateCodingMemoryAsync unchanged: same prompts, budgets, parsing, guards, rows, labels.
+// Moved out of updateCodingMemoryAsync unchanged: same prompts, budgets, parsing, guards, rows.
 
-async function foldProjectMemoryWholeObject(input: CodingMemoryFoldInput, project: ProjectCodingMemory, gateP: CodingMemoryFoldGate, skipLeg: boolean): Promise<void> {
+async function foldProjectMemoryWholeObject(input: CodingMemoryFoldInput, project: ProjectCodingMemory): Promise<void> {
   // The prompt embeds the CURRENT state and the model echoes it back
   // updated, so the output budget scales with the state shown (firing 11 —
   // the firing-10b fixed 3000 truncated a 5,098 B exampleorg state mid-string;
@@ -773,20 +744,14 @@ Keep commands + notes deduped, most useful first, max 12 each, each entry under 
   // prove it (firing-8 threaded the field but this caller never sent it).
   const foldStartedAt = Date.now();
   let foldMeta: { leg?: string; finishReason?: string } = {};
-  // N3: a gate-skipped fold makes NO utility call and records no
-  // memory_extraction row (nothing ran) — only the gate's own outcome row.
-  const raw = skipLeg ? '' : await utilityChat([{ role: 'user', content: projPrompt }], {
+  const raw = await utilityChat([{ role: 'user', content: projPrompt }], {
     maxTokens: foldBudget, temperature: 0.3, timeout: 60000, retryNotFound: true,
     thinking: true,
     contentOnly: true, // JSON extractor — see the dream call above (2026-09-24)
     onMeta: (m) => { foldMeta = { leg: m.leg, finishReason: m.finishReason }; },
   });
-  const parsedFold = skipLeg ? null : parseModelJson<Partial<ProjectCodingMemory>>(raw);
-  /** N3 label input: the doc as actually stored by this fold (null = nothing written). */
-  let projectStored: ProjectCodingMemory | null = null;
-  if (skipLeg) {
-    labelCodingMemoryFold(gateP, 'project', 'skipped', input.sessionId);
-  } else if (!parsedFold) {
+  const parsedFold = parseModelJson<Partial<ProjectCodingMemory>>(raw);
+  if (!parsedFold) {
     const foldOutcome = raw.trim() ? 'parse_error' : 'empty';
     recordExtractionOutcome({ userId: input.projectId, source: 'coding_project_fold', outcome: foldOutcome, ms: Date.now() - foldStartedAt, budgetTokens: foldBudget, detail: extractionDetailOf(raw), ...(foldOutcome === 'empty' && noExtractionLegServed(foldMeta) ? { noLegServed: true } : {}), ...foldMeta });
   } else {
@@ -798,11 +763,6 @@ Keep commands + notes deduped, most useful first, max 12 each, each entry under 
   if (updated && (updated.overview || updated.commands || updated.notes)) {
     const next = mergeProjectFoldReplace(input, project, updated);
     await storePut([input.projectId, 'coding-project'], 'memory', next as any);
-    projectStored = next;
-  }
-  // N3 label: did the fold actually change the stored project doc (content diff, updatedAt excluded)?
-  if (!skipLeg) {
-    labelCodingMemoryFold(gateP, 'project', !parsedFold ? 'failed' : projectStored && memoryDocChanged(project, projectStored) ? 'changed' : 'noop', input.sessionId, `budget=${foldBudget}`);
   }
 }
 
@@ -849,7 +809,7 @@ function mergeProjectFoldReplace(input: CodingMemoryFoldInput, project: ProjectC
   return clampProjectMemoryItems(next);
 }
 
-async function foldUserMemoryWholeObject(input: CodingMemoryFoldInput, user: UserCodingMemory, gateP: CodingMemoryFoldGate, skipLeg: boolean): Promise<void> {
+async function foldUserMemoryWholeObject(input: CodingMemoryFoldInput, user: UserCodingMemory): Promise<void> {
   const userPrompt = `You maintain durable, CROSS-PROJECT preferences for a developer using an AI coding assistant. Capture only standing, project-agnostic preferences revealed in the latest exchange — tooling choices (package manager, test runner), code style, commit/PR conventions, and how they want the assistant to behave. Do NOT store anything specific to one codebase or one task.
 
 Current preferences:
@@ -861,23 +821,13 @@ Assistant did: ${input.assistantSummary.slice(0, 600)}
 
 Return ONLY valid JSON: {"preferences": ["..."], "notes": ["..."]}
 Deduped, most useful first, max 15 preferences / 10 notes. Preserve still-valid existing entries. If nothing durable and cross-project was revealed, return the current lists unchanged.`;
-  if (skipLeg) labelCodingMemoryFold(gateP, 'user', 'skipped', input.sessionId);
-  const rawUser = skipLeg ? '' : await utilityChat([{ role: 'user', content: userPrompt }], {
+  const rawUser = await utilityChat([{ role: 'user', content: userPrompt }], {
     maxTokens: 400, temperature: 0.3, timeout: 30000, retryNotFound: true, contentOnly: true,
   });
-  const updatedUser = skipLeg ? null : parseJson<Partial<UserCodingMemory>>(rawUser, {});
-  /** N3 label input: the doc as actually stored by this rewrite (null = nothing written). */
-  let userStored: UserCodingMemory | null = null;
+  const updatedUser = parseJson<Partial<UserCodingMemory>>(rawUser, {});
   if (updatedUser && (updatedUser.preferences || updatedUser.notes)) {
     const nextUser = mergeUserFoldReplace(input, user, updatedUser);
     await storePut([input.userId, 'coding-user'], 'memory', nextUser as any);
-    userStored = nextUser;
-  }
-  // N3 label: an empty raw answer is an LLM failure (parseJson's {} fallback
-  // cannot tell it from garbage, so raw is the tell); a parsed answer with no
-  // lists / an identical doc is a noop; a stored doc that differs is changed.
-  if (!skipLeg) {
-    labelCodingMemoryFold(gateP, 'user', !rawUser.trim() ? 'failed' : userStored && memoryDocChanged(user, userStored) ? 'changed' : 'noop', input.sessionId);
   }
 }
 
@@ -918,11 +868,7 @@ function mergeUserFoldReplace(input: CodingMemoryFoldInput, user: UserCodingMemo
  * ops: an answer removing more than MEMORY_SHRINK_MAX_LINE_DROP items is REFUSED (nothing written,
  * memory_shrunk row); `{}` is a noop, never a shrink. List overflow evicts the oldest items (logged).
  */
-async function foldProjectMemoryOps(input: CodingMemoryFoldInput, project: ProjectCodingMemory, gateP: CodingMemoryFoldGate, skipLeg: boolean): Promise<void> {
-  if (skipLeg) {
-    labelCodingMemoryFold(gateP, 'project', 'skipped', input.sessionId);
-    return;
-  }
+async function foldProjectMemoryOps(input: CodingMemoryFoldInput, project: ProjectCodingMemory): Promise<void> {
   const spec = PROJECT_MEMORY_OPS_SPEC;
   const foldBudget = CODING_PROJECT_FOLD_OPS_BUDGET_TOKENS;
   const projPrompt = `You maintain DURABLE memory about a codebase for an AI coding assistant. Update it with only project-agnostic, long-lived facts learned in the latest exchange: architecture, conventions, working build/test/lint/run commands, and gotchas. Do NOT store transient task state.
@@ -948,8 +894,6 @@ Add a command only when this exchange showed it working. Keep every item under 2
   const outcome = (o: 'changed' | 'noop' | 'parse_error' | 'empty', detail?: string) =>
     recordExtractionOutcome({ userId: input.projectId, source: 'coding_project_fold', outcome: o, ms: Date.now() - foldStartedAt, budgetTokens: foldBudget, ...(detail ? { detail } : {}), ...(o === 'empty' && noExtractionLegServed(foldMeta) ? { noLegServed: true } : {}), ...foldMeta });
   const parsed = parseStateOps(raw, spec);
-  /** N3 label input: the doc as actually stored by this fold (null = nothing written). */
-  let projectStored: ProjectCodingMemory | null = null;
   if (!parsed) {
     outcome(raw.trim() ? 'parse_error' : 'empty', extractionDetailOf(raw));
   } else if (parsed.legacyShape) {
@@ -961,7 +905,6 @@ Add a command only when this exchange showed it working. Keep every item under 2
     if (carries) {
       const next = mergeProjectFoldReplace(input, project, updated);
       await storePut([input.projectId, 'coding-project'], 'memory', next as any);
-      projectStored = next;
     }
   } else {
     const applied = applyStateOps(project, parsed.ops, spec);
@@ -993,25 +936,18 @@ Add a command only when this exchange showed it working. Keep every item under 2
           updatedAt: new Date().toISOString(),
         };
         await storePut([input.projectId, 'coding-project'], 'memory', next as any);
-        projectStored = next;
       }
       outcome(applied.changed ? 'changed' : 'noop', describeOps(parsed, applied));
     }
   }
-  // N3 label: did the fold actually change the stored project doc (content diff, updatedAt excluded)?
-  labelCodingMemoryFold(gateP, 'project', !parsed ? 'failed' : projectStored && memoryDocChanged(project, projectStored) ? 'changed' : 'noop', input.sessionId, `budget=${foldBudget}`);
 }
 
 /**
  * The user-prefs leg as ops (it re-emitted two lists at 400 tokens — the same echo class): same budget,
- * same call shape, same N3 label rule; ops shrink guard as the project fold; an old-shape answer is
+ * same call shape; ops shrink guard as the project fold; an old-shape answer is
  * honoured with the whole-object REPLACE (P6 guard).
  */
-async function foldUserMemoryOps(input: CodingMemoryFoldInput, user: UserCodingMemory, gateP: CodingMemoryFoldGate, skipLeg: boolean): Promise<void> {
-  if (skipLeg) {
-    labelCodingMemoryFold(gateP, 'user', 'skipped', input.sessionId);
-    return;
-  }
+async function foldUserMemoryOps(input: CodingMemoryFoldInput, user: UserCodingMemory): Promise<void> {
   const spec = USER_CODING_MEMORY_OPS_SPEC;
   const userPrompt = `You maintain durable, CROSS-PROJECT preferences for a developer using an AI coding assistant. Capture only standing, project-agnostic preferences revealed in the latest exchange — tooling choices (package manager, test runner), code style, commit/PR conventions, and how they want the assistant to behave. Do NOT store anything specific to one codebase or one task.
 
@@ -1028,14 +964,11 @@ Never add an item that is already there (update it instead); remove one only whe
     maxTokens: CODING_USER_FOLD_OPS_BUDGET_TOKENS, temperature: 0.3, timeout: 30000, retryNotFound: true, contentOnly: true,
   });
   const parsed = parseStateOps(rawUser, spec);
-  /** N3 label input: the doc as actually stored by this rewrite (null = nothing written). */
-  let userStored: UserCodingMemory | null = null;
   if (parsed?.legacyShape) {
     const updatedUser = legacyFieldsOf(parsed.ops) as Partial<UserCodingMemory>;
     if (updatedUser.preferences || updatedUser.notes) {
       const nextUser = mergeUserFoldReplace(input, user, updatedUser);
       await storePut([input.userId, 'coding-user'], 'memory', nextUser as any);
-      userStored = nextUser;
     }
   } else if (parsed) {
     const applied = applyStateOps(user, parsed.ops, spec);
@@ -1056,9 +989,6 @@ Never add an item that is already there (update it instead); remove one only whe
         updatedAt: new Date().toISOString(),
       };
       await storePut([input.userId, 'coding-user'], 'memory', nextUser as any);
-      userStored = nextUser;
     }
   }
-  // N3 label: same rule as the whole-object leg — an empty raw answer is an LLM failure.
-  labelCodingMemoryFold(gateP, 'user', !rawUser.trim() ? 'failed' : userStored && memoryDocChanged(user, userStored) ? 'changed' : 'noop', input.sessionId);
 }
