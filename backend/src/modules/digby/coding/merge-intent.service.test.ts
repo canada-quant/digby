@@ -675,6 +675,46 @@ describe('r3 interactions — no update-branch on a red head or under a live lan
     expect(conflict.noteRedWake).not.toHaveBeenCalled();
     expect(conflict.wake).toHaveBeenCalledTimes(1);
   });
+
+  it('uses resolveProjectGitHubToken with the lane immutable GitHub pin when deps.getToken is not overridden', async () => {
+    const binding = await import('../github/github-binding.service');
+    const spy = jest.spyOn(binding, 'resolveProjectGitHubToken').mockResolvedValue('gho_pinned_write_token');
+    try {
+      const store = memStore();
+      seed(store);
+      const gh = api({ 'pulls/9': OPEN, 'check-runs': { check_runs: [{ status: 'in_progress' }] } });
+      const pinnedLane = lane({
+        projectId: 'p1',
+        repoUrl: 'https://github.com/o/r.git',
+        githubLabel: 'Work',
+        githubUserId: '1001',
+        githubCredentialId: 'cred-1',
+        githubRepoId: '999',
+        githubRepoOwnerId: '500',
+      });
+      const d = deps(store, gh, {
+        getToken: undefined,
+        loadLane: jest.fn(async () => pinnedLane),
+      });
+      await runHarnessWaitsOnce(d);
+      expect(spy).toHaveBeenCalledWith(
+        'u1',
+        expect.objectContaining({
+          id: 'p1',
+          repoUrl: 'https://github.com/o/r.git',
+          githubLabel: 'Work',
+          githubUserId: '1001',
+          githubCredentialId: 'cred-1',
+          githubRepoId: '999',
+          githubRepoOwnerId: '500',
+        }),
+        { mode: 'write' },
+      );
+      expect(d.conditionPass).toHaveBeenCalledWith(expect.objectContaining({ hasCustomGetToken: false }));
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe('harnessWaitCoversSha — what ci-watch defers to', () => {

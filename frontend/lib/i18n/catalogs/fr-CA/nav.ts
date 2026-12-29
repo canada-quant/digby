@@ -203,6 +203,8 @@ const nav: NamespaceTranslation<typeof en> = {
   archiveChatFailed: 'Impossible d’archiver la discussion',
   renameChatFailed: 'Impossible de renommer la discussion',
   folderCreated: 'Dossier «\u00a0{name}\u00a0» créé',
+  folderCreatedWorkspaceFailed: 'Le dossier «\u00a0{name}\u00a0» a été créé, mais son espace de travail n’a pas pu être configuré — ouvrez les paramètres de l’espace de travail pour réessayer.',
+  folderCreatedWorkspaceFailedDetail: 'Le dossier «\u00a0{name}\u00a0» a été créé, mais la configuration de l’espace de travail a échoué\u00a0: {error}',
   createFolderFailed: 'Impossible de créer le dossier',
   shareLinkCreated: 'Lien de partage créé',
   shareLinkFailed: 'Impossible de créer le lien de partage',

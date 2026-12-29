@@ -334,6 +334,14 @@ export interface CodingMessage {
   metadata?: PlainMessageMeta;
 }
 
+export interface GithubAccountSummary {
+  id: string | null;
+  label: string;
+  username: string | null;
+  githubUserId: string | null;
+  tokenKind: string | null;
+}
+
 export interface GithubRepo {
   fullName: string;
   name: string;
@@ -342,6 +350,13 @@ export interface GithubRepo {
   private: boolean;
   updatedAt: string;
   githubLabel: string;
+  githubCredentialId?: string | null;
+  githubUserId?: string | null;
+  githubUsername?: string | null;
+  tokenKind?: string | null;
+  githubRepoId?: string | null;
+  githubRepoOwnerId?: string | null;
+  availableCredentials?: GithubAccountSummary[];
 }
 
 export type TodoStatus = 'pending' | 'in_progress' | 'completed' | 'blocked';
@@ -363,7 +378,7 @@ export interface CodingPlan {
 
 // ── REST ──────────────────────────────────────────────────────────────────────
 export const codingApi = {
-  listGithubRepos: async (): Promise<{ connected: boolean; repos: GithubRepo[] }> => {
+  listGithubRepos: async (): Promise<{ connected: boolean; accounts?: GithubAccountSummary[]; repos: GithubRepo[] }> => {
     const r = await apiClient.get('/digby/coding/github-repos');
     return r.data.data;
   },
@@ -373,6 +388,8 @@ export const codingApi = {
   },
   importProject: async (body: {
     repoUrl?: string; name?: string; defaultBranch?: string; githubLabel?: string; provider?: string;
+    githubCredentialId?: string | null; githubUserId?: string | null;
+    githubRepoId?: string | null; githubRepoOwnerId?: string | null;
   }): Promise<CodingProject> => {
     const r = await apiClient.post('/digby/coding/projects', body);
     return r.data.data;

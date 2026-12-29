@@ -43,13 +43,42 @@ export async function gatherSessionCredentialEnv(
   userId: string,
   githubLabel?: string | null,
   /** build 2026-10-08 ISO: the run's session + whether it has a shell (the credential proxy mints per session, shell runs only). */
-  opts?: { sessionId?: string; shell?: boolean },
+  opts?: {
+    sessionId?: string;
+    shell?: boolean;
+    projectId?: string | null;
+    repoUrl?: string | null;
+    githubUserId?: string | null;
+    githubCredentialId?: string | null;
+    githubRepoId?: string | null;
+    githubRepoOwnerId?: string | null;
+  },
 ): Promise<Record<string, string>> {
   const env: Record<string, string> = {};
   if (!userId) return env;
 
+  const resolveGh = async (): Promise<string | null> => {
+    if (opts?.githubUserId || opts?.githubCredentialId || opts?.repoUrl) {
+      const { resolveProjectGitHubToken } = await import('../github/github-binding.service');
+      return resolveProjectGitHubToken(
+        userId,
+        {
+          id: opts.projectId,
+          repoUrl: opts.repoUrl,
+          githubLabel,
+          githubUserId: opts.githubUserId,
+          githubCredentialId: opts.githubCredentialId,
+          githubRepoId: opts.githubRepoId,
+          githubRepoOwnerId: opts.githubRepoOwnerId,
+        },
+        { mode: 'write' },
+      );
+    }
+    return githubToken(userId, githubLabel || undefined);
+  };
+
   const [gh, google, slack, asana, userCreds] = await Promise.all([
-    githubToken(userId, githubLabel || undefined).catch(() => null),
+    resolveGh().catch(() => null),
     googleToken(userId).catch(() => null),
     slackToken(userId).catch(() => null),
     asanaToken(userId).catch(() => null),
