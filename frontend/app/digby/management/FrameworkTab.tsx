@@ -741,7 +741,9 @@ export function DeployCardView({
                 <span className="font-medium">
                   Upstream:{' '}
                   <code className="rounded bg-muted px-1">
-                    {upstream.targets.upstreamRepo}@{upstream.targets.upstreamBranch}
+                    {!isForkMode && !upstream.targets.isFork && comp?.latestRelease?.tagName
+                      ? upstream.targets.upstreamRepo
+                      : `${upstream.targets.upstreamRepo}@${upstream.targets.upstreamBranch}`}
                   </code>
                 </span>
                 {comp?.latestRelease ? (
@@ -981,7 +983,13 @@ export function DeployCardView({
             </div>
           ) : (
             <>
-              <Button size="sm" variant={upstream?.canSmartSync ? 'outline' : 'default'} onClick={() => onSetConfirmingDeploy(true)} disabled={deploying} data-testid="deploy-now-button">
+              <Button
+                size="sm"
+                variant={upstream?.canSmartSync || (!isForkMode && commitsAhead === 0) ? 'outline' : 'default'}
+                onClick={() => onSetConfirmingDeploy(true)}
+                disabled={deploying}
+                data-testid="deploy-now-button"
+              >
                 <RefreshCw className={`mr-1.5 size-3.5 ${deploying ? 'animate-spin' : ''}`} />{' '}
                 {deploying
                   ? 'Deploying…'
@@ -1126,9 +1134,12 @@ function DeployCard({
     } else if (/\bup to date\b/i.test(st.logTail || '')) {
       const upRepo = upstream?.targets.upstreamRepo || 'upstream';
       const ahead = upstream?.comparison?.commitsAhead ?? 0;
-      const upText = ahead > 0
+      const isForkHost = (state?.running?.mode ?? upstream?.deployDefaultMode) === 'fork';
+      const upText = isForkHost && ahead > 0
         ? `Fork is already up to date${revShort ? ` (${revShort})` : ''} — nothing to rebuild. Use Smart sync upstream above to pull the ${ahead} newer commit${ahead === 1 ? '' : 's'} from ${upRepo}.`
-        : `Fork is already up to date${revShort ? ` (${revShort})` : ''} — nothing to rebuild.`;
+        : isForkHost
+          ? `Fork is already up to date${revShort ? ` (${revShort})` : ''} — nothing to rebuild.`
+          : `Already running the latest published release${revShort ? ` (${revShort})` : ''} — no restart needed.`;
       setMessage(upText);
       toast.success(upText);
     } else {

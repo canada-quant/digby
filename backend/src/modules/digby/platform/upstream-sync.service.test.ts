@@ -618,6 +618,115 @@ describe('fetchUpstreamComparison', () => {
     expect(res.mergeBaseSha).toBe('fbfe906300000000');
     expect(res.aheadCommits).toEqual([]);
   });
+
+  it('compares direct published-image installs against the latest release tag (not unreleased main commits)', async () => {
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url === 'https://api.github.com/repos/canada-quant/digby/releases/latest') {
+        return {
+          data: {
+            tag_name: 'v1.3.11',
+            name: 'Digby Self-Hosted 1.3.11',
+            published_at: '2026-12-28T23:07:52Z',
+            html_url: 'https://github.com/canada-quant/digby/releases/tag/v1.3.11',
+          },
+        } as any;
+      }
+      if (url === 'https://api.github.com/repos/canada-quant/digby/commits/v1.3.11') {
+        return { data: { sha: 'd7670e3c8ef8fd824b1bd0a0be65d5348942bd61' } } as any;
+      }
+      // Must NOT fetch unreleased branch HEAD or /compare when runningRevision already matches v1.3.11!
+      throw new Error(`unexpected GET ${url}`);
+    });
+
+    const targets = resolveUpstreamSyncTargets({ DIGBY_INSTANCE: 'selfhost' } as any);
+    const res = await fetchUpstreamComparison({
+      targets,
+      token: null,
+      runningRevision: 'd7670e3c8ef8fd824b1bd0a0be65d5348942bd61',
+      refresh: true,
+    });
+
+    expect(res.error).toBeNull();
+    expect(res.commitsAhead).toBe(0);
+    expect(res.upstreamHeadSha).toBe('d7670e3c8ef8fd824b1bd0a0be65d5348942bd61');
+    expect(res.aheadCommits).toEqual([]);
+    expect(res.latestRelease?.tagName).toBe('v1.3.11');
+  });
+
+  it('compares an older published-image install against the latest release tag commit (not newer unreleased main)', async () => {
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url === 'https://api.github.com/repos/canada-quant/digby/releases/latest') {
+        return {
+          data: {
+            tag_name: 'v1.3.11',
+            name: 'Digby Self-Hosted 1.3.11',
+            published_at: '2026-12-28T23:07:52Z',
+            html_url: 'https://github.com/canada-quant/digby/releases/tag/v1.3.11',
+          },
+        } as any;
+      }
+      if (url === 'https://api.github.com/repos/canada-quant/digby/commits/v1.3.11') {
+        return { data: { sha: 'd7670e3c8ef8fd824b1bd0a0be65d5348942bd61' } } as any;
+      }
+      if (url === 'https://api.github.com/repos/canada-quant/digby/compare/ff3fa300...d7670e3c8ef8fd824b1bd0a0be65d5348942bd61') {
+        return {
+          data: {
+            ahead_by: 2,
+            commits: [
+              { sha: '9703714a00000000', commit: { message: 'feat: gateways' } },
+              { sha: 'd7670e3c8ef8fd82', commit: { message: 'feat: parity wave' } },
+            ],
+            files: [{ filename: 'selfhost.env.example' }],
+          },
+        } as any;
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+
+    const targets = resolveUpstreamSyncTargets({ DIGBY_INSTANCE: 'selfhost' } as any);
+    const res = await fetchUpstreamComparison({
+      targets,
+      token: null,
+      runningRevision: 'ff3fa300',
+      refresh: true,
+    });
+
+    expect(res.error).toBeNull();
+    expect(res.commitsAhead).toBe(2);
+    expect(res.upstreamHeadSha).toBe('d7670e3c8ef8fd824b1bd0a0be65d5348942bd61');
+    expect(res.aheadCommits[0]?.shortSha).toBe('d7670e3c');
+  });
+
+  it('falls back to upstreamBranch HEAD for direct installs when no GitHub Release exists yet', async () => {
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/releases/latest')) return { data: null } as any;
+      if (url === 'https://api.github.com/repos/canada-quant/digby/commits') {
+        return { data: [{ sha: 'c2b7095a00000000' }] } as any;
+      }
+      if (url === 'https://api.github.com/repos/canada-quant/digby/compare/d7670e3c...c2b7095a00000000') {
+        return {
+          data: {
+            ahead_by: 1,
+            commits: [{ sha: 'c2b7095a00000000', commit: { message: 'feat: wave 2' } }],
+            files: [],
+          },
+        } as any;
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+
+    const targets = resolveUpstreamSyncTargets({ DIGBY_INSTANCE: 'selfhost' } as any);
+    const res = await fetchUpstreamComparison({
+      targets,
+      token: null,
+      runningRevision: 'd7670e3c',
+      refresh: true,
+    });
+
+    expect(res.error).toBeNull();
+    expect(res.commitsAhead).toBe(1);
+    expect(res.upstreamHeadSha).toBe('c2b7095a00000000');
+  });
 });
 
 describe('provisionFrameworkProject (1-click self-host setup)', () => {

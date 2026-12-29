@@ -1310,20 +1310,44 @@ export async function fetchUpstreamComparison(args: {
       }
     }
 
-    // Case 2: Direct upstream install (no separate fork) — compare running revision against upstream head.
-    const upResp = await axios.get(`https://api.github.com/repos/${targets.upstreamRepo}/commits`, {
-      headers,
-      params: { sha: targets.upstreamBranch, per_page: 15 },
-      timeout: 12000,
-    });
-    const upCommits: GithubCommitNode[] = Array.isArray(upResp.data) ? upResp.data : [];
-    const upstreamHeadSha = upCommits[0]?.sha ?? null;
+    // Case 2: Direct published-image install (no separate fork) — published
+    // GHCR images are only cut on tagged GitHub Releases (`publish-images.yml`),
+    // never on every untagged commit pushed to `main`. Compare `runningRevision`
+    // against the latest published release tag's commit SHA when a release
+    // exists so an instance already on the latest release (e.g. v1.3.11) shows
+    // "Up to date" instead of nagging "Update to v1.3.11" for unreleased commits
+    // on `main`. Fall back to `upstreamBranch` only when no release exists.
+    const latestRelease = await latestReleasePromise;
+    let upstreamHeadSha: string | null = null;
+    if (latestRelease?.tagName) {
+      try {
+        const relCommitResp = await axios.get(
+          `https://api.github.com/repos/${targets.upstreamRepo}/commits/${encodeURIComponent(latestRelease.tagName)}`,
+          { headers, timeout: 12000 },
+        );
+        if (typeof relCommitResp.data?.sha === 'string' && relCommitResp.data.sha.trim()) {
+          upstreamHeadSha = relCommitResp.data.sha.trim();
+        }
+      } catch {
+        /* fall back to upstreamBranch HEAD below */
+      }
+    }
+    if (!upstreamHeadSha) {
+      const upResp = await axios.get(`https://api.github.com/repos/${targets.upstreamRepo}/commits`, {
+        headers,
+        params: { sha: targets.upstreamBranch, per_page: 15 },
+        timeout: 12000,
+      });
+      const upCommits: GithubCommitNode[] = Array.isArray(upResp.data) ? upResp.data : [];
+      upstreamHeadSha = upCommits[0]?.sha ?? null;
+    }
+
     let commitsAhead = 0;
     let aheadCommits: UpstreamCommitSummary[] = [];
     let impact = emptyImpact();
     let truncated = false;
 
-    if (runningRevision && upstreamHeadSha && runningRevision.toLowerCase() !== upstreamHeadSha.toLowerCase()) {
+    if (runningRevision && upstreamHeadSha && !shaMatchesPrefix(upstreamHeadSha, runningRevision)) {
       try {
         const cmp = await axios.get(
           `https://api.github.com/repos/${targets.upstreamRepo}/compare/${encodeURIComponent(runningRevision)}...${encodeURIComponent(upstreamHeadSha)}`,
@@ -1364,7 +1388,7 @@ export async function fetchUpstreamComparison(args: {
       commitsBehind: null,
       truncated,
       aheadCommits,
-      latestRelease: await latestReleasePromise,
+      latestRelease,
       impact,
       error: null,
     };
