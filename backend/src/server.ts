@@ -216,6 +216,11 @@ const startServer = async () => {
     import('./modules/digby/telephony/media-server')
       .then((m) => m.attachTelephonyMediaServer(httpServer))
       .catch((err) => logger.warn(`telephony media server did not attach: ${err?.message || err}`));
+    // Digby Live Phase 1: persistent bidirectional WebSocket for native macOS Digby.app computer use
+    // (/api/digby/desktop-live/ws), backed by Redis Pub/Sub.
+    import('./modules/digby/computer-agent/desktop-live-ws')
+      .then((m) => m.attachDesktopLiveWsServer(httpServer))
+      .catch((err) => logger.warn(`desktop-live WS server did not attach: ${err?.message || err}`));
     // SOTA Phase 4C: full-duplex browser realtime voice WebSocket (/api/digby/voice/realtime/ws).
     // Only claims that path; requires valid non-child auth (Bearer / subprotocol / same-origin cookie).
     import('./modules/digby/voice-realtime-ws')

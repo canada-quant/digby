@@ -711,7 +711,7 @@ function toolLine(ctx: CredentialRunContext, message: string, url?: string): str
 }
 
 export type SavedLoginReuse =
-  | { mode: 'use'; why: 'rule' | 'standing' }
+  | { mode: 'use'; why: 'rule' | 'standing' | 'unattended' }
   | { mode: 'ask'; triggeredBy?: string }
   | { mode: 'handoff'; triggeredBy?: string };
 
@@ -727,7 +727,7 @@ export type SavedLoginReuse =
  * apply, so it keeps today's behaviour.
  */
 export async function savedLoginReuseDecision(
-  input: { userId: string; chatId: string; savedLoginId: string; origin: string; unattended: boolean },
+  input: { userId: string; chatId: string; savedLoginId: string; origin: string; unattended: boolean; allowUnattended?: boolean },
   hasStandingApproval: (userId: string, savedLoginId: string) => Promise<boolean>,
 ): Promise<SavedLoginReuse> {
   let ev: { decision: string; source: string; triggeredBy?: string } | null = null;
@@ -751,6 +751,7 @@ export async function savedLoginReuseDecision(
   if (ev?.decision === 'handoff') return { mode: 'handoff', ...why };
   if (ev?.decision === 'allow') return { mode: 'use', why: 'rule' };
   if (ev && ev.source !== 'builtin') return { mode: 'ask', ...why };
+  if (input.unattended && input.allowUnattended === true) return { mode: 'use', why: 'unattended' };
   if (!input.unattended && await hasStandingApproval(input.userId, input.savedLoginId).catch(() => false)) {
     return { mode: 'use', why: 'standing' };
   }
@@ -799,7 +800,7 @@ async function trySavedLogin(
   }
   const consent = await import('./saved-login-consent');
   const policy = await savedLoginReuseDecision(
-    { userId: ctx.userId, chatId: ctx.chatId, savedLoginId: saved.id, origin, unattended: ctx.unattended === true },
+    { userId: ctx.userId, chatId: ctx.chatId, savedLoginId: saved.id, origin, unattended: ctx.unattended === true, allowUnattended: saved.allowUnattended === true },
     consent.hasStandingApproval,
   );
   if (policy.mode === 'handoff') return handOffSignIn(ctx, origin, policy.triggeredBy);
@@ -809,7 +810,9 @@ async function trySavedLogin(
     ctx.sendEvent('progress', {
       message: policy.why === 'rule'
         ? `Signing in to ${originHost(origin)} with your saved login (your approval rules allow it).`
-        : `Signing in to ${originHost(origin)} with your saved login (you chose "Always for this site").`,
+        : policy.why === 'unattended'
+          ? `Signing in to ${originHost(origin)} with your saved login (allowed for unattended runs).`
+          : `Signing in to ${originHost(origin)} with your saved login (you chose "Always for this site").`,
       stage: 'browsing',
     });
   } else {

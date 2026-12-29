@@ -54,6 +54,7 @@ jest.mock('fs/promises', () => ({
 }));
 
 import { git, ensureWorktree, ensureRepoMirror, repoMirrorPath, isUsableWorktree } from './workspace.service';
+import { HARNESS_GIT_SAFE_CONFIG } from './harness-git';
 
 describe('git subprocess env (ownership-drift resilience)', () => {
   beforeEach(() => {
@@ -66,13 +67,19 @@ describe('git subprocess env (ownership-drift resilience)', () => {
   test('carries subprocess-scoped safe.directory=* config + the 58cb5dfc secrets-exclude file', async () => {
     await git(['status'], '/tmp/whatever');
     const opts = execFileMock.mock.calls[0][2];
-    expect(opts.env.GIT_CONFIG_COUNT).toBe('2');
+    // 2 harness pairs + HARNESS_GIT_SAFE_CONFIG (hooks / fsmonitor … off — harness-git.ts).
+    expect(opts.env.GIT_CONFIG_COUNT).toBe(String(2 + HARNESS_GIT_SAFE_CONFIG.length));
     expect(opts.env.GIT_CONFIG_KEY_0).toBe('safe.directory');
     expect(opts.env.GIT_CONFIG_VALUE_0).toBe('*');
     // Ticket 58cb5dfc: every harness-issued `git add` skips .digby/secrets/ via
     // a harness-level ignore file (works even on pre-fix worktree excludes).
     expect(opts.env.GIT_CONFIG_KEY_1).toBe('core.excludesFile');
     expect(opts.env.GIT_CONFIG_VALUE_1).toMatch(/\.digby-harness-add-ignore$/);
+    // Hardening: no repository hook / fsmonitor command runs in this process.
+    expect(opts.env.GIT_CONFIG_KEY_2).toBe('core.hooksPath');
+    expect(opts.env.GIT_CONFIG_VALUE_2).toBe('/dev/null');
+    expect(opts.env.GIT_CONFIG_KEY_3).toBe('core.fsmonitor');
+    expect(opts.env.GIT_CONFIG_VALUE_3).toBe('false');
   });
 });
 

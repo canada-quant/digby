@@ -34,6 +34,7 @@ import xeroOAuthRouter from './xero/xero-oauth.routes';
 import plaidRouter from './plaid/plaid.routes';
 import imessageRouter from './imessage/imessage.routes';
 import telegramRouter from './telegram/telegram.routes';
+import connectStartRouter from './integrations/connect-start.routes';
 import inboundRouter from './inbound/inbound.routes';
 import { webhookOpenRoutes } from './webhook.routes';
 import { postVisitEvents } from './visitors/visitor.controller';
@@ -187,6 +188,9 @@ router.post('/upload', optionalAuthenticate, uploadMiddleware, processUpload);
 // is a public endpoint (called by Google, no token available).
 // Individual route handlers apply their own auth where needed.
 router.use('/google', googleOAuthRouter);
+
+// ── In-chat Connect card handoff + start (/integrations/connect/*) ──────────
+router.use('/integrations/connect', connectStartRouter);
 
 // ── Google Drive watch webhook (owner-confirmed cf_822011a4) ────────────────
 // Same pattern as google-oauth: the push receiver is a public endpoint (called

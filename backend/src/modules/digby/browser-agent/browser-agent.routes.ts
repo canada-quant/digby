@@ -40,6 +40,7 @@ import {
   sessionStatusHandler,
   sessionStreamHandler,
   setRoutingPreferenceHandler,
+  setUnattendedHandler,
   submitCredentialsHandler,
   takeoverFrameHandler,
   takeoverInputHandler,
@@ -65,6 +66,9 @@ router.delete('/browser-agent/saved-logins/:id', rejectChild, validate(savedLogi
 
 // POST /browser-agent/saved-logins/:id/ask-every-time — Revoke "Always for this site" for a saved login
 router.post('/browser-agent/saved-logins/:id/ask-every-time', rejectChild, validate(savedLoginId), askEveryTimeHandler);
+
+// POST /browser-agent/saved-logins/:id/unattended — Allow (or stop allowing) a saved login on unattended runs
+router.post('/browser-agent/saved-logins/:id/unattended', rejectChild, validate(savedLoginId), setUnattendedHandler);
 
 // POST /browser-agent/saved-login-confirmations/:id — Answer a saved-login reuse card (once | always | deny)
 router.post('/browser-agent/saved-login-confirmations/:id', rejectChild, validate(confirmationId), answerSavedLoginConfirmationHandler);

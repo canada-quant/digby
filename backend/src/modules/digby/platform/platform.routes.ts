@@ -44,6 +44,7 @@ import {
 } from '../../../middleware/agent-auth';
 import * as platform from './platform.service';
 import codeCliRoutes from '../coding/code-cli.routes';
+import platformAccountRoutes from './platform-account.routes';
 import platformChatCapabilitiesRoutes from './platform-chat-capabilities.routes';
 import digbyService from '../digby.service';
 import {
@@ -97,6 +98,7 @@ router.use(authenticatePlatform);
 // one below because a local-checkout run posts one workspace-op reply per tool call.
 router.use('/code', codeCliRoutes);
 router.use(platformRateLimit);
+router.use('/', platformAccountRoutes);
 router.use('/', platformChatCapabilitiesRoutes);
 
 /** Map platform.service AppError status codes like the existing controllers do. */

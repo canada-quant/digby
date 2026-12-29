@@ -32,6 +32,16 @@ import logger from '../../../utils/logger';
 import { gitIdentity, gitIdentityArgs } from '../platform/instance-identity';
 import { withProjectLock } from './project-lock';
 import {
+  assertNoUnbeatableRepoUrlRewrite,
+  cwdFromGitArgs,
+  gitConfigPairsFromEnv,
+  harnessGitConfigEnv,
+  harnessGitRemoteAuthPairs,
+  hoistRemoteArgsCredentials,
+  withNoExternalDiff,
+  withoutGitConfigEntries,
+} from './harness-git';
+import {
   redactGitError,
   redactUrlCredentials,
 } from '../../../utils/redact-credentials';
@@ -129,8 +139,28 @@ function gitEnvIdentity(env: NodeJS.ProcessEnv = process.env): Record<string, st
 // git subprocess env: strip provider API keys so a hostile repo hook can't exfil
 // them, and disable interactive/credential prompts so a private repo without a
 // token fails fast instead of hanging.
-function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+export function gitEnv(
+  extra: Record<string, string> = {},
+  cwd?: string,
+  postNeutralizeConfig?: ReadonlyArray<readonly [string, string]>,
+): NodeJS.ProcessEnv {
   ensureHarnessAddIgnoreFile();
+  // Security hardening (harness-git.ts): this git runs in the WORKER process on
+  // repositories the session shell can write — core.hooksPath=/dev/null,
+  // core.fsmonitor=false, repo-local filter/merge/proxy/helper neutralizations
+  // and the rest of HARNESS_GIT_SAFE_CONFIG ride every call, appended AFTER the
+  // harness's own pairs (and after any pairs a caller passes in `extra`) so
+  // nothing can switch them back on.
+  const pairs: Array<readonly [string, string]> = [
+    // Ownership-drift resilience: dirs in the shared volume are normally
+    // nodejs-owned, but per-session runner containers (root in stock node:20)
+    // can leave root-owned paths behind between entrypoint chowns.
+    ['safe.directory', '*'],
+    // Harness git adds skip GIT_ADD_NEVER_INCLUDE via this ignore file
+    // regardless of the worktree's own exclude state.
+    ['core.excludesFile', HARNESS_ADD_IGNORE_FILE],
+    ...gitConfigPairsFromEnv(extra),
+  ];
   const base: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     HOME: WORKSPACE_ROOT,
@@ -145,27 +175,21 @@ function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     // return the stale dir as if healthy. Every legitimate repo lives UNDER
     // WORKSPACE_ROOT, so nothing real is blocked.
     GIT_CEILING_DIRECTORIES: WORKSPACE_ROOT,
-    // Ownership-drift resilience (nightly 2026-08-02): dirs in the shared volume
-    // are normally nodejs-owned, but per-session runner containers (root in stock
-    // node:20) can leave root-owned paths behind between entrypoint chowns — git
-    // then refuses with "fatal: detected dubious ownership" (prod: 49 fails/48h
-    // after the 2026-08-02 03:54Z chown). Subprocess-scoped: these git calls only
-    // ever operate on our own workspace volume.
-    GIT_CONFIG_COUNT: '2',
-    GIT_CONFIG_KEY_0: 'safe.directory',
-    GIT_CONFIG_VALUE_0: '*',
-    // 58cb5dfc: harness git adds skip GIT_ADD_NEVER_INCLUDE via this ignore
-    // file regardless of the worktree's own exclude state (a pre-fix
-    // worktree's info/exclude may not have been topped up yet).
-    GIT_CONFIG_KEY_1: 'core.excludesFile',
-    GIT_CONFIG_VALUE_1: HARNESS_ADD_IGNORE_FILE,
     // Deterministic identity for commits the agent makes, derived from THIS
     // instance's public origin (platform/instance-identity) — a commit made on
     // an operator's instance is never attributed to an address that is not
     // theirs.
     ...gitEnvIdentity(),
   };
-  return { ...base, ...extra };
+  return {
+    ...base,
+    ...withoutGitConfigEntries(extra),
+    ...harnessGitConfigEnv(pairs, cwd, {
+      postNeutralizeConfig,
+      home: WORKSPACE_ROOT,
+      ceiling: WORKSPACE_ROOT,
+    }),
+  };
 }
 
 export interface GitResult {
@@ -188,9 +212,48 @@ export async function git(
   extraEnv: Record<string, string> = {},
 ): Promise<GitResult> {
   try {
-    const { stdout, stderr } = await execFileAsync('git', args, {
+    const effectiveCwd = cwdFromGitArgs(args, cwd);
+    const hoisted = hoistRemoteArgsCredentials(args, effectiveCwd, {
+      home: WORKSPACE_ROOT,
+      ceiling: WORKSPACE_ROOT,
+    });
+    // Diff-family subcommands never run a repo-configured external diff or
+    // textconv driver in this process (harness-git.ts).
+    const { stdout, stderr } = await execFileAsync('git', withNoExternalDiff(hoisted.args), {
       cwd,
-      env: gitEnv(extraEnv),
+      env: gitEnv(extraEnv, effectiveCwd, hoisted.postNeutralizeConfig),
+      timeout: timeoutMs,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    return { stdout: stdout.toString(), stderr: stderr.toString() };
+  } catch (err) {
+    throw redactGitError(err);
+  }
+}
+
+/**
+ * Run an authenticated remote git operation (clone / fetch / unshallow) with
+ * host-scoped `http.<origin>.extraHeader` and `url.<cleanUrl>.(push)insteadOf`
+ * protection in subprocess env ONLY — the token is never embedded in the remote
+ * URL or written to `.git/config`.
+ */
+export async function gitRemote(
+  args: string[],
+  cwd: string | undefined,
+  timeoutMs: number,
+  remoteUrl: string,
+  token?: string | null,
+): Promise<GitResult> {
+  try {
+    const effectiveCwd = cwdFromGitArgs(args, cwd);
+    const { cleanUrl, pairs } = harnessGitRemoteAuthPairs(remoteUrl, token);
+    assertNoUnbeatableRepoUrlRewrite(effectiveCwd, cleanUrl, {
+      home: WORKSPACE_ROOT,
+      ceiling: WORKSPACE_ROOT,
+    });
+    const { stdout, stderr } = await execFileAsync('git', withNoExternalDiff(args), {
+      cwd,
+      env: gitEnv({}, effectiveCwd, pairs),
       timeout: timeoutMs,
       maxBuffer: 64 * 1024 * 1024,
     });
@@ -449,7 +512,10 @@ export async function ensureRepoMirror(
   return withProjectLock(projectId, async () => {
     await fs.mkdir(REPOS_DIR, { recursive: true });
     let mirror = repoMirrorPath(projectId);
-    const url = authedUrl(repoUrl, token);
+    // Keep the remote URL tokenless everywhere (never written to `.git/config`,
+    // never in argv); credentials ride only in host-scoped
+    // `http.<origin>.extraHeader` via `gitRemote`.
+    const { cleanUrl } = harnessGitRemoteAuthPairs(repoUrl, token);
 
     if (await pathExists(mirror)) {
       // A Digby-owned bare repo (provider 'local' — repoUrl '') has no remote to
@@ -460,20 +526,19 @@ export async function ensureRepoMirror(
       // flipped by persistProjectRepo after the first push) has NO origin —
       // set-url below would die "No such remote 'origin'" on EVERY provision
       // (prod 922fd3ad, 3× at 17:47Z) and the mirror never refreshes. Heal.
-      await healMissingOrigin(mirror, repoUrl);
+      await healMissingOrigin(mirror, cleanUrl);
       // Refresh; tolerate transient network errors (worktree can still use cache).
       try {
-        await git(['remote', 'set-url', 'origin', url], mirror);
+        await git(['remote', 'set-url', 'origin', cleanUrl], mirror);
         await demoteMirrorRefspec(mirror); // A1 — see below; idempotent
-        await git(['fetch', '--prune', 'origin'], mirror, 180_000);
-        await unshallowMirrorIfNeeded(mirror); // b3a35131 — see below; best-effort
+        await gitRemote(['fetch', '--prune', 'origin'], mirror, 180_000, cleanUrl, token);
+        await unshallowMirrorIfNeeded(mirror, { remoteUrl: cleanUrl, token }); // b3a35131 — see below; best-effort
       } catch (err: any) {
-        // d6110694-B: git error text embeds the AUTHED URL (live OAuth token) —
-        // redact before it reaches any log surface.
+        // d6110694-B: redact any credential shapes before reaching log surfaces.
         logger.warn(`coding workspace: mirror fetch failed for ${projectId} (using cache): ${redactUrlCredentials(err.message)}`);
       } finally {
-        // Never leave the token in the persisted remote config.
-        await git(['remote', 'set-url', 'origin', repoUrl], mirror).catch(() => {});
+        // Keep the persisted remote URL tokenless even if an older mirror carried one.
+        await git(['remote', 'set-url', 'origin', cleanUrl], mirror).catch(() => {});
       }
       return mirror;
     }
@@ -508,10 +573,10 @@ export async function ensureRepoMirror(
     if (placed.reason !== 'switch_off') recordIsolationMetric('placement', { what: 'mirror', projectId, layout: placed.layout, reason: placed.reason });
     logger.info(`coding workspace: cloning mirror for project ${projectId}`);
     try {
-      await git(['clone', '--mirror', url, mirror], undefined, 300_000);
+      await gitRemote(['clone', '--mirror', cleanUrl, mirror], undefined, 300_000, cleanUrl, token);
       await demoteMirrorRefspec(mirror);
     } finally {
-      await git(['remote', 'set-url', 'origin', repoUrl], mirror).catch(() => {});
+      await git(['remote', 'set-url', 'origin', cleanUrl], mirror).catch(() => {});
     }
     if (placed.layout === 'per_user') noteMirrorPlacement(projectId, mirror);
     return mirror;
@@ -552,7 +617,10 @@ async function demoteMirrorRefspec(mirror: string): Promise<void> {
  * while the authed URL is set so private repos heal too. Best-effort: on
  * failure the cached (shallow) mirror still works and the next ensure retries.
  */
-async function unshallowMirrorIfNeeded(mirror: string): Promise<void> {
+async function unshallowMirrorIfNeeded(
+  mirror: string,
+  auth?: { remoteUrl: string; token?: string | null },
+): Promise<void> {
   let shallow = false;
   try {
     const { stdout } = await git(['rev-parse', '--is-shallow-repository'], mirror);
@@ -563,7 +631,11 @@ async function unshallowMirrorIfNeeded(mirror: string): Promise<void> {
   if (!shallow) return;
   logger.warn(`coding workspace: mirror at ${mirror} is SHALLOW — fetching full history (unshallow)`);
   try {
-    await git(['fetch', '--unshallow', 'origin'], mirror, 600_000);
+    if (auth?.remoteUrl) {
+      await gitRemote(['fetch', '--unshallow', 'origin'], mirror, 600_000, auth.remoteUrl, auth.token);
+    } else {
+      await git(['fetch', '--unshallow', 'origin'], mirror, 600_000);
+    }
     logger.info(`coding workspace: mirror unshallowed OK (${mirror})`);
   } catch (err: any) {
     logger.warn(`coding workspace: mirror unshallow failed for ${mirror} (staying shallow): ${redactUrlCredentials(err.message)}`);
