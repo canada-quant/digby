@@ -545,6 +545,22 @@ describe('Wave 9B — atomic Lua lock, run-scoped CANCEL_KEY, steer MAX_TOTAL_BY
     expect(mockStore.get('coding:session:cancel:s1')).toBe('run-E');
     expect(await takeRunCancelRequest('s1', 'run-E')).toBe(true);
 
+    // (f2) releaseSessionRunLock by the fenced owner clears both run-scoped and matching legacy cancel keys,
+    // while a mismatched stale worker's release refusal NEVER clears the active owner's cancel keys
+    const tokOwner = runLockOwnerToken('run-F');
+    const tokStale = runLockOwnerToken('run-stale');
+    expect(await acquireSessionRunLock('s1', tokOwner)).toBe(true);
+    await requestRunCancel('s1', { runId: 'run-F' });
+    await releaseSessionRunLock('s1', tokStale);
+    expect(mockStore.get('coding:session:run:s1')).toBe(tokOwner);
+    expect(mockStore.get('coding:run:cancel:run-F')).toBe('1');
+    expect(mockStore.get('coding:session:cancel:s1')).toBe('run-F');
+    await releaseSessionRunLock('s1', tokOwner);
+    expect(mockStore.has('coding:session:run:s1')).toBe(false);
+    expect(mockStore.has('coding:run:cancel:run-F')).toBe(false);
+    expect(mockStore.has('coding:session:cancel:s1')).toBe(false);
+    expect(await takeRunCancelRequest('s1')).toBe(false);
+
     // (g) Legacy old-web no-runId request still cancels a new worker via fallback ('1')
     await requestRunCancel('s1');
     expect(mockStore.get('coding:session:cancel:s1')).toBe('1');

@@ -426,8 +426,14 @@ interface SSEResponse {
   writableEnded: boolean;
 }
 
+/** Named SSE heartbeat frame: unlike `: hb` comment frames, browsers fire
+ *  `addEventListener('heartbeat', ...)` without firing `onmessage`, so healthy
+ *  quiet/parked EventSource connections prove liveness without disturbing legacy
+ *  `onmessage`-only consumers. */
+export const SSE_HEARTBEAT_FRAME = 'event: heartbeat\ndata: {}\n\n';
+
 /**
- * Open an SSE response + a 20s comment heartbeat (the pattern both attach
+ * Open an SSE response + a 20s named heartbeat (the pattern both attach
  * endpoints used inline). Returns the heartbeat interval — the caller clears
  * it (or uses attachRunToResponse, which owns the whole lifecycle).
  */
@@ -437,7 +443,7 @@ export function openSSEStream(res: SSEResponse): ReturnType<typeof setInterval> 
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
-  return setInterval(() => { if (!res.writableEnded) { try { res.write(': hb\n\n'); } catch { /* viewer gone */ } } }, 20_000);
+  return setInterval(() => { if (!res.writableEnded) { try { res.write(SSE_HEARTBEAT_FRAME); } catch { /* viewer gone */ } } }, 20_000);
 }
 
 /**
