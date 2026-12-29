@@ -210,7 +210,9 @@ import { resolveRemoteExecutionBackend, type RemoteExecutionBackend } from './ex
 import { createDefaultWorkspace, openRunWorkspace, type Workspace, type WorkspaceSpec } from './workspace';
 import { containerReplacementNotice } from './container-identity';
 import { gatherSessionCredentialEnv, credentialEnvNote } from './session-credentials';
-import { credentialScrubValues, ghProxyShellPrefix } from './credential-proxy'; // build 2026-10-08 ISO (+ 2026-10-11 ISO-GH: the gh kit prefix)
+import { shellCredentialEnvFor, READ_ONLY_WORKER_SHELL_UNSET, READ_ONLY_WORKER_ENV_FILE_PREFIX } from './worker-shell-posture';
+import { workerPostureOf } from './run-command-remote-write';
+import { credentialScrubValues, ghProxyShellPrefix, countRawPlatformCreds } from './credential-proxy'; // build 2026-10-08 ISO (+ 2026-10-11 ISO-GH: the gh kit prefix)
 import { getPlan, applyPlan, planToUpdate, renderPlanReminder, getLastSelfAuditPlanSig, recordSelfAuditPlanSig } from './plan.service';
 import { noProgressBrakeDisabled, noProgressBrakeThreshold, isProgressTool, noProgressNotice, NO_PROGRESS_RECHECK_EVERY, noProgressBrakeV2Disabled, noProgressEscalationNotice, isChangeTool, NO_PROGRESS_MAX_RUNGS } from './no-progress-brake';
 import { kickCodeIndexSync, buildCodeMatchesBlock } from './code-index.service';
@@ -3070,12 +3072,24 @@ async function agentLoopBody(
     });
     return {} as Record<string, string>;
   });
+  // Read-only worker shell posture (worker-shell-posture.ts): withhold platform
+  // credentials from workers that can neither write the worktree nor publish.
+  // The output scrubber keeps the full credEnv so any value echoed via another
+  // route is still masked.
+  const shellCred = shellCredentialEnvFor(credEnv, profile.workspaceTools ? roleDef?.permissions : undefined);
+  if (shellCred.scoped) {
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.CREDENTIAL_PROXY, sessionId: input.sessionId, runId: input.runId, stamp: metricStamp, value: 1,
+      meta: { phase: 'worker_env', mode: 'read_only_withheld', role: opts.role ?? null, rawPlatform: countRawPlatformCreds(shellCred.env), withheld: Object.keys(credEnv).length - Object.keys(shellCred.env).length },
+    });
+  }
+  const shellCredEnv = shellCred.env;
   // Tell the agent WHICH credential env vars its shell already carries (names
   // only) — so it reaches for wrangler/aws/brev/etc. instead of asking for keys.
   // ENG-12: a local checkout gets its own doctrine instead of the server shell notes below.
   if (profile.workspaceTools && input.clientWorkspace && messages[0]?.role === 'system') messages[0].content += input.clientWorkspace.systemNote();
   else if (profile.workspaceTools && messages[0]?.role === 'system') {
-    const note = credentialEnvNote(credEnv);
+    const note = credentialEnvNote(shellCredEnv, { readOnlyWorker: shellCred.scoped });
     if (note) messages[0].content += note;
     // Fresh-shell discipline (applies to every coding mode).
     messages[0].content += `\n\n[SHELL STATE]\nEach run_command runs in a FRESH shell — cd, export, and PATH changes do NOT persist to the next command. So:\n- Reference tools/files by ABSOLUTE path, or cd inside the SAME command (\`cd sub && npm test\`).\n- To install a CLI, use its standard installer/prefix; $HOME/.local/bin, $HOME/bin and /usr/local/bin are ALWAYS on PATH, so a normally-installed tool is found next command. Check with \`command -v <tool>\` before assuming it's missing. $HOME IS /tmp: under disk pressure a pre-exec guard wipes /tmp between commands (preserving ONLY $HOME/.local, $HOME/bin and /tmp/digby-proc), so installs elsewhere in /tmp (pip --target /tmp/…, scratch tool dirs) can vanish before the next command — put tool payloads in $HOME/.local (pip install --user) or in the worktree. That keep-list survives the WIPE, not a CONTAINER REPLACEMENT (ticket 9a391db3): the whole writable layer — including $HOME/.local and $HOME/bin when HOME=/tmp — goes with a swapped container, so a tool that answered fine earlier and now exits 127 is that, not a broken PATH: re-check with \`command -v <tool>\` and reinstall it (image-shipped bins in /usr/local/bin and anything vendored in the worktree survive).\n- To make an env var or PATH addition PERSIST across commands, append it to $DIGBY_ENV (already exported; sourced before every command): \`echo 'export FOO=bar' >> "$DIGBY_ENV"\`. Do NOT re-run installs or re-symlink each turn — persist once via $DIGBY_ENV.\n- FILE TOOLS ARE WORKTREE-SCOPED: read_file/write_file/edit_file/list_dir reject absolute paths outside the worktree, and the shell's real /tmp is a DIFFERENT filesystem than a worktree "tmp/" dir — a write_file to "/tmp/x" would never reach run_command's /tmp (this split-brain ran a stale script in prod once). Keep scratch files shared with the shell INSIDE the worktree and reference them relative to the worktree (the shell's cwd), or write them inside run_command itself.`;
@@ -3121,7 +3135,10 @@ async function agentLoopBody(
   //      it (2026-08-20 canlaw wipe).
   // The prefix is idempotent and harmless for the process/readiness scripts too.
   const DIGBY_ENV = `${input.worktree}/.digby/session/env.sh`;
-  const shellPrefix = `export DIGBY_ENV=${JSON.stringify(DIGBY_ENV)}; export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; [ -f "$DIGBY_ENV" ] && . "$DIGBY_ENV" 2>/dev/null; ` + ghProxyShellPrefix(credEnv); // build 2026-10-11 ISO-GH: '' unless the proxy env carries the gh kit
+  const shellPrefix = `export DIGBY_ENV='${DIGBY_ENV.replace(/'/g, `'\\''`)}'; export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"; `
+    + (shellCred.scoped ? READ_ONLY_WORKER_ENV_FILE_PREFIX : `[ -f "$DIGBY_ENV" ] && . "$DIGBY_ENV" 2>/dev/null; `)
+    + ghProxyShellPrefix(shellCredEnv) // build 2026-10-11 ISO-GH: '' unless the proxy env carries the gh kit
+    + (shellCred.scoped ? READ_ONLY_WORKER_SHELL_UNSET : '');
   const execShell = async (command: string, cwd?: string, timeoutMs = 300_000) => {
     // Every never-ran return carries an explicit non-zero marker (126: not
     // executable here) so run_command's verdict can never read it as a clean
@@ -3151,7 +3168,7 @@ async function agentLoopBody(
           stderr: `[${remoteBackend.kind} backend] ${remoteBackendError || 'remote execution backend is unavailable'}\n[exit: 126]`,
         };
       }
-      const r = await remoteBackend.exec(input.sessionId, shellPrefix + command, cwd || input.worktree, timeoutMs, credEnv);
+      const r = await remoteBackend.exec(input.sessionId, shellPrefix + command, cwd || input.worktree, timeoutMs, shellCredEnv);
       return { stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
     }
     const ws = workspace!;
@@ -3173,7 +3190,7 @@ async function agentLoopBody(
       return { stdout: '', stderr: 'Isolated execution is temporarily unavailable (the session container is not healthy and re-provisioning it failed). Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched and the next run re-provisions automatically.\n[exit: 126]' };
     }
     const wrapped = shellPrefix + ws.shellPrefix() + command;
-    const r = await ws.exec(wrapped, { cwd: cwd || input.worktree, timeoutMs, env: credEnv });
+    const r = await ws.exec(wrapped, { cwd: cwd || input.worktree, timeoutMs, env: shellCredEnv });
     return { stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
   };
 
@@ -3744,7 +3761,7 @@ async function agentLoopBody(
     ...(workspace ? { workspace } : {}),
     // aa6b6da2: arms run_command's credential-name near-miss guard — the injected
     // NAMES (never values) so a misspelled name is flagged at the point of failure.
-    credentialEnvNames: Object.keys(credEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
+    credentialEnvNames: Object.keys(shellCredEnv).filter((k) => !k.startsWith('GIT_CONFIG_')),
     extraTools: input.extraTools,
     ...(userMcp ? { userMcp } : {}),
     // ENG-6: the run's skill executor (load_skill / read_skill_file); absent ⇒ those names answer not_available.
@@ -3800,6 +3817,9 @@ async function agentLoopBody(
     // harness; the worker role for subagents).
     agentSurface: profile.kind === 'coding' ? 'coding' : 'chat',
     agentRole: opts.role,
+    // Worker posture for the run_command publish & read-only guards — enforced
+    // at execution for workers, undefined for the orchestrator.
+    ...(roleDef ? { workerPosture: workerPostureOf(roleDef) } : {}),
     requestApproval: async (tool, args, note) => {
       const approvalId = newApprovalId(input.sessionId);
       // Use the un-prefixed emit so a WORKER's approval prompt still reaches the

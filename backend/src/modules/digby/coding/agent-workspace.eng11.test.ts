@@ -166,7 +166,7 @@ describe('ENG-11 — the coding run goes through the Workspace', () => {
     for (const [sid, cmd, cwd] of execs) {
       expect(sid).toBe(SESSION);
       expect(cwd).toBe(wt);
-      expect(cmd.startsWith(`export DIGBY_ENV=${JSON.stringify(`${wt}/.digby/session/env.sh`)}; export PATH=`)).toBe(true);
+      expect(cmd.startsWith(`export DIGBY_ENV='${`${wt}/.digby/session/env.sh`.replace(/'/g, `'\\''`)}'; export PATH=`)).toBe(true);
       expect(cmd).not.toContain('DIGBY_NETWORK=off');
     }
     expect(toolResult('c1')).toContain('hello from the container');
