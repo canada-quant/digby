@@ -219,8 +219,13 @@ export function reduceBrowserActivity(
   if (!action) return state;
   const control = reduceRunControlFrame(state, action, data);
   if (control) return control;
-  const run = runAfter(state, data);
-  const carried = { ...carryRun(state), ...(run ? { run } : {}) };
+  const isComputer = str(data.driver) === 'computer';
+  // A computer_task screen capture has no browser takeover run; clear any stale
+  // browser run so a previous hosted/desktop takeover bar never renders over a
+  // live Mac/PC screenshot.
+  const run = isComputer && !str(data.runId) ? undefined : runAfter(state, data);
+  const { run: _staleRun, ...carriedOther } = carryRun(state);
+  const carried = { ...carriedOther, ...(run ? { run } : {}) };
   const shot = str(data.screenshotBase64);
   const driver = str(data.driver) || state.currentDriver;
   const app = str(data.app) || (str(data.driver) === 'computer' ? state.currentApp : null);

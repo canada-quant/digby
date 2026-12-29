@@ -135,7 +135,7 @@ export function BrowserTakeover({ activity, live, fallbackSrc, onReopen }: {
     return () => clearInterval(timer);
   }, [phase, run, t]);
 
-  if (!run?.takeoverCapable) return null;
+  if (!run?.takeoverCapable || activity.currentDriver === 'computer') return null;
   // Only the hosted driver closes its tab on run end; the desktop sidebar
   // driver is takeover-capable too but keeps its native tab open.
   if (!live) return activity.currentDriver === 'hosted' ? <BrowserParkedBar url={activity.currentUrl ?? undefined} onReopen={onReopen} /> : null;
