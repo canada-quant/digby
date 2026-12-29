@@ -9,8 +9,15 @@
 export const USER_CUSTOM_TOOL_PREFIX = 'ctool_';
 export const CUSTOM_TOOL_SLUG_MAX = 40;
 export const CUSTOM_TOOL_NAME_MAX = 64;
+export const USER_CUSTOM_TOOLS_DISABLED_MESSAGE = 'Custom tools are switched off on this instance.';
 
 const CUSTOM_TOOL_NAME_RE = /^ctool_[a-z][a-z0-9_]{0,57}$/;
+
+/** Admin kill switch: USER_CUSTOM_TOOLS_DISABLED=1 (or true) disables user-defined custom tools instance-wide. */
+export function isUserCustomToolsDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = String(env.USER_CUSTOM_TOOLS_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
 
 /** True when `name` is a user-defined custom tool exposed name (`ctool_<slug>`). */
 export function isUserCustomToolName(name: unknown): boolean {

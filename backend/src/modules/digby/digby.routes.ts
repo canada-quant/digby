@@ -59,6 +59,8 @@ const router = Router();
 // add / test / health / tools. Authed by the app-level guard; per-route
 // rejectChild inside. USER_MCP_DISABLED=1 ⇒ 404.
 router.use('/mcp-servers', userMcpRoutes);
+// ── User-defined non-MCP custom tools (HTTP / Python / JS). Authed by the
+// app-level guard; per-route rejectChild inside. USER_CUSTOM_TOOLS_DISABLED=1 ⇒ 404.
 router.use('/custom-tools', customToolsRoutes);
 // ── AGT-7 connector catalogue: search + status, local demand log (admin
 // ranked list), the computer-control fallback setting. Authed by the app-level

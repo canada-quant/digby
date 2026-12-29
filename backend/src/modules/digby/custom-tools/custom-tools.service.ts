@@ -19,7 +19,9 @@ import { normalizeInputSchema, sanitizeMcpMetadataText, scrubSecrets } from '../
 import { stripNonNullableOptionalNulls, validateArgs } from '../user-mcp/json-schema-lite';
 import {
   exposedCustomToolName,
+  isUserCustomToolsDisabled,
   uniqueCustomToolSlug,
+  USER_CUSTOM_TOOLS_DISABLED_MESSAGE,
 } from './custom-tool-names';
 import {
   type CustomHttpMethod,
@@ -477,12 +479,18 @@ async function executeStoredTool(
 
 // ── CRUD ─────────────────────────────────────────────────────────────────────
 
+function assertEnabled(): void {
+  if (isUserCustomToolsDisabled()) throw new AppError(404, USER_CUSTOM_TOOLS_DISABLED_MESSAGE);
+}
+
 export async function listCustomTools(userId: string): Promise<CustomToolView[]> {
+  assertEnabled();
   const rows = await listUserCustomTools(userId);
   return rows.map(toView);
 }
 
 export async function findCustomToolByRef(userId: string, ref: string): Promise<StoredCustomTool | null> {
+  assertEnabled();
   const needle = String(ref ?? '').trim();
   if (!needle) return null;
   const direct = await getUserCustomTool(userId, needle).catch(() => null);
@@ -501,6 +509,7 @@ export async function createCustomTool(
   input: CustomToolInput,
   opts: { testArgs?: Record<string, unknown>; requireTestPass?: boolean; chatId?: string | null } = {},
 ): Promise<{ tool: CustomToolView; testResult: CustomToolRunOutput | null; saved: boolean }> {
+  assertEnabled();
   const existing = await listUserCustomTools(userId);
   if (existing.length >= MAX_CUSTOM_TOOLS_PER_USER) {
     throw bad(`You can create up to ${MAX_CUSTOM_TOOLS_PER_USER} custom tools — remove one first.`);
@@ -566,6 +575,7 @@ export async function updateCustomTool(
   patch: CustomToolInput,
   opts: { testArgs?: Record<string, unknown>; requireTestPass?: boolean; chatId?: string | null } = {},
 ): Promise<{ tool: CustomToolView; testResult: CustomToolRunOutput | null; saved: boolean } | null> {
+  assertEnabled();
   const prev = await getUserCustomTool(userId, toolId);
   if (!prev) return null;
 
@@ -626,6 +636,7 @@ export async function updateCustomTool(
 }
 
 export async function deleteCustomTool(userId: string, toolId: string): Promise<boolean> {
+  assertEnabled();
   const prev = await getUserCustomTool(userId, toolId);
   if (!prev) return false;
   await deleteUserCustomTool(userId, toolId);
@@ -639,6 +650,7 @@ export async function testSavedCustomTool(
   testArgs: Record<string, unknown>,
   opts: { chatId?: string | null } = {},
 ): Promise<{ tool: CustomToolView; testResult: CustomToolRunOutput } | null> {
+  assertEnabled();
   const row = await getUserCustomTool(userId, toolId);
   if (!row) return null;
   const testResult = await executeStoredTool(row, testArgs, { chatId: opts.chatId ?? null });
@@ -658,6 +670,7 @@ export async function testDraftCustomTool(
   testArgs: Record<string, unknown>,
   opts: { chatId?: string | null } = {},
 ): Promise<CustomToolRunOutput> {
+  assertEnabled();
   const kind = input.kind;
   if (kind !== 'http' && kind !== 'python' && kind !== 'javascript') {
     throw bad('kind must be "http", "python", or "javascript".');
@@ -737,7 +750,7 @@ export async function loadUserCustomRunTools(
   userId: string | null | undefined,
   opts: { machine: boolean; groupsHint?: boolean },
 ): Promise<UserCustomRunTools | null> {
-  if (!userId || userId === 'anonymous' || userId.startsWith('anon-')) return null;
+  if (isUserCustomToolsDisabled() || !userId || userId === 'anonymous' || userId.startsWith('anon-')) return null;
   let loaded: StoredCustomTool[] | 'timeout';
   try {
     loaded = await withTimeout(listUserCustomTools(userId), RUN_LOAD_TIMEOUT_MS);
@@ -782,6 +795,9 @@ export async function loadUserCustomRunTools(
   const runFailures = new Map<string, number>();
 
   async function execute(name: string, args: unknown, ctx: UserCustomToolCallContext): Promise<string> {
+    if (isUserCustomToolsDisabled()) {
+      return JSON.stringify({ ok: false, tool: name, reason: 'disabled', message: USER_CUSTOM_TOOLS_DISABLED_MESSAGE });
+    }
     const pinned = map.get(name);
     if (!pinned) {
       return JSON.stringify({ ok: false, tool: name, reason: 'not_available', message: `Custom tool ${name} is not available on this run.` });

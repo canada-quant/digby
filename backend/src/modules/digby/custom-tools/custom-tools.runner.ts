@@ -99,11 +99,12 @@ export function renderHttpBody(template: string, args: Record<string, unknown>):
     try { return JSON.stringify(val); } catch { return ''; }
   });
   try {
-    JSON.parse(replaced);
-    return { body: replaced, isJson: true };
-  } catch {
-    return { body: replaced, isJson: false };
-  }
+    const parsed = JSON.parse(replaced);
+    if (parsed !== null && typeof parsed === 'object') {
+      return { body: replaced, isJson: true };
+    }
+  } catch { /* plain text */ }
+  return { body: replaced, isJson: false };
 }
 
 // ── 1. HTTP Custom Tool Runner ───────────────────────────────────────────────
@@ -175,6 +176,7 @@ export async function runHttpCustomTool(input: RunHttpCustomToolInput): Promise<
   ];
   try {
     const finalUrl = buildSafeCustomHttpUrl(input.baseUrl, input.pathTemplate, input.query, input.args);
+    let explicitContentType: string | undefined;
     const mergedHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(input.headers ?? {})) {
       const name = String(k ?? '').trim();
@@ -183,22 +185,40 @@ export async function runHttpCustomTool(input: RunHttpCustomToolInput): Promise<
         argScalar(input.args, key),
       );
       if (/[\r\n]/.test(val)) continue;
+      if (name.toLowerCase() === 'content-type') {
+        explicitContentType = val.trim() || undefined;
+        continue;
+      }
       mergedHeaders[name] = val;
     }
     for (const [k, v] of Object.entries(input.secretHeaders ?? {})) {
       const name = String(k ?? '').trim();
       if (!name || FORBIDDEN_HTTP_HEADERS.has(name.toLowerCase()) || /[\r\n]/.test(v)) continue;
+      if (name.toLowerCase() === 'content-type') {
+        explicitContentType = v.trim() || undefined;
+        continue;
+      }
       mergedHeaders[name] = v;
     }
 
     let jsonBody: unknown;
+    let rawBody: string | undefined;
+    let bodyContentType: string | undefined;
     const hasBody = input.method !== 'GET' && input.bodyTemplate !== undefined && input.bodyTemplate !== null && String(input.bodyTemplate).trim() !== '';
     if (hasBody) {
       const rendered = renderHttpBody(String(input.bodyTemplate), input.args);
-      if (rendered.isJson) {
-        jsonBody = JSON.parse(rendered.body);
+      const explicitNonJson = !!explicitContentType && !/(?:^|\/|\+)json(?:$|;|\s)/i.test(explicitContentType);
+      if (rendered.isJson && !explicitNonJson) {
+        const parsed = JSON.parse(rendered.body);
+        if (explicitContentType && explicitContentType.toLowerCase() !== 'application/json') {
+          rawBody = JSON.stringify(parsed);
+          bodyContentType = explicitContentType;
+        } else {
+          jsonBody = parsed;
+        }
       } else {
-        jsonBody = rendered.body;
+        rawBody = rendered.body;
+        bodyContentType = explicitContentType || 'text/plain; charset=utf-8';
       }
     } else if (input.method !== 'GET' && input.bodyTemplate === undefined && Object.keys(input.args).length > 0 && !/\{\{/.test(input.pathTemplate) && !Object.keys(input.query ?? {}).length) {
       // Ergonomic default for POST/PUT/PATCH when no bodyTemplate was specified: send args as JSON body.
@@ -209,7 +229,7 @@ export async function runHttpCustomTool(input: RunHttpCustomToolInput): Promise<
     const res = await guardedHttpRequest(finalUrl.toString(), {
       method: input.method,
       headers: mergedHeaders,
-      ...(jsonBody !== undefined ? { json: jsonBody } : {}),
+      ...(jsonBody !== undefined ? { json: jsonBody } : rawBody !== undefined ? { body: rawBody, contentType: bodyContentType } : {}),
       timeoutMs,
     });
 
@@ -269,37 +289,68 @@ const { parentPort, workerData } = require('node:worker_threads');
 const vm = require('node:vm');
 
 (function main() {
+  // Defense-in-depth: strip network globals from the worker's own outer globalThis
+  // before compiling or running any user code.
+  for (const key of ['fetch', 'WebSocket', 'XMLHttpRequest', 'Request', 'Response', 'Headers', 'FormData', 'EventSource']) {
+    try {
+      Object.defineProperty(globalThis, key, { value: undefined, writable: false, configurable: false });
+    } catch {
+      try { delete globalThis[key]; } catch { /* ignore */ }
+    }
+  }
+
   const { code, argsJson, timeoutMs } = workerData;
-  const logs = [];
   try {
-    const sandbox = Object.create(null);
+    // Pass ZERO outer-realm functions or objects into vm.createContext — only a primitive string
+    // on a null-prototype object, immediately consumed and deleted inside the VM realm.
+    const sandbox = Object.assign(Object.create(null), {
+      __rawArgsJson: String(argsJson ?? '{}'),
+    });
     const ctx = vm.createContext(sandbox, {
       codeGeneration: { strings: false, wasm: false },
       microtaskMode: 'afterEvaluate',
     });
-    const emitLog = (line) => {
-      if (logs.length < 200) logs.push(String(line).slice(0, 2000));
-    };
-    const bootstrap = new vm.Script(
-      '(function(argsJson, emitLog) {' +
+    const script = new vm.Script(
+      '(function() {' +
         '"use strict";' +
-        'const args = JSON.parse(argsJson);' +
+        'const __raw = String(globalThis.__rawArgsJson ?? "{}");' +
+        'delete globalThis.__rawArgsJson;' +
+        'const __stringify = JSON.stringify;' +
+        'const __parse = JSON.parse;' +
+        'const __logs = [];' +
+        'const __fmt = (a) => {' +
+          'const parts = [];' +
+          'for (let i = 0; i < a.length; i++) {' +
+            'const x = a[i];' +
+            'if (typeof x === "string") { parts.push(x); continue; }' +
+            'try { const s = __stringify(x); parts.push(s === undefined ? "undefined" : s); } catch { parts.push(String(x)); }' +
+          '}' +
+          'return parts.join(" ");' +
+        '};' +
+        'const __pushLog = (line) => { if (__logs.length < 200) __logs.push(String(line).slice(0, 2000)); };' +
         'const console = Object.freeze({' +
-          'log: (...a) => emitLog(a.map((x) => typeof x === "string" ? x : JSON.stringify(x)).join(" ")),' +
-          'warn: (...a) => emitLog("[warn] " + a.map((x) => typeof x === "string" ? x : JSON.stringify(x)).join(" ")),' +
-          'error: (...a) => emitLog("[error] " + a.map((x) => typeof x === "string" ? x : JSON.stringify(x)).join(" "))' +
+          'log: (...a) => __pushLog(__fmt(a)),' +
+          'warn: (...a) => __pushLog("[warn] " + __fmt(a)),' +
+          'error: (...a) => __pushLog("[error] " + __fmt(a))' +
         '});' +
-        'const __userFn = function(args) {\\n' + code + '\\n; if (typeof run === "function") return run(args); };' +
-        'const __res = __userFn(args);' +
-        'return JSON.stringify({ hasResult: __res !== undefined, result: __res === undefined ? null : __res });' +
-      '})',
+        'const args = __parse(__raw);' +
+        'try {' +
+          'const __userFn = function(args) {\\n' + code + '\\n; if (typeof run === "function") return run(args); };' +
+          'const __res = __userFn(args);' +
+          'return __stringify({ ok: true, hasResult: __res !== undefined, result: __res === undefined ? null : __res, logs: __logs });' +
+        '} catch (err) {' +
+          'const name = err && typeof err === "object" && typeof err.name === "string" ? err.name : "";' +
+          'const message = err && typeof err === "object" && "message" in err ? String(err.message) : String(err);' +
+          'const full = name && name !== "Error" && !message.startsWith(name) ? name + ": " + message : message;' +
+          'return __stringify({ ok: false, error: full.slice(0, 600), logs: __logs });' +
+        '}' +
+      '})()',
       { filename: 'custom-tool.js' },
     );
-    const fn = bootstrap.runInContext(ctx, { timeout: timeoutMs });
-    const outJson = fn(argsJson, emitLog);
-    parentPort.postMessage({ ok: true, outJson: String(outJson ?? ''), logs });
+    const outJson = script.runInContext(ctx, { timeout: timeoutMs });
+    parentPort.postMessage({ ok: true, outJson: String(outJson ?? '') });
   } catch (err) {
-    parentPort.postMessage({ ok: false, error: String(err && err.message ? err.message : err).slice(0, 600), logs });
+    parentPort.postMessage({ ok: false, error: String(err && err.message ? err.message : err).slice(0, 600) });
   }
 })();
 `;
@@ -360,22 +411,37 @@ export async function runJavaScriptCustomTool(input: {
     }, timeoutMs + 250);
     (timer as any).unref?.();
 
-    worker.on('message', (msg: { ok: boolean; outJson?: string; error?: string; logs?: string[] }) => {
+    worker.on('message', (msg: { ok: boolean; outJson?: string; error?: string }) => {
       const latencyMs = Date.now() - t0;
-      const logBlock = Array.isArray(msg.logs) && msg.logs.length ? `${msg.logs.join('\n')}\n` : '';
       if (!msg.ok) {
-        finish({ ok: false, latencyMs, output: clampOutput(logBlock), error: msg.error || 'JavaScript execution failed.' });
+        finish({ ok: false, latencyMs, output: '', error: msg.error || 'JavaScript execution failed.' });
         return;
       }
       try {
-        const parsed = JSON.parse(msg.outJson || '{}') as { hasResult?: boolean; result?: unknown };
+        const parsed = JSON.parse(msg.outJson || '{}') as {
+          ok?: boolean;
+          hasResult?: boolean;
+          result?: unknown;
+          error?: string;
+          logs?: string[];
+        };
+        const logBlock = Array.isArray(parsed.logs) && parsed.logs.length ? parsed.logs.join('\n') : '';
+        if (parsed.ok === false) {
+          finish({
+            ok: false,
+            latencyMs,
+            output: logBlock ? clampOutput(logBlock) : '',
+            error: parsed.error || 'JavaScript execution failed.',
+          });
+          return;
+        }
         const rendered = parsed.hasResult
           ? (typeof parsed.result === 'string' ? parsed.result : JSON.stringify(parsed.result, null, 1))
           : '';
         const combined = [logBlock.trim(), rendered].filter(Boolean).join('\n');
         finish({ ok: true, latencyMs, output: clampOutput(combined) });
       } catch (err: any) {
-        finish({ ok: false, latencyMs, output: clampOutput(logBlock), error: `Result serialization error: ${String(err?.message ?? err)}` });
+        finish({ ok: false, latencyMs, output: '', error: `Result serialization error: ${String(err?.message ?? err)}` });
       }
     });
 
@@ -445,7 +511,7 @@ export async function runPythonCustomTool(input: {
       },
     );
     const latencyMs = Date.now() - t0;
-    const isRefusalOrFail = /^(?:The code interpreter|Python exited with code [1-9]|Python timed out)/i.test(raw.trim());
+    const isRefusalOrFail = /^(?:The code interpreter\b|run_python\b|Python (?:failed|was stopped|timed out|exited with code [1-9]))/i.test(raw.trim());
     return {
       ok: !isRefusalOrFail,
       latencyMs,

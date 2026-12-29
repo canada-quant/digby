@@ -12,6 +12,7 @@
  */
 
 import type { ToolContext } from '../coding/tools';
+import { isUserCustomToolsDisabled, USER_CUSTOM_TOOLS_DISABLED_MESSAGE } from '../custom-tools/custom-tool-names';
 
 const isOwnerLiveTurn = (ctx: ToolContext): boolean =>
   !!ctx.userTurnAt && ctx.machineTriggered !== true && ctx.ownerDispatch !== true;
@@ -203,6 +204,7 @@ export async function stageCustomToolCard(
   args: any,
 ): Promise<{ ok: true; args: any; summary: string } | { ok: false; error: string }> {
   const toolName = 'manage_custom_tool';
+  if (isUserCustomToolsDisabled()) return { ok: false, error: refuse(toolName, 'disabled', USER_CUSTOM_TOOLS_DISABLED_MESSAGE) };
   if (isAnonymous(ctx)) return { ok: false, error: refuse(toolName, 'anonymous', 'Managing custom tools needs a signed-in user.') };
   if (!isOwnerLiveTurn(ctx)) return { ok: false, error: refuse(toolName, 'no_user_turn', 'Custom tool changes require a live user turn. Nothing was staged.') };
   if (await isChildAccount(ctx.userId)) return { ok: false, error: refuse(toolName, 'child_account', 'Custom tools are not available on this account.') };
@@ -284,6 +286,7 @@ async function normalizeHttpInput(ctx: ToolContext, rawHttp: any): Promise<{ ok:
 }
 
 export async function executeCustomToolMgmt(ctx: ToolContext, name: string, args: any): Promise<string> {
+  if (isUserCustomToolsDisabled()) return refuse(name, 'disabled', USER_CUSTOM_TOOLS_DISABLED_MESSAGE);
   if (isAnonymous(ctx)) return refuse(name, 'anonymous', `${name} needs a signed-in user.`);
   if (await isChildAccount(ctx.userId)) return refuse(name, 'child_account', 'Custom tools are not available on this account.');
 

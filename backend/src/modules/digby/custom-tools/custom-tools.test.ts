@@ -10,6 +10,10 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
+jest.mock('../../../middleware/auth', () => ({
+  __esModule: true,
+  rejectChild: (_req: any, _res: any, next: any) => next(),
+}));
 jest.mock('../../../middleware/error-handler', () => ({
   __esModule: true,
   AppError: class AppError extends Error {
@@ -77,7 +81,9 @@ import {
   buildPythonCustomToolWrapper,
   extractResponsePath,
   renderHttpBody,
+  runHttpCustomTool,
   runJavaScriptCustomTool,
+  runPythonCustomTool,
 } from './custom-tools.runner';
 import {
   createCustomTool,
@@ -89,7 +95,9 @@ import {
   testSavedCustomTool,
   updateCustomTool,
 } from './custom-tools.service';
-import { isUserCustomToolName } from './custom-tool-names';
+import { isUserCustomToolName, isUserCustomToolsDisabled, USER_CUSTOM_TOOLS_DISABLED_MESSAGE } from './custom-tool-names';
+import { executeCustomToolMgmt, stageCustomToolCard } from '../platform/custom-tool-tools';
+import customToolsRoutes from './custom-tools.routes';
 
 const U = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -101,6 +109,7 @@ beforeEach(() => {
   mockGetCredentialEnv.mockReset().mockResolvedValue({});
   mockRunPythonTool.mockReset();
   process.env = { ...ENV, JWT_SECRET: 'custom-tools-test-secret-'.padEnd(40, 'x') };
+  delete process.env.USER_CUSTOM_TOOLS_DISABLED;
 });
 afterAll(() => { process.env = ENV; });
 
@@ -158,6 +167,132 @@ describe('custom-tools runner invariants', () => {
     });
     expect(hung.ok).toBe(false);
     expect(hung.error).toMatch(/timed out|exceeded/i);
+  });
+
+  it('blocks outer-realm VM escapes via console.log.constructor and args.constructor.constructor, strips fetch/process, and captures console logs', async () => {
+    const viaConsole = await runJavaScriptCustomTool({
+      code: 'return console.log.constructor("return globalThis")();',
+      args: {},
+    });
+    expect(viaConsole.ok).toBe(false);
+    expect(viaConsole.error).toMatch(/EvalError|Code generation from strings disallowed/i);
+
+    const viaArgs = await runJavaScriptCustomTool({
+      code: 'return args.constructor.constructor("return globalThis")();',
+      args: { hello: 'world' },
+    });
+    expect(viaArgs.ok).toBe(false);
+    expect(viaArgs.error).toMatch(/EvalError|Code generation from strings disallowed/i);
+
+    const globalsCheck = await runJavaScriptCustomTool({
+      code: 'return { fetchType: typeof fetch, wsType: typeof WebSocket, processType: typeof process };',
+      args: {},
+    });
+    expect(globalsCheck.ok).toBe(true);
+    expect(JSON.parse(globalsCheck.output)).toEqual({
+      fetchType: 'undefined',
+      wsType: 'undefined',
+      processType: 'undefined',
+    });
+
+    const withLogs = await runJavaScriptCustomTool({
+      code: 'console.log("step 1", args.n); console.warn("heads up"); return { doubled: args.n * 2 };',
+      args: { n: 21 },
+    });
+    expect(withLogs.ok).toBe(true);
+    expect(withLogs.output).toContain('step 1 21');
+    expect(withLogs.output).toContain('[warn] heads up');
+    expect(withLogs.output).toContain('"doubled": 42');
+  });
+
+  it('sends plain non-JSON body templates as raw text (not JSON-quoted) with text/plain or explicit Content-Type', async () => {
+    expect(renderHttpBody('hello {{name}}', { name: 'world' })).toEqual({ body: 'hello world', isJson: false });
+
+    mockGuardedHttp.mockResolvedValueOnce({ status: 200, contentType: 'text/plain', text: 'ok' });
+    const plain = await runHttpCustomTool({
+      method: 'POST',
+      baseUrl: 'https://hooks.example.com',
+      pathTemplate: '/say',
+      bodyTemplate: 'hello {{name}}',
+      args: { name: 'world' },
+    });
+    expect(plain.ok).toBe(true);
+    expect(mockGuardedHttp).toHaveBeenCalledWith(
+      'https://hooks.example.com/say',
+      expect.objectContaining({
+        method: 'POST',
+        body: 'hello world',
+        contentType: 'text/plain; charset=utf-8',
+      }),
+    );
+    expect(mockGuardedHttp.mock.calls[0][1]).not.toHaveProperty('json');
+
+    mockGuardedHttp.mockResolvedValueOnce({ status: 200, contentType: 'text/plain', text: 'ok' });
+    const form = await runHttpCustomTool({
+      method: 'POST',
+      baseUrl: 'https://hooks.example.com',
+      pathTemplate: '/form',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Trace': '1' },
+      bodyTemplate: 'name={{name}}&mode=fast',
+      args: { name: 'world' },
+    });
+    expect(form.ok).toBe(true);
+    expect(mockGuardedHttp).toHaveBeenCalledWith(
+      'https://hooks.example.com/form',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'X-Trace': '1' },
+        body: 'name=world&mode=fast',
+        contentType: 'application/x-www-form-urlencoded',
+      }),
+    );
+    expect(mockGuardedHttp.mock.calls[1][1]).not.toHaveProperty('json');
+  });
+
+  it('marks non-zero, failed, and stopped Python sandbox runs as ok:false and blocks requireTestPass saves', async () => {
+    mockRunPythonTool.mockResolvedValueOnce('Python failed — exit code 1 · 0.2 s.\n--- stderr ---\nTraceback (most recent call last):\nZeroDivisionError: division by zero');
+    const failedRun = await runPythonCustomTool({
+      code: '1 / 0',
+      args: {},
+      userId: U,
+      chatId: 'chat-1',
+    });
+    expect(failedRun.ok).toBe(false);
+    expect(failedRun.error).toMatch(/Python failed — exit code 1/);
+
+    mockRunPythonTool.mockResolvedValueOnce('Python was stopped — exit code 137 · 1.0 s.: the process was killed');
+    const stoppedRun = await runPythonCustomTool({
+      code: 'x = [0] * 10**9',
+      args: {},
+      userId: U,
+      chatId: 'chat-1',
+    });
+    expect(stoppedRun.ok).toBe(false);
+    expect(stoppedRun.error).toMatch(/Python was stopped — exit code 137/);
+
+    mockRunPythonTool.mockResolvedValueOnce('Python failed — exit code 1 · 0.1 s.\nTraceback...');
+    const blockedCreate = await createCustomTool(
+      U,
+      {
+        name: 'Broken Py',
+        description: 'Raises error',
+        kind: 'python',
+        python: { code: 'raise RuntimeError("nope")' },
+      },
+      { testArgs: {}, requireTestPass: true, chatId: 'chat-1' },
+    );
+    expect(blockedCreate.saved).toBe(false);
+    expect(blockedCreate.testResult?.ok).toBe(false);
+    expect(await listCustomTools(U)).toEqual([]);
+
+    mockRunPythonTool.mockResolvedValueOnce('Python finished — exit code 0 · 0.1 s.\n--- stdout (2 chars) ---\n42');
+    const okRun = await runPythonCustomTool({
+      code: 'print(42)',
+      args: {},
+      userId: U,
+      chatId: 'chat-1',
+    });
+    expect(okRun.ok).toBe(true);
   });
 
   it('builds a single base64 JSON-args Python wrapper with run(args) support', () => {
@@ -274,5 +409,58 @@ describe('custom-tools CRUD, testing, live credential refs, and run seam', () =>
     const pyTest = await testSavedCustomTool(U, py.tool.id, { x: 50 }, { chatId: 'chat-1' });
     expect(pyTest?.testResult.ok).toBe(true);
     expect(pyTest?.testResult.output).toBe('100');
+  });
+
+  it('USER_CUSTOM_TOOLS_DISABLED blocks CRUD, routes, run loading, execution, and management tools', async () => {
+    const created = await createCustomTool(U, {
+      name: 'Echo JS',
+      description: 'Returns arg',
+      kind: 'javascript',
+      javascript: { code: 'return args;' },
+    });
+    const run = await loadUserCustomRunTools(U, { machine: false });
+    expect(run?.toolCount).toBe(1);
+
+    expect(isUserCustomToolsDisabled()).toBe(false);
+    process.env.USER_CUSTOM_TOOLS_DISABLED = '1';
+    expect(isUserCustomToolsDisabled()).toBe(true);
+    expect(isUserCustomToolsDisabled({ USER_CUSTOM_TOOLS_DISABLED: 'true' })).toBe(true);
+    expect(isUserCustomToolsDisabled({ USER_CUSTOM_TOOLS_DISABLED: '0' })).toBe(false);
+
+    await expect(listCustomTools(U)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(createCustomTool(U, {
+      name: 'Blocked',
+      description: 'Blocked',
+      kind: 'javascript',
+      javascript: { code: 'return 1;' },
+    })).rejects.toMatchObject({ statusCode: 404 });
+    await expect(updateCustomTool(U, created.tool.id, { description: 'x' })).rejects.toMatchObject({ statusCode: 404 });
+    await expect(deleteCustomTool(U, created.tool.id)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(testSavedCustomTool(U, created.tool.id, {})).rejects.toMatchObject({ statusCode: 404 });
+    await expect(testDraftCustomTool(U, { kind: 'javascript', javascript: { code: 'return 1;' } }, {})).rejects.toMatchObject({ statusCode: 404 });
+
+    expect(await loadUserCustomRunTools(U, { machine: false })).toBeNull();
+    const execDisabled = JSON.parse(await run!.execute('ctool_echo_js', {}, { userTurnAt: new Date() }));
+    expect(execDisabled).toMatchObject({ ok: false, reason: 'disabled' });
+
+    const ctx: any = { userId: U, sessionId: 'c1', userTurnAt: new Date() };
+    const listMgmt = JSON.parse(await executeCustomToolMgmt(ctx, 'list_custom_tools', {}));
+    expect(listMgmt).toMatchObject({ ok: false, reason: 'disabled', message: USER_CUSTOM_TOOLS_DISABLED_MESSAGE });
+    const createMgmt = JSON.parse(await executeCustomToolMgmt(ctx, 'manage_custom_tool', { action: 'create', name: 'X' }));
+    expect(createMgmt).toMatchObject({ ok: false, reason: 'disabled' });
+    const staged = await stageCustomToolCard(ctx, { action: 'delete', tool: created.tool.id });
+    expect(staged.ok).toBe(false);
+    if (!staged.ok) expect(JSON.parse(staged.error)).toMatchObject({ ok: false, reason: 'disabled' });
+
+    // Express router guard returns 404 directly
+    const status = jest.fn().mockReturnThis();
+    const json = jest.fn().mockReturnThis();
+    const next = jest.fn();
+    const guardLayer = (customToolsRoutes as any).stack.find((l: any) => !l.route && typeof l.handle === 'function');
+    expect(guardLayer).toBeDefined();
+    guardLayer.handle({ method: 'GET', url: '/' }, { status, json }, next);
+    expect(status).toHaveBeenCalledWith(404);
+    expect(json).toHaveBeenCalledWith({ error: USER_CUSTOM_TOOLS_DISABLED_MESSAGE });
+    expect(next).not.toHaveBeenCalled();
   });
 });

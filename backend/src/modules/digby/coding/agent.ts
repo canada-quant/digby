@@ -235,7 +235,7 @@ import { microsoftGraphToolsEnabled } from './integration-tool-schema'; // AGT-3
 // SUP-1: the user's approval rules (allow / ask / hand-off + custom rules + the public-post content check) at the write seams.
 import { gateIntegrationWrite, evaluateActionRules, buildHandoffEnvelope, isMachineRun } from '../action-rules/action-gate';
 import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '../user-mcp/user-mcp-tools';
-import { isUserCustomToolName } from '../custom-tools/custom-tool-names';
+import { isUserCustomToolName, isUserCustomToolsDisabled } from '../custom-tools/custom-tool-names';
 import type { UserCustomRunTools } from '../custom-tools/custom-tools.service';
 import type { UserMcpRunTools } from '../user-mcp/user-mcp.service';
 import { isSkillToolName } from '../skills/skill-tool-names';
@@ -2744,7 +2744,7 @@ async function agentLoopBody(
   // below in the exact same deterministic order. Every fail-closed guard stays
   // identical.
   const shouldLoadUserMcp = (!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && !!input.userId && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp');
-  const shouldLoadUserCustomTools = (!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && !!input.userId && !input.sharedToolPolicy && assistantGroupKept(input, 'connector_mcp');
+  const shouldLoadUserCustomTools = (!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && !!input.userId && !isUserCustomToolsDisabled() && !input.sharedToolPolicy && assistantGroupKept(input, 'connector_mcp');
   const shouldLoadRunSkills = (!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && !!input.userId && assistantGroupKept(input, 'skills');
   const shouldLoadPlugins = pluginsConfigured();
   const shouldLoadUserHooks = !(input as any).clientWorkspace && profile.kind === 'coding' && !!input.worktree;
@@ -4740,7 +4740,7 @@ async function agentLoopBody(
       const slug = typeof parsed?.server?.slug === 'string' ? parsed.server.slug : undefined;
       syncToolGroups('connector_mcp', slug);
       emit('progress', { message: nextMcp?.toolCount ? `Hot-reloaded ${nextMcp.toolCount} MCP tool(s) into this run.` : 'Refreshed MCP tools (0 active tools).', stage: 'mcp' });
-    } else if (hint === 'custom_tools' && assistantGroupKept(input, 'connector_mcp')) {
+    } else if (hint === 'custom_tools' && !isUserCustomToolsDisabled() && assistantGroupKept(input, 'connector_mcp')) {
       const nextCustom = await import('../custom-tools/custom-tools.service')
         .then(({ loadUserCustomRunTools }) => loadUserCustomRunTools(input.userId!, {
           machine,
