@@ -9,6 +9,7 @@ import {
   parseRetryAfterSec, embedFailureRateLimited, embed429BackoffMs, embed429RetryDisabled,
   embed429RetryAttempts, embed429RetryAttempts as _embed429RetryAttempts, EMBED_429_BACKOFF_BASE_MS,
   EMBED_429_BACKOFF_MAX_MS, EMBED_429_RETRY_AFTER_HONOUR_MAX_MS, embedTestHooks,
+  EMBED_429_BACKOFF_JITTER_MS, embed429CooldownRemainingMs, resetEmbed429CooldownForTests,
 } from './embed-failure';
 
 const http = (status: number, data: unknown, message = `Request failed with status code ${status}`, headers?: Record<string, string>) =>
@@ -167,9 +168,9 @@ describe('embedFailureRateLimited / embed429BackoffMs', () => {
 describe('embedRowsWithRetry — the 429 class (ticket d7bf73c2)', () => {
   const vec = (n: number) => [n, n, n];
   let sleeps: number[] = [];
-  beforeAll(() => { embedTestHooks.sleep = async (ms) => { sleeps.push(ms); }; });
-  afterAll(() => { delete embedTestHooks.sleep; });
-  beforeEach(() => { sleeps = []; });
+  beforeAll(() => { embedTestHooks.sleep = async (ms) => { sleeps.push(ms); }; embedTestHooks.random = () => 0; });
+  afterAll(() => { delete embedTestHooks.sleep; delete embedTestHooks.random; });
+  beforeEach(() => { sleeps = []; resetEmbed429CooldownForTests(); embedTestHooks.random = () => 0; });
 
   it('a throttled batch retries the WHOLE batch after a backoff and recovers every row — no keyword-only store', async () => {
     let calls = 0;
@@ -246,6 +247,7 @@ describe('embedRowsWithRetry — the 429 class (ticket d7bf73c2)', () => {
     const r = await embedRowsWithRetry(['a'], embed, { retryMax: 20 });
     expect(r.rateLimitRetries).toEqual({ attempted: 1, recovered: 1, waitedMs: EMBED_429_RETRY_AFTER_HONOUR_MAX_MS });
     expect(sleeps).toEqual([EMBED_429_RETRY_AFTER_HONOUR_MAX_MS]);
+    resetEmbed429CooldownForTests(); // the process-wide cooldown from the first scenario does not bleed into the second
     // One second past the cap → no in-call retry at all.
     const embed2 = jest.fn(async () => { throw http(429, {}, 'm', { 'retry-after': String(EMBED_429_RETRY_AFTER_HONOUR_MAX_MS / 1000 + 1) }); });
     const r2 = await embedRowsWithRetry(['a'], embed2, { retryMax: 20 });
@@ -263,5 +265,26 @@ describe('embedRowsWithRetry — the 429 class (ticket d7bf73c2)', () => {
     expect(sleeps).toEqual([6000]);
     expect(r.rateLimitRetries).toEqual({ attempted: 1, recovered: 0, waitedMs: 6000 });
     expect(r.cause).toMatchObject({ status: 429 });
+  });
+
+  it('jitter: the 429 wait is Retry-After PLUS bounded jitter (a fixed Retry-After: 2 otherwise retries every caller in lockstep)', async () => {
+    embedTestHooks.random = () => 0.5;
+    const embed = jest.fn(async () => { throw http(429, {}, 'm', { 'retry-after': '2' }); });
+    const r = await embedRowsWithRetry(['a'], embed, { retryMax: 20, rateLimitRetries: 1 });
+    const expected = 2000 + EMBED_429_BACKOFF_JITTER_MS / 2;
+    expect(sleeps).toEqual([expected]);
+    expect(r.rateLimitRetries).toEqual({ attempted: 1, recovered: 0, waitedMs: expected });
+  });
+
+  it('a 429 sets a process-wide cooldown: the next embed call waits it out before hitting the endpoint (still embeds)', async () => {
+    const embed1 = jest.fn(async () => { throw http(429, {}, 'm', { 'retry-after': '2' }); });
+    await embedRowsWithRetry(['a'], embed1, { retryMax: 20, rateLimitRetries: 1 });
+    expect(embed429CooldownRemainingMs()).toBeGreaterThan(0);
+    sleeps = [];
+    const embed2 = jest.fn(async (b: string[]) => b.map((_, i) => vec(i)));
+    const r = await embedRowsWithRetry(['b'], embed2, { retryMax: 20 });
+    expect(sleeps.length).toBe(1); // waited out the cooldown before calling
+    expect(embed2).toHaveBeenCalledTimes(1);
+    expect(r.embeddings).toEqual([vec(0)]);
   });
 });

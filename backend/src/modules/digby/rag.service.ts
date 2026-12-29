@@ -546,11 +546,24 @@ export function totalChars(texts: string[]): number {
   return n;
 }
 
-/** Rows per outbound embedding batch (ticket d59499f4; retuned 2026-12-29).
+/** Rows per outbound embedding batch (ticket d59499f4; retuned 2026-12-29 twice).
  *  ONE definition: BOTH embed lanes split with `splitEmbedBatches`, and
  *  `batchCount` on the call row is that splitter's own batch count, so a retune
- *  of the batch shape cannot make the count lie about the very lever it sizes. */
-const EMBED_BATCH_SIZE = 5;
+ *  of the batch shape cannot make the count lie about the very lever it sizes.
+ *
+ *  2026-12-29 (second retune; embed 429s stayed ~97% of calls in the 14Z
+ *  sample): the sovereign embed gateway micro-splits any inbound request
+ *  above MICRO_BATCH_SIZE = 3 rows or MICRO_BATCH_MAX_CHARS = 6,500 chars
+ *  into chunks it forwards in parallel: each chunk takes its OWN slot ticket
+ *  from the same 2-slot pool, and one chunk's 429 aborts the whole request
+ *  (the sibling's completed vectors are discarded). A 5-row / 8,000-char
+ *  caller batch (the earlier bound) therefore tripped the gateway's re-split
+ *  on nearly every attempt (14Z attempt chars p50 6,894 / p95 7,000 — above
+ *  6,500), turning one outbound caller request into two slot consumers.
+ *  Aligning the caller caps to the gateway's pass-through thresholds makes
+ *  ONE outbound request == ONE gateway chunk == ONE slot ticket (and a small
+ *  body <= 4,096 bytes can use the gateway's fast lane at all). */
+const EMBED_BATCH_SIZE = 3;
 
 /**
  * Maximum cumulative characters per outbound HTTP embedding request
@@ -558,12 +571,14 @@ const EMBED_BATCH_SIZE = 5;
  * sovereign embed gateway queues for a node slot before embedding upstream, so
  * one outbound batch of 20 × ~1.4 KB (28 KB) measured 16.22 s through the gate
  * vs 10.34 s direct — past the 12 s EMBED_ATTEMPT_TIMEOUT_MS ceiling — and a
- * 429 burst followed each timeout. Bounding EVERY outbound request at <= 5 rows
- * AND <= 8,000 chars turns that 28 KB call into four ~7 KB requests that fit
- * the attempt ceiling; a single oversized row (> 8,000 chars) still travels
- * intact and ALONE in its own request (never dropped or truncated).
+ * 429 burst followed each timeout. Bounding EVERY outbound request at <= 3 rows
+ * AND <= 6,500 chars turns that 28 KB call into small requests that fit the
+ * attempt ceiling AND stay inside the gateway's own MICRO_BATCH_MAX_CHARS =
+ * 6,500 pass-through threshold, so the gateway never re-splits a caller
+ * batch; a single oversized row (> 6,500 chars) still travels intact and
+ * ALONE in its own request (never dropped or truncated).
  */
-export const EMBED_BATCH_MAX_CHARS = 8_000;
+export const EMBED_BATCH_MAX_CHARS = 6_500;
 
 export function splitEmbedBatches(
   texts: string[],
@@ -903,7 +918,7 @@ async function embedTextsCustom(
  * `dimensions: 1536` keeps the vectors compatible with the pgvector(1536) column.
  * NOTE: DashScope caps embedding inputs at 10 per request, but EVERY outbound
  * embed request on this lane ALSO uses the shared bounded batch shape
- * (`splitEmbedBatches`: <= 5 rows AND <= 8,000 chars) — one splitter, one
+ * (`splitEmbedBatches`: <= 3 rows AND <= 6,500 chars) — one splitter, one
  * bound, same as the custom lane (2026-12-29).
  */
 async function embedTextsDashscope(

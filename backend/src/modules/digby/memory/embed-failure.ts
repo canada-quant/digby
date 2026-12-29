@@ -445,6 +445,33 @@ export const EMBED_429_BACKOFF_BASE_MS = 750;
 export const EMBED_429_BACKOFF_MAX_MS = 2_000;
 export const EMBED_429_RETRY_AFTER_HONOUR_MAX_MS = 10_000;
 
+/** Bounded full-range jitter added on top of a 429 wait (2026-12-29 incident).
+ *  The embed gateway answers 429 with a FIXED `Retry-After: 2`, so without
+ *  jitter every concurrent caller wakes at the same instant and re-enters the
+ *  same saturated FIFO queue — a synchronized retry wave that multiplies the
+ *  429s. Jitter only ADDS time: the wait is never shorter than the provider's
+ *  own Retry-After. */
+export const EMBED_429_BACKOFF_JITTER_MS = 400;
+
+/** Process-wide 429 cooldown (caller-side backpressure, 2026-12-29 incident):
+ *  when ONE caller is told to back off from a saturated embed endpoint, every
+ *  other embed call in this process waits the cooldown out before issuing its
+ *  own request instead of piling into the same full queue. Set alongside the
+ *  retry wait; read by embedRowsWithRetry before the first attempt. */
+let embed429CooldownUntil = 0;
+
+export function noteEmbed429Cooldown(waitMs: number, now: number = Date.now()): void {
+  embed429CooldownUntil = Math.max(embed429CooldownUntil, now + Math.max(0, waitMs));
+}
+
+export function embed429CooldownRemainingMs(now: number = Date.now()): number {
+  return Math.max(0, embed429CooldownUntil - now);
+}
+
+export function resetEmbed429CooldownForTests(): void {
+  embed429CooldownUntil = 0;
+}
+
 export function embed429RetryDisabled(envSource: NodeJS.ProcessEnv = process.env): boolean {
   return envSource.UNIFIED_MEMORY_EMBED_429_RETRY_DISABLED === '1';
 }
@@ -470,7 +497,7 @@ export function embed429RetryAttempts(envSource: NodeJS.ProcessEnv = process.env
 
 /** Tests inject a sub-millisecond sleeper so the exponential ladder is
  *  observable without wall-clock waits. */
-export const embedTestHooks: { sleep?: (ms: number) => Promise<void> } = {};
+export const embedTestHooks: { sleep?: (ms: number) => Promise<void>; random?: () => number } = {};
 
 export interface EmbedRowsResult {
   embeddings: (number[] | null)[];
@@ -508,6 +535,11 @@ export async function embedRowsWithRetry(
   const out: EmbedRowsResult = { embeddings: texts.map(() => null), cause: null, retried: { attempted: 0, recovered: 0 }, rowCauses: [], rateLimitRetries: { attempted: 0, recovered: 0, waitedMs: 0 } };
   if (!texts.length) return out;
   const sleep = embedTestHooks.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+  // Caller-side backpressure: if another embed call just took a 429, wait its
+  // cooldown out before issuing ours (the gateway's queue is shared, so piling
+  // into it only multiplies the 429s). Bounded by what was actually announced.
+  const coolMs = embed429CooldownRemainingMs();
+  if (coolMs > 0) await sleep(coolMs);
   let rateLimitAttempts = 0;
   let waitedTotalMs = 0;
   for (;;) {
@@ -530,9 +562,15 @@ export async function embedRowsWithRetry(
     const backoffMs = embed429BackoffMs(out.cause, rateLimitAttempts);
     if (backoffMs < 0) break; // Retry-After outlives the remaining in-call budget — the backfill cron owns these rows
     if (waitedTotalMs + backoffMs > EMBED_429_RETRY_AFTER_HONOUR_MAX_MS) break; // the CUMULATIVE wait is capped too: two Retry-After: 10 answers must not become a 20 s stall in front of the INSERT
+    // Jitter only ADDS time (never undercuts Retry-After) and desynchronises
+    // concurrent callers who all received the same fixed Retry-After: 2.
+    const rand = Math.max(0, Math.min(1, (embedTestHooks.random ?? Math.random)()));
+    const jitterMs = Math.floor(rand * EMBED_429_BACKOFF_JITTER_MS);
+    const waitMs = backoffMs + jitterMs;
+    noteEmbed429Cooldown(waitMs);
     rateLimitAttempts++;
-    waitedTotalMs += backoffMs;
-    await sleep(backoffMs);
+    waitedTotalMs += waitMs;
+    await sleep(waitMs);
   }
   out.rateLimitRetries = { attempted: rateLimitAttempts, recovered: 0, waitedMs: waitedTotalMs };
   if (texts.length < 2 || retryMax <= 0 || !embedFailureRetryable(out.cause)) return out;
