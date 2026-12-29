@@ -349,6 +349,11 @@ describe('embeddings — one vector space per instance (rotation is a migration,
     // call budget before failing. The attempt must be capped well below it.
     expect(rag.EMBED_ATTEMPT_TIMEOUT_MS).toBeLessThanOrEqual(15_000);
     expect(rag.EMBED_ATTEMPT_TIMEOUT_MS).toBeGreaterThanOrEqual(6_000); // > the 5 859 ms slowest success
+    // 2026-12-29 replay pin (unified_memory_embed_failed): the sovereign embed
+    // gateway's own budget is WAIT_SLOT_S 6.0 s (queue wait) + UPSTREAM_TIMEOUT_S
+    // 5.5 s = 11.5 s, so the per-attempt ceiling must cover it — an 8 s cap
+    // aborted requests the gateway would have answered (caller_timeout ms=8002).
+    expect(rag.EMBED_ATTEMPT_TIMEOUT_MS).toBeGreaterThanOrEqual(11_500);
 
     mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
     mockedResolve.mockImplementation(async () => ({ ...HUNG_TARGET, model: 'Qwen3-Embedding-8B' }));
@@ -398,7 +403,7 @@ describe('embeddings — one vector space per instance (rotation is a migration,
       data: { data: (Array.isArray(body?.input) ? body.input : [0]).map((_: any, index: number) => ({ index, embedding: new Array(1536).fill(0.01) })) },
     }));
 
-    // 12 inputs → two batches of 10 + 2, 3 chars each = 36 chars total.
+    // 12 inputs → three batches of 5 + 5 + 2 (the 5-row cap), 3 chars each = 36 chars total.
     const texts = new Array(12).fill(PAYLOAD_SENTINEL);
     await rag.embedTexts(texts);
     await new Promise(r => setTimeout(r, 0));
@@ -407,13 +412,38 @@ describe('embeddings — one vector space per instance (rotation is a migration,
     const attemptRows = rows.filter(r => r.meta.unit === 'attempt');
     const rollup = rows.filter(r => r.meta.unit !== 'attempt');
 
-    expect(attemptRows).toHaveLength(2);
-    // Batch 1 = 10 × 3 chars, batch 2 = 2 × 3 chars — the ACTUAL payload sent.
-    expect(attemptRows.map(r => r.meta.chars)).toEqual([30, 6]);
+    expect(attemptRows).toHaveLength(3);
+    // Batch 1 = 5 × 3 chars, batch 2 = 5 × 3 chars, batch 3 = 2 × 3 chars — the ACTUAL payload sent.
+    expect(attemptRows.map(r => r.meta.chars)).toEqual([15, 15, 6]);
     expect(rollup).toHaveLength(1);
-    expect(rollup[0].meta).toMatchObject({ batchChars: 36, batchCount: 2 });
+    expect(rollup[0].meta).toMatchObject({ batchChars: 36, batchCount: 3 });
     // Never the payload itself — a size only.
     expect(JSON.stringify(rows)).not.toContain(PAYLOAD_SENTINEL);
+  });
+
+  test('char-capped custom embedding batches keep each HTTP request <= EMBED_BATCH_MAX_CHARS and <= EMBED_BATCH_SIZE rows so large 35 KB stores stay under the attempt ceiling', async () => {
+    mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
+    mockedResolve.mockImplementation(async () => ({ ...HUNG_TARGET, model: 'Qwen3-Embedding-8B' }));
+    const sentSizes: number[] = [];
+    mockedAxios.post.mockImplementation(async (_url: string, body: any) => {
+      const inp: string[] = body?.input ?? [];
+      sentSizes.push(inp.reduce((s, x) => s + x.length, 0));
+      return {
+        data: { data: inp.map((_: unknown, index: number) => ({ index, embedding: new Array(1536).fill(0.01) })) },
+      };
+    });
+
+    // 10 × 3,500 chars = 35,000 chars -> 5 batches of 2 (7,000 each): the 8,000-char
+    // cap binds before the 5-row cap (3 × 3,500 = 10,500 > 8,000).
+    const big = Array.from({ length: 10 }, (_, i) => `chunk-${i}-` + 'x'.repeat(3492));
+    const vecs = await rag.embedTexts(big);
+    await new Promise(r => setTimeout(r, 0));
+
+    expect(vecs).toHaveLength(10);
+    expect(sentSizes).toEqual([7_000, 7_000, 7_000, 7_000, 7_000]);
+    const rows = mockedMetric.mock.calls.map(c => c[0]).filter(r => r.kind === 'rag_embed_call');
+    const rollup = rows.filter(r => r.meta.unit !== 'attempt');
+    expect(rollup[0].meta).toMatchObject({ batchChars: 35_000, batchCount: 5, batchAttempts: 5, batchFailures: 0 });
   });
 
   // Ticket 945b0f69 — the FLAKE this suite used to hand main's CI. The
@@ -453,12 +483,150 @@ describe('embeddings — one vector space per instance (rotation is a migration,
 
       // The size-only contract is untouched by the correlator id.
       const attemptRows = rows.filter(r => r.meta.unit === 'attempt');
-      expect(attemptRows.map(r => r.meta.chars)).toEqual([30, 6]);
-      expect(rows.filter(r => r.meta.unit !== 'attempt')[0].meta).toMatchObject({ batchChars: 36, batchCount: 2 });
+      expect(attemptRows.map(r => r.meta.chars)).toEqual([15, 15, 6]);
+      expect(rows.filter(r => r.meta.unit !== 'attempt')[0].meta).toMatchObject({ batchChars: 36, batchCount: 3 });
       // …and the payload text itself is still nowhere in the row.
       expect(JSON.stringify(rows)).not.toContain(PAYLOAD_SENTINEL);
     } finally {
       uuidSpy.mockRestore();
     }
+  });
+});
+
+describe('embed batch shape — option (a): <= 5 rows AND <= 8,000 chars per outbound embedding request (2026-12-29)', () => {
+  // 2026-12-29 unified_memory_embed_failed runaway (Fleet Supervisor decision):
+  // the sovereign embed gateway queues for a slot and then
+  // embeds upstream, so ONE outbound batch of 20 × ~1.4 KB (28 KB) measured
+  // 16.22 s through the gate vs 10.34 s direct — past the 12 s
+  // EMBED_ATTEMPT_TIMEOUT_MS ceiling — and a 429 burst followed every timeout.
+  // The client batch shape is the controllable lever: cap each outbound HTTP
+  // request at 5 rows AND 8,000 chars, reusing splitEmbedBatches (no second
+  // splitter) so order is preserved and a single oversized row stays intact
+  // (alone) instead of being dropped or truncated.
+  const EMBED_BATCH_ROW_CAP = 5;
+  const EMBED_BATCH_CHAR_CAP = 8_000;
+
+  function captureBatches(opts?: { reverseItems?: boolean }) {
+    const sent: string[][] = [];
+    mockedAxios.post.mockImplementation(async (_url: string, body: any) => {
+      const inp: string[] = body?.input ?? [];
+      sent.push([...inp]);
+      const items = inp.map((t: string, index: number) => {
+        const id = /^row-(\d{2})-/.exec(t);
+        return { index, embedding: new Array(1536).fill(id ? Number(id[1]) : 0) };
+      });
+      // Servers may return items in any order; the caller restores the input
+      // order per batch (sorted by `index`).
+      return { data: { data: opts?.reverseItems ? [...items].reverse() : items } };
+    });
+    return sent;
+  }
+
+  const twentyRows = () => Array.from({ length: 20 }, (_, i) => `row-${String(i).padStart(2, '0')}-` + 'x'.repeat(1393));
+
+  test('20 × 1,400-char rows split into >= 4 outbound requests, each <= 5 rows AND <= 8,000 chars, order preserved and no row lost', async () => {
+    mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
+    mockedResolve.mockImplementation(async () => ({ ...HUNG_TARGET, model: 'Qwen3-Embedding-8B' }));
+    const sent = captureBatches({ reverseItems: true });
+    const rows = twentyRows();
+    expect(rows.every(r => r.length === 1400)).toBe(true);
+
+    const out = await rag.embedTexts(rows);
+
+    expect(sent.length).toBeGreaterThanOrEqual(4);
+    for (const batch of sent) {
+      expect(batch.length).toBeLessThanOrEqual(EMBED_BATCH_ROW_CAP);
+      expect(batch.reduce((sum, t) => sum + t.length, 0)).toBeLessThanOrEqual(EMBED_BATCH_CHAR_CAP);
+    }
+    // Order preserved, no row dropped or altered.
+    expect(sent.flat()).toEqual(rows);
+    expect(out).toHaveLength(20);
+    expect(out.map((v: number[]) => v[0])).toEqual(Array.from({ length: 20 }, (_, i) => i));
+
+    await new Promise(r => setTimeout(r, 0));
+    const rowsM = mockedMetric.mock.calls.map(c => c[0]).filter(r => r.kind === 'rag_embed_call');
+    const rollup = rowsM.filter(r => r.meta.unit !== 'attempt');
+    expect(rollup[0].meta).toMatchObject({ batchChars: 28_000, batchCount: sent.length, batchAttempts: sent.length, batchFailures: 0 });
+  });
+
+  test('one oversized row (> 8,000 chars) stays intact and ALONE in its request — never dropped or truncated', async () => {
+    mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
+    mockedResolve.mockImplementation(async () => ({ ...HUNG_TARGET, model: 'Qwen3-Embedding-8B' }));
+    const sent = captureBatches();
+    const huge = 'H'.repeat(12_000);
+    const rows = [
+      'a'.repeat(1_400), 'b'.repeat(1_400), 'c'.repeat(1_400),
+      huge,
+      'd'.repeat(1_400), 'e'.repeat(1_400), 'f'.repeat(1_400),
+    ];
+
+    const out = await rag.embedTexts(rows);
+
+    expect(sent.flat()).toEqual(rows); // nothing dropped, the huge text is byte-intact
+    const hugeBatch = sent.find(b => b.includes(huge));
+    expect(hugeBatch).toHaveLength(1); // an oversized row travels alone
+    for (const batch of sent) {
+      expect(batch.length).toBeLessThanOrEqual(EMBED_BATCH_ROW_CAP);
+      if (batch.length > 1) expect(batch.reduce((s, t) => s + t.length, 0)).toBeLessThanOrEqual(EMBED_BATCH_CHAR_CAP);
+    }
+    expect(out).toHaveLength(rows.length);
+  });
+
+  test('retry behavior: a timed-out batch is retried ONCE with the same bounded shape; other batches untouched; order preserved', async () => {
+    mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
+    mockedResolve.mockImplementation(async () => ({ ...HUNG_TARGET, model: 'Qwen3-Embedding-8B' }));
+    const sent: string[][] = [];
+    let calls = 0;
+    mockedAxios.post.mockImplementation(async (_url: string, body: any) => {
+      calls += 1;
+      const inp: string[] = body?.input ?? [];
+      sent.push([...inp]);
+      if (calls === 1) throw Object.assign(new Error('timeout of 12000ms exceeded'), { code: 'ECONNABORTED' });
+      return {
+        data: {
+          data: inp.map((t: string, index: number) => ({
+            index,
+            embedding: new Array(1536).fill(Number(/^row-(\d{2})-/.exec(t)?.[1] ?? 0)),
+          })),
+        },
+      };
+    });
+    const rows = twentyRows();
+
+    const out = await rag.embedTexts(rows);
+
+    const batches = 4; // 20 rows / 5 per request
+    expect(calls).toBe(batches + 1);     // one bounded retry on the first batch only
+    expect(sent).toHaveLength(batches + 1);
+    expect(sent[0]).toEqual(sent[1]);    // the retry re-sent the SAME bounded batch
+    for (const batch of sent) {
+      expect(batch.length).toBeLessThanOrEqual(EMBED_BATCH_ROW_CAP);
+      expect(batch.reduce((sum, t) => sum + t.length, 0)).toBeLessThanOrEqual(EMBED_BATCH_CHAR_CAP);
+    }
+    expect(out.map((v: number[]) => v[0])).toEqual(Array.from({ length: 20 }, (_, i) => i));
+
+    await new Promise(r => setTimeout(r, 0));
+    const rowsM = mockedMetric.mock.calls.map(c => c[0]).filter(r => r.kind === 'rag_embed_call');
+    const attempts = rowsM.filter(r => r.meta.unit === 'attempt');
+    expect(attempts).toHaveLength(batches + 1);
+    expect(attempts.filter(r => r.meta.retried === true)).toHaveLength(1);
+    expect(attempts[0].meta).toMatchObject({ ok: false, errorKind: 'timeout' });
+    expect(attempts[1].meta).toMatchObject({ ok: true, retried: true });
+  });
+
+  test('the built-in DashScope lane uses the SAME splitter bound (<= 5 rows AND <= 8,000 chars per request)', async () => {
+    // No embeddings seat override -> the built-in DashScope lane.
+    const sent = captureBatches();
+    const rows = twentyRows();
+
+    const out = await rag.embedTexts(rows);
+
+    expect(sent.length).toBeGreaterThanOrEqual(4);
+    for (const batch of sent) {
+      expect(batch.length).toBeLessThanOrEqual(EMBED_BATCH_ROW_CAP);
+      expect(batch.reduce((s, t) => s + t.length, 0)).toBeLessThanOrEqual(EMBED_BATCH_CHAR_CAP);
+    }
+    expect(sent.flat()).toEqual(rows);
+    expect(out).toHaveLength(20);
   });
 });
