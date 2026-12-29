@@ -175,4 +175,47 @@ describe('POST /coding/projects — validateRepoUrl SSRF jail (capability gap re
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({ error: 'Failed to import project' });
   });
+
+  it('rejects mismatched caller-supplied githubRepoId against live metadata and drops unverified IDs when probe cannot confirm', async () => {
+    const binding = await import('../github/github-binding.service');
+    const spy = jest.spyOn(binding, 'resolveGitHubTokenForRepo');
+    try {
+      spy.mockResolvedValueOnce({
+        status: 'ok',
+        token: 'gho_x',
+        credentialId: 'c1',
+        label: 'Personal',
+        username: 'alice',
+        githubUserId: '1001',
+        tokenKind: 'oauth_app',
+        repoMeta: { repoId: '111', ownerId: '222', fullName: 'alice/app', defaultBranch: 'main', private: true, canPush: true },
+      });
+      const mismatched = makeReqRes({
+        repoUrl: 'https://github.com/alice/app.git',
+        githubRepoId: '999',
+      });
+      await codingController.importProject(mismatched.req, mismatched.res);
+      expect(mismatched.res.status).toHaveBeenCalledWith(400);
+      expect(mockCreateCodingProject).not.toHaveBeenCalled();
+
+      spy.mockResolvedValueOnce({ status: 'denied', reason: 'no_accounts', message: 'none' });
+      const unverified = makeReqRes({
+        repoUrl: 'https://github.com/alice/app.git',
+        githubRepoId: '999',
+        githubRepoOwnerId: '888',
+      });
+      await codingController.importProject(unverified.req, unverified.res);
+      expect(unverified.res.status).not.toHaveBeenCalled();
+      expect(mockCreateCodingProject).toHaveBeenCalledWith({
+        userId: 'u1',
+        name: 'app',
+        repoUrl: 'https://github.com/alice/app.git',
+        defaultBranch: 'main',
+        provider: 'github',
+        githubLabel: null,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

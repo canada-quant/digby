@@ -427,6 +427,7 @@ export function renderHarnessWaitsSummary(m: MergeIntentCounters, w: ConditionPa
 export async function runHarnessWaitsOnce(deps: HarnessWaitsDeps = {}): Promise<string> {
   const now = deps.now ?? new Date();
   const loadLane = deps.loadLane ?? loadLaneFactsDefault;
+  const hasCustomGetToken = Boolean(deps.getToken);
   const tokenCache = new Map<string, Promise<string | null>>();
   const getTokenRaw = deps.getToken ?? (async (userId: string, label: string | null) => {
     const { resolveProjectGitHubToken } = await import('../github/github-binding.service');
@@ -440,7 +441,7 @@ export async function runHarnessWaitsOnce(deps: HarnessWaitsDeps = {}): Promise<
   const covered = new Set<string>();
   let m: MergeIntentCounters = { open: 0, checked: 0, merged: 0, blocked: 0, waiting: 0, dropped: 0, errors: 0, updateBranch: 0, adopted: 0, rateLimited: 0, skipped: null };
   try {
-    m = await runMergeIntentPass({ ...deps, now, loadLane, getToken }, covered);
+    m = await runMergeIntentPass({ ...deps, now, loadLane, getToken, hasCustomGetToken }, covered);
   } catch (err: any) {
     m.skipped = `error ${String(err?.message ?? err).slice(0, 60)}`;
     logger.warn(`merge-intent: pass failed (next pass retries): ${err?.message ?? err}`);
@@ -448,7 +449,7 @@ export async function runHarnessWaitsOnce(deps: HarnessWaitsDeps = {}): Promise<
   let w: ConditionPassCounters | null = null;
   try {
     const pass = deps.conditionPass ?? runConditionWakesPass;
-    w = await pass({ now, loadLane, getToken, covered, ...(deps.wake ? { wake: deps.wake } : {}), ...(deps.noteRedWake ? { noteRedWake: deps.noteRedWake } : {}) });
+    w = await pass({ now, loadLane, getToken, hasCustomGetToken, covered, ...(deps.wake ? { wake: deps.wake } : {}), ...(deps.noteRedWake ? { noteRedWake: deps.noteRedWake } : {}) });
   } catch (err: any) {
     logger.warn(`await-condition: pass failed (next pass retries): ${err?.message ?? err}`);
   }
@@ -456,7 +457,12 @@ export async function runHarnessWaitsOnce(deps: HarnessWaitsDeps = {}): Promise<
 }
 
 async function runMergeIntentPass(
-  deps: HarnessWaitsDeps & { now: Date; loadLane: (chatId: string) => Promise<LaneFacts | null>; getToken: (userId: string, label: string | null) => Promise<string | null> },
+  deps: HarnessWaitsDeps & {
+    now: Date;
+    loadLane: (chatId: string) => Promise<LaneFacts | null>;
+    getToken: (userId: string, label: string | null) => Promise<string | null>;
+    hasCustomGetToken: boolean;
+  },
   covered: Set<string>,
 ): Promise<MergeIntentCounters> {
   const c: MergeIntentCounters = { open: 0, checked: 0, merged: 0, blocked: 0, waiting: 0, dropped: 0, errors: 0, updateBranch: 0, adopted: 0, rateLimited: 0, skipped: null };
@@ -591,7 +597,7 @@ async function runMergeIntentPass(
       if (!repoTargetAllowed(slug)) { await dropSilently(rec, 'isolation_boundary'); continue; }
       const policy = await resolvePolicy({ repo: slug, projectId: rec.projectId, userId: rec.userId });
       if (policy.policy === 'off') { await blocked(rec, { outcome: 'policy_off', cause: `source: ${policy.source}${policy.why ? ` — ${policy.why}` : ''}` }); continue; }
-      const token = (lane.githubUserId || lane.githubCredentialId) && !deps.getToken
+      const token = (lane.githubUserId || lane.githubCredentialId) && !deps.hasCustomGetToken
         ? await (await import('../github/github-binding.service')).resolveProjectGitHubToken(
             lane.userId,
             {

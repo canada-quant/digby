@@ -260,6 +260,36 @@ class CodingController {
         if (credRow.githubUserId) resolvedUid = String(credRow.githubUserId);
       }
 
+      const effectiveProvider = isBlank ? 'blank' : (provider === 'git' ? 'git' : 'github');
+      // Validate caller-supplied githubRepoId / githubRepoOwnerId against live GitHub
+      // metadata so a forged or mismatched ID cannot brick future repository checks.
+      if (effectiveProvider === 'github' && (resolvedRepoId || resolvedRepoOwnerId)) {
+        const { resolveGitHubTokenForRepo } = await import('../github/github-binding.service');
+        const liveProbe = await resolveGitHubTokenForRepo(userId, {
+          repoUrl,
+          githubUserId: resolvedUid,
+          githubCredentialId: resolvedCredId,
+          githubLabel: resolvedLabel,
+          mode: 'read',
+        }).catch(() => null);
+        if (liveProbe?.status === 'ok' && liveProbe.repoMeta) {
+          if (resolvedRepoId && liveProbe.repoMeta.repoId !== resolvedRepoId) {
+            return res.status(400).json({ error: 'Selected githubRepoId does not match live GitHub repository metadata' });
+          }
+          if (resolvedRepoOwnerId && liveProbe.repoMeta.ownerId !== resolvedRepoOwnerId) {
+            return res.status(400).json({ error: 'Selected githubRepoOwnerId does not match live GitHub repository owner' });
+          }
+          resolvedRepoId = liveProbe.repoMeta.repoId;
+          resolvedRepoOwnerId = liveProbe.repoMeta.ownerId;
+        } else {
+          resolvedRepoId = null;
+          resolvedRepoOwnerId = null;
+        }
+      } else if (effectiveProvider !== 'github') {
+        resolvedRepoId = null;
+        resolvedRepoOwnerId = null;
+      }
+
       const derivedName = isBlank
         ? String(name).trim()
         : ((name && String(name).trim()) || repoUrl.replace(/\.git$/, '').split('/').slice(-1)[0] || 'project');
@@ -269,7 +299,7 @@ class CodingController {
         name: derivedName,
         repoUrl: isBlank ? '' : repoUrl,
         defaultBranch: (defaultBranch && String(defaultBranch)) || 'main',
-        provider: isBlank ? 'blank' : (provider === 'git' ? 'git' : 'github'),
+        provider: effectiveProvider,
         githubLabel: resolvedLabel,
         ...(resolvedUid ? { githubUserId: resolvedUid } : {}),
         ...(resolvedCredId ? { githubCredentialId: resolvedCredId } : {}),

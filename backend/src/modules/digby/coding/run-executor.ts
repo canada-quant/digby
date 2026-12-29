@@ -527,10 +527,11 @@ async function ensureRunnable(session: CodingSessionShape, userId: string, resto
         logger.warn(`coding workspace: local mirror self-heal for project ${session.projectId} failed (${healErr?.message ?? healErr}) — falling through to reattach`);
       }
     }
+    const hasImmutablePin = Boolean((project as any).githubUserId || (project as any).githubCredentialId);
     const token = project.provider === 'github'
       ? await (await import('../github/github-binding.service'))
           .resolveProjectGitHubToken(userId, project, { mode: 'read' })
-          .catch(() => getValidToken(userId, project.githubLabel || undefined))
+          .catch(() => (hasImmutablePin ? null : getValidToken(userId, project.githubLabel || undefined)))
       : null;
     const wt = await reattachWorktree(session.projectId, session.id, project.repoUrl, session.baseBranch, session.branch, token, restore ?? null);
     await updateSessionState(session.id, { worktreePath: wt });

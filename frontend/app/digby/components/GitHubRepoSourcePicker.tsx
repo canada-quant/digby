@@ -93,7 +93,7 @@ export function GitHubRepoSourcePicker({
 
   // Expand repos by matching credential when user filters by a specific connection
   // or when a repo is visible under >1 credential so every choice is explicit.
-  const rows = useMemo(() => {
+  const { rows, totalMatching } = useMemo(() => {
     const q = filter.trim().toLowerCase();
     const out: Array<{ repo: GithubRepo; cred: GithubAccountSummary; rowKey: string }> = [];
     for (const r of repos) {
@@ -114,7 +114,7 @@ export function GitHubRepoSourcePicker({
         out.push({ repo: r, cred, rowKey: `${r.fullName}::${ck}` });
       }
     }
-    return out.slice(0, 50);
+    return { rows: out.slice(0, 50), totalMatching: out.length };
   }, [repos, filter, selectedCredKey]);
 
   if (loading) {
@@ -217,6 +217,11 @@ export function GitHubRepoSourcePicker({
           })
         )}
       </div>
+      {totalMatching > 50 && (
+        <p className="text-[11px] text-muted-foreground px-1">
+          Showing 50 of {totalMatching} — type to filter
+        </p>
+      )}
     </div>
   );
 }

@@ -315,7 +315,12 @@ export async function configureWorkspace(
         const updateData: Record<string, unknown> = {
           githubLabel: pin.githubLabel,
         };
-        if (pin.githubUserId !== null || typeof opts.githubUserId === 'string' || typeof opts.githubCredentialId === 'string') {
+        if (
+          pin.githubUserId !== null ||
+          pin.githubCredentialId !== null ||
+          typeof opts.githubUserId === 'string' ||
+          typeof opts.githubCredentialId === 'string'
+        ) {
           updateData.githubUserId = pin.githubUserId;
           updateData.githubCredentialId = pin.githubCredentialId;
         }

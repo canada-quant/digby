@@ -388,10 +388,16 @@ describe('resolveGitHubTokenForRepo (Phase 2 tri-state identity resolver)', () =
       login: 'alice',
     }));
 
+    const probeRepo = jest.fn(async (): Promise<RepoProbeResult> => ({
+      status: 'ok',
+      meta: { repoId: '10', ownerId: '20', fullName: 'alice/app', defaultBranch: 'main', private: true, canPush: true },
+    }));
+
     const res = await resolveGitHubTokenForRepo('u-1', {
       repoUrl: 'https://github.com/alice/app.git',
       mode: 'read',
       __fetchSubject: fetchSubject,
+      __probeRepo: probeRepo,
     });
 
     expect(res.status).toBe('ok');
@@ -464,5 +470,92 @@ describe('resolveGitHubTokenForRepo (Phase 2 tri-state identity resolver)', () =
     });
     expect(legacyLabelRes.status).toBe('ok');
     expect(mockExecuteRaw).not.toHaveBeenCalled();
+  });
+
+  it('probes each identity group on legacy unpinned multi-account projects so the sole authorized account wins on both write and read', async () => {
+    // Bob was connected first, Alice second; only Alice has access to alice/private-app.
+    mockFindMany.mockResolvedValue([
+      mkRow({ id: 'cred-bob', label: 'Work', username: 'bob', githubUserId: '2002', plain: BOB_OAUTH, createdAt: new Date('2026-01-01T00:00:00Z') }),
+      mkRow({ id: 'cred-alice', label: 'Personal', username: 'alice', githubUserId: '1001', plain: ALICE_OAUTH, createdAt: new Date('2026-02-01T00:00:00Z') }),
+    ]);
+    const probeRepo = jest.fn(async (tok: string): Promise<RepoProbeResult> => {
+      if (tok === ALICE_OAUTH) {
+        return {
+          status: 'ok',
+          meta: { repoId: '4242', ownerId: '1001', fullName: 'alice/private-app', defaultBranch: 'main', private: true, canPush: true },
+        };
+      }
+      return { status: 'denied', reason: 'not_found' };
+    });
+
+    const writeRes = await resolveGitHubTokenForRepo('u-1', {
+      repoUrl: 'https://github.com/alice/private-app.git',
+      mode: 'write',
+      __probeRepo: probeRepo,
+    });
+    expect(writeRes.status).toBe('ok');
+    if (writeRes.status === 'ok') {
+      expect(writeRes.token).toBe(ALICE_OAUTH);
+      expect(writeRes.githubUserId).toBe('1001');
+      expect(writeRes.credentialId).toBe('cred-alice');
+    }
+
+    __resetGitHubBindingCachesForTests();
+    const readRes = await resolveGitHubTokenForRepo('u-1', {
+      repoUrl: 'https://github.com/alice/private-app.git',
+      mode: 'read',
+      __probeRepo: probeRepo,
+    });
+    expect(readRes.status).toBe('ok');
+    if (readRes.status === 'ok') {
+      expect(readRes.token).toBe(ALICE_OAUTH);
+      expect(readRes.githubUserId).toBe('1001');
+      expect(readRes.credentialId).toBe('cred-alice');
+    }
+  });
+
+  it('enforces canPush on single-credential unpinned writes when remote probing is active', async () => {
+    mockFindMany.mockResolvedValue([
+      mkRow({ id: 'cred-alice', label: 'Personal', username: 'alice', githubUserId: '1001', plain: ALICE_OAUTH }),
+    ]);
+    const probeRepo = jest.fn(async (): Promise<RepoProbeResult> => ({
+      status: 'ok',
+      meta: { repoId: '888', ownerId: '999', fullName: 'upstream/readonly', defaultBranch: 'main', private: false, canPush: false },
+    }));
+
+    const res = await resolveGitHubTokenForRepo('u-1', {
+      repoUrl: 'https://github.com/upstream/readonly.git',
+      mode: 'write',
+      __probeRepo: probeRepo,
+    });
+    expect(res.status).toBe('denied');
+    if (res.status === 'denied') {
+      expect(res.reason).toBe('repo_access_denied');
+      expect(res.message).toContain('does not have push permission');
+    }
+  });
+
+  it('returns denied(repo_replaced) when pinned githubRepoId resolves to a different owner/repo slug (rename or mismatched pin)', async () => {
+    mockFindMany.mockResolvedValue([
+      mkRow({ id: 'cred-alice', label: 'Personal', username: 'alice', githubUserId: '1001', plain: ALICE_OAUTH }),
+    ]);
+    const probeRepo = jest.fn(async (): Promise<RepoProbeResult> => ({
+      status: 'ok',
+      meta: { repoId: '999', ownerId: '50', fullName: 'alice/renamed-repo', defaultBranch: 'main', private: true, canPush: true },
+    }));
+
+    const res = await resolveGitHubTokenForRepo('u-1', {
+      repoUrl: 'https://github.com/alice/app.git',
+      githubUserId: '1001',
+      githubRepoId: '999',
+      githubRepoOwnerId: '50',
+      mode: 'write',
+      __probeRepo: probeRepo,
+    });
+    expect(res.status).toBe('denied');
+    if (res.status === 'denied') {
+      expect(res.reason).toBe('repo_replaced');
+      expect(res.message).toContain('alice/renamed-repo');
+    }
   });
 });

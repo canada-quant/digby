@@ -27,6 +27,10 @@ function isOAuthTokenKind(kind: string | null | undefined): boolean {
   return kind === 'oauth_app';
 }
 
+function isPatTokenKind(kind: string | null | undefined): boolean {
+  return kind === 'pat_classic' || kind === 'pat_fine_grained';
+}
+
 function allocateNonClashingLabel(
   baseLabel: string,
   used: Set<string>,
@@ -109,7 +113,7 @@ async function upsertIdentitySafeGitHubToken(params: {
         ) ?? null;
       } else {
         rotateTarget = existingAll.find(
-          (r: any) => r.label === requestedLabel && r.githubUserId === githubUserId && !isOAuthTokenKind(r.tokenKind),
+          (r: any) => r.label === requestedLabel && r.githubUserId === githubUserId && isPatTokenKind(r.tokenKind),
         ) ?? null;
       }
     }

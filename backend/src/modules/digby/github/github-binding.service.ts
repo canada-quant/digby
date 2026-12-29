@@ -531,6 +531,7 @@ function formatCandidateList(rows: DecryptedRow[]): string {
 function verifyRepoIdentity(
   meta: GitHubRepoIdentity,
   opts: Pick<ResolveGitHubTokenOpts, 'githubRepoId' | 'githubRepoOwnerId'>,
+  slug?: { owner: string; repo: string } | null,
 ): { ok: true } | { ok: false; message: string } {
   if (opts.githubRepoId && meta.repoId !== opts.githubRepoId) {
     return {
@@ -543,6 +544,15 @@ function verifyRepoIdentity(
       ok: false,
       message: `Repository "${meta.fullName}" was transferred to a different GitHub owner/organization — confirm and re-bind this folder in Workspace settings before continuing.`,
     };
+  }
+  if (opts.githubRepoId && slug && meta.fullName) {
+    const expectedFullName = `${slug.owner}/${slug.repo}`.toLowerCase();
+    if (meta.fullName.toLowerCase() !== expectedFullName) {
+      return {
+        ok: false,
+        message: `Pinned GitHub repository ID ${opts.githubRepoId} currently resolves to "${meta.fullName}", which does not match configured URL "${slug.owner}/${slug.repo}" (possible rename, transfer, or mismatched pin) — review and re-bind this folder in Workspace settings.`,
+      };
+    }
   }
   return { ok: true };
 }
@@ -568,10 +578,13 @@ async function selectWithinIdentity(
     return a.createdAt.getTime() - b.createdAt.getTime();
   });
 
-  // Fast path when remote probing is skipped or no repoUrl is given (e.g. ad-hoc call)
-  // AND only one credential exists for this identity.
+  // Fast path strictly when no repoUrl slug is given or remote probing is explicitly skipped.
+  // When slug is present and probing is enabled, ALWAYS probe GET /repos/{owner}/{repo} so:
+  //  - multi-account Path 4 verifies which distinct identity actually accesses the repo,
+  //  - write mode enforces canPush even for a single unpinned credential, and
+  //  - pinned repo/owner IDs are verified against live metadata.
   const needsRepoIdCheck = Boolean(slug && (opts.githubRepoId || opts.githubRepoOwnerId) && !opts.skipRemoteProbe);
-  if (!slug || opts.skipRemoteProbe || (ordered.length === 1 && !needsRepoIdCheck)) {
+  if (!slug || opts.skipRemoteProbe) {
     const chosen = ordered[0];
     return {
       status: 'ok',
@@ -612,8 +625,8 @@ async function selectWithinIdentity(
       lastDeniedReason = probe.reason;
       continue;
     }
-    // Probe returned 200 OK — verify immutable repo & owner IDs!
-    const idCheck = verifyRepoIdentity(probe.meta, opts);
+    // Probe returned 200 OK — verify immutable repo & owner IDs (and slug match when pinned)!
+    const idCheck = verifyRepoIdentity(probe.meta, opts, slug);
     if (!idCheck.ok) {
       // Purge all cached entries for this slug so no sibling credential can hit stale metadata.
       purgeRepoProbeCacheForSlug(slug.owner, slug.repo);

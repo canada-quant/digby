@@ -1169,9 +1169,6 @@ export default function DigbyPage() {
   const [autonomyChatId, setAutonomyChatId] = useState<string | null>(null);
   const [newProjectName, setNewProjectName] = useState('');
   const [newProjectParentId, setNewProjectParentId] = useState<string | ''>('');
-  const [newProjectRepos, setNewProjectRepos] = useState<string[]>([]);
-  const [newProjectRepoInput, setNewProjectRepoInput] = useState('');
-  const [newProjectWsTab, setNewProjectWsTab] = useState<'context' | 'primary'>('context');
   const [newProjectWsUrlInput, setNewProjectWsUrlInput] = useState('');
   const [newProjectPrimaryWs, setNewProjectPrimaryWs] = useState<{
     provider: 'github' | 'git' | 'local';
@@ -3313,24 +3310,33 @@ export default function DigbyPage() {
         color: 'violet',
         parentId,
       });
+      let wsConfigured = false;
       if (newProjectPrimaryWs) {
-        await projectsApi.configureWorkspace(project.id, {
-          provider: newProjectPrimaryWs.provider,
-          ...(newProjectPrimaryWs.repoUrl ? { repoUrl: newProjectPrimaryWs.repoUrl } : {}),
-          ...(newProjectPrimaryWs.defaultBranch ? { defaultBranch: newProjectPrimaryWs.defaultBranch } : {}),
-          ...(newProjectPrimaryWs.githubLabel ? { githubLabel: newProjectPrimaryWs.githubLabel } : {}),
-          ...(newProjectPrimaryWs.githubCredentialId ? { githubCredentialId: newProjectPrimaryWs.githubCredentialId } : {}),
-          ...(newProjectPrimaryWs.githubUserId ? { githubUserId: newProjectPrimaryWs.githubUserId } : {}),
-          ...(newProjectPrimaryWs.githubRepoId ? { githubRepoId: newProjectPrimaryWs.githubRepoId } : {}),
-          ...(newProjectPrimaryWs.githubRepoOwnerId ? { githubRepoOwnerId: newProjectPrimaryWs.githubRepoOwnerId } : {}),
-        }).catch((wsErr: any) => {
-          toast.error(wsErr?.response?.data?.error || tNav('createFolderFailed'));
-        });
+        try {
+          await projectsApi.configureWorkspace(project.id, {
+            provider: newProjectPrimaryWs.provider,
+            ...(newProjectPrimaryWs.repoUrl ? { repoUrl: newProjectPrimaryWs.repoUrl } : {}),
+            ...(newProjectPrimaryWs.defaultBranch ? { defaultBranch: newProjectPrimaryWs.defaultBranch } : {}),
+            ...(newProjectPrimaryWs.githubLabel ? { githubLabel: newProjectPrimaryWs.githubLabel } : {}),
+            ...(newProjectPrimaryWs.githubCredentialId ? { githubCredentialId: newProjectPrimaryWs.githubCredentialId } : {}),
+            ...(newProjectPrimaryWs.githubUserId ? { githubUserId: newProjectPrimaryWs.githubUserId } : {}),
+            ...(newProjectPrimaryWs.githubRepoId ? { githubRepoId: newProjectPrimaryWs.githubRepoId } : {}),
+            ...(newProjectPrimaryWs.githubRepoOwnerId ? { githubRepoOwnerId: newProjectPrimaryWs.githubRepoOwnerId } : {}),
+          });
+          wsConfigured = true;
+        } catch (wsErr: any) {
+          const detail = wsErr?.response?.data?.error;
+          toast.error(
+            detail
+              ? tNav('folderCreatedWorkspaceFailedDetail', { name: project.name, error: detail })
+              : tNav('folderCreatedWorkspaceFailed', { name: project.name }),
+          );
+        }
       }
       setOwnedProjects(prev => [
         {
           ...project,
-          ...(newProjectPrimaryWs ? { repoProvider: newProjectPrimaryWs.provider, repoUrl: newProjectPrimaryWs.repoUrl ?? null } : {}),
+          ...(wsConfigured && newProjectPrimaryWs ? { repoProvider: newProjectPrimaryWs.provider, repoUrl: newProjectPrimaryWs.repoUrl ?? null } : {}),
           chatCount: project.chatCount ?? 0,
           documentCount: project.documentCount ?? 0,
           parentId: project.parentId ?? parentId,
@@ -3345,18 +3351,17 @@ export default function DigbyPage() {
       setShowNewProjectDialog(false);
       setNewProjectName('');
       setNewProjectParentId('');
-      setNewProjectRepos([]);
-      setNewProjectRepoInput('');
       setNewProjectPrimaryWs(null);
       setNewProjectWsUrlInput('');
-      setNewProjectWsTab('context');
-      toast.success(tNav('folderCreated', { name: project.name }));
+      if (!newProjectPrimaryWs || wsConfigured) {
+        toast.success(tNav('folderCreated', { name: project.name }));
+      }
     } catch (err: any) {
       toast.error(err?.response?.data?.error || tNav('createFolderFailed'));
     } finally {
       setCreatingProject(false);
     }
-  }, [newProjectName, newProjectParentId, newProjectRepos, newProjectRepoInput, newProjectPrimaryWs, getFolderPath, tNav]);
+  }, [newProjectName, newProjectParentId, newProjectPrimaryWs, getFolderPath, tNav]);
 
   const toggleProject = useCallback((projectId: string) => {
     setExpandedProjects(prev => {

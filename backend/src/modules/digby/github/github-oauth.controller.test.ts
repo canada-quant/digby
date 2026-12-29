@@ -176,6 +176,27 @@ describe('Phase 2 Wave B — token-kind isolation, P2002 race retry & disconnect
     }));
   });
 
+  it('connectPat does NOT treat a legacy row with tokenKind:null as a PAT rotation target', async () => {
+    (mockedAxios.get as jest.Mock).mockResolvedValue({
+      data: { id: 1001, login: 'alice' },
+      headers: { 'x-oauth-scopes': 'repo' },
+    });
+    mockPrisma.gitHubOAuthToken.findMany.mockResolvedValue([
+      { id: 'legacy-1', label: 'Personal', githubUserId: '1001', username: 'alice', tokenKind: null },
+    ]);
+    mockPrisma.gitHubOAuthToken.create.mockResolvedValue({ id: 'pat-2', label: 'Personal (PAT)' });
+
+    const res = mockRes();
+    const next = jest.fn();
+    await new GitHubOAuthController().connectPat(reqFor({ token: GOOD_PAT, label: 'Personal' }), res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(mockPrisma.gitHubOAuthToken.updateMany).not.toHaveBeenCalled();
+    expect(mockPrisma.gitHubOAuthToken.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ label: 'Personal (PAT)', tokenKind: 'pat_classic' }),
+    }));
+  });
+
   it('connectPat retries with a fresh label on P2002 unique-constraint race instead of overwriting another identity', async () => {
     (mockedAxios.get as jest.Mock).mockResolvedValue({
       data: { id: 2002, login: 'bob' },
