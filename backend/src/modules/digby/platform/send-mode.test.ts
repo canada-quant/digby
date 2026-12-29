@@ -33,8 +33,8 @@ jest.mock('../rate-limit.service', () => ({
   deepResearchAllowance: (...a: any[]) => mockAllowance(...a),
 }));
 const mockRoute: jest.Mock = jest.fn();
-jest.mock('./auto-router-gate', () => ({
-  ...jest.requireActual('./auto-router-gate'),
+jest.mock('./auto-router', () => ({
+  ...jest.requireActual('./auto-router'),
   routeMessageAuto: (...a: any[]) => mockRoute(...a),
 }));
 

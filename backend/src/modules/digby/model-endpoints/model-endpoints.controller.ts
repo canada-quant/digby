@@ -9,27 +9,10 @@ import { Response, NextFunction } from 'express';
 import { AuthRequest } from '../../../middleware/auth';
 import * as service from './model-endpoints.service';
 import * as rolesService from './model-roles.service';
-import * as decisionModes from '../platform/decision-gate-modes';
-import * as decisionReadiness from '../platform/decision-gate-readiness';
-import * as decisionBackends from '../platform/decision-gate-backends';
-import * as decisionRegistry from '../platform/decision-gate-registry';
-import * as decisionRollout from '../platform/decision-gate-rollout';
-import { decisionSpendByPurpose24h } from '../platform/decision-gate-spend';
 import { verifyEndpointModel } from './endpoint-verifier';
 import { frontierSeatsAllowed } from './provider-class';
 import { sovereignStrictMode } from '../platform/sovereign-strict';
 import logger from '../../../utils/logger';
-
-/** Integration seam (b) (2026-09-26): the decision-modes GET / PUT judge admission
- *  against the purpose's EFFECTIVE primary backend (the stored per-purpose primary,
- *  else the decision seat — decision-gate-backends resolveEffectivePrimarySpec), so
- *  a READY stamp measured on another backend refuses act. Passed explicitly rather
- *  than relying on the backends module's import-time hook; a missing resolver (an
- *  older mock / build) leaves the pin off — pre-change behaviour, fail-open. */
-function decisionPrimaryOpts(): decisionModes.DecisionModeOpts {
-  const resolve = (decisionBackends as { resolveEffectivePrimarySpec?: (purpose: string) => Promise<string> }).resolveEffectivePrimarySpec;
-  return typeof resolve === 'function' ? { primarySpecFor: (purpose: string) => resolve(purpose) } : {};
-}
 
 /** Same gate digby.controller's admin handlers use. */
 function requireAdmin(req: AuthRequest, res: Response): boolean {
@@ -285,80 +268,6 @@ class ModelEndpointsController {
     }
   }
 
-  /** GET /admin/model-roles/decision-modes — the decision gate's per-purpose
-   *  mode (WI-S, 2026-09-25): the stored fleet-wide value, what env alone
-   *  would give on THIS process, and the effective mode + its source. */
-  async decisionModes(req: AuthRequest, res: Response, next: NextFunction) {
-    if (!requireAdmin(req, res)) return;
-    try {
-      res.json({ success: true, data: await decisionModes.getDecisionModeConfig(decisionPrimaryOpts()) });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** PUT /admin/model-roles/decision-modes — { modes: { <purpose>: off |
-   *  shadow | act | '' } }; '' clears the stored mode. One row in the context
-   *  store, so every box (web A/B + worker C) picks it up within the 30 s
-   *  cache — no env staging, no redeploy. */
-  async updateDecisionModes(req: AuthRequest, res: Response, next: NextFunction) {
-    if (!requireAdmin(req, res)) return;
-    try {
-      res.json({ success: true, data: await decisionModes.updateDecisionModes(req.body?.modes ?? {}, req.user?.id, decisionPrimaryOpts()) });
-    } catch (err) {
-      next(err);
-    }
-  }
-
-  /** GET /admin/model-roles/decision-readiness — the latest flip-readiness
-   *  stamp per purpose (E1 2026-09-25): READY / NOT READY against the §6 bars
-   *  with the metrics behind it, plus the worker job's latest STORED report
-   *  (`computedAt`, every (backend, purpose) entry, the temperature fits).
-   *  Written every DECISION_GATE_READINESS_INTERVAL_MIN by the worker's
-   *  `decision-gate-readiness` cron (or on demand by `npm run
-   *  decision-gate:fit -- --stamp`); the GET NEVER recomputes — it reads the
-   *  store. null purposes / computedAt = never stamped / never run. Read-only.
-   *  DOI-17 (2026-09-28): the response also carries `latches` — the 401/403
-   *  auth-latch state of THIS backend process (`decisionBackendLatchView`;
-   *  per process, the worker keeps its own map) — so the admin page can render the
-   *  backend health beside the stamp's per-purpose `health` counters. */
-  async decisionReadiness(req: AuthRequest, res: Response, next: NextFunction) {
-    if (!requireAdmin(req, res)) return;
-    try {
-      const view = await decisionReadiness.getDecisionReadinessView();
-      // Lazy: the gate core boots axios + loop-metrics (→ config/env) — loading it
-      // at import time would tie every controller consumer to that graph.
-      const { decisionBackendLatchView, typedDecisionLatchView } = await import('../platform/decision-gate');
-      res.json({ success: true, data: { ...view, latches: decisionBackendLatchView(), typedDecisionLatched: typedDecisionLatchView() } });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** POST /admin/model-roles/decision-latch/clear (review 3c18284e): forget the
-   *  runtime's LEARNED typed-decision specs — one via { spec }, ALL via {}.
-   *  Drops the cached chains too, so the next ask resolves flag/kind transports
-   *  only. The response carries the remaining latch view. */
-  async clearTypedDecisionLatch(req: AuthRequest, res: Response, next: NextFunction) {
-    if (!requireAdmin(req, res)) return;
-    try {
-      const spec = typeof req.body?.spec === 'string' ? req.body.spec.trim() : '';
-      const dg = await import('../platform/decision-gate');
-      const cleared = spec ? dg.unlatchTypedDecisionSpec(spec) : false;
-      if (!spec) dg.clearTypedDecisionLatch();
-      dg.clearDecisionBackendCache();
-      logger.info(`model-endpoints: cleared the learned typed-decision latch (${spec || 'all specs'})`);
-      res.json({ success: true, data: { cleared, ...(spec ? {} : { all: true }), remaining: dg.typedDecisionLatchView() } });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** GET /admin/model-roles/decision-registry — the decision-role registry
-   *  (rollout self-governance, 2026-09-27): every purpose with its tier, what it
-   *  decides, the consumer site, what act does, the harness label, bars, caps,
-   *  kill switches and owner lock, JOINED with the live modes view (effective /
-   *  store / admission / readiness) and the rollout automaton's view. Read-only. */
   /** GET /admin/model-roles/auto-pools — dynamic roster phase 1 (2026-10-03): the
    *  stored per-lane pools, the EFFECTIVE pools the planner reads (an empty pool
    *  follows its seats; dropped entries carry the reason) and the model catalog
@@ -459,80 +368,6 @@ class ModelEndpointsController {
       res.json({ success: true, data: { config, effective } });
     } catch (err) {
       next(err);
-    }
-  }
-
-  async decisionRegistry(req: AuthRequest, res: Response, next: NextFunction) {    if (!requireAdmin(req, res)) return;
-    try {
-      // 2026-09-28 (owner: "add jev to api costs"): calls + USD per purpose over the last 24 h ride every row (fail-open: zeros).
-      const [modes, rollout, spend24h] = await Promise.all([decisionModes.getDecisionModeConfig(decisionPrimaryOpts()), decisionRollout.getRolloutView(), decisionSpendByPurpose24h()]);
-      const byPurpose = new Map(modes.purposes.map(p => [p.purpose, p]));
-      const parked = new Set(Object.entries(rollout.state.parked).filter(([, p]) => Date.parse(p.until) > Date.now()).map(([k]) => k));
-      const registry = decisionRegistry.listDecisionRegistry().map(r => {
-        const m = byPurpose.get(r.purpose);
-        return {
-          ...r,
-          effective: m?.effective ?? null, effectiveSource: m?.effectiveSource ?? null, storeMode: m?.storeMode ?? null,
-          readiness: m?.readiness ?? null, admission: m?.admission ?? null, primarySpec: m?.primarySpec ?? null,
-          parked: parked.has(r.purpose),
-          calls24h: spend24h.get(r.purpose)?.calls24h ?? 0,
-          costUsd24h: spend24h.get(r.purpose)?.costUsd24h ?? 0,
-          pricedCalls24h: spend24h.get(r.purpose)?.pricedCalls24h ?? 0,
-        };
-      });
-      res.json({ success: true, data: { registry, rollout, tierRule: decisionRegistry.ROLLOUT_TIER_RULE, modes: { gateDisabled: modes.gateDisabled, admissionDisabled: modes.admissionDisabled } } });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** GET /admin/model-roles/decision-rollout — the automaton's switch + ledger. */
-  async decisionRollout(req: AuthRequest, res: Response, next: NextFunction) {
-    if (!requireAdmin(req, res)) return;
-    try {
-      res.json({ success: true, data: await decisionRollout.getRolloutView() });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** PUT /admin/model-roles/decision-rollout — { enabled } flips SystemSetting
-   *  decision_gate_auto_rollout (idempotent, audited with the admin's identity). */
-  async updateDecisionRollout(req: AuthRequest, res: Response, next: NextFunction) {
-    if (!requireAdmin(req, res)) return;
-    try {
-      const r = await decisionRollout.setRolloutEnabled(req.body?.enabled === true, String(req.user?.email || req.user?.id || 'admin'));
-      res.json({ success: true, data: await decisionRollout.getRolloutView(), changed: r.changed });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** GET /admin/model-roles/decision-backends — the per-purpose PRIMARY +
-   *  CHALLENGER backends (open-weight decision-model plan C/F, 2026-09-26):
-   *  the stored row, every candidate spec (the decision built-ins + every
-   *  enabled registry model, with servability), and per purpose what runs
-   *  (effective primary, challengers, chain order, fleet-effective mode). */
-  async decisionBackends(req: AuthRequest, res: Response, next: NextFunction) {
-    if (!requireAdmin(req, res)) return;
-    try {
-      res.json({ success: true, data: await decisionBackends.getDecisionBackendsConfig() });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /** PUT /admin/model-roles/decision-backends — { purposes?: { <purpose>:
-   *  { primary?, challengers? } }, defaultChallengers? }. Specs are vetted with
-   *  the decision seat's assignability rule; a PRIMARY change on a purpose whose
-   *  fleet-effective mode is act drops it to shadow (plan D — the readiness stamp
-   *  was measured on the old backend). One store row → every box within 30 s. */
-  async updateDecisionBackends(req: AuthRequest, res: Response, next: NextFunction) {
-    if (!requireAdmin(req, res)) return;
-    try {
-      res.json({ success: true, data: await decisionBackends.updateDecisionBackends(req.body ?? {}, req.user?.id) });
-    } catch (error) {
-      next(error);
     }
   }
 }

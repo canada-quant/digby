@@ -657,10 +657,7 @@ async function recordGoalDoneSuspect(
 // goal_transition / todo_transition {from (null on create), to, actorKind,
 // projectId, goalId, todoId?, ageH} — actorKind 'user' (REST / a user-anchored
 // turn), 'machine' (a tool call no user turn anchors) or 'harness' (the
-// dependency propagation / auto-complete / auto-reopen cascades). Kill switch
-// GOAL_TRANSITION_METRICS_DISABLED=1 (read per call). Never throws.
-
-export const goalTransitionMetricsDisabled = (): boolean => process.env.GOAL_TRANSITION_METRICS_DISABLED === '1';
+// dependency propagation / auto-complete / auto-reopen cascades). Never throws.
 
 /** actorKind from the callers' existing discriminator (machineTriggered: no real user turn anchors the write). */
 export const actorKindOf = (machineTriggered: boolean | undefined): GoalActorKind => (machineTriggered === true ? 'machine' : 'user');
@@ -680,7 +677,7 @@ function recordStatusTransition(
   sessionId?: string | null,
 ): void {
   try {
-    if (goalTransitionMetricsDisabled() || !to || from === to) return;
+    if (!to || from === to) return;
     recordLoopMetric({
       kind: entity === 'goal' ? LOOP_METRIC_KINDS.GOAL_TRANSITION : LOOP_METRIC_KINDS.TODO_TRANSITION,
       ...(sessionId ? { sessionId } : {}),

@@ -111,9 +111,6 @@ export const CONTROL_COORD_RECEIPT_TOOLS: readonly string[] = [
   // file hand-off is a claimable artifact ("I sent you the PNG") — the
   // uploadId in ids is what send_chat_message's receipt then cites.
   'stage_upload',
-  // set_decision_gate_mode (rollout self-governance, 2026-09-27): a mode flip is
-  // a claimable fleet-wide action — the {ids:{purpose, mode}} envelope is the receipt.
-  'set_decision_gate_mode',
 ];
 
 /**

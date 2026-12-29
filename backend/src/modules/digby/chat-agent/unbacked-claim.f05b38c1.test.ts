@@ -37,7 +37,6 @@ jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPr
 import {
   receiptTripleCandidates,
   receiptToolMismatches,
-  receiptTripleEnforceDisabled,
   rewriteUnbackedClaims,
 } from './unbacked-claim';
 import { governingClaimVerb, expectedToolsForCitation, claimVerbActClass } from '../platform/claim-verb-classes';
@@ -224,15 +223,5 @@ describe('f05b38c1 — governingClaimVerb (the pure grammar)', () => {
     expect(claimVerbActClass('sent')).toBe('send');
     expect(claimVerbActClass('resolved')).toBe('change');
     expect(claimVerbActClass(undefined)).toBe('change');
-  });
-});
-
-describe('f05b38c1 — the enforcement kill switch', () => {
-  it('RECEIPT_TOOL_TRIPLE_ENFORCE_DISABLED=1 flips the switch (and back)', () => {
-    expect(receiptTripleEnforceDisabled()).toBe(false);
-    process.env.RECEIPT_TOOL_TRIPLE_ENFORCE_DISABLED = '1';
-    expect(receiptTripleEnforceDisabled()).toBe(true);
-    delete process.env.RECEIPT_TOOL_TRIPLE_ENFORCE_DISABLED;
-    expect(receiptTripleEnforceDisabled()).toBe(false);
   });
 });

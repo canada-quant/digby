@@ -46,14 +46,6 @@ export function guestStreamAttachDisabled(): boolean {
   return process.env.GUEST_STREAM_ATTACH_DISABLED === '1';
 }
 
-export function sseEarlyHeartbeatDisabled(): boolean {
-  return process.env.SSE_EARLY_HEARTBEAT_DISABLED === '1';
-}
-
-export function sseDropTelemetryDisabled(): boolean {
-  return process.env.SSE_DROP_TELEMETRY_DISABLED === '1';
-}
-
 export type SseSurface = 'stream' | 'attach' | 'guest';
 export type SseReattachSource = 'local' | 'remote' | 'truncated';
 
@@ -153,7 +145,6 @@ export function recordSseViewerDrop(args: {
   guest: boolean;
 }): boolean {
   try {
-    if (sseDropTelemetryDisabled()) return false;
     if (!allowStreamMetric(`drop:${args.surface}:${args.sessionKey ?? 'none'}`)) return false;
     const elapsedMs = clampMs(args.elapsedMs);
     recordLoopMetric({
@@ -186,7 +177,6 @@ export function recordSseReattach(args: {
   guest: boolean;
 }): boolean {
   try {
-    if (sseDropTelemetryDisabled()) return false;
     if (!allowStreamMetric(`reattach:${args.surface}:${args.sessionKey ?? 'none'}`)) return false;
     recordLoopMetric({
       kind: LOOP_METRIC_KINDS.SSE_REATTACH,
@@ -214,6 +204,5 @@ export const STREAM_BEACON_EVENTS: ReadonlySet<string> = new Set(['stream_drop',
  * null when unknown — then only the key and the budget apply).
  */
 export function allowStreamBeacon(event: string, key: string | undefined, client?: string | null, now: number = Date.now()): boolean {
-  if (sseDropTelemetryDisabled()) return false;
   return allowStreamMetric(`beacon:${event}:${key ?? 'none'}`, now, 'beacon', client ?? null);
 }

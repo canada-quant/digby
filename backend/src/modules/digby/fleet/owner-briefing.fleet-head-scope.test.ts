@@ -42,8 +42,6 @@ jest.mock('../platform/supervisor-state.service', () => ({ __esModule: true, get
 const AUDIT_LINE = 'Live-chat audit (last 24 h): 106 human turns · Quick lane 2';
 const mockAuditLine: jest.Mock = jest.fn(async () => AUDIT_LINE);
 jest.mock('../platform/live-chat-audit', () => ({ __esModule: true, liveChatAuditBriefingLine: (...a: any[]) => mockAuditLine(...a) }));
-const ROLLOUT_LINE = 'Decision gate (auto-rollout ON): 2 purposes moved to act';
-jest.mock('../platform/decision-gate-rollout', () => ({ __esModule: true, rolloutBriefingLine: jest.fn(async () => ROLLOUT_LINE) }));
 
 import { generateOwnerBriefing, FLEET_HEAD_AUDIT_FRESH_MS, scrubMachineArtifacts, scrubIdHusks } from './owner-briefing.service';
 
@@ -66,9 +64,9 @@ describe('fleet-wide briefing head lines are fleet-scope only (audit 2026-10-06 
     expect(mockAuditLine).not.toHaveBeenCalled();
   });
 
-  it('the FLEET briefing carries both, and asks for the audit row with the 6 h freshness window', async () => {
+  it('the FLEET briefing carries the live-chat audit line, and asks for the audit row with the 6 h freshness window', async () => {
     expect(await generateOwnerBriefing({ chatId: 'fleet-sup', userId: 'u-admin', noteContent: NOTE })).toBe(true);
-    expect(posted().startsWith(`${ROLLOUT_LINE}\n${AUDIT_LINE}\n\n`)).toBe(true);
+    expect(posted().startsWith(`${AUDIT_LINE}\n\n`)).toBe(true);
     expect(mockAuditLine).toHaveBeenCalledWith('u-admin', expect.any(Date), FLEET_HEAD_AUDIT_FRESH_MS);
     expect(FLEET_HEAD_AUDIT_FRESH_MS).toBe(6 * 60 * 60_000);
   });
@@ -79,11 +77,10 @@ describe('fleet-wide briefing head lines are fleet-scope only (audit 2026-10-06 
     expect(posted()).not.toContain('Live-chat audit');
   });
 
-  it('BRIEFING_FLEET_HEAD_SCOPE_DISABLED=1: every scope carries both lines and the audit module keeps its own window (previous behaviour)', async () => {
+  it('BRIEFING_FLEET_HEAD_SCOPE_DISABLED=1: every scope carries the audit line and the audit module keeps its own window (previous behaviour)', async () => {
     process.env.BRIEFING_FLEET_HEAD_SCOPE_DISABLED = '1';
     expect(await generateOwnerBriefing({ chatId: 'proj-sup-1', userId: 'u-admin', noteContent: NOTE })).toBe(true);
     expect(posted()).toContain(AUDIT_LINE);
-    expect(posted()).toContain(ROLLOUT_LINE);
     expect(mockAuditLine).toHaveBeenCalledWith('u-admin');
   });
 });

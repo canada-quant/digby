@@ -10,8 +10,6 @@
 
 import { utilityChat } from '../../../utils/utility-llm';
 import logger from '../../../utils/logger';
-import { decide, decisionMode, decisionThreshold, recordDecisionOutcome, stashDecision } from '../platform/decision-gate';
-import type { DecideResult, DecisionStash } from '../platform/decision-gate';
 
 export interface IMessageChatLite {
   chatId?: number;
@@ -24,15 +22,6 @@ export interface SendDraft {
   displayName: string; // human label for the confirm UI
   text: string; // message body to send
   resolved: boolean; // whether `to` is a usable send target
-  /**
-   * E5 (2026-09-25): the imessage_send decision this draft DEFERS — present
-   * only when the gate answered and the draft surfaces a confirm card. The
-   * outcome row is then written from the card's Send / Cancel
-   * (send-draft-outcome.ts), never from the utility classifier's verdict, so
-   * the purpose's positive class is the user's real intent. Absent ⇒ the
-   * classification-time row was already recorded.
-   */
-  decision?: DecisionStash;
 }
 
 function norm(s: string): string {
@@ -107,50 +96,6 @@ export async function classifySendDraft(
   history: { role: 'user' | 'assistant'; content: string }[],
   chats: IMessageChatLite[],
 ): Promise<SendDraft | null> {
-  // Decision gate (2026-09-24, purpose 'imessage_send'): one cheap typed
-  // judgment BEFORE the ~8 s utility reasoning call. shadow = ask, then run
-  // the utility call as before and record what it concluded next to the
-  // gate's answer; act = when the gate is confidently NOT-a-send, skip the
-  // utility call. The gate can only remove work: any error here falls
-  // through to the pre-gate path, and decide() itself never throws.
-  let gate: DecideResult | null = null;
-  // SHADOW runs the gate CONCURRENTLY with the utility call (no latency added
-  // to the answer path); only ACT awaits it first, because a confident
-  // not-a-send skips the utility call entirely.
-  let gatePending: Promise<DecideResult | null> | null = null;
-  try {
-    const mode = decisionMode('imessage_send');
-    if (mode !== 'off') {
-      const ask = decide(
-        { latest_user_message: latestUserMessage.slice(0, 2000), assistant_answer_head: assistantAnswer.slice(0, 1200) },
-        {
-          send: {
-            type: 'noul',
-            instructions: 'The LATEST user message is asking Digby to send / deliver / fire off a message to someone right now (not merely drafting, editing, or discussing a message).',
-            criteria: { true: 'the user clearly wants a message sent now', false: 'the user is drafting, refining, discussing, or the message is unrelated to sending' },
-          },
-        },
-        { purpose: 'imessage_send', timeoutMs: 1500 },
-      );
-      if (mode === 'act') {
-        gate = await ask;
-        const send = gate?.answers.send;
-        // + 1e-9 guards the floating-point edge (1 − 0.85 = 0.15000000000000002).
-        const notSendCutoff = 1 - decisionThreshold('imessage_send', 0.85) + 1e-9;
-        // E2 (2026-09-25): the RESULT's mode gates acting (an uncalibrated backend answers as 'shadow').
-        if (gate?.mode === 'act' && send && send.type === 'noul' && send.noul <= notSendCutoff) {
-          recordDecisionOutcome(gate, 'imessage_send', { question: 'send', actual: null, acted: true });
-          logger.debug(`classifySendDraft: decision gate confidently NOT a send (noul ${send.noul.toFixed(3)}) — skipping the utility classification`);
-          return null;
-        }
-      } else {
-        gatePending = ask;
-      }
-    }
-  } catch (e: any) {
-    logger.debug(`classifySendDraft: decision gate failed open: ${e?.message || e}`);
-  }
-
   let recipient = '';
   let text = '';
   let wantsSend = false;
@@ -197,20 +142,8 @@ export async function classifySendDraft(
     text = String(parsed.message || '').trim();
   } catch (e: any) {
     logger.warn(`classifySendDraft: could not classify send intent: ${e?.message || e}`);
-    recordDecisionOutcome(gate ?? await gatePending?.catch(() => null) ?? null, 'imessage_send', { question: 'send', actual: wantsSend, acted: false, note: 'utility classification failed' });
     return null;
   }
-  const decision = gate ?? await gatePending?.catch(() => null) ?? null;
-  // E5: a draft that SURFACES a confirm card defers its label to the card's
-  // Send / Cancel (the user's real intent — the utility verdict was recorded
-  // as `actual` before, so the positive class was never measurable). A
-  // non-surfacing verdict still closes the decision here. Fail-safe: any
-  // stash problem falls back to the classification-time row.
-  let deferred: DecisionStash | null = null;
-  if (decision && wantsSend && !!text) {
-    try { deferred = stashDecision(decision, 'imessage_send'); } catch { deferred = null; }
-  }
-  if (!deferred) recordDecisionOutcome(decision, 'imessage_send', { question: 'send', actual: wantsSend, acted: false });
 
   if (!wantsSend || !text) return null;
 
@@ -228,7 +161,7 @@ export async function classifySendDraft(
       }
     }
   }
-  return { to, displayName: displayName || recipient || 'someone', text, resolved: !!to, ...(deferred ? { decision: deferred } : {}) };
+  return { to, displayName: displayName || recipient || 'someone', text, resolved: !!to };
 }
 
 /**

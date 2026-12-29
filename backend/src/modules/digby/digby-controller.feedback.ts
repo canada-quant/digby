@@ -68,15 +68,6 @@ export class CrossModelFeedbackHandlers {
           modelSet: modelSet ?? null,
         },
       });
-      // Compute policy (cp/labels 2026-09-26, design §4 D2 "thumbs+reason"): a
-      // thumbs on an answer that carries a compute_policy decision labels it
-      // (+ revision_material when the pill read 'updated'). Off the response
-      // path — fire-and-forget, never a throw.
-      if (linkedMessageId && (type === 'thumbs_up' || type === 'thumbs_down')) {
-        void import('./chat-agent/compute-policy-label-hooks')
-          .then((m) => m.labelThumbsForMessage({ messageId: linkedMessageId, chatId, type, reason: reason ?? null, sessionId: chatId }))
-          .catch(() => {});
-      }
 
       // Also create a user_feature_requests entry so in-chat feedback appears
       // in the user's Feedback tab (Account → Feedback). Only for authenticated

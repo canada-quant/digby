@@ -172,18 +172,6 @@ function setGhostDesignationForTests(spec: string | null): void {
 // N4 (2026-09-25): the checker-site router's gate call + outcome recorder at
 // the boundaries — decide() is a controllable promise (the zero-latency
 // contract: shadow never awaits it), the recorder captures the finalize facts.
-const mockDecide: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/decision-gate'),
-  decide: (...a: any[]) => mockDecide(...a),
-}));
-const mockRecordCheckerOutcome: jest.Mock = jest.fn();
-jest.mock('./checker-route-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('./checker-route-gate'),
-  recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
-}));
 jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
@@ -6455,112 +6443,6 @@ describe('deploy retire nudge (WI-G, 2026-09-25 — finish long supervisor wakes
   });
 });
 
-describe('N4 checker-site router wiring (purpose checker_route — shadow never waits, labelled at finalize)', () => {
-  const deferred = () => {
-    let resolve!: (v: any) => void;
-    const promise = new Promise<any>(r => { resolve = r; });
-    return { promise, resolve };
-  };
-  const shadowResult = () => ({
-    id: 'dec-n4', backend: 'TypeSafe Jev', ms: 5, mode: 'shadow', calibrated: true,
-    answers: { depth: { type: 'choice', choice: 'ordinary', confidence: 0.6, probabilities: { ordinary: 0.6 } }, needs_live_web: { type: 'noul', noul: 0.2 } },
-  });
-  beforeEach(() => {
-    mockDecide.mockReset();
-    mockRecordCheckerOutcome.mockReset();
-    (runChatWorker as jest.Mock).mockClear();
-    (runCodingAgent as jest.Mock).mockClear();
-    process.env.DECISION_GATE_MODE_CHECKER_ROUTE = 'shadow';
-    // roster 2026-10-06 B-2: these tests pin the human-turn ASK — retired by default since 2026-10-06; the kill switch restores it.
-    process.env.DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED = '1';
-  });
-  afterEach(() => { delete process.env.DECISION_GATE_MODE_CHECKER_ROUTE; delete process.env.DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED; });
-
-  it('roster 2026-10-06 B-2 (default): a human Level 2 turn makes NO checker_route ask — the regex places the checker exactly as OFF, one decision_ask_retired row records the skip', async () => {
-    delete process.env.DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED;
-    mockRecordLoopMetric.mockClear();
-    mockDecide.mockResolvedValue(shadowResult());
-    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-retired', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
-    const events: Array<{ type: string; data: any }> = [];
-    subscribeRun(key!, e => events.push(e));
-    await waitFor(() => events.some(e => e.type === 'complete'));
-    await waitFor(() => !isRunActive('chat:chat-n4-retired'));
-    expect(mockDecide.mock.calls.filter((c: any[]) => c[2]?.purpose === 'checker_route')).toHaveLength(0);
-    expect(runChatWorker as jest.Mock).toHaveBeenCalled(); // the Double Checker still runs
-    expect(mockRecordCheckerOutcome).not.toHaveBeenCalled();
-    const retired = mockRecordLoopMetric.mock.calls.map((c: any[]) => c[0]).filter((r: any) => r?.kind === 'decision_ask_retired');
-    expect(retired).toEqual([expect.objectContaining({ meta: expect.objectContaining({ purpose: 'checker_route', site: 'checker', segment: 'user' }) })]);
-  });
-
-  it('a human Level 2 turn fires decide(checker_route) beside the regex and NEVER awaits it: the checker spawns at effort max and the run completes while the gate is still pending; the recorder fires once with the turn\'s real facts when the decision settles', async () => {
-    const d = deferred();
-    mockDecide.mockReturnValue(d.promise);
-    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-shadow', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
-    const events: Array<{ type: string; data: any }> = [];
-    subscribeRun(key!, e => events.push(e));
-    await waitFor(() => events.some(e => e.type === 'complete'));
-    await waitFor(() => !isRunActive('chat:chat-n4-shadow'));
-    // The gate was asked exactly once, for THIS purpose, and is still pending.
-    expect(mockDecide).toHaveBeenCalledTimes(1);
-    expect(mockDecide.mock.calls[0][2]).toMatchObject({ purpose: 'checker_route', sessionId: expect.any(String) });
-    expect(Object.keys(mockDecide.mock.calls[0][1]).sort()).toEqual(['depth', 'needs_live_web']);
-    // The Double Checker started regardless (the regex decided), at 'max'.
-    expect(runChatWorker as jest.Mock).toHaveBeenCalled();
-    const checkerArgs = (runChatWorker as jest.Mock).mock.calls[0][0];
-    if (String(checkerArgs.model).startsWith('deepseek') && !String(checkerArgs.model).includes(':')) {
-      expect(checkerArgs.providerExtra).toMatchObject({ reasoning_effort: 'max' });
-    }
-    // Nothing recorded while the decision is unsettled…
-    expect(mockRecordCheckerOutcome).not.toHaveBeenCalled();
-    // …then the settled decision is labelled ONCE from the finalize facts.
-    d.resolve(shadowResult());
-    await waitFor(() => mockRecordCheckerOutcome.mock.calls.length > 0);
-    expect(mockRecordCheckerOutcome).toHaveBeenCalledTimes(1);
-    const [r, facts, opts] = mockRecordCheckerOutcome.mock.calls[0];
-    expect(r).toMatchObject({ id: 'dec-n4', mode: 'shadow' });
-    expect(facts).toMatchObject({ leadToolCalls: 0, webToolCalls: 0, finalChars: 500, checkerMerged: false });
-    expect(typeof facts.regexSimple).toBe('boolean');
-    expect(opts).toMatchObject({ acted: false, failed: false });
-  });
-
-  it('never fires for Level 1 / Level 3 / a machine turn, nor when the purpose is off or the site kill switch is set', async () => {
-    mockDecide.mockResolvedValue(shadowResult());
-    await startDetachedChatRun({ ...BASE, mode: 'single_thinking', userId: 'u1', chatId: 'chat-n4-l1', sessionId: null });
-    await waitFor(() => !isRunActive('chat:chat-n4-l1'));
-    await startDetachedChatRun({ ...BASE, mode: 'deep_research', userId: 'u1', chatId: 'chat-n4-l3', sessionId: null });
-    await waitFor(() => !isRunActive('chat:chat-n4-l3'));
-    await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-wake', sessionId: null, machineWake: true, messageOrigin: 'schedule' });
-    await waitFor(() => !isRunActive('chat:chat-n4-wake'));
-    expect(mockDecide).not.toHaveBeenCalled();
-    delete process.env.DECISION_GATE_MODE_CHECKER_ROUTE; // NODE_ENV=test default → off
-    await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-off', sessionId: null });
-    await waitFor(() => !isRunActive('chat:chat-n4-off'));
-    expect(mockDecide).not.toHaveBeenCalled();
-    process.env.DECISION_GATE_MODE_CHECKER_ROUTE = 'shadow';
-    process.env.DECISION_GATE_CHECKER_ROUTE_DISABLED = '1';
-    try {
-      await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-kill', sessionId: null });
-      await waitFor(() => !isRunActive('chat:chat-n4-kill'));
-      expect(mockDecide).not.toHaveBeenCalled();
-    } finally { delete process.env.DECISION_GATE_CHECKER_ROUTE_DISABLED; }
-    expect(mockRecordCheckerOutcome).not.toHaveBeenCalled();
-  });
-
-  it('an empty orchestrator finalize labels the decision failed (actual unknown), still acted:false', async () => {
-    mockDecide.mockResolvedValue(shadowResult());
-    (runCodingAgent as jest.Mock).mockResolvedValue({ finalText: '' });
-    try {
-      await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-empty', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
-      await waitFor(() => !isRunActive('chat:chat-n4-empty'));
-      await waitFor(() => mockRecordCheckerOutcome.mock.calls.length > 0);
-      expect(mockRecordCheckerOutcome).toHaveBeenCalledTimes(1);
-      expect(mockRecordCheckerOutcome.mock.calls[0][2]).toMatchObject({ acted: false, failed: true });
-    } finally {
-      (runCodingAgent as jest.Mock).mockImplementation(async () => ({ finalText: 'A'.repeat(500) }));
-    }
-  });
-});
-
 describe('guest (anonymous) runs — title + liveness marker (owner report 2026-09-26)', () => {
   // "guest mode, chat title generation didn't work": the up-front title chain
   // was gated on userId && chatId, so a guest's sidebar row kept the raw first
@@ -7579,39 +7461,14 @@ describe('struck-note repeat (tickets 4c7aebf7 + 9a976d83)', () => {
     expect(repeatRows()).toHaveLength(0);
   });
 
-  it('kill switches: STRUCK_NOTE_REPEAT_DISABLED=1 + PRIOR_NOTE_STRUCK_BLOCK_DISABLED=1 restore today (no read, the repeat delivers as written); each switch alone kills only its half', async () => {
+  it('kill switch: STRUCK_NOTE_REPEAT_DISABLED=1 disables repeat reject-back while keeping the [PRIOR NOTE STRUCK] block', async () => {
     process.env.STRUCK_NOTE_REPEAT_DISABLED = '1';
-    process.env.PRIOR_NOTE_STRUCK_BLOCK_DISABLED = '1';
-    (runCodingAgent as jest.Mock).mockResolvedValueOnce({ finalText: NOTE_1720, parts: [], receipts: [] });
-    await runWake('chat-repeat-off');
-    expect(priorReads()).toHaveLength(0);
-    expect(orchestratorCalls()).toHaveLength(1);
-    expect(String(orchestratorCalls()[0].doctrineOverride)).not.toContain(PRIOR_BLOCK);
-    expect(assistantWrites()[0].content).toBe(NOTE_1720);
-    expect(repeatRows()).toHaveLength(0);
-
-    // the repeat half off, the block half on: the block rides, the repeat delivers unmodified
-    delete process.env.PRIOR_NOTE_STRUCK_BLOCK_DISABLED;
-    (runCodingAgent as jest.Mock).mockClear();
-    mockPrisma.crossModelMessage.create.mockClear();
     (runCodingAgent as jest.Mock).mockResolvedValueOnce({ finalText: NOTE_1720, parts: [], receipts: [] });
     await runWake('chat-repeat-off-2');
     expect(orchestratorCalls()).toHaveLength(1);
     expect(String(orchestratorCalls()[0].doctrineOverride)).toContain(PRIOR_BLOCK);
     expect(assistantWrites()[0].content).toBe(NOTE_1720);
-
-    // the block half off, the repeat half on: no block, the repeat is still sent back once
-    process.env.PRIOR_NOTE_STRUCK_BLOCK_DISABLED = '1';
-    delete process.env.STRUCK_NOTE_REPEAT_DISABLED;
-    (runCodingAgent as jest.Mock).mockClear();
-    mockPrisma.crossModelMessage.create.mockClear();
-    (runCodingAgent as jest.Mock)
-      .mockResolvedValueOnce({ finalText: NOTE_1720, parts: [], receipts: [] })
-      .mockResolvedValueOnce({ finalText: NEW_NOTE, parts: [], receipts: [] });
-    await runWake('chat-repeat-off-3');
-    expect(orchestratorCalls()).toHaveLength(2);
-    expect(String(orchestratorCalls()[0].doctrineOverride)).not.toContain(PRIOR_BLOCK);
-    expect(assistantWrites()[0].content).toBe(NEW_NOTE);
+    expect(repeatRows()).toHaveLength(0);
   });
 
   it('fails open: a prior-note read error changes nothing (one call, the note as written)', async () => {

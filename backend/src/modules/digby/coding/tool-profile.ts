@@ -23,8 +23,7 @@ export const TOOL_FAMILY_MESSAGES: ReadonlySet<string> = new Set(['send_chat_mes
 /**
  * WRITE counters (2026-10-04, coding option D prerequisite): did this run CHANGE anything? Orthogonal to the
  * families above (a send_chat_message is a message AND a platform write). A schedule / hook firing that wrote
- * nothing is the no-op the A4 effort step-down could not see (machine-firing-effort.ts: "run_tool_profile carries
- * no mutation count") and the label a firing-size predictor learns from. run_command stays its own counter — it
+ * nothing is the no-op label a firing-size predictor learns from. run_command stays its own counter — it
  * runs reads and writes alike. A worker's edits ride its delegate part (count `delegate`), never these.
  */
 export const TOOL_WRITE_CODE: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'apply_patch', 'lsp_rename', 'ast_rewrite']);

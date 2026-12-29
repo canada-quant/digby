@@ -46,7 +46,7 @@ jest.mock('../../../middleware/error-handler', () => ({
 import { fileFeedbackTicket } from './feedback.service';
 import {
   findIncidentTwin, scoreIncidentTwin, evidenceAnchors, evidenceIds, INCIDENT_TWIN_WINDOW_MS,
-  incidentTwinBurstExemption, incidentTwinStrictDisabled, seriesMarker, INCIDENT_TWIN_BURST_WINDOW_MS,
+  incidentTwinBurstExemption, seriesMarker, INCIDENT_TWIN_BURST_WINDOW_MS,
 } from './incident-twin';
 import { TWIN_FIXTURES as F } from './incident-twin.test-fixtures';
 
@@ -232,14 +232,6 @@ describe('INCIDENT-TWIN-STRICT — shingle overlap alone is not a twin', () => {
       expect(scoreIncidentTwin(F[a], F[b], { strict: true }).twin).toBe(false);
     }
   });
-
-  it('kill switch INCIDENT_TWIN_STRICT_DISABLED=1 restores the shingle-alone leg', () => {
-    expect(incidentTwinStrictDisabled({ INCIDENT_TWIN_STRICT_DISABLED: '1' } as any)).toBe(true);
-    expect(incidentTwinStrictDisabled({} as any)).toBe(false);
-    process.env.INCIDENT_TWIN_STRICT_DISABLED = '1';
-    expect(scoreIncidentTwin(ASK_SCHEDULE, ASK_BOARD).twin).toBe(true);
-    expect(findIncidentTwin([{ id: 'sched-ticket-1', createdAt: new Date(NOW - 60_000), ...ASK_SCHEDULE, context: { sessionId: CHAT } }], ASK_BOARD, NOW)?.candidate.id).toBe('sched-ticket-1');
-  });
 });
 
 describe('INCIDENT-TWIN-STRICT — one run\'s burst of findings is never twinned', () => {
@@ -284,12 +276,6 @@ describe('INCIDENT-TWIN-STRICT — one run\'s burst of findings is never twinned
     expect(incidentTwinBurstExemption(c, fSame, NOW)).toBeNull();
     expect(findIncidentTwin([c], fSame, NOW)?.candidate.id).toBe('sched-ticket-1');
   });
-
-  it('kill switch INCIDENT_TWIN_STRICT_DISABLED=1 drops the burst exemption', () => {
-    process.env.INCIDENT_TWIN_STRICT_DISABLED = '1';
-    const cand = lead(NOW - 30_000, { runId: 'chat-run-1' });
-    expect(findIncidentTwin([cand], { ...F['9b944f30'], context: { runId: 'chat-run-1' } }, NOW)?.candidate.id).toBe(cand.id);
-  });
 });
 
 describe('fileFeedbackTicket — a distinct ask sharing boilerplate files its OWN ticket (INCIDENT-TWIN-STRICT)', () => {
@@ -310,13 +296,5 @@ describe('fileFeedbackTicket — a distinct ask sharing boilerplate files its OW
     expect(created.status).toBeUndefined();
     expect(created.context.duplicateOf).toBeUndefined();
     expect(mockRecordLoopMetric).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'feedback_incident_twin' }));
-  });
-
-  it('kill switch INCIDENT_TWIN_STRICT_DISABLED=1: the pre-fix link (the prod over-link shape)', async () => {
-    process.env.INCIDENT_TWIN_STRICT_DISABLED = '1';
-    prime();
-    const r: any = await fileFeedbackTicket(filing);
-    expect(r.deduped).toBe(true);
-    expect(r.duplicateOf).toBe('sched-ticket-1');
   });
 });

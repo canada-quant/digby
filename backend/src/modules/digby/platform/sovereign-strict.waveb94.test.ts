@@ -354,18 +354,13 @@ describe('Wave B94 — zero external vendor egress across coding, helper, servin
     });
   });
 
-  it('blocks built-in image, video, and decision-gate external vendor legs with zero HTTP calls', async () => {
+  it('blocks built-in image and video external vendor legs with zero HTTP calls', async () => {
     process.env[SOVEREIGN_STRICT_ENV] = '1';
     const { generateImage } = await import('../image-generate');
     const { generateVideo } = await import('../video-generate');
-    const { probeDecisionSpec } = await import('./decision-gate');
 
     await expect(generateImage({ prompt: 'a minimalist mountain sunrise landscape' })).rejects.toThrow(/SOVEREIGN_STRICT_MODE=1|not configured/i);
     await expect(generateVideo({ prompt: 'a slow pan across snowy pine trees at dawn' })).rejects.toThrow(/SOVEREIGN_STRICT_MODE=1|not configured/i);
-    const jevProbe = await probeDecisionSpec('jev');
-    expect(jevProbe.ok).toBe(false);
-    const dsProbe = await probeDecisionSpec('deepseek-flash');
-    expect(dsProbe.ok).toBe(false);
 
     expect(mockAxiosPost).not.toHaveBeenCalled();
     expect(mockAxiosGet).not.toHaveBeenCalled();

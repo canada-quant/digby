@@ -46,7 +46,6 @@ import {
   backupRoleOf,
   clampTelemetryArgs,
   classifyWorkerLag,
-  DECISION_DOWN_STALE_MS,
   failedMarkerSuperseded,
   fleetTelemetry,
   readBackupPicture,
@@ -1013,103 +1012,6 @@ describe("view collab (owner 2026-09-19: which lanes work alone and offline)", (
     const out: any = await fleetTelemetry({ view: 'collab' }, { userId: 'owner', now: NOW });
     expect(out.lanes).toEqual([]);
     expect(out.reading).toContain('no run_tool_profile rows in the window yet');
-  });
-});
-
-/** audit budgets-cost-6 (2026-09-26): the 'boxes' view's decisionGate tile — latched (401/403) decision backends in the
- *  window, recovered or still active, and the all-legs-failed count — the read the [INFRA ALERT — decision backend down]
- *  playbook and verify step cite. */
-describe('view boxes — decisionGate tile (budgets-cost-6)', () => {
-  const t = (s: number) => new Date(NOW.getTime() - s * 1000);
-  it('groups the backend-down rows per (spec, status): an open episode reads active with downSec to now, a recovered one carries recoveredAt; all_legs_failed counted; foreign rows ignored', async () => {
-    mockPrisma.loopMetric.findMany.mockImplementation(async ({ where }: any) => {
-      if (where?.kind === 'decision_gate_backend_down') {
-        return [
-          { createdAt: t(60), meta: { event: 'relatched', spec: 'jev', backend: 'TypeSafe Jev', status: 403, purpose: 'wake_triage', relatches: 2, since: t(240).toISOString() } },
-          { createdAt: t(150), meta: { event: 'latched', spec: 'jev', backend: 'TypeSafe Jev', status: 403, purpose: 'sweep_triage', relatches: 0, since: t(240).toISOString() } },
-          { createdAt: t(300), meta: { event: 'recovered', spec: 'deepseek-flash', backend: 'DeepSeek logprob readout', status: 401, purpose: 'auto_route', downMs: 100_000, since: t(400).toISOString() } },
-          { createdAt: t(400), meta: { event: 'latched', spec: 'deepseek-flash', backend: 'DeepSeek logprob readout', status: 401, purpose: 'auto_route', since: t(400).toISOString() } },
-          { createdAt: t(500), meta: { event: 'all_legs_failed', purpose: 'drain_triage', streak: 1 } },
-          { createdAt: t(520), meta: { host: 'box-a', diskPct: 10 } },
-        ];
-      }
-      return HEALTH_ROWS;
-    });
-    const out: any = await fleetTelemetry({ view: 'boxes' }, { userId: 'owner', now: NOW });
-    expect(out.ok).toBe(true);
-    expect(out.boxes).toHaveLength(3);
-    expect(out.decisionGate.active).toEqual(['jev']);
-    expect(out.decisionGate.allLegsFailed).toBe(1);
-    expect(out.decisionGate.backends).toHaveLength(2);
-    expect(out.decisionGate.backends[0]).toMatchObject({ spec: 'jev', backend: 'TypeSafe Jev', status: 403, active: true, relatches: 2, recoveredAt: null, since: t(240).toISOString(), lastAt: t(60).toISOString(), downSec: 240 });
-    expect(out.decisionGate.backends[1]).toMatchObject({ spec: 'deepseek-flash', status: 401, active: false, recoveredAt: t(300).toISOString(), since: t(400).toISOString(), downSec: 100 });
-    expect(out.decisionGate.note).toBeUndefined();
-  });
-
-  it('says so when nothing was latched and every ask kept a leg', async () => {
-    mockPrisma.loopMetric.findMany.mockResolvedValue(HEALTH_ROWS);
-    const out: any = await fleetTelemetry({ view: 'boxes' }, { userId: 'owner', now: NOW });
-    expect(out.decisionGate).toMatchObject({ backends: [], active: [], allLegsFailed: 0 });
-    expect(out.decisionGate.note).toContain('no decision backend was latched');
-  });
-
-  /** Ticket e7b9521b (2026-10-12): only the process that latched a backend can write its 'recovered' row
-   *  (platform/decision-gate.ts noteBackendAuthRecovered early-returns when the running process holds no latch),
-   *  so when the latch-holder dies latched (a DRAINING worker replaced mid-outage, still on the revoked key) the
-   *  episode stays open in the rows forever and the tile read active for the whole 24 h row window while the live
-   *  fleet was healthy. The fix: an open episode whose newest latched/relatched row is older than
-   *  DECISION_DOWN_STALE_MS reads stale (inactive) — a live outage cannot cross that horizon because every elapsed
-   *  latch cooldown (authLatchMs, clamped 10 s..10 min) that sees an ask writes a fresh latched/relatched row. */
-  it('reads an open episode STALE (inactive) once its newest latch row is older than DECISION_DOWN_STALE_MS — the latch-holder died latched and can never write the recovered row (e7b9521b)', async () => {
-    // The incident's exact shape: a relatch, then NOTHING for past the horizon — the drain worker that held the
-    // latch was replaced and no recovered row exists. The fixture is built FROM the exported constant so the
-    // horizon is pinned, not merely bracketed: lastAt sits exactly 1 s past DECISION_DOWN_STALE_MS.
-    const pastHorizonS = Math.round(DECISION_DOWN_STALE_MS / 1000) + 1;
-    const relatchAgeS = pastHorizonS + 310;
-    const latchedAgeS = pastHorizonS + 400;
-    mockPrisma.loopMetric.findMany.mockImplementation(async ({ where }: any) => {
-      if (where?.kind === 'decision_gate_backend_down') {
-        return [
-          { createdAt: t(relatchAgeS), meta: { event: 'relatched', spec: 'jev', backend: 'TypeSafe Jev', status: 401, purpose: 'sweep_triage', relatches: 84, since: t(latchedAgeS) } },
-          { createdAt: t(latchedAgeS), meta: { event: 'latched', spec: 'jev', backend: 'TypeSafe Jev', status: 401, purpose: 'wake_triage', relatches: 0, since: t(latchedAgeS) } },
-        ];
-      }
-      return HEALTH_ROWS;
-    });
-    const out: any = await fleetTelemetry({ view: 'boxes' }, { userId: 'owner', now: NOW });
-    expect(out.decisionGate.active).toEqual([]); // the tile the playbook checks is empty
-    expect(out.decisionGate.backends).toHaveLength(1);
-    expect(out.decisionGate.backends[0]).toMatchObject({ spec: 'jev', status: 401, active: false, stale: true, recoveredAt: null, relatches: 84 });
-    expect(out.decisionGate.backends[0].downSec).toBe(90); // frozen at the newest row (relatch 310 s after the first latch), not climbing to now
-    expect(out.decisionGate.note).toContain('stale');
-    expect(out.decisionGate.note).toContain('jev');
-    expect(out.decisionGate.note).toContain('died latched');
-  });
-
-  it('keeps an episode ACTIVE while its newest latch row is inside DECISION_DOWN_STALE_MS — a live outage keeps writing rows, and a recovered row still closes it at once', async () => {
-    // The active fixture is built from the same constant: lastAt sits exactly 1 s INSIDE the horizon (and the
-    // episode began past it — since is older — which must NOT matter; only the newest row's age does).
-    const insideHorizonS = Math.round(DECISION_DOWN_STALE_MS / 1000) - 1;
-    mockPrisma.loopMetric.findMany.mockImplementation(async ({ where }: any) => {
-      if (where?.kind === 'decision_gate_backend_down') {
-        return [
-          // fresh relatch — inside the horizon by 1 s, still latched
-          { createdAt: t(insideHorizonS), meta: { event: 'relatched', spec: 'jev', backend: 'TypeSafe Jev', status: 403, purpose: 'auto_route', relatches: 12, since: t(insideHorizonS + 600) } },
-          { createdAt: t(insideHorizonS + 600), meta: { event: 'latched', spec: 'jev', backend: 'TypeSafe Jev', status: 403, purpose: 'auto_route', relatches: 0, since: t(insideHorizonS + 600) } },
-          // an episode whose newest latch row is past the horizon but which RECOVERED — recoveredAt still wins, stale:false
-          { createdAt: t(Math.round(DECISION_DOWN_STALE_MS / 1000) + 100), meta: { event: 'latched', spec: 'deepseek-flash', backend: 'DeepSeek logprob readout', status: 401, purpose: 'drain_triage', relatches: 0, since: t(Math.round(DECISION_DOWN_STALE_MS / 1000) + 200) } },
-          { createdAt: t(Math.round(DECISION_DOWN_STALE_MS / 1000) + 50), meta: { event: 'recovered', spec: 'deepseek-flash', backend: 'DeepSeek logprob readout', status: 401, purpose: 'drain_triage', downMs: 150_000, since: t(Math.round(DECISION_DOWN_STALE_MS / 1000) + 200) } },
-        ];
-      }
-      return HEALTH_ROWS;
-    });
-    const out: any = await fleetTelemetry({ view: 'boxes' }, { userId: 'owner', now: NOW });
-    expect(out.decisionGate.active).toEqual(['jev']); // fresh row: still the live outage it is
-    const jev = out.decisionGate.backends.find((b: any) => b.spec === 'jev');
-    expect(jev).toMatchObject({ active: true, stale: false, recoveredAt: null, relatches: 12 });
-    expect(jev.downSec).toBe(insideHorizonS + 600); // since → now while active
-    const ds = out.decisionGate.backends.find((b: any) => b.spec === 'deepseek-flash');
-    expect(ds).toMatchObject({ active: false, stale: false, recoveredAt: t(Math.round(DECISION_DOWN_STALE_MS / 1000) + 50).toISOString(), relatches: 0 });
   });
 });
 

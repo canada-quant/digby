@@ -205,9 +205,8 @@ describe('getAdminApiCosts — real-spend contract (ticket e553c81b)', () => {
     // and meta.triggerKind — all FOUR stamped kinds bucket separately
     // (user/machine/schedule/hook); an unexpected kind defaults to user.
     expect(d.totalSpendUsd).toBe(18);
-    // 2026-09-28: the decision gate's own bucket rides both splits (0 here — no profile 'decision' rows seeded).
-    expect(d.surfaceSpend).toEqual({ coding: 15, chat: 3, chatResearch: 0.5, decision: 0 });
-    expect(d.triggerSpend).toEqual({ user: 12.75, machine: 1.5, schedule: 3, hook: 0.75, decision: 0 });
+    expect(d.surfaceSpend).toEqual({ coding: 15, chat: 3, chatResearch: 0.5 });
+    expect(d.triggerSpend).toEqual({ user: 12.75, machine: 1.5, schedule: 3, hook: 0.75 });
 
     // Per-model rows carry RECORDED tokens (never call counts), a list-price
     // estimate, and the custom-endpoint flag — sorted by estimate desc.
@@ -272,11 +271,9 @@ describe('getAdminApiCosts — real-spend contract (ticket e553c81b)', () => {
     expect(d.totalSpendUsd).toBe(0);
     expect(d.models).toEqual([]);
     expect(d.perUser).toEqual([]);
-    expect(d.surfaceSpend).toEqual({ coding: 0, chat: 0, chatResearch: 0, decision: 0 });
-    expect(d.triggerSpend).toEqual({ user: 0, machine: 0, schedule: 0, hook: 0, decision: 0 });
-    // 2026-09-28: the decision-gate block is always present (empty here), with the Jev list price it prices at.
-    expect(d.decisionGate).toMatchObject({ windowDays: 30, totals: { calls: 0, pricedCalls: 0, memoHits: 0, inputTokens: 0, usd: 0 }, byBackend: [], byPurpose: [], replaced: [] });
-    expect(d.decisionGate.pricing.typesafe).toMatchObject({ usdPerMTokIn: 0.042, usdPerMTokOut: 0, source: 'list' });
+    expect(d.surfaceSpend).toEqual({ coding: 0, chat: 0, chatResearch: 0 });
+    expect(d.triggerSpend).toEqual({ user: 0, machine: 0, schedule: 0, hook: 0 });
+    expect(d).not.toHaveProperty('decisionGate');
     expect(d.totalMessages).toBe(0);
     expect(d.dailyTrend).toEqual([]);
   });

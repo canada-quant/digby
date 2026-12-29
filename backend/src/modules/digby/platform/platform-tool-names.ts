@@ -102,10 +102,6 @@ export const PLATFORM_READ_TOOLS = [
   // a LIVE seat probe (real call shape, ROLE_TEST_TIMEOUT_MS per leg), ADMIN at
   // execution like get_model_roles; read-only (nothing is re-seated).
   'test_model_role',
-  // decision-gate self-knowledge (rollout self-governance, 2026-09-27 —
-  // platform/fleet-ops-tools.ts): the registry + modes + readiness + the
-  // rollout automaton's ledger + recent auto-demotes. Read-only, never gated.
-  'get_decision_gate_status',
   // self-service reads (T5, 2026-09-24 — platform/self-service-tools.ts)
   'memory_rebuild_status', 'list_chat_uploads', 'read_chat_upload',
   // the delegation ledger's reads (build 2026-10-11 DL-1 — platform/delegation-task-tools.ts): one task / the
@@ -283,11 +279,6 @@ export const PLATFORM_MUTATING_TOOLS = [
   // Owner ruling oq_d45410a4 (d53eed71): card-free only on an EXPLICIT 'manual' grant —
   // Agent-mode-Auto never enables it (autonomy EXECUTIVE_GRANT_ONLY_TOOLS).
   'create_chat_webhook',
-  // set_decision_gate_mode (rollout self-governance, 2026-09-27): the admin PUT's
-  // twin for the Fleet Supervisor seat (admin owner + supervisor chat or a
-  // user-present turn) — the SAME admission (caps, READY stamp, primary pin);
-  // a widening act flip outside tier 1 files an owner question instead. Audited.
-  'set_decision_gate_mode',
   // self-service mutations (T5): memory jobs need a live user turn; share_project /
   // add_project_member / remove_project_member are CONSEQUENTIAL + NEVER-AUTONOMOUS;
   // delete_document / delete_chat_upload are ASK-ONLY.
@@ -324,3 +315,33 @@ export const PLATFORM_ASK_ONLY_TOOLS = ['delete_chat', 'delete_project',
   'delete_document', 'delete_chat_upload'] as const;
 
 export const PLATFORM_TOOL_NAMES: string[] = [...PLATFORM_READ_TOOLS, ...PLATFORM_MUTATING_TOOLS];
+
+const PLATFORM_MUTATING_SET: ReadonlySet<string> = new Set(PLATFORM_MUTATING_TOOLS);
+
+/** Mutating platform tools that are housekeeping rather than substantive lane actions. */
+export const WAKE_HOUSEKEEPING_TOOLS: ReadonlySet<string> = new Set([
+  'update_supervisor_state', 'archive_chat', 'rename_chat',
+  'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'add_knowledge_file',
+  'create_canvas', 'update_canvas', 'patch_canvas', 'observe_resource', 'ack_digest_item', 'unack_digest_item',
+  'consolidate_memory', 'rebuild_memory', 'stage_upload', 'set_preferences',
+]);
+
+/** True when a tool is a mutating platform action (excluding housekeeping). Pure. */
+export function isRealActionTool(name: string): boolean {
+  return PLATFORM_MUTATING_SET.has(name) && !WAKE_HOUSEKEEPING_TOOLS.has(name);
+}
+
+/** Real action tool calls in a transcript's parts (excluding housekeeping and self-sends). Pure. */
+export function realActionToolNames(parts: unknown, sessionId?: string): string[] {
+  if (!Array.isArray(parts)) return [];
+  const out: string[] = [];
+  for (const p of parts as Array<{ type?: unknown; name?: unknown; args?: unknown } | null>) {
+    if (p?.type !== 'tool_call' || typeof p.name !== 'string' || !isRealActionTool(p.name)) continue;
+    if (p.name === 'send_chat_message' && sessionId) {
+      const target = p.args && typeof p.args === 'object' ? String((p.args as { chatId?: unknown }).chatId ?? '') : '';
+      if (target && target === sessionId) continue;
+    }
+    out.push(p.name);
+  }
+  return out;
+}

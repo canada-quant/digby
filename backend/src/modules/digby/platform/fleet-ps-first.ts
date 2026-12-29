@@ -115,14 +115,6 @@ export const PS_ESCALATION_METRIC_KIND = LOOP_METRIC_KINDS.FLEET_PS_ESCALATION;
 export function fleetAlarmPsFirstDisabled(): boolean {
   return process.env.HOOK_FLEET_ALARM_PS_FIRST_DISABLED === '1';
 }
-/** Fleet ledger diff: drop PS-covered lanes from the PROGRESS sections (supervisor-wake-ledger). */
-export function fleetDiffPsCoveredDisabled(): boolean {
-  return process.env.FLEET_DIFF_PS_COVERED_EXCLUDE_DISABLED === '1';
-}
-/** Fleet [BOARD]: one top-goal pace line per project (board-digest.service). */
-export function fleetBoardGoalPaceDisabled(): boolean {
-  return process.env.FLEET_BOARD_GOAL_PACE_DISABLED === '1';
-}
 
 export function isPsFirstEventType(eventType: unknown): boolean {
   return (PS_FIRST_EVENT_TYPES as readonly string[]).includes(String(eventType ?? ''));

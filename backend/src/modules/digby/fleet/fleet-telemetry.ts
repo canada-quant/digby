@@ -76,19 +76,6 @@ export const DEPLOY_RUNS_PER_PAGE = 6;
  *  the zombies in `staleRuns`. Unknown/unparseable `createdAt` stays in-flight
  *  (fail-closed). */
 export const DEPLOY_WAVE_STALE_RUN_MS = 24 * 60 * 60 * 1000;
-/** view 'boxes' decisionGate tile (ticket e7b9521b): an episode with no latched/relatched row newer than this reads
- *  stale (inactive) instead of active — only the process that latched a backend can write its 'recovered' row
- *  (platform/decision-gate.ts noteBackendAuthRecovered early-returns on `if (!latch)`), so when that process dies
- *  latched (a worker container replaced mid-outage, e.g. a DRAINING worker serving its last runs on a revoked key)
- *  NO recovered row is ever written and the tile would otherwise stay active until the row window slides past the
- *  episode. A genuinely-continuing outage cannot cross this horizon silently: while the latch holds, every ask
- *  skips the leg and, once the cooldown (DECISION_GATE_AUTH_LATCH_MS, default 90 s, clamped 10 s..10 min) elapses,
- *  ONE ask probes — a probe that fails 401/403 again writes a fresh 'relatched' row (a live outage writes a row at
- *  least every ~10 min, and a still-active worker keeps relatching); a probe that fails for a NON-auth reason
- *  (timeout, 5xx) RELEASES the latch with no row (releaseBackendAuthProbe) — the gate goes fail-open, the episode
- *  is genuinely over, and reading it stale later is correct. 2 h = 12× the max cooldown with zero decision traffic
- *  (a probe needs an ask), which trades a bounded worst-case false-inactive against the 24 h stuck-active it fixes. */
-export const DECISION_DOWN_STALE_MS = 2 * 60 * 60 * 1000;
 
 export interface TelemetryArgs {
   view: TelemetryView;
@@ -625,84 +612,6 @@ export function shaEvidence(
   };
 }
 
-// ── decision backends (audit budgets-cost-6, 2026-09-26) ──────────────────────
-// The 'boxes' view's decisionGate tile: every backend the gate latched in the
-// window (decision_gate_backend_down rows written by platform/decision-gate.ts),
-// whether it recovered, and the all-legs-failed count — the read an [INFRA
-// ALERT — decision backend down] wake's playbook and verify step cite.
-
-export interface DecisionBackendDownView {
-  spec: string | null;
-  backend: string | null;
-  status: number | null;
-  /** ISO time of the first latch of the episode (the row's meta.since when present). */
-  since: string;
-  /** ISO time of the newest latched / relatched row. */
-  lastAt: string;
-  relatches: number;
-  /** ISO time of the 'recovered' row that closed the episode, or null while it is still latched. */
-  recoveredAt: string | null;
-  /** true while the episode is live: a latched/relatched row inside DECISION_DOWN_STALE_MS and no later 'recovered' row. */
-  active: boolean;
-  /** true when the episode reads inactive ONLY because its newest row aged past DECISION_DOWN_STALE_MS with no
-   *  'recovered' row — the latch-holder died latched (ticket e7b9521b: only the process that latched can write
-   *  'recovered'), so recovery was never recorded. Never true together with active. */
-  stale: boolean;
-  /** How long the episode lasted (or has lasted so far) in seconds. */
-  downSec: number;
-}
-
-export function shapeDecisionBackendDown(rows: Array<{ meta: any; createdAt: Date | string }>, now: Date): { backends: DecisionBackendDownView[]; active: string[]; allLegsFailed: number; note?: string } {
-  const byKey = new Map<string, { spec: string | null; backend: string | null; status: number | null; since: number; lastAt: number; relatches: number; recoveredAt: number | null }>();
-  let allLegsFailed = 0;
-  for (const r of rows) {
-    const m = r?.meta;
-    if (!m || typeof m !== 'object' || typeof m.event !== 'string') continue;
-    const at = r.createdAt instanceof Date ? r.createdAt.getTime() : Date.parse(String(r.createdAt));
-    if (!Number.isFinite(at)) continue;
-    if (m.event === 'all_legs_failed') { allLegsFailed += 1; continue; }
-    if (m.event !== 'latched' && m.event !== 'relatched' && m.event !== 'recovered') continue;
-    const spec = typeof m.spec === 'string' ? m.spec : null;
-    const backend = typeof m.backend === 'string' ? m.backend : null;
-    const status = typeof m.status === 'number' ? m.status : null;
-    const key = `${spec ?? backend ?? 'unknown'}::${status ?? 'auth'}`;
-    const sinceMs = typeof m.since === 'string' && Number.isFinite(Date.parse(m.since)) ? Date.parse(m.since) : at;
-    const cur = byKey.get(key) ?? { spec, backend, status, since: sinceMs, lastAt: 0, relatches: 0, recoveredAt: null };
-    cur.since = Math.min(cur.since, sinceMs);
-    if (m.event === 'recovered') cur.recoveredAt = Math.max(cur.recoveredAt ?? 0, at);
-    else {
-      cur.lastAt = Math.max(cur.lastAt, at);
-      cur.relatches = Math.max(cur.relatches, typeof m.relatches === 'number' ? m.relatches : 0);
-    }
-    byKey.set(key, cur);
-  }
-  const backends: DecisionBackendDownView[] = [...byKey.values()]
-    .map((e) => {
-      const open = e.lastAt > 0 && (e.recoveredAt === null || e.recoveredAt < e.lastAt);
-      // Ticket e7b9521b: an open episode with NO row newer than DECISION_DOWN_STALE_MS reads stale (inactive) —
-      // only the process that latched a backend can write its 'recovered' row (noteBackendAuthRecovered early-returns
-      // when the running process holds no latch), so a latch-holder that dies latched leaves the episode open in the
-      // rows forever. A live outage keeps writing rows (each elapsed cooldown that sees an ask writes a fresh
-      // latched/relatched row), so staleness here means the recorder is gone, not that the backend is still down.
-      const stale = open && now.getTime() - e.lastAt > DECISION_DOWN_STALE_MS;
-      const active = open && !stale;
-      const end = active ? now.getTime() : (e.recoveredAt ?? e.lastAt);
-      return {
-        spec: e.spec, backend: e.backend, status: e.status,
-        since: new Date(e.since).toISOString(), lastAt: new Date(e.lastAt || e.since).toISOString(), relatches: e.relatches,
-        recoveredAt: e.recoveredAt !== null ? new Date(e.recoveredAt).toISOString() : null,
-        active, stale, downSec: Math.max(0, Math.round((end - e.since) / 1000)),
-      };
-    })
-    .sort((a, b) => Number(b.active) - Number(a.active) || b.lastAt.localeCompare(a.lastAt));
-  const active = backends.filter((b) => b.active).map((b) => b.spec ?? b.backend ?? 'unknown');
-  const staleBackends = backends.filter((b) => b.stale);
-  return {
-    backends, active, allLegsFailed,
-    ...(staleBackends.length ? { note: `${staleBackends.map((b) => b.spec ?? b.backend ?? 'unknown').join(', ')}: newest latch row is older than ${Math.round(DECISION_DOWN_STALE_MS / 60000)} min with no 'recovered' row — the process that latched it likely died latched (ticket e7b9521b); the episode reads stale, not active. Verify with the Model roles Test button if this backend matters.` } : backends.length || allLegsFailed ? {} : { note: 'no decision backend was latched (401/403) and no ask lost every leg in the window' }),
-  };
-}
-
 // ── deploy ────────────────────────────────────────────────────────────────────
 
 export interface DeployRunView { id: number; sha: string; status: string; conclusion: string | null; title: string; createdAt: string; updatedAt: string; url: string; /** workflow file basename — repo-scoped reads (51ff7e93) name which workflow ran */ workflow?: string }
@@ -1130,14 +1039,8 @@ export async function fleetTelemetry(rawArgs: any, deps: TelemetryDeps): Promise
     // caller's connected account so the view can say "in flight: run N" instead
     // of presenting a transient sha as the box's state. One invariant holds
     // throughout: an UNREAD wave is never reported as "no wave" (wave.read).
-    const [{ rows, shaHistory }, downRows, wave] = await Promise.all([
+    const [{ rows, shaHistory }, wave] = await Promise.all([
       latestBoxHealthRowsWithHistory(now, { perProcess: true }),
-      prisma.loopMetric.findMany({
-        where: { kind: LOOP_METRIC_KINDS.DECISION_GATE_BACKEND_DOWN, createdAt: { gte: since } },
-        orderBy: { createdAt: 'desc' },
-        take: 500,
-        select: { meta: true, createdAt: true },
-      }).catch(() => []) as Promise<Array<{ meta: any; createdAt: Date }>>,
       readDeployWaveStamp(deps, now),
     ]);
     const shaped = annotateBoxSha(shapeBoxes(rows, now), shaHistory, wave);
@@ -1148,7 +1051,6 @@ export async function fleetTelemetry(rawArgs: any, deps: TelemetryDeps): Promise
       deployWave: wave,
       shaEvidence: evidence,
       ...(wave.inFlight === true ? { inFlight: true } : {}),
-      decisionGate: shapeDecisionBackendDown(downRows, now),
       note: rows.length
         ? (wave.inFlight === true ? `${evidence.reason}.` : undefined)
         : 'no box_health rows in the last 24 h — every reporter is silent or the infra watch is disabled (INFRA_WATCH_DISABLED=1)',

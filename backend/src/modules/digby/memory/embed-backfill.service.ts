@@ -31,7 +31,6 @@ import { embedTexts, embedTextsForSpec, authoritativeEmbedTargetSpec, embeddings
 import { describeEmbedFailure, embedFailureRetryable, embedFailureRateLimited, type EmbedAbort } from './embed-failure';
 
 export const SOURCE = 'memory-embed-backfill';
-export const MEMORY_EMBED_BACKFILL_DISABLED_ENV = 'MEMORY_EMBED_BACKFILL_DISABLED';
 
 export const BACKFILL_BATCH_SIZE_DEFAULT = 50;
 /** Phase 3: embed up to 10 rows per HTTP request (10× fewer calls), with
@@ -53,10 +52,6 @@ export const BACKFILL_MAX_AGE_DAYS_DEFAULT = 120;
 export const BACKFILL_MIN_AGE_MINUTES_DEFAULT = 10;
 /** A provider-REJECTED row waits this long before its next backfill attempt. */
 export const BACKFILL_REJECT_COOLDOWN_MS_DEFAULT = 60 * 60 * 1000;
-
-export function backfillDisabled(envSource: NodeJS.ProcessEnv = process.env): boolean {
-  return envSource[MEMORY_EMBED_BACKFILL_DISABLED_ENV] === '1';
-}
 
 export function backfillBatchSize(envSource: NodeJS.ProcessEnv = process.env): number {
   const n = parseInt(envSource.MEMORY_EMBED_BACKFILL_BATCH_SIZE || '', 10);
@@ -118,7 +113,6 @@ export function __resetBackfillCooldownForTests(): void {
  *  tests (production default BACKFILL_TICK_DEADLINE_MS). */
 export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadlineMs?: number }): Promise<string> {
   const now = opts?.now ?? new Date();
-  if (backfillDisabled()) return 'disabled (MEMORY_EMBED_BACKFILL_DISABLED=1)';
   // Self-host gate (2026-10-26): with no embeddings backend on this instance
   // (no embeddings seat override, no DASHSCOPE_API_KEY) every row fails and
   // the tick burns its full budget producing only error-log noise every 15
@@ -329,7 +323,7 @@ export async function runSecondaryEmbedBackfillOnce(opts?: {
   maxChunks?: number;
   maxFacts?: number;
 }): Promise<{ chunksEmbedded: number; factsEmbedded: number }> {
-  if (backfillDisabled() || !(await embeddingsBackendConfigured())) {
+  if (!(await embeddingsBackendConfigured())) {
     return { chunksEmbedded: 0, factsEmbedded: 0 };
   }
   const maxChunks = Math.max(1, Math.min(100, Math.floor(opts?.maxChunks ?? 30)));

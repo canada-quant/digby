@@ -34,7 +34,6 @@ import {
   registerMemoryCachePublisher,
 } from './memory-cache-sync';
 import { buildPgKeywordRegex, ensureGraphConcurrentIndexes } from './knowledge-graph.service';
-import { classifyMemoryWriteSignals } from './neural-memory-gate';
 import {
   durableHalfvecHnswSql,
   isDurableHalfvecEligible,
@@ -116,25 +115,8 @@ describe('word-boundary KG purge & concurrent GIN indexes', () => {
   });
 });
 
-describe('multilingual neural write gate & procedural candidate builder', () => {
-  it('classifies rejection and standing workflow rule signals via injected decision gate', async () => {
-    const out = await classifyMemoryWriteSignals(
-      { userMessage: '今後は必ず箇条書きで答えてください' },
-      {
-        decide: async () => ({
-          answers: {
-            explicit_memory_rejection: { type: 'noul', noul: 0.05 },
-            standing_workflow_rule: { type: 'noul', noul: 0.94 },
-          },
-        }),
-      },
-    );
-    expect(out).toMatchObject({
-      explicitRejection: false,
-      standingWorkflowRule: true,
-      source: 'decision_gate',
-    });
-
+describe('procedural candidate builder', () => {
+  it('builds a deterministic procedural learning candidate from a multilingual rule message', () => {
     const cand = buildProceduralCandidateFromMessage('今後は必ず箇条書きで答えてください');
     expect(cand).not.toBeNull();
     expect(cand?.key).toMatch(/^rule_[0-9a-f]{10}$/);

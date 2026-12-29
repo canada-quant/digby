@@ -96,15 +96,14 @@ beforeEach(() => {
 });
 
 describe('POST /admin/model-roles/test — the REAL request shape', () => {
-  it('the supervisor seat on an OpenAI-like custom model sends 128 of the 195 tools (pinned core kept) AND the max-effort invariant, and says so', async () => {
+  it('the supervisor seat on an OpenAI-like custom model sends 128 of the 195 tools (pinned core kept) AND max effort policy, and says so', async () => {
     mockPost.mockResolvedValueOnce(okStream());
     const r = await testModelRole('supervisor', SPEC);
     expect(r.ok).toBe(true);
     expect(r.detail).toContain('128 tool(s) (trimmed from 195');
-    // OWNER 2026-11-09: this seat ALWAYS asks for the highest supported effort — the probe
-    // must report what the run sends (max), never the bare seat default ('omitted').
+    // Explicit effort policy (Wave 2): supervisor seats ALWAYS probe at 'max'.
     expect(r.detail).toContain('reasoning_effort=max');
-    expect(r.detail).toContain('supervisor max-reasoning invariant');
+    expect(r.detail).toContain('effort policy (max, supervisor): reasoning_effort="max"');
     const [url, body] = mockPost.mock.calls[0];
     expect(url).toBe(REG.url);
     expect(body.tools).toHaveLength(128);
@@ -115,14 +114,15 @@ describe('POST /admin/model-roles/test — the REAL request shape', () => {
     expect(body.stream).toBe(true);
   });
 
-  // NEGATIVE CONTROL: an ordinary chat seat keeps today's shape exactly.
-  it('the ordinary chat_orchestrator seat is NOT forced to max — unchanged by the supervisor invariant', async () => {
+  // INTERACTIVE TIER: chat_orchestrator probes at 'high', NOT 'max', matching live interactive runs.
+  it('the chat_orchestrator seat probes at interactive tier (reasoning_effort=high), not max', async () => {
     mockPost.mockResolvedValueOnce(okStream());
     const r = await testModelRole('chat_orchestrator', SPEC);
     expect(r.ok).toBe(true);
-    expect(r.detail).not.toContain('supervisor max-reasoning invariant');
+    expect(r.detail).toContain('reasoning_effort=high');
+    expect(r.detail).toContain('effort policy (interactive): reasoning_effort="high"');
     const [, body] = mockPost.mock.calls[0];
-    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body.reasoning_effort).toBe('high');
   });
 
   it('explains a tools-too-long 400 as TOOL LIMIT with the fix (max tools / Detect capabilities), key-scrubbed', async () => {

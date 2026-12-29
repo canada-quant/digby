@@ -23,7 +23,6 @@ jest.mock('../../../utils/logger', () => ({
 }));
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: jest.fn(async () => null), set: jest.fn(async () => 'OK'), del: jest.fn(async () => 1) } }));
-jest.mock('./decision-gate', () => ({ __esModule: true, decide: jest.fn(async () => null), decisionMode: jest.fn(() => 'off'), decisionOptionThreshold: (_p: string, _o: string, f: number) => f, stashDecision: () => null, recordDecisionOutcome: jest.fn() }));
 jest.mock('./supervisor-state.service', () => ({ __esModule: true, getSupervisorState: jest.fn(async () => ({ directives: [], archived: [], dispatches: [], projects: [], notes: '', refutations: [] })) }));
 
 import {
@@ -67,7 +66,7 @@ describe('SAA-1.3 inline-and-spill — Phase 1: the widen, and the property that
     // …and it is TRUTHFUL, not a mode flag: the same mode over nothing to spill
     // (or over a segment with no read call to follow) did NOT apply anything.
     expect(planInlineSpill({ surface: 'chat_messages', segments: [] }, { INLINE_SPILL_INJECTION_DISABLED: 'apply' }).applied).toBe(false);
-    expect(planInlineSpill({ surface: 'decision_gate', segments: [{ id: 's', elidedChars: 10, readCall: '' }] }, { INLINE_SPILL_INJECTION_DISABLED: 'apply' }).applied).toBe(false);
+    expect(planInlineSpill({ surface: 'supervisor_wake', segments: [{ id: 's', elidedChars: 10, readCall: '' }] }, { INLINE_SPILL_INJECTION_DISABLED: 'apply' }).applied).toBe(false);
   });
 
   // THE PROPERTY THAT MOVED. Phase 0 got byte-identity from the type; Phase 1 has to
@@ -119,7 +118,7 @@ describe('SAA-1.3 inline-and-spill — Phase 1: the widen, and the property that
 
   it('the kill switch yields an OFF plan with no segments and no metric row', () => {
     for (const on of ['1', 'true', 'ON', ' True ']) {
-      const plan = planInlineSpill({ surface: 'drain_triage', segments: [seg('r1', 700)] }, { INLINE_SPILL_INJECTION_DISABLED: on });
+      const plan = planInlineSpill({ surface: 'supervisor_wake', segments: [seg('r1', 700)] }, { INLINE_SPILL_INJECTION_DISABLED: on });
       expect(plan.mode).toBe('off');
       expect(plan.segments).toEqual([]);
       expect(inlineSpillMetricMeta(plan)).toBeNull();
@@ -129,7 +128,7 @@ describe('SAA-1.3 inline-and-spill — Phase 1: the widen, and the property that
     // so an operator typo can never silently disable the measurement.
     for (const off of ['', '0', 'false', 'no', undefined]) {
       expect(inlineSpillInjectionDisabled({ INLINE_SPILL_INJECTION_DISABLED: off as any })).toBe(false);
-      expect(planInlineSpill({ surface: 'drain_triage', segments: [seg('r1', 700)] }, { INLINE_SPILL_INJECTION_DISABLED: off as any }).mode).toBe('observe');
+      expect(planInlineSpill({ surface: 'supervisor_wake', segments: [seg('r1', 700)] }, { INLINE_SPILL_INJECTION_DISABLED: off as any }).mode).toBe('observe');
     }
   });
 
@@ -143,18 +142,18 @@ describe('SAA-1.3 inline-and-spill — Phase 1: the widen, and the property that
   // (`!plan.segments.length`) returned null and wrote NO row — for the exact class
   // the feature exists to expose. These two cases fail on that old code.
   it('WHOLE-row drops alone must still write a row (the blindly-dropped class)', () => {
-    const plan = planInlineSpill({ surface: 'drain_triage', segments: [], droppedRows: 37 }, {});
+    const plan = planInlineSpill({ surface: 'supervisor_wake', segments: [], droppedRows: 37 }, {});
     expect(plan.mode).toBe('observe');
     expect(plan.segments).toEqual([]);
     expect(plan.droppedRows).toBe(37);
     expect(plan.wouldInject).toBe(37);
     const meta: any = inlineSpillMetricMeta(plan, { chatId: 'c1' });
     expect(meta).not.toBeNull();
-    expect(meta).toMatchObject({ surface: 'drain_triage', droppedRows: 37, clipped: 0, wouldInject: 37 });
+    expect(meta).toMatchObject({ surface: 'supervisor_wake', droppedRows: 37, clipped: 0, wouldInject: 37 });
   });
 
   it('clipped and dropped are counted as separate classes, not folded together', () => {
-    const plan = planInlineSpill({ surface: 'drain_triage', segments: [seg('r1', 500), seg('r2', 300)], droppedRows: 10 }, {});
+    const plan = planInlineSpill({ surface: 'supervisor_wake', segments: [seg('r1', 500), seg('r2', 300)], droppedRows: 10 }, {});
     const meta: any = inlineSpillMetricMeta(plan);
     expect(meta).toMatchObject({ clipped: 2, droppedRows: 10, wouldInject: 12, elidedChars: 800 });
     // A clipped object is one the model PARTIALLY saw; a dropped one it never saw.
@@ -163,7 +162,7 @@ describe('SAA-1.3 inline-and-spill — Phase 1: the widen, and the property that
   });
 
   it('genuinely nothing lost still writes nothing (droppedRows 0 + no segments)', () => {
-    expect(inlineSpillMetricMeta(planInlineSpill({ surface: 'drain_triage', segments: [], droppedRows: 0 }, {}))).toBeNull();
+    expect(inlineSpillMetricMeta(planInlineSpill({ surface: 'supervisor_wake', segments: [], droppedRows: 0 }, {}))).toBeNull();
   });
 
   it('the metric meta carries counts and ids only — never the prose it measured', () => {
@@ -345,101 +344,5 @@ describe('SAA-1.4 chain-of-recall — Phase 1: the widen, and the property that 
     expect(src).toMatch(/return redactReadEnvelope\(ctx,\s*name,\s*chatId,\s*recallEnvelope\)/);
     // …and it must actually be produced by the field renderer.
     expect(src).toMatch(/recallEnvelope\s*=\s*chainMod\.withRecallChainField\(envelope,\s*chain\)/);
-  });
-});
-
-/**
- * THE GATE ITSELF, in test form. The leaf cases above prove the pure modules
- * behave; these prove the WIRED surface is untouched — i.e. criterion (c) of
- * the Phase 0 exit gate ("an EMPTY diff of the assembled prompt") held at the
- * function that actually builds the injected state, not at a helper beside it.
- */
-describe('SAA-1.3 Phase 0 exit gate — the assembled drain state is byte-identical', () => {
-  const rows = Array.from({ length: 6 }, (_, i) => ({
-    id: `row-${i}`,
-    content: `${'x'.repeat(1200)} message ${i}`,
-    createdAt: new Date('2026-11-02T10:00:00Z'),
-  }));
-  const origins = rows.map((_, i) => ({ sourceChatId: `chat-${i}` }));
-  const snapshot = { target: 'fleet supervisor chat', openDirectives: 2, pendingUserRows: 1 };
-  const flags = { has_user_rows: true };
-
-  it('the state WITH observation deeply equals the state WITHOUT it, and the observation is non-empty', () => {
-    const { buildDrainTriageState } = require('./drain-triage');
-    const now = new Date('2026-11-02T12:00:00Z').getTime();
-
-    const plain = buildDrainTriageState({ snapshot, flags, rows, origins, now });
-    const observation: any = { segments: [], droppedRows: 0, rows: 0 };
-    const observed = buildDrainTriageState({ snapshot, flags, rows, origins, now, observe: observation });
-
-    // THE PROMISE: identical assembled state, so the prompt the gate sees cannot
-    // differ. JSON (not toEqual) because byte-identity is the actual claim.
-    expect(JSON.stringify(observed)).toBe(JSON.stringify(plain));
-    // …and the observation really did see the loss, so the case cannot pass
-    // vacuously by observing nothing.
-    expect(observation.rows).toBe(rows.length);
-    expect(observation.segments.length).toBeGreaterThan(0);
-    expect(observation.segments[0]).toMatchObject({ id: 'row-0' });
-    expect(observation.segments[0].elidedChars).toBeGreaterThan(0);
-    // The observation never leaks INTO the state under any key.
-    expect(Object.keys(plain)).not.toContain('segments');
-    expect(JSON.stringify(plain)).not.toContain('elidedChars');
-  });
-
-  it('the kill switch changes nothing about the state either — it only stops the observation', () => {
-    const { buildDrainTriageState } = require('./drain-triage');
-    const now = new Date('2026-11-02T12:00:00Z').getTime();
-    const plain = buildDrainTriageState({ snapshot, flags, rows, origins, now });
-    const prev = process.env.INLINE_SPILL_INJECTION_DISABLED;
-    process.env.INLINE_SPILL_INJECTION_DISABLED = '1';
-    try {
-      const observation: any = { segments: [], droppedRows: 0, rows: 0 };
-      const killed = buildDrainTriageState({ snapshot, flags, rows, origins, now, observe: observation });
-      expect(JSON.stringify(killed)).toBe(JSON.stringify(plain));
-      // Off is off: the plan is empty, so no metric row would be written.
-      const plan = planInlineSpill({ surface: 'drain_triage', segments: observation.segments });
-      expect(plan.mode).toBe('off');
-      expect(plan.segments).toEqual([]);
-    } finally {
-      if (prev === undefined) delete process.env.INLINE_SPILL_INJECTION_DISABLED;
-      else process.env.INLINE_SPILL_INJECTION_DISABLED = prev;
-    }
-  });
-
-  // THE COLLECTOR, not just the leaf. The case above uses 6 rows, which can never
-  // deplete a 4000-char budget (perRow = 4000/6 = 666, 6 x 666 = 3996) — so it
-  // proves byte-identity but is structurally INCAPABLE of exercising `budget <= 0`.
-  // The whole-row-drop class was therefore asserted only against the pure plan,
-  // never against the builder that actually fills the observation. This drives the
-  // real builder past the budget and pins BOTH halves of the promise: the drop is
-  // seen, and the assembled state is still byte-identical WITH drops present.
-  it('whole-row drops past the budget are seen by the builder AND still leave the state byte-identical', () => {
-    const { buildDrainTriageState } = require('./drain-triage');
-    const now = new Date('2026-11-02T12:00:00Z').getTime();
-    // 21 rows x ~1210 chars: perRow floors at the 200-char minimum (4000/21 = 190),
-    // so the first 20 consume the whole 4000-char budget and row 21 is skipped whole.
-    const manyRows = Array.from({ length: 21 }, (_, i) => ({
-      id: `drow-${i}`,
-      content: `${'x'.repeat(1200)} body ${i}`,
-      createdAt: new Date('2026-11-02T10:00:00Z'),
-    }));
-    const manyOrigins = manyRows.map((_, i) => ({ sourceChatId: `chat-${i}` }));
-
-    const plain = buildDrainTriageState({ snapshot, flags, rows: manyRows, origins: manyOrigins, now });
-    const observation: any = { segments: [], droppedRows: 0, rows: 0 };
-    const observed = buildDrainTriageState({ snapshot, flags, rows: manyRows, origins: manyOrigins, now, observe: observation });
-
-    // (1) The collector SAW the silently-dropped rows — the class the pre-fix
-    // emptiness test (`!plan.segments.length`) could not emit at all.
-    expect(observation.droppedRows).toBeGreaterThan(0);
-    expect(observation.rows).toBe(21);
-    // (2) …and the gate state is STILL byte-identical with drops present.
-    expect(JSON.stringify(observed)).toBe(JSON.stringify(plain));
-    // (3) The row the fix exists for is now emittable end-to-end from the builder.
-    const plan = planInlineSpill({ surface: 'drain_triage', segments: observation.segments, droppedRows: observation.droppedRows });
-    const meta: any = inlineSpillMetricMeta(plan, { chatId: 'c1' });
-    expect(meta).not.toBeNull();
-    expect(meta.droppedRows).toBe(observation.droppedRows);
-    expect(meta.surface).toBe('drain_triage');
   });
 });

@@ -9,23 +9,12 @@ import { type ChatRerun } from './chat-rerun'; // CHAT-2 regenerate / edit-and-r
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import { type ContinuationRun } from './turn-continuation';
 import { type DeployResumeBrief } from './deploy-resume-brief';
-import { type TurnPlan } from '../platform/turn-plan';
-// WI-C (2026-09-25): type-only — the outcome label itself is a dynamic import at finalize.
-import { type DecisionStash } from '../platform/decision-gate';
-import { type NextRung } from './compute-policy-wiring';
+import { type NextRung } from './depth-wiring';
 
 export interface ChatAgentRunArgs {
   /** Ghost mode (owner 2026-10-22): per-send ghost opt-in — the GUEST toggle
    *  (guests have no chat row). For a chat with a row the stored flag wins. */
   ghost?: boolean,
-  /**
-   * Decision-outcome label (WI-C, 2026-09-25): the shadow decision-gate stash
-   * (wake_triage for a hook wake, delta_material for a delta-gate firing,
-   * drain_triage for a drained agent-message batch — N6, 2026-09-25) this
-   * machine run's finalize labels from what the run did — set ONLY by
-   * fireScheduleTarget and drainChatQueue; never by the interactive path.
-   */
-  decision?: DecisionStash | null;
   /** null for anonymous users — prisma writes + memory are guarded on presence. */
   userId: string | null;
   /** null for anonymous users (and as a fallback when chat auto-create failed). */
@@ -324,10 +313,4 @@ export interface ChatAgentRunArgs {
    * (done / failed / waiting_user) or arms the next round under the cap.
    */
   continuation?: ContinuationRun;
-  /**
-   * Roster 2026-10-06 A-3 (platform/lane-depth.ts routeResearchLane): the turn plan the CONTROLLER already asked for
-   * this send (a research-routing canary / act sender) — the run reuses it instead of asking turn_plan twice. Set only
-   * on human, non-escalation sends; absent / null ⇒ the run asks as before.
-   */
-  turnPlanPrefetched?: TurnPlan | null;
 }

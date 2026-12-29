@@ -13,10 +13,8 @@ import logger from '../../utils/logger';
 import prisma from '../../config/database';
 import { chatReadAccessGranted } from './chat-agent/chat-gate';
 import { isGhostChatRow } from './chat-agent/ghost-runtime';
-// Compute policy (2026-09-26, branch cp/harness): DIG DEEPER (escalationOf →
-// the next rung on a persisted assistant message), the DepthBudget refusal of
-// the next rung, the early SSE header flush switch and the UX beacon endpoint.
-import { uxBeaconDisabled } from './chat-agent/compute-policy-wiring';
+// Depth UX wiring: UX beacon kill switch.
+import { uxBeaconDisabled } from './chat-agent/depth-wiring';
 import { GUEST_SESSION_ID_RE, SESSION_COOKIE } from './digby-controller.shared';
 import { externalProviderEnvKey } from './platform/sovereign-strict';
 

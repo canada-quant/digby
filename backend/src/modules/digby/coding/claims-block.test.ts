@@ -520,8 +520,8 @@ describe('verifyClaimsBlock', () => {
     const stopped = receipt('stop_run', true, { runId: 'run-99' }, 'aaaacccc-dddd-4eee-8fff-000011112222');
     expect(verifyClaimsBlock([claim('state_update', 'run-99')], [stopped]).verified).toHaveLength(1);
     expect(verifyClaimsBlock([claim('state_update', 'aaaacccc')], [stopped]).verified).toHaveLength(1);
-    const gate = receipt('set_decision_gate_mode', true, { purpose: 'wake_triage', mode: 'act' });
-    expect(verifyClaimsBlock([claim('state_update', 'wake_triage')], [gate]).verified).toHaveLength(1);
+    const dismissed = receipt('dismiss_owner_question', true, { questionId: 'oq_12345678' });
+    expect(verifyClaimsBlock([claim('state_update', 'oq_12345678')], [dismissed]).verified).toHaveLength(1);
     // a descriptive miss ("supervisor_state") is unverifiable — finish-run FR-3's
     // 18-false-rejection lesson: update_supervisor_state mints NO receipt
     const miss = verifyClaimsBlock([claim('state_update', 'supervisor_state')], [receipt('run_command', true)]);

@@ -194,13 +194,6 @@ describe('delivery — owner-only / urgent / costly at once, the rest batched (o
     expect(rows).toHaveLength(1);
     expect(rows[0].meta).toEqual(expect.objectContaining({ outcome: 'created', delivery: 'digest', deliveryReason: 'batched', machine: false }));
   });
-
-  it('OWNER_INTERRUPT_METRICS_DISABLED=1 records no economy rows', async () => {
-    process.env.OWNER_INTERRUPT_METRICS_DISABLED = '1';
-    await flag();
-    await flush();
-    expect(metricRows('owner_question_flagged')).toHaveLength(0);
-  });
 });
 
 describe('sweepOwnerDecisionDigest — ONE DM per owner, ≤ 12 h from filing', () => {
@@ -361,14 +354,6 @@ describe('prior-decision recall (90 d, owner answers only)', () => {
   it('a supervisor / default answer is not the owner\'s decision — no recall', async () => {
     seedPrior({ answeredBy: 'supervisor' });
     const r = await flag({ machineTriggered: true });
-    expect(r.kind).toBe('created');
-    if (r.kind === 'created') expect(r.question.question).not.toContain(PRIOR_DECISION_MARK);
-  });
-
-  it('OWNER_PRIOR_DECISION_RECALL_DISABLED=1 files the machine re-ask unannotated (the pre-recall path)', async () => {
-    process.env.OWNER_PRIOR_DECISION_RECALL_DISABLED = '1';
-    seedPrior();
-    const r = await flag({ question: 'Should we use the 8B checkpoint for tonight\'s eval run?', machineTriggered: true });
     expect(r.kind).toBe('created');
     if (r.kind === 'created') expect(r.question.question).not.toContain(PRIOR_DECISION_MARK);
   });

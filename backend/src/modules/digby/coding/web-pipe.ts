@@ -266,11 +266,6 @@ export const NOT_STARTED_NOTE = 'not read — queued behind a slow page on the s
 //     itself — it inherits the deadline through subOpts);
 //   - the search tier's provider-ban wait (resumeBudgetMs) is capped to what remains of the window.
 // No deadline (background rounds, research runs, coding turns — no toolWaitLimit) ⇒ unbounded, exactly as before.
-// WEB_PIPE_DEADLINE_DISABLED=1 strips a caller deadline at the entry: the unbounded pipe, restored without a deploy.
-export const WEB_PIPE_DEADLINE_DISABLED_ENV = 'WEB_PIPE_DEADLINE_DISABLED';
-export function webPipeDeadlineDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return String(env[WEB_PIPE_DEADLINE_DISABLED_ENV] ?? '').trim() === '1';
-}
 /** Tail reserve subtracted from the caller's deadline for the pipe's own post-scrape phases (store + digest —
  *  measured digestMs 3.5–6 s and storeMs 1–6.5 s on the 2026-12-02 tail): the scrape phase is cut at
  *  deadlineMs − this so the completed pages are digested and returned INSIDE the caller's window. */
@@ -1305,13 +1300,9 @@ async function runWebPipeBatch(
 }
 
 /** Resolve the caller's deadline ONCE at the entry (ticket cb96a488): stamps timing.deadlineMs and returns opts
- *  carrying the resolved absolute deadline (or none) so the batch and the inner pipe share one resolution —
- *  the kill switch WEB_PIPE_DEADLINE_DISABLED=1 strips it here and the whole pipe runs unbounded. */
+ *  carrying the resolved absolute deadline (or none) so the batch and the inner pipe share one resolution. */
 function resolveDeadlineOpts(opts: WebPipeOpts | undefined, timing: WebPipeTiming): WebPipeOpts | undefined {
   if (!opts || opts.deadlineMs == null || !Number.isFinite(opts.deadlineMs)) return opts;
-  // Kill switch: STRIP the deadline (not just ignore it) so neither the batch nor the inner pipe
-  // ever sees one — the unbounded pipe, byte-for-byte.
-  if (webPipeDeadlineDisabled()) return { ...opts, deadlineMs: undefined };
   const deadlineMs = Math.floor(opts.deadlineMs);
   timing.deadlineMs = deadlineMs;
   return { ...opts, deadlineMs };

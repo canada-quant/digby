@@ -45,7 +45,7 @@
 
 import logger from '../../../utils/logger';
 import { AUTO_MODE, normalizePatienceMode, storedModeToPreset, type RoutableLevel } from '../types';
-import { routeMessageAuto, labelWindowNote, clampFor, type AutoRouteReasonKey, type AutoRouteSegment, type DeepResearchDenyReason, type ModeSource } from './auto-router-gate';
+import { routeMessageAuto, routingSourceNote, clampFor, type AutoRouteReasonKey, type AutoRouteSegment, type DeepResearchDenyReason, type ModeSource } from './auto-router';
 import { deepResearchAllowance, getPatienceAutoOnly } from '../rate-limit.service';
 
 /** Where a send comes from. Human origins: web / rest / telegram / imessage. */
@@ -238,8 +238,6 @@ export async function resolveSendMode(input: ResolveSendModeInput): Promise<Reso
       level: decision.level, reason: decision.reason, suggestCode: decision.suggestCode,
       reasonKey: decision.reasonKey, source: decision.source,
       ...(decision.clamped ? { clamped: decision.clamped } : {}),
-      ...(decision.confidence !== undefined ? { confidence: decision.confidence } : {}),
-      ...(decision.backend ? { backend: decision.backend } : {}),
       ...(requestedMode ? { requestedMode } : {}),
       ...(input.modeSource ? { modeSource: input.modeSource } : {}),
     };
@@ -271,7 +269,7 @@ export async function resolveSendMode(input: ResolveSendModeInput): Promise<Reso
     ...base, mode, routing, autoOnly, autoRouted: false, requestedMode, labelWindowLevel, ...(floored ? { floored } : {}),
     // Machine origins are stamped 'machine' by the run itself; a SIGNED-IN human's
     // explicit level notes how it was chosen (guests carry none — nothing labels them).
-    ...(human && userId ? { routingSource: labelWindowNote(input.modeSource) } : {}),
+    ...(human && userId ? { routingSource: routingSourceNote(input.modeSource) } : {}),
   };
 }
 

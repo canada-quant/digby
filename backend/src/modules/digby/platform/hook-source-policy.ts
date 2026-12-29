@@ -39,6 +39,59 @@
 import { createHash } from 'node:crypto';
 import type { LoopMetricKind } from './loop-metric-kinds';
 
+const QUESTION_RE = /\?\s*$|\b(?:please|request(?:s|ed|ing)?|need(?:s)? (?:you|your|the supervisor)|awaiting|waiting (?:for|on) (?:you|your|the supervisor|a decision|approval)|decision needed|should (?:i|we)\b|can you|could you|approv(?:e|al)|sign[- ]?off|input needed|guidance)\b/im;
+const ADDRESSED_RE = /\b(?:supervisor|report(?:ing)?[- ]up|escalat(?:e|ed|es|ing|ion)|@(?:fleet|project))\b/i;
+const FAILURE_RE = /\b(?:fail(?:ed|ure|ures|ing)?|error(?:s|ed)?|blocked|stuck|stall(?:ed|ing)?|cannot|can't|unable|time(?:d)?[- ]?out|OOM|killed|exit code [1-9]\d*|rejected|REPLACED|UNVERIFIED|regression|broken|crash(?:ed|ing)?)\b/i;
+const GUARD_REPLACED_RE = /evidence guard REPLACED|REPLACED its final/i;
+const OWNER_FACING_RE = /\b(?:owner(?:'s)?[- ](?:decision|approval|card|question|input)|flag_owner_question|needs? the owner|ask(?:ing)? the owner|human (?:decision|approval))\b/i;
+
+export interface HookBatchContentFlags {
+  event_kinds: Record<string, number>;
+  any_row_is_question_or_request: boolean;
+  any_row_addressed_to_supervisor: boolean;
+  any_row_reports_failure_or_block: boolean;
+  any_row_guard_replaced_final: boolean;
+  any_row_owner_facing: boolean;
+  distinct_sources: number;
+  oldest_event_age_min: number | null;
+  newest_event_age_min: number | null;
+}
+
+/** Code-computed content flags for a hook event batch (pure; tolerant of malformed rows). */
+export function hookBatchContentFlags(rows: readonly HookSourcePolicyRow[], now: number = Date.now()): HookBatchContentFlags {
+  const kinds: Record<string, number> = {};
+  const sourceIds = new Set<string>();
+  let question = false; let addressed = false; let failure = false; let replaced = false; let owner = false;
+  const ages: number[] = [];
+  for (const r of rows) {
+    const p = (r?.payload ?? {}) as Record<string, unknown>;
+    const k = String(r?.eventType ?? p.eventType ?? '') || 'unknown';
+    kinds[k] = (kinds[k] ?? 0) + 1;
+    const src = String(p.sourceChatId ?? '').trim();
+    if (src) sourceIds.add(src);
+    const s = String(p.summary ?? '');
+    if (!question && QUESTION_RE.test(s)) question = true;
+    if (!addressed && ADDRESSED_RE.test(s)) addressed = true;
+    if (!failure && FAILURE_RE.test(s)) failure = true;
+    if (!replaced && GUARD_REPLACED_RE.test(s)) replaced = true;
+    if (!owner && OWNER_FACING_RE.test(s)) owner = true;
+    const raw = r?.createdAt;
+    const t = raw instanceof Date ? raw.getTime() : new Date(String(raw ?? '')).getTime();
+    if (Number.isFinite(t)) ages.push(Math.max(0, Math.round((now - t) / 60000)));
+  }
+  return {
+    event_kinds: kinds,
+    any_row_is_question_or_request: question,
+    any_row_addressed_to_supervisor: addressed,
+    any_row_reports_failure_or_block: failure,
+    any_row_guard_replaced_final: replaced,
+    any_row_owner_facing: owner,
+    distinct_sources: sourceIds.size,
+    oldest_event_age_min: ages.length ? Math.max(...ages) : null,
+    newest_event_age_min: ages.length ? Math.min(...ages) : null,
+  };
+}
+
 /** The kind stamped once per batch the policy would have suppressed (observe-only). */
 export const HOOK_SOURCE_POLICY_OBSERVE = 'hook_source_policy_observe' as const;
 

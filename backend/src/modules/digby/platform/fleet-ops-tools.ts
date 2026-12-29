@@ -36,16 +36,7 @@
  * delivers it through the encrypted vault instead — still never model-readable.
  */
 
-export const FLEET_OPS_TOOL_NAMES = ['list_instances', 'ack_digest_item', 'unack_digest_item', 'get_session_diff', 'resolve_id', 'get_chat_webhook', 'revoke_chat_webhook', 'create_chat_webhook', 'test_model_role',
-  // Rollout self-governance (2026-09-27): the decision gate's own status read + the Fleet Supervisor's mode flip.
-  //   get_decision_gate_status  {}                                READ, never gated — registry (tier, what act does, label) + modes +
-  //                                                               readiness + the rollout automaton's ledger + recent auto-demotes
-  //   set_decision_gate_mode    {purpose, mode, ownerQuestionId?} MUTATING, ADMIN owner + (supervisor chat | user-present turn); the SAME
-  //                                                               admission as PUT /admin/model-roles/decision-modes (caps, READY stamp,
-  //                                                               primary pin); a widening act flip outside tier 1 from a machine turn
-  //                                                               files ONE owner question and returns staged — the owner's GO answer
-  //                                                               (passed back as ownerQuestionId) executes it. Audited; a receipt tool.
-  'get_decision_gate_status', 'set_decision_gate_mode'] as const;
+export const FLEET_OPS_TOOL_NAMES = ['list_instances', 'ack_digest_item', 'unack_digest_item', 'get_session_diff', 'resolve_id', 'get_chat_webhook', 'revoke_chat_webhook', 'create_chat_webhook', 'test_model_role'] as const;
 /** test_model_role overall wall-clock cap (the service's per-leg timeout is ROLE_TEST_TIMEOUT_MS = 20 s for built-ins and
  *  up to 55 s for custom endpoints since 2026-10-07 — roleTestTimeoutMs). The image seat's probe budget is 180 s since
  *  ticket 61d33af9 (2026-10-10, imageProbeTimeoutMs) — the cap sits above the slowest seat probe (image 180 s + grace)
@@ -104,9 +95,7 @@ export const FLEET_OPS_TOOL_SCHEMA = [
   // (the tool-description diet + prompt hygiene).
   { type: 'function' as const, function: { name: 'create_chat_webhook', description: "Mint (or rotate:true re-mint) a chat's inbound webhook so CI or a monitor can wake it (POST <webhookUrl> with the bearer). It MINTS A BEARER: normally it stages a confirmation, and it is card-free ONLY when this chat's autonomy EXPLICITLY grants it (Agent-mode-Auto alone is NOT enough). Delivery: pass envKey (UPPER_SNAKE) and the token is stored server-side in the encrypted coding credentials, so every session shell has it as $ENVKEY and setup needs ONE owner card, no paste; omit envKey and it is shown ONCE in the owner's browser on confirm. Never reaches you or the transcript (tokenPrefix only). For Google Drive use subscribe_drive_watch instead (no token). chatId omitted = this chat; label <=120 chars; an existing webhook needs rotate:true (409 -> exists). Owner-only.", parameters: { type: 'object', properties: { chatId: { type: 'string' }, label: { type: 'string' }, rotate: { type: 'boolean' }, envKey: { type: 'string', description: 'UPPER_SNAKE env var name to store the minted token under (the store_secret destination — encrypted coding credentials, injected into every coding session shell as $ENVKEY). Omit only when the owner will confirm the card in the app and copy the token themselves.' }, confirmationId: { type: 'string', description: 'Pass back the confirmationId from the staged card once the user confirmed.' } } } } },
   { type: 'function' as const, function: { name: 'revoke_chat_webhook', description: "Revoke a chat's inbound webhook (the bearer token stops working; external callers get 401). Owner-only; not consequential (re-minting is the owner's UI action).", parameters: { type: 'object', properties: { chatId: { type: 'string' } }, required: ['chatId'] } } },
-  { type: 'function' as const, function: { name: 'get_decision_gate_status', description: "Read the decision gate's live state — the ONE source of truth on which harness judgments run on Jev and which do not: every purpose with its label, what it decides, what ACT removes, its rollout tier (1 = flips to act automatically on a measured READY stamp, 2 = reported ready to the owner as one question, 3 = never auto), its effective mode (off | shadow | act) and where that came from (store / env / a code cap), readiness (READY / NOT READY, stale, the first missing bar), the rollout automaton's switch + recent actions (flips, parks, owner asks, refusals) + store/code inconsistencies, and the auto-demotes of the last 7 days. Read this BEFORE diagnosing a parked, skipped or late machine turn: a purpose in act explains it (rule gate.outcome). Read-only, never gated.", parameters: { type: 'object', properties: { purpose: { type: 'string', description: 'Optional: one purpose id to return in full (default: every purpose, compact).' } } } } },
-  { type: 'function' as const, function: { name: 'set_decision_gate_mode', description: "FLEET SUPERVISOR / ADMIN. Set ONE decision-gate purpose's fleet-wide mode (off | shadow | act | '' to clear to env) — the admin panel's PUT as a tool, with the SAME admission: a code act-cap, a missing / stale / NOT READY stamp or a primary-backend mismatch refuses act (ok:false, reason 'refused', the exact bar named). Tier rule: act on a TIER-1 purpose executes; act on a tier-2 / tier-3 purpose from a machine turn FILES ONE owner question and answers ok:false {staged:true, ownerQuestionId} — pass ownerQuestionId back once the owner answered 'flip' and the flip executes; a user-present turn executes directly (the owner is directing). shadow / off always execute. Audited; the {ids:{purpose, mode}} envelope is the receipt. Never call it to 'fix' a parked or skipped wake — that is the gate working.", parameters: { type: 'object', properties: { purpose: { type: 'string', description: 'A purpose id from get_decision_gate_status.' }, mode: { type: 'string', enum: ['off', 'shadow', 'act', ''], description: "off | shadow | act | '' (clear the stored mode)." }, ownerQuestionId: { type: 'string', description: "The oq_ id of the owner question a previous staged call returned, once the owner answered it." } }, required: ['purpose', 'mode'] } } },
-  { type: 'function' as const, function: { name: 'test_model_role', description: "ADMIN ONLY. Live-probe ONE model seat with its real call shape (the admin page's Test button): a streamed chat completion to first token for agent seats, /embeddings or /rerank for those seats, a tiny WAV for asr, a screenshot + select_target call for grounding. role = a seat key (get_model_roles lists them; e.g. supervisor, utility, decision, grounding). A decision BACKEND (jev / deepseek-flash) probes as {role:'decision', candidate:'jev'}. candidate = a built-in id or '<label>:<modelId>' registry spec to try INSTEAD of the seat's current model (nothing is saved); fallback:true probes the seat's custom fallback slot. Returns {ok, role, model, latencyMs, error?, callShape}. Read-only — confirm a seat is alive (or a replacement) BEFORE set_model_role_fallback or set_session_model; never to re-seat. Up to 60 s (image seat 3 min).", parameters: { type: 'object', properties: { role: { type: 'string', description: "Seat key (get_model_roles lists them). The admin panel's 'Decision gate' seat's key is 'decision'; its backends (jev, deepseek-flash) are candidate values, not seats." }, candidate: { type: 'string', description: "Optional model to probe in place of the seat's current model (not saved)." }, fallback: { type: 'boolean', description: "true = probe the seat's custom FALLBACK slot instead of its primary." } }, required: ['role'] } } },
+  { type: 'function' as const, function: { name: 'test_model_role', description: "ADMIN ONLY. Live-probe ONE model seat with its real call shape (the admin page's Test button): a streamed chat completion to first token for agent seats, /embeddings or /rerank for those seats, a tiny WAV for asr, a screenshot + select_target call for grounding. role = a seat key (get_model_roles lists them; e.g. supervisor, utility, grounding). candidate = a built-in id or '<label>:<modelId>' registry spec to try INSTEAD of the seat's current model (nothing is saved); fallback:true probes the seat's custom fallback slot. Returns {ok, role, model, latencyMs, error?, callShape}. Read-only — confirm a seat is alive (or a replacement) BEFORE set_model_role_fallback or set_session_model; never to re-seat. Up to 60 s (image seat 3 min).", parameters: { type: 'object', properties: { role: { type: 'string', description: 'Seat key (get_model_roles lists them).' }, candidate: { type: 'string', description: "Optional model to probe in place of the seat's current model (not saved)." }, fallback: { type: 'boolean', description: "true = probe the seat's custom FALLBACK slot instead of its primary." } }, required: ['role'] } } },
 ];
 
 type Ctx = { sessionId: string; userId: string; userTurnAt?: Date | null; /** set ONLY by the REST confirm endpoint (the owner's browser executes the card) */ ownerBrowser?: boolean };
@@ -384,39 +373,21 @@ export async function executeFleetOpsTool(ctx: Ctx, name: FleetOpsToolName, args
       const candidate = typeof args?.candidate === 'string' && args.candidate.trim() ? args.candidate.trim() : undefined;
       const fallback = args?.fallback === true;
       const svc: any = await import('../model-endpoints/model-roles.service');
-      // Ticket 7a078b4d (2026-09-28): the [INFRA ALERT — decision backend]
-      // playbook told the Fleet Supervisor to "check with the Model roles Test
-      // button" — a UI control — and its natural tool translation
-      // {role:'decision_gate'} (the admin panel's own section label; the seat
-      // KEY is 'decision') 400'd deterministically 3× and tripped the
-      // tool-failure breaker. Two heals + no dead ends:
-      //   (a) the seat-label synonym heals inside normalizeRoleKey
-      //       (ROLE_SYNONYMS, model-roles.service);
-      //   (b) a decision BACKEND spec as `role` ('jev' — the alert text names
-      //       backends, never seats) means "probe that backend": the decision
-      //       seat with the spec as the candidate — exactly what the Test
-      //       button's Decision-gate probe does. Only this one uniquely-named
-      //       spec heals; anything else stays a real refusal.
       let key = typeof svc.normalizeRoleKey === 'function' ? svc.normalizeRoleKey(role) : role;
-      let probeCandidate = candidate;
-      let probeFallback = fallback;
-      if (!key && role === 'jev') {
-        // "Probe the jev backend" — never a fallback-slot probe (the caller
-        // named a backend spec as the role; the slot concept does not apply).
-        key = 'decision'; probeCandidate = candidate ?? 'jev'; probeFallback = false;
-      }
+      const probeCandidate = candidate;
+      const probeFallback = fallback;
       const healed = !!key && key !== role;
       if (!key) {
         const seatKeys = Array.isArray(svc.MODEL_ROLES) ? svc.MODEL_ROLES.map((r: any) => r.key).filter((k: any) => typeof k === 'string') : [];
         const modelIds: string[] = svc.BUILT_IN_MODEL_IDS instanceof Set ? Array.from(svc.BUILT_IN_MODEL_IDS as Set<string>) : [];
         const modelHint = modelIds.includes(role) || role.includes(':')
-          ? ` — "${role}" is a MODEL id/spec, not a seat: name the SEAT (a key above) and pass the model as candidate; a decision backend probes as {role:'decision', candidate:'${role}'}`
+          ? ` — "${role}" is a MODEL id/spec, not a seat: name the SEAT (a key above) and pass the model as candidate (e.g. {role:'supervisor', candidate:'${role}'})`
           : '';
         return out({
           ok: false, tool: name, reason: 'invalid', role,
           message: seatKeys.length
             ? `Unknown seat "${role}" — the seat keys are: ${seatKeys.join(', ')}.${modelHint}`
-            : `Unknown seat "${role}" — the Decision gate seat's key is 'decision' (a backend spec like 'jev' probes as {role:'decision', candidate:'jev'}); get_model_roles lists every key.`,
+            : `Unknown seat "${role}" — get_model_roles lists every key.`,
         });
       }
       const t0 = Date.now();
@@ -439,100 +410,6 @@ export async function executeFleetOpsTool(ctx: Ctx, name: FleetOpsToolName, args
         return out({ ok: false, tool: name, role: key, model: probeCandidate ?? null, latencyMs, reason: Number(err?.statusCode) === 400 ? 'invalid' : 'error', ...(healed ? { healedFrom: role } : {}), error: message, message: `${healed ? `Healed "${role}" → seat "${key}". ` : ''}${key} probe could not run: ${message}` });
       } finally {
         if (timer) clearTimeout(timer);
-      }
-    }
-    case 'get_decision_gate_status': {
-      // Rollout self-governance (2026-09-27): the registry joined with the live
-      // modes, the readiness stamp, the automaton's ledger and recent demotes.
-      // Read-only; every read fails open to "unknown" rather than throwing.
-      const [{ listDecisionRegistry }, modesMod, readinessMod, rolloutMod] = await Promise.all([
-        import('./decision-gate-registry'), import('./decision-gate-modes'), import('./decision-gate-readiness'), import('./decision-gate-rollout'),
-      ]);
-      const only = typeof args?.purpose === 'string' && args.purpose.trim() ? args.purpose.trim() : null;
-      const [modes, stamp, rollout] = await Promise.all([
-        modesMod.getDecisionModeConfig().catch(() => null),
-        readinessMod.readReadinessStamp().catch(() => null),
-        rolloutMod.getRolloutView().catch(() => null),
-      ]);
-      const byPurpose = new Map((modes?.purposes ?? []).map((p: any) => [p.purpose, p]));
-      const parked = new Set(Object.entries(rollout?.state.parked ?? {}).filter(([, p]: [string, any]) => Date.parse(p.until) > Date.now()).map(([k]) => k));
-      const rows = listDecisionRegistry().filter(r => !only || r.purpose === only).map(r => {
-        const m: any = byPurpose.get(r.purpose);
-        const s: any = stamp?.[r.purpose];
-        const base = {
-          purpose: r.purpose, label: r.label, tier: r.tier,
-          effective: m?.effective ?? 'unknown', source: m?.effectiveSource ?? 'unknown', storeMode: m?.storeMode ?? null,
-          ready: s ? (s.ready ? 'READY' : 'NOT READY') : 'no stamp', stale: m?.readiness?.stale ?? null, readinessAt: s?.at ?? null, readinessBackend: s?.backend ?? null, labels: s?.metrics?.n ?? null,
-          admitted: m?.admission?.admitted ?? null, admissionReason: m?.admission?.reason ? String(m.admission.reason).slice(0, 220) : null,
-          parked: parked.has(r.purpose), actCap: r.actCap && r.actCap.active ? `since ${r.actCap.since}: ${r.actCap.why}` : null,
-          // roster 2026-10-06 B-2: the purpose is no longer ASKED on human turns (machine turns still ask) — never a flip candidate for human traffic.
-          ...(r.retiredOnHumanTurns?.active ? { humanTurns: `retired since ${r.retiredOnHumanTurns.since} (no ask on human turns; lift ${r.retiredOnHumanTurns.liftEnv}=1)` } : {}),
-          ...(m?.primarySpec ? { primary: m.primarySpec } : {}),
-        };
-        return only ? { ...base, decides: r.decides, actDoes: r.actDoes, consumerSite: r.consumerSite, question: `${r.question} (${r.questionShape}, τ ${r.defaultThreshold})`, harnessLabel: r.harnessLabel, bars: r.bars, tierWhy: r.tierWhy, killSwitches: r.killSwitches, ownerLock: r.ownerLock, readinessReasons: s?.reasons ?? [] } : base;
-      });
-      if (only && !rows.length) return out({ ok: false, tool: name, reason: 'not_found', message: `Unknown purpose "${only}" — the registry has: ${listDecisionRegistry().map(r => r.purpose).join(', ')}.` });
-      const act = rows.filter(r => r.effective === 'act').map(r => r.purpose);
-      return out({
-        ok: true, tool: name, count: rows.length, act, purposes: rows,
-        rollout: rollout ? { enabled: rollout.switch.enabled, dryRun: rollout.switch.dryRun, jobDisabled: rollout.switch.jobDisabled, intervalMin: rollout.switch.intervalMin, lastRunAt: rollout.state.lastRunAt, lastSummary: rollout.state.lastSummary, recentActions: rollout.state.actions.slice(0, 12), parked: rollout.state.parked, ownerAsks: rollout.state.ownerAsks, inconsistencies: rollout.state.inconsistencies, tierRule: rollout.tierRule, recentAutoDemotes: rollout.recentDemotes } : null,
-        gateDisabledHere: modes?.gateDisabled ?? null, storeIgnoredHere: modes ? false : null,
-        message: `${act.length} purpose(s) in act (${act.join(', ') || 'none'}); auto-rollout ${rollout ? (rollout.switch.enabled ? (rollout.switch.dryRun ? 'ON (dry run)' : 'ON') : 'OFF') : 'unknown'}${rollout?.state.inconsistencies.length ? `; ${rollout.state.inconsistencies.length} store/code inconsistency(ies) — settle by hand` : ''}. A parked, skipped or late machine turn on an act purpose is the gate working (rule gate.outcome), not a lost wake.`,
-      });
-    }
-    case 'set_decision_gate_mode': {
-      if (!(await deps.isAdmin(userId))) return out({ ok: false, tool: name, reason: 'forbidden', message: 'set_decision_gate_mode is restricted to admin owners — decision-gate modes are instance-wide settings.' });
-      const purpose = String(args?.purpose || '').trim();
-      const modeRaw = String(args?.mode ?? '').trim().toLowerCase();
-      const modesMod = await import('./decision-gate-modes');
-      if (!modesMod.isStorablePurpose(purpose)) return out({ ok: false, tool: name, reason: 'invalid', message: `Unknown purpose "${purpose || '(empty)'}" — get_decision_gate_status lists the ids.` });
-      const mode = modeRaw === '' ? null : modesMod.parseDecisionMode(modeRaw);
-      if (modeRaw !== '' && !mode) return out({ ok: false, tool: name, reason: 'invalid', message: `Invalid mode "${modeRaw}" — use off, shadow, act, or '' to clear.` });
-      let supervisorChat = false;
-      try { supervisorChat = await (await import('./supervisor-state.service')).isSupervisorChat(ctx.sessionId); } catch { supervisorChat = false; }
-      const userPresent = !!ctx.userTurnAt;
-      if (!supervisorChat && !userPresent) return out({ ok: false, tool: name, reason: 'scope', ids: { purpose }, message: 'set_decision_gate_mode is scoped to the Fleet Supervisor chat (and to user-present turns). A lane never flips a gate purpose — a parked or skipped turn is the gate working, not a defect (rule gate.outcome).' });
-      const { rolloutTierFor, DECISION_ROLE_REGISTRY } = await import('./decision-gate-registry');
-      const tier = rolloutTierFor(purpose);
-      // A WIDENING act flip outside tier 1 from a machine turn needs the owner: ONE owner question, then the GO answer executes.
-      if (mode === 'act' && tier !== 1 && !userPresent) {
-        const oqId = typeof args?.ownerQuestionId === 'string' ? args.ownerQuestionId.trim() : '';
-        const prisma = await db();
-        if (oqId) {
-          const row = await prisma.ownerQuestion.findFirst({ where: { id: oqId, userId }, select: { status: true, answer: true, chosenOption: true, question: true } }).catch(() => null);
-          const { ownerAnswerIsGo } = await import('./decision-gate-rollout');
-          const mentions = typeof row?.question === 'string' && row.question.includes(purpose);
-          if (!row || !mentions) return out({ ok: false, tool: name, reason: 'invalid', ids: { purpose }, message: `Owner question ${oqId || '(empty)'} does not exist for this owner or does not concern ${purpose}.` });
-          if (row.status !== 'answered') return out({ ok: false, tool: name, reason: 'staged', staged: true, ownerQuestionId: oqId, ids: { purpose }, message: `Owner question ${oqId} is ${row.status} — nothing has changed. The flip executes only once the owner answers it with a GO.` });
-          if (!ownerAnswerIsGo(row.answer, row.chosenOption)) return out({ ok: false, tool: name, reason: 'refused', ids: { purpose }, message: `The owner answered ${oqId} without a GO ("${String(row.answer ?? row.chosenOption ?? '').slice(0, 120)}") — ${purpose} stays ${modesMod.storedDecisionModeSync(purpose) ?? 'on its env mode'}.` });
-        } else {
-          const { flagOwnerQuestion } = await import('./owner-questions');
-          const spec = DECISION_ROLE_REGISTRY[purpose];
-          const r = await flagOwnerQuestion({
-            chatId: ctx.sessionId, userId,
-            question: `[Decision gate] Flip ${purpose} to act? It is tier ${tier ?? '?'} (${spec?.tierWhy ?? 'needs a human look'}). act = ${spec?.actDoes ?? 'see get_decision_gate_status'}.`,
-            context: `Requested by the Fleet Supervisor via set_decision_gate_mode from chat ${ctx.sessionId}. The flip runs through the admin PUT's admission (caps, READY stamp, primary pin) once you answer 'flip'; a wrong act auto-demotes.`,
-            options: [{ id: 'flip', label: 'Flip to act' }, { id: 'hold', label: 'Keep shadow' }],
-            machineTriggered: true,
-          });
-          const qid = r.kind === 'created' || r.kind === 'deduped' ? r.question.id : null;
-          await audit(userId, 'decision_gate.mode_staged', { purpose, mode, tier, ownerQuestionId: qid, chatId: ctx.sessionId, refused: r.kind === 'refused' ? r.refused : null });
-          return out({ ok: false, tool: name, reason: 'staged', staged: true, ownerQuestionId: qid, ids: { purpose }, message: qid ? `Nothing has changed yet — ${purpose} is tier ${tier}, so the act flip needs the owner: owner question ${qid} filed. Re-call with ownerQuestionId once it is answered 'flip'.` : `Nothing has changed — ${purpose} is tier ${tier} and the owner question could not be filed (${r.kind === 'refused' ? r.refused : 'unknown'}).` });
-        }
-      }
-      try {
-        const primaryOpts: any = {};
-        try { const b: any = await import('./decision-gate-backends'); if (typeof b.resolveEffectivePrimarySpec === 'function') primaryOpts.primarySpecFor = (p: string) => b.resolveEffectivePrimarySpec(p); } catch { /* no pin */ }
-        const before = modesMod.storedDecisionModeSync(purpose);
-        const cfg = await modesMod.updateDecisionModes({ [purpose]: mode ?? '' }, `tool:${userId}`, primaryOpts);
-        const view = cfg.purposes.find(p => p.purpose === purpose);
-        await audit(userId, 'decision_gate.mode_set', { purpose, mode, before, effective: view?.effective ?? null, tier, chatId: ctx.sessionId, supervisorChat, userPresent });
-        try { const { recordLoopMetric } = await import('./loop-metrics.service'); recordLoopMetric({ kind: 'decision_gate_rollout', meta: { purpose, from: before ?? '(env)', to: mode ?? '(env)', reason: 'tool', by: userId, chatId: ctx.sessionId } }); } catch { /* telemetry never throws */ }
-        return out({ ok: true, tool: name, ids: { purpose, mode: mode ?? '' }, before: before ?? '(env)', effective: view?.effective ?? null, source: view?.effectiveSource ?? null, message: `${purpose} set to ${mode ?? 'its env mode'} fleet-wide (every box within 30 s); effective now: ${view?.effective ?? '?'}${tier ? ` (tier ${tier})` : ''}.` });
-      } catch (err: any) {
-        const message = String(err?.message || err);
-        await audit(userId, 'decision_gate.mode_refused', { purpose, mode, tier, chatId: ctx.sessionId, error: message.slice(0, 300) });
-        return out({ ok: false, tool: name, reason: Number(err?.statusCode) === 409 ? 'refused' : Number(err?.statusCode) === 400 ? 'invalid' : 'error', ids: { purpose }, message: `NOT done — ${message}` });
       }
     }
     default:

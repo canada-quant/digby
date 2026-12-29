@@ -572,12 +572,9 @@ describe('buildInterventionOutcomesBlock (the wake seam)', () => {
     expect(block).toMatch(/- Ship the bench \(lane-cha\): steer 3 → /);
     expect(mockPrisma.loopMetric.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { kind: 'supervisor_intervention_outcome', sessionId: SUP, createdAt: { gte: new Date(NOW.getTime() - 7 * 24 * H) } } }));
   });
-  it('the block switch, the main switch, the test guard and a read error all yield no block', async () => {
+  it('the main switch, the test guard and a read error all yield no block', async () => {
     mockPrisma.loopMetric.findFirst.mockResolvedValue({ id: 'oldest' });
     mockPrisma.loopMetric.findMany.mockResolvedValue([labelRow('a', LANE, 'progressed'), labelRow('b', LANE, 'progressed'), labelRow('c', LANE, 'no_run')]);
-    process.env.SUPERVISOR_INTERVENTION_OUTCOMES_BLOCK_DISABLED = '1';
-    await expect(buildInterventionOutcomesBlock(SUP, NOW)).resolves.toBe('');
-    delete process.env.SUPERVISOR_INTERVENTION_OUTCOMES_BLOCK_DISABLED;
     process.env.SUPERVISOR_INTERVENTION_OUTCOMES_DISABLED = '1';
     await expect(buildInterventionOutcomesBlock(SUP, NOW)).resolves.toBe('');
     delete process.env.SUPERVISOR_INTERVENTION_OUTCOMES_DISABLED;

@@ -6,7 +6,7 @@
  * escalation prompt, and the fleet [BOARD] top-goal pace line.
  */
 import {
-  ageText, appendPsEscalation, fleetAlarmPsFirstDisabled, fleetBoardGoalPaceDisabled, fleetDiffPsCoveredDisabled,
+  ageText, appendPsEscalation, fleetAlarmPsFirstDisabled,
   isHeldPsEscalation, isPsCadenceEventType, isPsFirstEventType, newPsEscalation, pickAlarmHandles, pickTopGoal, psEscalationCapMs,
   psEscalationVerdict, psEscalationWanted, psShedPhase, readPsEscalation, renderFleetPaceLine, renderPsEscalationPrompt,
   PS_ESCALATION_DELAY_MS, PS_ESCALATION_INFLIGHT_RECHECK_MS, PS_ESCALATION_MAX_ALARMS, PS_ESCALATION_MAX_HOLD_MS, PS_ESCALATION_METRIC_KIND,
@@ -19,7 +19,7 @@ const at = (min: number) => new Date(T0 + min * MIN).toISOString();
 const alarm = (min: number, over: Partial<PsEscalationAlarm> = {}): PsEscalationAlarm => ({
   eventType: 'run_failed', sourceChatId: 'lane-1', sourceChatTitle: 'Eval lane', at: at(min), summary: `failed at +${min}`, ...over,
 });
-const ENV = ['HOOK_FLEET_ALARM_PS_FIRST_DISABLED', 'FLEET_DIFF_PS_COVERED_EXCLUDE_DISABLED', 'FLEET_BOARD_GOAL_PACE_DISABLED'];
+const ENV = ['HOOK_FLEET_ALARM_PS_FIRST_DISABLED'];
 afterEach(() => { for (const k of ENV) delete process.env[k]; });
 
 describe('routing predicates', () => {
@@ -46,9 +46,9 @@ describe('routing predicates', () => {
   });
 
   it('kill switches read their env', () => {
-    expect([fleetAlarmPsFirstDisabled(), fleetDiffPsCoveredDisabled(), fleetBoardGoalPaceDisabled()]).toEqual([false, false, false]);
+    expect(fleetAlarmPsFirstDisabled()).toBe(false);
     for (const k of ENV) process.env[k] = '1';
-    expect([fleetAlarmPsFirstDisabled(), fleetDiffPsCoveredDisabled(), fleetBoardGoalPaceDisabled()]).toEqual([true, true, true]);
+    expect(fleetAlarmPsFirstDisabled()).toBe(true);
     expect(PS_ESCALATION_METRIC_KIND).toBe('fleet_ps_escalation');
   });
 });

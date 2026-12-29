@@ -35,7 +35,6 @@ import {
   LIVE_CHAT_AUDIT_BUCKETS, LIVE_CHAT_AUDIT_PER_BUCKET, LIVE_CHAT_AUDIT_MAX_ROWS,
 } from './live-chat-audit';
 import { buildPlainToolFailureMeta, buildTurnToolSummary } from '../chat-agent/tool-telemetry';
-import { NON_HUMAN_SEGMENTS } from './decision-gate-fit';
 import { MODEL_BENCH_ACCOUNT_EMAIL } from './model-bench-scorecard';
 
 const row = (over: any = {}) => ({
@@ -143,8 +142,8 @@ describe('signals (pure)', () => {
     expect(sampleFromEnv('999', 30)).toBe(200);
   });
 
-  it('replayed asks ride a NON-HUMAN segment the readiness ruler never pools', () => {
-    expect(NON_HUMAN_SEGMENTS.has(REPLAY_SEGMENT)).toBe(true);
+  it('replayed asks use the dedicated replay segment constant', () => {
+    expect(REPLAY_SEGMENT).toBe('replay');
   });
 });
 
@@ -287,13 +286,14 @@ describe('regressions (pure)', () => {
     });
     mockPrisma.crossModelMessage.count.mockResolvedValue(21); // the TRUE turn count (the ticket's 21-vs-2 case)
     const replayLane = jest.fn(async (_m: string, _p: string[], _s?: unknown) => ({ lane: 'checked' as const, backend: 'jev' }));
-    await runLiveChatAuditOnce({ now: new Date('2026-10-04T09:00:00Z'), replayLane, judgeLane: async () => null, fileTicket: async () => 't-1' });
-    expect(replayLane).toHaveBeenCalledWith('the question', ['earlier 1', 'earlier 2'], { priorLane: 'checked', turnIndex: 21, images: 1, documents: 1, liveBackend: 'jev' });
-    // clearAllMocks clears calls but NOT implementations — restore the shared defaults before any
-    // assert can fail, so later tests (the full-pass pin) see the pristine mock set.
-    mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
-    mockPrisma.crossModelMessage.findFirst.mockResolvedValue(null);
-    mockPrisma.crossModelMessage.count.mockResolvedValue(0);
+    try {
+      await runLiveChatAuditOnce({ now: new Date('2026-10-04T09:00:00Z'), replayLane, judgeLane: async () => null, fileTicket: async () => 't-1' });
+      expect(replayLane).toHaveBeenCalledWith('the question', ['earlier 1', 'earlier 2'], { priorLane: 'checked', turnIndex: 21, images: 1, documents: 1, liveBackend: 'TypeSafe Jev' });
+    } finally {
+      mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
+      mockPrisma.crossModelMessage.findFirst.mockResolvedValue(null);
+      mockPrisma.crossModelMessage.count.mockResolvedValue(0);
+    }
   });
 
   it('4c3f2a5c B1: a question row WITHOUT attachments replays attachment-blind (0/0) — and a phantom metadata.images key is never read', async () => {
@@ -328,10 +328,13 @@ describe('regressions (pure)', () => {
     mockPrisma.crossModelMessage.findFirst.mockResolvedValue({ metadata: { depth: { turnPlan: { lane: 'quick' /* NO stash */ } } } });
     mockPrisma.crossModelMessage.count.mockResolvedValue(0);
     const replayLane = jest.fn(async () => 'quick' as const);
-    await runLiveChatAuditOnce({ now: new Date('2026-10-04T09:00:00Z'), replayLane, judgeLane: async () => null, fileTicket: async () => 't-1' });
-    expect(replayLane).toHaveBeenCalledWith('the question', [], { turnIndex: 0, images: 0, documents: 0, liveBackend: null });
-    mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
-    mockPrisma.crossModelMessage.findFirst.mockResolvedValue(null);
+    try {
+      await runLiveChatAuditOnce({ now: new Date('2026-10-04T09:00:00Z'), replayLane, judgeLane: async () => null, fileTicket: async () => 't-1' });
+      expect(replayLane).toHaveBeenCalledWith('the question', [], { turnIndex: 0, images: 0, documents: 0, liveBackend: null });
+    } finally {
+      mockPrisma.crossModelMessage.findMany.mockResolvedValue([]);
+      mockPrisma.crossModelMessage.findFirst.mockResolvedValue(null);
+    }
   });
 
   it('4c3f2a5c B2: a live LABEL backend normalizes to its spec before the comparison — "TypeSafe Jev" vs replay spec "jev" is NOT backend drift', () => {

@@ -121,17 +121,7 @@ jest.mock('../mcp-search', () => ({
 }));
 jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
 const mockDecide: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/decision-gate'),
-  decide: (...a: any[]) => mockDecide(...a),
-}));
 const mockRecordCheckerOutcome: jest.Mock = jest.fn();
-jest.mock('./checker-route-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('./checker-route-gate'),
-  recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
-}));
 jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
@@ -499,15 +489,6 @@ describe('ticket 4ac547de — the deterministic follow-ups backstop at the L2 fi
     });
 
     expect(mockGenerateFollowUps).not.toHaveBeenCalled();
-  });
-
-  it('FOLLOWUP_BACKSTOP_DISABLED=1 is the kill switch — no call, no chips, run unaffected', async () => {
-    process.env.FOLLOWUP_BACKSTOP_DISABLED = '1';
-    await ownerTurn(SUP, SUPERVISOR_ANSWER);
-
-    expect(mockGenerateFollowUps).not.toHaveBeenCalled();
-    expect(assistantRow()).toBeTruthy(); // the answer still persisted
-    expect(usageRow().meta.followUps).toBe(0);
   });
 
   it('a utility failure fails OPEN — the answer persists with no chips and nothing throws', async () => {

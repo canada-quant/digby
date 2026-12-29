@@ -167,7 +167,6 @@ beforeEach(() => {
   profileAnswer = 'echo';
   profiles = {};
   delete process.env.PROFILE_FIELD_CAPS_DISABLED;
-  delete process.env.PROFILE_EXTRACT_THROTTLE_DISABLED;
   delete process.env.MEMORY_STATE_OPS_DISABLED;
   jest.spyOn(Date, 'now').mockImplementation(() => clock);
   mockFindUnique.mockResolvedValue({ facts: {} });
@@ -302,11 +301,5 @@ describe('kill switches restore the previous behaviour', () => {
     expect(profilePrompts[0]).not.toMatch(/at most 300 characters/);
     expect(profilePrompts[0]).toContain('Fields: summary (1 line), preferences, currentFocus, recentTopics (array max 5), communicationStyle');
     expect(profileRows()[0].meta.outcome).toBe('parse_error'); // the original failure, reproduced
-  });
-
-  it('PROFILE_EXTRACT_THROTTLE_DISABLED=1: one profile call per eligible turn again', async () => {
-    process.env.PROFILE_EXTRACT_THROTTLE_DISABLED = '1';
-    await Promise.all(Array.from({ length: 5 }, (_, i) => turn('u-throttle-off', `t-${i}`)));
-    expect(profilePrompts).toHaveLength(5);
   });
 });

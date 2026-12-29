@@ -16,15 +16,6 @@
  * twice by two hand-kept copies of one predicate drifting apart.
  */
 
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  decide: jest.fn(async () => null),
-  decisionMode: jest.fn(() => 'off'),
-  decisionThreshold: (_p: string, fallback: number) => fallback,
-  recordDecisionOutcome: jest.fn(),
-  confidenceOf: () => 0,
-}));
-
 jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -73,7 +64,6 @@ jest.mock('./session-browser-client', () => ({
   sessionBrowserAvailable: async () => false,
 }));
 
-import { decide, decisionMode } from '../platform/decision-gate';
 import { glmChat, glmConfigured } from './glm-client';
 import { listAgents, selectAgent } from '../imessage/imessage.service';
 import { selectBrowserDriver } from './router';
@@ -102,7 +92,6 @@ const systemPrompt = () => asMock(glmChat).mock.calls[0][0].messages[0].content 
 beforeEach(() => {
   jest.clearAllMocks();
   mockCapability = 'disabled-by-config';
-  asMock(decisionMode).mockReturnValue('off');
 });
 
 describe('cloud interaction ceiling is named in the routing prompt (5f69fdc4)', () => {
@@ -150,25 +139,5 @@ describe('cloud interaction ceiling is named in the routing prompt (5f69fdc4)', 
     const sys = systemPrompt();
     expect(sys).not.toContain('READ-ONLY');
     expect(sys).not.toContain('Interaction is ENABLED');
-  });
-});
-
-describe('cloud interaction ceiling reaches the decision gate criteria (5f69fdc4)', () => {
-  it('CDP off → the cloud criterion carries the read-only clause', async () => {
-    readyRouter();
-    asMock(decisionMode).mockReturnValue('shadow');
-    await selectBrowserDriver('u1', 'click through a public site');
-    const criteria = asMock(decide).mock.calls[0][1].driver.criteria as Record<string, string>;
-    expect(criteria.cloud).toContain('READ-ONLY here');
-  });
-
-  it('CDP on → the cloud criterion carries the interactive clause', async () => {
-    mockCapability = 'unavailable';
-    readyRouter();
-    asMock(decisionMode).mockReturnValue('shadow');
-    await selectBrowserDriver('u1', 'click through a public site');
-    const criteria = asMock(decide).mock.calls[0][1].driver.criteria as Record<string, string>;
-    expect(criteria.cloud).toContain('Interactive here');
-    expect(criteria.cloud).not.toContain('READ-ONLY here');
   });
 });

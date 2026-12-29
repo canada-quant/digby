@@ -122,16 +122,6 @@ jest.mock('../mcp-search', () => ({
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
 jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/decision-gate'),
-  decide: jest.fn(),
-}));
-jest.mock('./checker-route-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('./checker-route-gate'),
-  recordCheckerRouteOutcome: jest.fn(),
-}));
 jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
@@ -210,35 +200,16 @@ jest.mock('../platform/loop-metrics.service', () => ({
   },
 }));
 
-jest.mock('../platform/compute-policy-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/compute-policy-gate'),
-  decideComputePlan: jest.fn(async (i: any) => jest.requireActual('../platform/compute-policy-gate').presetPlan(i.requestedMode)),
-  decideDraftsAgree: jest.fn(async () => ({ agree: null, p: null, mode: 'off' })),
-  decideRevisionMaterial: jest.fn(async () => ({ material: true, changed: [], source: 'fallback' })),
-  computePolicyTimeoutMs: () => mockComputePlanTimeoutMs,
-}));
 jest.mock('../coding/agent-profiles', () => ({
   __esModule: true,
   ...jest.requireActual('../coding/agent-profiles'),
   CROSS_CHECK_LATE_WAIT_MS: mockCrossCheckLateWaitMs,
 }));
 
-const mockTurnPlan: jest.Mock = jest.fn(async () => null);
-const mockCanary: jest.Mock = jest.fn(async () => false);
-jest.mock('../platform/turn-plan', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/turn-plan'),
-  decideTurnPlan: (...a: any[]) => mockTurnPlan(...a),
-  turnPlanCanaryIncludes: (...a: any[]) => mockCanary(...a),
-}));
-
-const mockRolePickDecision: jest.Mock = jest.fn(async () => ({ mode: 'off', acts: false, canary: false }));
 const mockQuickWebCapDecision: jest.Mock = jest.fn(async () => ({ mode: 'off', acts: false, canary: false }));
 jest.mock('../platform/roster-policy', () => ({
   __esModule: true,
   ...jest.requireActual('../platform/roster-policy'),
-  rolePickDecision: (...a: any[]) => mockRolePickDecision(...a),
   quickWebCapDecision: (...a: any[]) => mockQuickWebCapDecision(...a),
 }));
 jest.mock('../platform/role-pick', () => ({
@@ -260,8 +231,6 @@ jest.mock('../platform/lane-depth', () => ({
   ...jest.requireActual('../platform/lane-depth'),
   laneDepthFor: (...a: any[]) => mockLaneAccess(...a),
   laneCheckerModelFor: jest.fn(async (_lead: string, seat: string) => ({ spec: seat, why: 'follows seat' })),
-  checkedLeadPickFor: jest.fn(async () => ({ decision: { lead: null, checker: null, why: 'off', wouldLead: null }, acts: false })),
-  interimPickFor: jest.fn(async () => ({ decision: { interimModel: null, wouldInterim: null, why: 'off' }, acts: false })),
 }));
 jest.mock('./late-crosscheck', () => ({
   __esModule: true,
@@ -275,17 +244,6 @@ jest.mock('../platform/account-tools', () => ({
 jest.mock('./machine-caps', () => ({
   __esModule: true,
   readMachineCaps: jest.fn(async () => ({ dailyFirings: { used: 0, cap: 480 }, spendCapUsdPerDay: null })),
-}));
-jest.mock('./compute-policy-labels', () => ({
-  __esModule: true,
-  ...jest.requireActual('./compute-policy-labels'),
-  labelDraftsAgree: jest.fn(() => true),
-  labelComputePolicyFacts: jest.fn(() => true),
-}));
-jest.mock('./compute-policy-label-hooks', () => ({
-  __esModule: true,
-  labelReaskForChat: jest.fn(async () => 'labelled'),
-  labelThumbsForMessage: jest.fn(async () => 'labelled'),
 }));
 
 const mockBuildChatQueryContext: jest.Mock = jest.fn(async () => ({
@@ -365,10 +323,7 @@ beforeEach(() => {
     extra: { thinking: { type: 'disabled' } },
   }));
   mockSeatUnservableReason.mockImplementation(async () => null);
-  mockCanary.mockImplementation(async () => false);
-  mockTurnPlan.mockImplementation(async () => null);
   mockLaneAccess.mockImplementation(async () => LANE_OFF);
-  mockRolePickDecision.mockImplementation(async () => ({ mode: 'off', acts: false, canary: false }));
   mockQuickWebCapDecision.mockImplementation(async () => ({ mode: 'off', acts: false, canary: false }));
   mockBuildChatQueryContext.mockImplementation(async () => ({
     queryMessage: BASE.message,
@@ -383,100 +338,8 @@ beforeEach(() => {
   agentMock.mockImplementation(async () => ({ finalText: 'Normal answer', parts: [] }));
 });
 
-describe('Wave 10C Defect 1 — Quick→Lead escalation same-model profile upgrade (5ea2abaa)', () => {
-  it('upgrades in-place on seatOrchestrator (gateway-primary:fast-model-a) when quickModel === seatOrchestrator, instead of falling through to custom fallback', async () => {
-    mockCanary.mockImplementation(async () => true);
-    mockTurnPlan.mockImplementation(async () => quickPlanAct('gateway-primary:fast-model-a'));
-    mockQuickWebCapDecision.mockImplementation(async () => ({ mode: 'act', acts: true, canary: false }));
-
-    agentMock
-      .mockImplementationOnce(async () => ({
-        finalText: 'Let me check quickly — hit search cap.',
-        parts: [{ type: 'tool_call', name: 'search_engine', args: { query: 'charger LED indicator' } }],
-        webCapRefused: 1,
-        modelErrored: false,
-      }))
-      .mockImplementationOnce(async () => ({
-        finalText: 'The indicator LED turns solid green when charging reaches 100%.',
-        parts: [{ type: 'tool_call', name: 'search_engine', args: { query: 'charger manual solid green' } }],
-        modelErrored: false,
-      }));
-
-    const key = await startDetachedChatRun({ ...BASE, userId: 'u1', chatId: 'chat-5ea2abaa', sessionId: null });
-    expect(key).toBeTruthy();
-    const events: Array<{ type: string; data: any }> = [];
-    subscribeRun(key!, (e) => events.push(e));
-    await waitFor(() => events.some((e) => e.type === 'complete' || e.type === 'error'));
-    await waitFor(() => !isRunActive(key!));
-
-    expect(agentMock).toHaveBeenCalledTimes(2);
-    const [firstCall, secondCall] = agentMock.mock.calls.map((c) => c[0]);
-
-    // First attempt: Quick lane on gateway-primary:fast-model-a (fastSeat + webToolCaps)
-    expect(firstCall.model).toBe('gateway-primary:fast-model-a');
-    expect(firstCall.fastSeat).toBe(true);
-    expect(firstCall.webToolCaps).toBeDefined();
-    expect(firstCall.seatRole).toBe('chat_quick');
-
-    // Second attempt (escalated): MUST stay on gateway-primary:fast-model-a
-    // with Lead's full thinking profile (fastSeat cleared, webToolCaps cleared, seatRole chat_orchestrator)
-    // and NEVER fall through to gateway-backup:fast-model-b!
-    expect(secondCall.model).toBe('gateway-primary:fast-model-a');
-    expect(secondCall.model).not.toBe('gateway-backup:fast-model-b');
-    expect(secondCall.fastSeat).toBeUndefined();
-    expect(secondCall.webToolCaps).toBeUndefined();
-    expect(secondCall.seatRole).toBe('chat_orchestrator');
-    expect(secondCall.profile?.maxSteps).toBeGreaterThan(firstCall.profile?.maxSteps ?? 0);
-
-    const deadEndRow = mockRecordLoopMetric.mock.calls.find((c) => c[0]?.kind === 'quick_lane_dead_end')?.[0];
-    expect(deadEndRow?.meta).toMatchObject({
-      model: 'gateway-primary:fast-model-a',
-      reason: 'web_cap_exhausted',
-      escalated: true,
-      escalationTarget: 'gateway-primary:fast-model-a',
-      sameModelUpgrade: true,
-    });
-  });
-
-  it('falls through to orchestratorCustomFallback when seatOrchestrator becomes unservable at escalation time', async () => {
-    mockCanary.mockImplementation(async () => true);
-    mockTurnPlan.mockImplementation(async () => quickPlanAct('gateway-primary:fast-model-a'));
-    mockQuickWebCapDecision.mockImplementation(async () => ({ mode: 'act', acts: true, canary: false }));
-
-    let primaryDown = false;
-    mockSeatUnservableReason.mockImplementation(async (spec: string) =>
-      primaryDown && spec === 'gateway-primary:fast-model-a' ? 'endpoint disabled' : null,
-    );
-
-    agentMock
-      .mockImplementationOnce(async () => {
-        primaryDown = true;
-        return {
-          finalText: 'Could not verify on quick pass.',
-          parts: [{ type: 'tool_call', name: 'search_engine', args: { query: 'q' } }],
-          webCapRefused: 1,
-          modelErrored: false,
-        };
-      })
-      .mockImplementationOnce(async () => ({
-        finalText: 'Verified complete answer via custom fallback.',
-        parts: [],
-        modelErrored: false,
-      }));
-
-    const key = await startDetachedChatRun({ ...BASE, userId: 'u1', chatId: 'chat-5ea2abaa-fb', sessionId: null });
-    const events: Array<{ type: string; data: any }> = [];
-    subscribeRun(key!, (e) => events.push(e));
-    await waitFor(() => events.some((e) => e.type === 'complete' || e.type === 'error'));
-    await waitFor(() => !isRunActive(key!));
-
-    expect(agentMock).toHaveBeenCalledTimes(2);
-    expect(agentMock.mock.calls[1][0].model).toBe('gateway-backup:fast-model-b');
-  });
-});
-
 describe('Wave 10C Defect 2 — Pre-model harness concurrency & non-blocking chat bump', () => {
-  it('starts seatUnservableReason(seatOrchestrator), turnPlanCanaryIncludes, and laneDepthFor concurrently with buildChatQueryContext', async () => {
+  it('starts seatUnservableReason(seatOrchestrator) concurrently with buildChatQueryContext', async () => {
     const ctxGate = deferred<any>();
     mockBuildChatQueryContext.mockImplementationOnce(() => ctxGate.promise);
 
@@ -485,12 +348,11 @@ describe('Wave 10C Defect 2 — Pre-model harness concurrency & non-blocking cha
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, (e) => events.push(e));
 
+    // Wait until buildChatQueryContext has been called and concurrent seat probe has fired
     await waitFor(() => mockBuildChatQueryContext.mock.calls.length === 1);
-    await waitFor(() => mockCanary.mock.calls.length === 1 && mockLaneAccess.mock.calls.length === 1 && mockSeatUnservableReason.mock.calls.length >= 1);
+    await waitFor(() => mockSeatUnservableReason.mock.calls.length >= 1);
 
-    // ALL THREE pre-model checks MUST have started BEFORE buildChatQueryContext settled!
-    expect(mockCanary).toHaveBeenCalledWith('u1');
-    expect(mockLaneAccess).toHaveBeenCalledWith('u1');
+    // Pre-model check MUST have started BEFORE buildChatQueryContext settled!
     expect(mockSeatUnservableReason).toHaveBeenCalledWith('gateway-primary:fast-model-a', 'u1');
     expect(agentMock).not.toHaveBeenCalled();
 
@@ -505,29 +367,6 @@ describe('Wave 10C Defect 2 — Pre-model harness concurrency & non-blocking cha
     await waitFor(() => events.some((e) => e.type === 'complete' || e.type === 'error'));
     await waitFor(() => !isRunActive(key!));
     expect(agentMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('overlaps quickWebCapDecision with rolePickDecision on Quick turns', async () => {
-    mockCanary.mockImplementation(async () => true);
-    mockTurnPlan.mockImplementation(async () => quickPlanAct('gateway-primary:quick-model'));
-
-    const rolePickGate = deferred<any>();
-    mockRolePickDecision.mockImplementationOnce(() => rolePickGate.promise);
-
-    const key = await startDetachedChatRun({ ...BASE, userId: 'u1', chatId: 'chat-w10c-webcap', sessionId: null });
-    const events: Array<{ type: string; data: any }> = [];
-    subscribeRun(key!, (e) => events.push(e));
-
-    await waitFor(() => mockRolePickDecision.mock.calls.length === 1);
-    await waitFor(() => mockQuickWebCapDecision.mock.calls.length === 1);
-
-    // quickWebCapDecision MUST already be initiated while rolePickDecision is still pending!
-    expect(mockQuickWebCapDecision).toHaveBeenCalledWith('u1');
-
-    rolePickGate.resolve({ mode: 'off', acts: false, canary: false });
-
-    await waitFor(() => events.some((e) => e.type === 'complete' || e.type === 'error'));
-    await waitFor(() => !isRunActive(key!));
   });
 
   it('does not block Lead runCodingAgent on a slow pre-model crossModelChat.update', async () => {

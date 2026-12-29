@@ -70,14 +70,6 @@ jest.mock('axios');
 import axios from 'axios';
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
-// Laya follow-up (2026-09-26): the decision probe the systemone / systemone_chat connectivity check runs through the
-// decision gate's own client (dynamic import) — mocked so no loop-metrics / config boots here.
-const mockProbeSystemOne = jest.fn(async (..._a: any[]): Promise<any> => ({ ok: true, target: 't', latencyMs: 3, detail: 'probe ok' }));
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  probeSystemOneServer: (...a: any[]) => mockProbeSystemOne(...a),
-}));
-
 import {
   createEndpoint, listEndpoints, updateEndpoint, deleteEndpoint,
   testEndpointConnection, probeEndpointModels, resolveRegistryModel, parseRegistrySpec,
@@ -401,228 +393,6 @@ describe('testEndpointConnection', () => {
 
   it('404s unknown ids', async () => {
     await expect(testEndpointConnection('nope')).rejects.toMatchObject({ statusCode: 404 });
-  });
-
-  // ── Ticket 2df5ed65 — the false-400 on healthy typed-decision endpoints ──
-  // The owner pressed Test on a LiteLLM openai_chat endpoint whose decision
-  // route (exampleaccel-laya) 400s a plain chat call with a typed-decision usage guide.
-  // The endpoint was healthy; the Test button rendered it broken. These tests
-  // replay the incident shape and pin the rescued verdicts.
-  describe('ticket 2df5ed65 — kind-aware Test on typed-decision routes', () => {
-    beforeEach(() => {
-      // Kind-aware walks can SKIP the chat probe entirely (an all-decision
-      // list), leaving queued mock values unconsumed — a leak that cascades
-      // into later suites (jest.clearAllMocks does not drop Once queues).
-      // Reset the axios + decision-probe queues around every test here.
-      mockedAxios.post.mockReset();
-      mockedAxios.get.mockReset();
-      mockProbeSystemOne.mockReset();
-      mockProbeSystemOne.mockImplementation(async () => ({ ok: true, target: 't', latencyMs: 3, detail: 'probe ok' }));
-    });
-    afterEach(() => {
-      mockedAxios.post.mockReset();
-      mockedAxios.get.mockReset();
-      mockProbeSystemOne.mockReset();
-      mockProbeSystemOne.mockImplementation(async () => ({ ok: true, target: 't', latencyMs: 3, detail: 'probe ok' }));
-    });
-
-    it('REPLAY (the incident): an UNDECLARED decision route 400s the chat probe with its usage guide — the decision-shape re-probe rescues it to ok with the fix hint, never a failure', async () => {
-      // The registry carries the id with the CHAT-CATALOG SYNC flag (coding:
-      // true — the raw LiteLLM /v1/models sync shape), so the row reads it as
-      // a chat model and the walk probes it — drawing the usage-guide 400.
-      const ep = await createEndpoint({ ...VALID, apiKey: 'sk-exampleorg', models: [{ id: 'exampleaccel-laya', coding: true }] });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-laya' }] } } as any);
-      // The 1-token chat probe draws the live usage guide (verbatim shape from
-      // the llm.example.test gateway, probe lane fea91f9e 2026-10-20).
-      mockedAxios.post.mockRejectedValueOnce({
-        response: {
-          status: 400,
-          data: { error: { message: 'exampleaccel-laya is a typed-decision model, not a chat model. Send "questions": {key: {"instructions": str, "type": "choice"|"noul"|"score", "criteria": [..]}} and a user message (the state) in the request body.' } },
-        },
-        message: 'Request failed with status code 400',
-      } as any);
-      // The decision-shape re-probe passes (the endpoint is healthy).
-      mockProbeSystemOne.mockResolvedValueOnce({ ok: true, target: 'llm.example.test (typed decisions via chat completions)', latencyMs: 211, detail: '/chat/completions (typed-decision proxy) OK on exampleaccel-laya in 211 ms — refund noul 0.90, team "billing"' });
-      const result = await testEndpointConnection(ep.id);
-      expect(result.ok).toBe(true);
-      expect(result.completionAuth).toBe('ok');
-      expect(result.models).toEqual(['exampleaccel-laya']);
-      expect(result.detail).toContain('typed-decision model, not a chat model');
-      expect(result.detail).toContain('not a broken endpoint');
-      // The undeclared case tells the admin to tick the flag.
-      expect(result.detail).toContain('Tick [typed decisions]');
-      expect(result.detail).toContain('refund noul 0.90');
-      // The re-probe went through the decision gate's client over the chat transport.
-      expect(mockProbeSystemOne).toHaveBeenCalledWith({ baseUrl: VALID.baseUrl, apiKey: 'sk-exampleorg', model: 'exampleaccel-laya', transport: 'chat' });
-    });
-
-    it('a DECLARED decision model (flagged [typed decisions]) is skipped by the chat walk — a chat sibling answers, the decision model is probed alongside, both ok', async () => {
-      const ep = await createEndpoint({
-        ...VALID, apiKey: 'sk-exampleorg',
-        models: [{ id: 'kimi-k3', coding: true }, { id: 'exampleaccel-laya', decision: 'systemone_chat' }],
-      });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-laya' }, { id: 'kimi-k3' }] } } as any);
-      // The chat walk skips exampleaccel-laya (kind decision) and probes kimi-k3.
-      mockedAxios.post.mockResolvedValueOnce({ data: { choices: [] } } as any);
-      mockProbeSystemOne.mockResolvedValueOnce({ ok: true, target: 't', latencyMs: 5, detail: 'decision OK' });
-      const result = await testEndpointConnection(ep.id);
-      expect(result.ok).toBe(true);
-      expect(result.completionAuth).toBe('ok');
-      // The chat probe went to the chat sibling, NOT the decision route.
-      expect(mockedAxios.post.mock.calls[0][1]).toMatchObject({ model: 'kimi-k3' });
-      // The declared decision model was probed with the decision shape.
-      expect(mockProbeSystemOne).toHaveBeenCalledWith({ baseUrl: VALID.baseUrl, apiKey: 'sk-exampleorg', model: 'exampleaccel-laya', transport: 'chat' });
-      expect(result.detail).toContain('decision OK');
-      // No probedModel note: the first ELIGIBLE model answered.
-      expect(result.probedModel).toBeUndefined();
-    });
-
-    it('a DECLARED decision model whose decision probe FAILS fails the Test honestly (the chat sibling answering does not mask it)', async () => {
-      const ep = await createEndpoint({
-        ...VALID, apiKey: 'sk-exampleorg',
-        models: [{ id: 'kimi-k3', coding: true }, { id: 'exampleaccel-laya', decision: 'systemone_chat' }],
-      });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'kimi-k3' }, { id: 'exampleaccel-laya' }] } } as any);
-      mockedAxios.post.mockResolvedValueOnce({ data: { choices: [] } } as any);
-      mockProbeSystemOne.mockResolvedValueOnce({ ok: false, target: 't', latencyMs: 5, error: 'HTTP 500 engine down' });
-      const result = await testEndpointConnection(ep.id);
-      expect(result.ok).toBe(false);
-      expect(result.completionAuth).toBe('ok');
-      expect(result.error).toContain('typed-decision probe on "exampleaccel-laya" failed');
-      expect(result.error).toContain('HTTP 500 engine down');
-    });
-
-    it('an ALL-decision endpoint (no chat sibling): the decision model IS the verdict — ok when it answers, and completionAuth is OMITTED (no chat probe ran; reviewer B1)', async () => {
-      const ep = await createEndpoint({ ...VALID, apiKey: 'sk-exampleorg', models: [{ id: 'exampleaccel-laya', decision: 'systemone_chat' }] });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-laya' }] } } as any);
-      mockProbeSystemOne.mockResolvedValueOnce({ ok: true, target: 't', latencyMs: 7, detail: 'decision OK' });
-      const result = await testEndpointConnection(ep.id);
-      // B1: no chat probe ran, so the field whose contract says "present only
-      // when the chat probe ran" must be absent — never a false "auth verified".
-      expect(result).toMatchObject({ ok: true, models: ['exampleaccel-laya'] });
-      expect(result.completionAuth).toBeUndefined();
-      expect(result.detail).toContain('decision OK');
-      // No plain chat call was attempted (nothing to authenticate with).
-      expect(mockedAxios.post).not.toHaveBeenCalled();
-      expect(mockProbeSystemOne).toHaveBeenCalledWith({ baseUrl: VALID.baseUrl, apiKey: 'sk-exampleorg', model: 'exampleaccel-laya', transport: 'chat' });
-    });
-
-    it('an UNDECLARED all-decision list (heuristic-read ids, no row flags): the decision probe is the verdict; completionAuth omitted (no chat probe ran)', async () => {
-      // A chat-synced row whose every id the registry reads as decision (the
-      // raw-LiteLLM sync case: no flags at all).
-      const ep = await createEndpoint({ ...VALID, apiKey: 'sk-exampleorg', models: [{ id: 'exampleaccel-laya' }] });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-laya' }, { id: 'kev-alpha' }] } } as any);
-      mockProbeSystemOne.mockResolvedValueOnce({ ok: true, target: 't', latencyMs: 9, detail: 'decision OK' });
-      const result = await testEndpointConnection(ep.id);
-      expect(result).toMatchObject({ ok: true });
-      expect(result.completionAuth).toBeUndefined();
-      expect(result.models).toEqual(['exampleaccel-laya', 'kev-alpha']);
-      expect(mockedAxios.post).not.toHaveBeenCalled();
-      expect(mockProbeSystemOne).toHaveBeenCalledWith({ baseUrl: VALID.baseUrl, apiKey: 'sk-exampleorg', model: 'exampleaccel-laya', transport: 'chat' });
-    });
-
-    it('REVIEWER B1 REGRESSION — a key that 401s the chat routes while the decision probe answers is a FAILED Test: the chat failures are never erased (the ticket\'s own bug class, inverted)', async () => {
-      // The live-probed B1 scenario: row {kimi-k3 chat, exampleaccel-laya declared},
-      // chat probe 401s (a per-route LiteLLM key), decision probe answers.
-      // Pre-fix this returned ok:true + completionAuth:'ok' — "Connected ·
-      // chat-completion auth verified" — with the 401 evidence erased.
-      const ep = await createEndpoint({
-        ...VALID, apiKey: 'sk-per-route',
-        models: [{ id: 'kimi-k3', coding: true }, { id: 'exampleaccel-laya', decision: 'systemone_chat' }],
-      });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'kimi-k3' }, { id: 'exampleaccel-laya' }] } } as any);
-      mockedAxios.post.mockRejectedValueOnce({
-        response: { status: 401, data: { error: { message: 'Invalid API key' } } },
-        message: 'Request failed with status code 401',
-      } as any);
-      mockProbeSystemOne.mockResolvedValueOnce({ ok: true, target: 't', latencyMs: 8, detail: 'decision OK' });
-      const result = await testEndpointConnection(ep.id);
-      expect(result.ok).toBe(false);
-      expect(result.completionAuth).toBe('failed');
-      // The 401 evidence survives.
-      expect(result.error).toContain('401');
-      expect(result.error).toContain('check the key');
-      // The decision probe's success is reported as the partial alibi, not a pass.
-      expect(result.error).toContain('typed-decision probe on "exampleaccel-laya" answered');
-      expect(result.error).toContain('chat route(s) did not');
-    });
-
-    it('REVIEWER A3 — a declared decision id NOT in the /models list is a NOTE, never a probe target (a renamed route must not false-red the Test)', async () => {
-      const ep = await createEndpoint({
-        ...VALID, apiKey: 'sk-exampleorg',
-        models: [{ id: 'kimi-k3', coding: true }, { id: 'exampleaccel-laya-old', decision: 'systemone_chat' }],
-      });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'kimi-k3' }, { id: 'exampleaccel-laya' }] } } as any);
-      mockedAxios.post.mockResolvedValueOnce({ data: { choices: [] } } as any);
-      const result = await testEndpointConnection(ep.id);
-      expect(result.ok).toBe(true);
-      expect(result.completionAuth).toBe('ok');
-      // The renamed declared id is a note; the undeclared listed decision id
-      // (exampleaccel-laya, heuristic) is NOT probed either (the row declared another).
-      expect(result.detail).toContain('exampleaccel-laya-old');
-      expect(result.detail).toContain('not in the server\'s /models list');
-      expect(mockProbeSystemOne).not.toHaveBeenCalled();
-    });
-
-    it('a plain 400 (no usage guide) is NOT rescued — the honest failure stands (auth/billing/malformed never masked)', async () => {
-      const ep = await createEndpoint({ ...VALID, apiKey: 'sk-exampleorg', models: [{ id: 'exampleaccel-laya', decision: 'systemone_chat' }, { id: 'kimi-k3', coding: true }] });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'kimi-k3' }, { id: 'exampleaccel-laya' }] } } as any);
-      // A plain 400 on the chat sibling: neither usage-guide rescue nor decision fallback applies.
-      mockedAxios.post.mockRejectedValueOnce({
-        response: { status: 400, data: { error: { message: 'max_tokens must be an integer' } } },
-        message: 'Request failed with status code 400',
-      } as any);
-      // The declared decision model's probe fails too.
-      mockProbeSystemOne.mockResolvedValueOnce({ ok: false, target: 't', latencyMs: 3, error: 'HTTP 502 bad gateway' });
-      const result = await testEndpointConnection(ep.id);
-      expect(result.ok).toBe(false);
-      expect(result.error).toContain('typed-decision probe on "exampleaccel-laya" failed');
-    });
-
-    it('the usage-guide 400 whose decision re-probe FAILS TOO reports both shapes honestly (never a silent pass)', async () => {
-      // Row reads it as a chat model (coding:true sync flag) so the walk runs,
-      // draws the usage guide, and the decision re-probe fails too.
-      const ep = await createEndpoint({ ...VALID, apiKey: 'sk-exampleorg', models: [{ id: 'exampleaccel-laya', coding: true }] });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-laya' }] } } as any);
-      mockedAxios.post.mockRejectedValueOnce({
-        response: {
-          status: 400,
-          data: { error: { message: 'exampleaccel-laya is a typed-decision model, not a chat model. Send "questions": {key: {"instructions": str, "type": "choice"|"noul"|"score", "criteria": [..]}} …' } },
-        },
-        message: 'Request failed with status code 400',
-      } as any);
-      mockProbeSystemOne.mockResolvedValueOnce({ ok: false, target: 't', latencyMs: 3, error: 'HTTP 502 bad gateway' });
-      const result = await testEndpointConnection(ep.id);
-      expect(result.ok).toBe(false);
-      expect(result.completionAuth).toBe('failed');
-      expect(result.error).toContain('exampleaccel-laya');
-      expect(result.error).toContain('HTTP 502');
-      expect(result.error).toContain('typed-decision');
-    });
-
-    it('a keyless decision endpoint keeps the keyless shape: ok + models, no probe (the auth contract is unchanged)', async () => {
-      const ep = await createEndpoint({ ...VALID, models: [{ id: 'exampleaccel-laya', decision: 'systemone_chat' }] });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-laya' }] } } as any);
-      const result = await testEndpointConnection(ep.id);
-      expect(result).toEqual({ ok: true, models: ['exampleaccel-laya'] });
-      expect(mockProbeSystemOne).not.toHaveBeenCalled();
-    });
-
-    it('key-safe: the rescued detail and every error surface never leak the key (replay of the leak class)', async () => {
-      const ep = await createEndpoint({ ...VALID, apiKey: 'sk-do-not-leak', models: [{ id: 'exampleaccel-laya' }] });
-      mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-laya' }] } } as any);
-      mockedAxios.post.mockRejectedValueOnce({
-        response: {
-          status: 400,
-          data: { error: { message: 'exampleaccel-laya is a typed-decision model, not a chat model (key sk-do-not-leak rejected). Send "questions": {"instructions", "type": "choice"|"noul"|"score", "criteria"} …' } },
-        },
-        message: 'Request failed with status code 400 (sk-do-not-leak)',
-      } as any);
-      mockProbeSystemOne.mockResolvedValueOnce({ ok: true, target: 't', latencyMs: 4, detail: 'decision OK' });
-      const result = await testEndpointConnection(ep.id);
-      expect(result.ok).toBe(true);
-      expect(JSON.stringify(result)).not.toContain('sk-do-not-leak');
-    });
   });
 });
 
@@ -968,121 +738,6 @@ describe('Nebius B300 registration (2026-09-15)', () => {
   });
 });
 
-
-/* 2026-09-26 (open-weight decision backends): the two decision-backend flags on
- * a registry model — `calibrated` (the admin asserts calibrated probabilities)
- * and `maxStateChars` (the per-backend state cap) — round-trip through
- * create / update → summary → resolveRegistryModel; unflagged models resolve
- * byte-identically (no keys at all, the convention `image` set). */
-describe('decision-backend flags: calibrated + maxStateChars (2026-09-26)', () => {
-  it('round-trip through create → summary → resolveRegistryModel; unflagged entries carry neither key; garbage values are dropped on save', async () => {
-    const created = await createEndpoint({
-      label: 'laya',
-      providerShape: 'systemone',
-      baseUrl: 'http://10.0.0.7:8000/v1',
-      models: [
-        { id: 'typed-decisions', calibrated: true, maxStateChars: 1200 },
-        { id: 'multilingual', maxStateChars: 3000.9 },      // floored
-        { id: 'english', calibrated: false, maxStateChars: 0 }, // both dropped
-        { id: 'weird', maxStateChars: -5 as any },           // dropped
-      ],
-    });
-    expect(created.models).toEqual([
-      { id: 'typed-decisions', calibrated: true, maxStateChars: 1200 },
-      { id: 'multilingual', maxStateChars: 3000 },
-      { id: 'english' },
-      { id: 'weird' },
-    ]);
-    const typed = await resolveRegistryModel('laya:typed-decisions');
-    expect(typed).toMatchObject({ providerShape: 'systemone', model: 'typed-decisions', calibrated: true, maxStateChars: 1200 });
-    const multi = await resolveRegistryModel('laya:multilingual');
-    expect(multi).toMatchObject({ maxStateChars: 3000 });
-    expect('calibrated' in multi!).toBe(false);
-    const english = await resolveRegistryModel('laya:english');
-    expect('calibrated' in english!).toBe(false);
-    expect('maxStateChars' in english!).toBe(false);
-    // The pre-change resolution shape for an unflagged model is unchanged apart from the
-    // 2026-09-27 limit fields; a DECISION-shape endpoint's models are never chat-capable.
-    expect(english).toEqual({
-      url: 'http://10.0.0.7:8000/v1/chat/completions', baseUrl: 'http://10.0.0.7:8000/v1', apiKey: undefined, model: 'english', label: 'laya',
-      supportsVision: false, coding: false, matryoshka: false, thinkingOff: false, providerShape: 'systemone',
-      chatCapable: false, kind: 'decision', maxToolsSource: 'none', providerClass: 'other', reasoningEffort: 'auto',
-    });
-    // An update that re-sends the models keeps the flags; dropping them clears them.
-    const updated = await updateEndpoint(created.id, { models: [{ id: 'typed-decisions', calibrated: true, maxStateChars: 1500 }, { id: 'multilingual' }] });
-    expect(updated.models).toEqual([{ id: 'typed-decisions', calibrated: true, maxStateChars: 1500 }, { id: 'multilingual' }]);
-    expect(await resolveRegistryModel('laya:typed-decisions')).toMatchObject({ maxStateChars: 1500, calibrated: true });
-    expect('maxStateChars' in (await resolveRegistryModel('laya:multilingual'))!).toBe(false);
-  });
-});
-
-/* Laya follow-up (2026-09-26): the per-model `decision: 'systemone_chat'` flag (a typed-decision model behind an
- * OpenAI-compatible proxy — prod's exampleorg-litellm:exampleaccel-laya) round-trips like the other decision fields; the dedicated
- * `systemone_chat` endpoint shape is accepted and its connectivity check probes through the chat route. */
-describe('decision-backend flag: decision "systemone_chat" + the systemone_chat shape (Laya follow-up, 2026-09-26)', () => {
-  beforeEach(() => { mockProbeSystemOne.mockClear(); });
-
-  it('round-trips through create → summary → resolveRegistryModel on an openai_chat endpoint; an unflagged model carries no key; garbage is dropped; the run-path resolution of the flagged model is otherwise unchanged', async () => {
-    const created = await createEndpoint({
-      label: 'exampleorg-litellm',
-      providerShape: 'openai_chat',
-      baseUrl: 'https://llm.example.test/v1',
-      apiKey: 'sk-exampleorg',
-      models: [
-        { id: 'exampleaccel-laya', decision: 'systemone_chat', maxStateChars: 3800 },
-        { id: 'exampleaccel-chat', coding: true },
-        { id: 'weird', decision: 'foo' as any },
-      ],
-    });
-    expect(created.models).toEqual([{ id: 'exampleaccel-laya', decision: 'systemone_chat', maxStateChars: 3800 }, { id: 'exampleaccel-chat', coding: true }, { id: 'weird' }]);
-    const laya = await resolveRegistryModel('exampleorg-litellm:exampleaccel-laya');
-    expect(laya).toMatchObject({ providerShape: 'openai_chat', decision: 'systemone_chat', maxStateChars: 3800, model: 'exampleaccel-laya', baseUrl: 'https://llm.example.test/v1', url: 'https://llm.example.test/v1/chat/completions', apiKey: 'sk-exampleorg' });
-    const chat = await resolveRegistryModel('exampleorg-litellm:exampleaccel-chat');
-    expect('decision' in chat!).toBe(false);
-    expect(chat).toMatchObject({ providerShape: 'openai_chat', coding: true });
-    // An update that drops the flag clears it.
-    const updated = await updateEndpoint(created.id, { models: [{ id: 'exampleaccel-laya', maxStateChars: 3800 }] });
-    expect(updated.models).toEqual([{ id: 'exampleaccel-laya', maxStateChars: 3800 }]);
-    expect('decision' in (await resolveRegistryModel('exampleorg-litellm:exampleaccel-laya'))!).toBe(false);
-  });
-
-  it('the dedicated systemone_chat shape is accepted; its connectivity check REQUIRES GET /models (no 404 tolerance) and probes the FIRST ROW MODEL through the chat transport, noting a model the proxy does not list', async () => {
-    const ep = await createEndpoint({ label: 'laya-proxy', providerShape: 'systemone_chat', baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg', models: [{ id: 'exampleaccel-laya', maxStateChars: 3800 }] });
-    expect(ep.providerShape).toBe('systemone_chat');
-    mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-chat' }, { id: 'exampleaccel-laya' }] } } as any);
-    const ok = await testEndpointConnection(ep.id);
-    expect(ok).toEqual({ ok: true, models: ['exampleaccel-chat', 'exampleaccel-laya'], completionAuth: 'ok', detail: 'probe ok' });
-    expect(mockProbeSystemOne).toHaveBeenCalledWith({ baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg', model: 'exampleaccel-laya', transport: 'chat' });
-    // GET /models 404 → the check fails (a systemone endpoint tolerates it, the chat proxy serves /models).
-    mockedAxios.get.mockRejectedValueOnce({ response: { status: 404 }, message: 'nope' });
-    const nf = await testEndpointConnection(ep.id);
-    expect(nf.ok).toBe(false);
-    expect(mockProbeSystemOne).toHaveBeenCalledTimes(1);
-    // A row model the proxy does not list: the probe still decides; the detail says so.
-    mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-chat' }] } } as any);
-    const unlisted = await testEndpointConnection(ep.id);
-    expect(unlisted.ok).toBe(true);
-    expect(unlisted.detail).toContain('"exampleaccel-laya" is not in the proxy\'s /models list');
-    // A failed probe → completionAuth failed with the probe's error.
-    mockedAxios.get.mockResolvedValueOnce({ data: { data: [{ id: 'exampleaccel-laya' }] } } as any);
-    mockProbeSystemOne.mockResolvedValueOnce({ ok: false, target: 't', latencyMs: 2, error: 'HTTP 400 typed-decision model' });
-    const failed = await testEndpointConnection(ep.id);
-    expect(failed).toMatchObject({ ok: false, completionAuth: 'failed', error: expect.stringContaining('HTTP 400 typed-decision model') });
-  });
-
-  it('a systemone endpoint still tolerates a 404 on /models when it lists models itself, and probes over the systemone transport', async () => {
-    const ep = await createEndpoint({ label: 'laya', providerShape: 'systemone', baseUrl: 'http://laya:8000/v1', models: [{ id: 'typed-decisions' }] });
-    mockedAxios.get.mockRejectedValueOnce({ response: { status: 404 }, message: 'nope' });
-    const r = await testEndpointConnection(ep.id);
-    expect(r).toEqual({ ok: true, models: ['typed-decisions'], completionAuth: 'ok', detail: 'probe ok' });
-    expect(mockProbeSystemOne).toHaveBeenCalledWith({ baseUrl: 'http://laya:8000/v1', apiKey: undefined, model: 'typed-decisions' });
-  });
-
-  it('an unknown providerShape is still a clear 400 naming the three shapes', async () => {
-    await expect(createEndpoint({ label: 'x', providerShape: 'anthropic', baseUrl: 'http://h/v1', models: [{ id: 'm' }] })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('"systemone_chat"') });
-  });
-});
-
 // ── Seat governance — provider class on the summary + the registry resolution (audit E3, 2026-09-27) ──
 describe('provider class (audit E3): endpoint summaries + registry resolutions carry the frontier signal', () => {
   it('an open host with open ids: providerClass open, no frontier ids, and the resolution is byte-identical to before (no governanceClass key; providerClass is the vendor class the tool caps read)', async () => {
@@ -1098,12 +753,11 @@ describe('provider class (audit E3): endpoint summaries + registry resolutions c
   it('a proxy that lists a frontier model id next to open ids: endpoint class stays open, the frontier id is named, and ONLY its resolution carries providerClass frontier (the E3 evidence shape)', async () => {
     const ep = await createEndpoint({
       label: 'exampleorg-litellm', providerShape: 'openai_chat', baseUrl: 'https://llm.example.test/v1',
-      models: [{ id: 'exampleaccel-chat', coding: true }, { id: 'api-anthropic-claude-fable-5-1', coding: true }, { id: 'exampleaccel-laya', decision: 'systemone_chat' }],
+      models: [{ id: 'exampleaccel-chat', coding: true }, { id: 'api-anthropic-claude-fable-5-1', coding: true }],
     });
     expect(ep).toMatchObject({ providerClass: 'open', frontierModelIds: ['api-anthropic-claude-fable-5-1'] });
     expect(await resolveRegistryModel('exampleorg-litellm:api-anthropic-claude-fable-5-1')).toMatchObject({ governanceClass: 'frontier', coding: true });
     expect('governanceClass' in (await resolveRegistryModel('exampleorg-litellm:exampleaccel-chat') as any)).toBe(false);
-    expect('governanceClass' in (await resolveRegistryModel('exampleorg-litellm:exampleaccel-laya') as any)).toBe(false);
     const listed = (await listEndpoints()).find(r => r.label === 'exampleorg-litellm')!;
     expect(listed.frontierModelIds).toEqual(['api-anthropic-claude-fable-5-1']);
   });
@@ -1254,27 +908,16 @@ describe('refreshEndpointModels (model-list sync, ticket 780cd7a4)', () => {
     expect(prisma.modelEndpoint.update).not.toHaveBeenCalled();
   });
 
-  it('404 for an unknown endpoint; the kill switch refuses; the sync runs for a decision-shape endpoint too', async () => {    await expect(refreshEndpointModels('nope')).rejects.toMatchObject({ statusCode: 404 });
+  it('404 for an unknown endpoint; the kill switch refuses', async () => {
+    await expect(refreshEndpointModels('nope')).rejects.toMatchObject({ statusCode: 404 });
     const prev = process.env.MODEL_ENDPOINT_SYNC_DISABLED;
     process.env.MODEL_ENDPOINT_SYNC_DISABLED = '1';
     try {
       const ep = await createEndpoint({ ...llmCql });
       await expect(refreshEndpointModels(ep.id)).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('MODEL_ENDPOINT_SYNC_DISABLED') });
-      // The refusal happens BEFORE the fetch — the queued mock stays unconsumed
-      // and must not leak into the decision-shape sync below.
-      mockedAxios.get.mockReset();
-      mockedAxios.get.mockResolvedValue({ data: { data: [] } } as any);
     } finally {
       if (prev === undefined) delete process.env.MODEL_ENDPOINT_SYNC_DISABLED; else process.env.MODEL_ENDPOINT_SYNC_DISABLED = prev;
     }
-    // systemone_chat rows sync the same way (LiteLLM fronting Laya serves /v1/models).
-    const decision = await createEndpoint({ label: 'exampleorg-litellm', providerShape: 'systemone_chat', baseUrl: 'https://llm.example.test/v1', models: [{ id: 'exampleaccel-laya', decision: 'systemone_chat', maxStateChars: 3800 }] });
-    mockedAxios.get.mockReset();
-    liveList(['exampleaccel-laya', 'exampleaccel-chat']);
-    const out = await refreshEndpointModels(decision.id);
-    expect(out.sync).toMatchObject({ added: ['exampleaccel-chat'], unchanged: ['exampleaccel-laya'] });
-    const laya = out.models.find(m => m.id === 'exampleaccel-laya')!;
-    expect(laya).toMatchObject({ decision: 'systemone_chat', maxStateChars: 3800 });
   });
 });
 

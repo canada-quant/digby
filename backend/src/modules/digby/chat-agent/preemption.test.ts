@@ -372,25 +372,6 @@ describe('preemptMachineRunForUserMessage', () => {
     expect(mockPrisma.toolIntent.findMany).not.toHaveBeenCalled();
   });
 
-  it('a5b36dc6 (review P1): the kill switch suppresses the choke-point stamp', async () => {
-    process.env.SUPERVISOR_INFLIGHT_PREEMPT_DISABLED = '1';
-    try {
-      const chatId = 'pm-inflight-off';
-      const key = chatRunKey(chatId);
-      mockRunCodingAgent.mockImplementationOnce(cancelResponsiveRun(key));
-      await startDetachedChatRun({ userId: 'u1', chatId, message: 'hourly check', mode: 'single_thinking', machineWake: true });
-      const res = await preemptMachineRunForUserMessage(chatId);
-      expect(res).toEqual({ preempted: true, freed: true });
-      const markerCalls = mockPrisma.supervisorState.upsert.mock.calls
-        .map((c: any[]) => c[0]?.update?.state?.inflightPreemptAt ?? c[0]?.create?.state?.inflightPreemptAt)
-        .filter((v: unknown) => typeof v === 'string' && v !== '');
-      expect(markerCalls).toHaveLength(0);
-      await waitFor(() => !isRunActive(key));
-    } finally {
-      delete process.env.SUPERVISOR_INFLIGHT_PREEMPT_DISABLED;
-    }
-  });
-
   it('NEVER cancels a user-triggered run — no cancel, no stop flag, no metric', async () => {
     const chatId = 'pu1';
     const key = chatRunKey(chatId);

@@ -88,10 +88,6 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { utilityChat } from '../../../utils/utility-llm';
-// N5 (2026-09-25): per-claim evidence gate — deterministic miner first, the
-// decision seat judges each mined claim against the receipts CONCURRENTLY with
-// the LLM extractor (shadow); act (designed, not enabled) skips the LLM lane.
-import { startClaimEvidenceGate, settleClaimEvidenceGate, claimEvidenceWouldSkipLlm, type ClaimEvidenceGate, type ClaimEvidenceLane } from './claim-evidence-gate';
 import { extractDelegationExecutions, extractExecutedActions, extractRecordWriteExecutions, extractTaskExecutions, hasActionClaimKeywords, isDelegationClaimDetail, isDelegationTool, isRecordWriteClaimDetail, isRecordWriteTool, isTaskDelegationClaimDetail, isTaskDelegationTool, isTaskOutcomeClaimDetail, trackedCallOutcomeIndexes, ExecutedAction, RunPartLike } from './executed-actions';
 import { getRecentChatReceipts } from '../coding/run-receipts.service';
 import type { ToolReceipt } from '../coding/run-receipts';
@@ -4931,23 +4927,10 @@ const mergeConvictions = (a: ExtractedClaim[], b: ExtractedClaim[]): ExtractedCl
  * + original text).
  */
 export async function computePhantomClaims(input: PhantomClaimAuditInput): Promise<PhantomClaimComputation> {
-  // N5 (2026-09-25): the claim-evidence gate is started INSIDE the matcher
-  // (it needs the executed pool + the mined claims) and settled HERE, after
-  // the tier chain has judged every claim — on every exit, including a throw
-  // (paired, unlabelled). Shadow adds no latency: the promise is never
-  // awaited on the path; only an ACT request awaits it (in place of the LLM).
-  const gateRef: { gate: ClaimEvidenceGate | null; lane: ClaimEvidenceLane; acted: boolean } = { gate: null, lane: 'none', acted: false };
-  try {
-    const out = await computePhantomClaimsInner(input, gateRef);
-    settleClaimEvidenceGate(gateRef.gate, { computation: out, lane: gateRef.lane, acted: gateRef.acted });
-    return out;
-  } catch (err: any) {
-    settleClaimEvidenceGate(gateRef.gate, { computation: null, lane: gateRef.lane, acted: gateRef.acted, error: String(err?.message ?? err) });
-    throw err;
-  }
+  return computePhantomClaimsInner(input);
 }
 
-async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef: { gate: ClaimEvidenceGate | null; lane: ClaimEvidenceLane; acted: boolean }): Promise<PhantomClaimComputation> {
+async function computePhantomClaimsInner(input: PhantomClaimAuditInput): Promise<PhantomClaimComputation> {
   const { chatId, userId, finalText, parts } = input;
   const supervisor = input.supervisor === true;
   // (ticket 4deaf460) Explicit `machineTriggered: false` now wins over the
@@ -5160,19 +5143,6 @@ async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef:
   const executed: ExecutedAction[] = buildExecutedPool(input.receipts, executionParts);
   out.executed = executed;
 
-  // N5 (2026-09-25): mine claims DETERMINISTICALLY FIRST and start the
-  // per-claim evidence gate against the executed pool. Started here, never
-  // awaited in shadow (the LLM extraction below runs as before); settled by
-  // the computePhantomClaims wrapper once the tier chain has its verdicts.
-  // (2026-09-26 reachability fix) The candidates come from
-  // mineGateClaimCandidates — the fleet's tool-name / receipt-anchored /
-  // no-person idioms — NOT from the first-person fallback miner alone, which
-  // mined nothing on real supervisor notes and kept this gate at zero rows.
-  // Same NOTE_SLICE window as every other note surface; sub-floor notes never
-  // reach here (the early return above), so they are never gated.
-  const minedForGate = note.length >= MIN_NOTE_CHARS ? mineGateClaimCandidates(actionNote.slice(0, NOTE_SLICE)) : [];
-  gateRef.gate = startClaimEvidenceGate({ chatId, claims: minedForGate, executed, kindTools: KIND_TOOLS });
-
   // (ticket e65061e1) Consequential-tool ARGS are a second claim surface: the
   // 2026-08-27 incident embedded a phantom dispatch story in file_feedback
   // args — the call itself was receipted, so the narrative INSIDE its
@@ -5192,23 +5162,7 @@ async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef:
   // claims → mine). FALLBACK ONLY — never unioned with LLM claims (see the
   // miner's header for the double-count hazard).
   let noteClaims: ExtractedClaim[] = [];
-  // N5 ACT contract (designed, not enabled): an ACT request awaits the gate
-  // in place of the LLM call; when the RESULT's mode is act and every mined
-  // claim is confidently evidenced, the miner's claims stand and the LLM
-  // lane is skipped. The tier chain below still judges every claim.
-  let llmSkippedByGate = false;
-  if (gateRef.gate && gateRef.gate.requestedMode === 'act' && note.length >= MIN_NOTE_CHARS) {
-    const gateDecision = await gateRef.gate.decision;
-    if (claimEvidenceWouldSkipLlm(gateDecision, gateRef.gate.claims.length)) {
-      noteClaims = gateRef.gate.claims.map((c) => ({ kind: c.kind as ClaimKind, detail: c.detail, ...(c.id ? { id: c.id } : {}) }));
-      llmSkippedByGate = true;
-      gateRef.lane = 'gate';
-      gateRef.acted = true;
-      logger.info(`action-verifier: decision gate judged every mined claim evidenced for chat ${chatId.slice(0, 8)} — LLM claim extraction skipped (N5 act)`);
-    }
-  }
-  if (note.length >= MIN_NOTE_CHARS && !llmSkippedByGate) {
-    gateRef.lane = 'llm';
+  if (note.length >= MIN_NOTE_CHARS) {
     noteClaims = await extractActionClaims(actionNote).catch((err: any) => {
       logger.warn(`action-verifier: LLM claim extraction failed (deterministic miner fallback still applies): ${err?.message}`, { source: 'action-verifier', chatId });
       return [] as ExtractedClaim[];
@@ -5257,7 +5211,6 @@ async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef:
       if (mined.length) {
         logger.warn(`action-verifier: LLM extraction found no action claims; deterministic receipt-idiom miner contributes ${mined.length} (ticket e413c084 fallback)`, { source: 'action-verifier', chatId });
         noteClaims = mined;
-        gateRef.lane = 'miner';
       }
     }
   }

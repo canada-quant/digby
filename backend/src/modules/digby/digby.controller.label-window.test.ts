@@ -76,11 +76,9 @@ jest.mock('./platform/loop-metrics.service', () => ({
   ...jest.requireActual('./platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordMetric(...a),
 }));
-const mockShadow: jest.Mock = jest.fn(async () => {});
 const mockRoute: jest.Mock = jest.fn();
-jest.mock('./platform/auto-router-gate', () => ({
-  ...jest.requireActual('./platform/auto-router-gate'),
-  shadowAutoRouteAgainst: (...a: any[]) => mockShadow(...a),
+jest.mock('./platform/auto-router', () => ({
+  ...jest.requireActual('./platform/auto-router'),
   routeMessageAuto: (...a: any[]) => mockRoute(...a),
 }));
 const mockStartDetachedChatRun: jest.Mock = jest.fn();
@@ -124,73 +122,64 @@ beforeEach(() => {
   mockRoute.mockImplementation(async () => heuristicRoute('thinking'));
 });
 
-describe('label window (explicit level, switch off)', () => {
-  it('signed-in explicit level WITHOUT modeSource: no label-window call (not a human label — §4.2 only picked counts); routingSource user_explicit still rides into the run', async () => {
+describe('explicit level routingSource (switch off)', () => {
+  it('signed-in explicit level WITHOUT modeSource: routingSource user_explicit rides into the run', async () => {
     const res = mkRes();
     await controller.streamQuery(mkReq({ user: { id: 'u1' } }), res, jest.fn());
     await flush();
-    expect(mockShadow).not.toHaveBeenCalled();
     expect(mockRoute).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ mode: 'thinking', routingSource: 'user_explicit' });
     expect(mockStartDetachedChatRun.mock.calls[0][0].routing).toBeUndefined();
   });
 
-  it("modeSource=default / restored → routingSource user_default, no label-window call", async () => {
+  it("modeSource=default / restored → routingSource user_default", async () => {
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'Hello', mode: 'thinking', modeSource: 'default' } }), mkRes(), jest.fn());
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'Hello', mode: 'thinking', modeSource: 'restored' } }), mkRes(), jest.fn());
     await flush();
-    expect(mockShadow).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ routingSource: 'user_default' });
     expect(mockStartDetachedChatRun.mock.calls[1][0]).toMatchObject({ routingSource: 'user_default' });
   });
 
-  it("modeSource=picked → shadowAutoRouteAgainst fires with actual = the level (note user_picked; routingSource 'user_picked'); the send is unchanged", async () => {
+  it("modeSource=picked → routingSource 'user_picked'; the send is unchanged", async () => {
     const res = mkRes();
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'Hello', mode: 'deep_research', modeSource: 'picked' } }), res, jest.fn());
     await flush();
-    expect(mockShadow).toHaveBeenCalledTimes(1);
-    expect(mockShadow.mock.calls[0][0]).toMatchObject({ content: 'Hello', hasWorkspace: false });
-    expect(mockShadow.mock.calls[0][1]).toBe('deep_research');
-    expect(mockShadow.mock.calls[0][2]).toMatchObject({ modeSource: 'picked', segment: 'user' });
     expect(mockRoute).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ mode: 'deep_research', routingSource: 'user_picked' });
   });
 
-  it('a picked Level 3 REFUSED on quota never fires the label window (the row would have labelled a send that did not happen)', async () => {
+  it('a picked Level 3 REFUSED on quota errors cleanly without starting a run', async () => {
     mockReserve.mockResolvedValue({ allowed: false, used: 5, limit: 5, remaining: 0 });
     const res = mkRes();
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'Hello', mode: 'deep_research', modeSource: 'picked' } }), res, jest.fn());
     await flush();
     expect(events(res).find((e: any) => e.type === 'error')?.data).toMatchObject({ code: 'RATE_LIMIT_DEEP_RESEARCH' });
-    expect(mockShadow).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
   });
 
-  it('guests never reach the label window (and get no routingSource)', async () => {
+  it('guests get no routingSource on explicit level', async () => {
     const res = mkRes();
     await controller.streamQuery(mkReq({ query: { message: 'Hello', mode: 'thinking', modeSource: 'picked' } }), res, jest.fn());
     await flush();
-    expect(mockShadow).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun.mock.calls[0][0].routingSource).toBeUndefined();
   });
 
-  it('kids never reach the label window nor the router', async () => {
+  it('kids never reach the router', async () => {
     mockFindUser.mockResolvedValue({ isChild: true, childAge: 9, childGuardrails: null });
     const res = mkRes();
     await controller.streamQuery(mkReq({ user: { id: 'kid' }, query: { message: 'Hello', mode: 'auto' } }), res, jest.fn());
     await controller.streamQuery(mkReq({ user: { id: 'kid' }, query: { message: 'Hello', mode: 'thinking', modeSource: 'picked' } }), mkRes(), jest.fn());
     await flush();
-    expect(mockShadow).not.toHaveBeenCalled();
     expect(mockRoute).not.toHaveBeenCalled();
     expect(events(res)[0]).toMatchObject({ type: 'init', data: { mode: 'kids' } });
   });
 
-  it('supervisor chats are excluded (their level is the stored thinking, never a label)', async () => {
+  it('supervisor chats keep stored thinking level', async () => {
     mockFindChat.mockResolvedValue({ id: CHAT, userId: 'u1', projectId: null, title: 't', isSupervisor: true, isProjectSupervisor: false });
     const res = mkRes();
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'Hello', mode: 'thinking', chatId: CHAT, modeSource: 'picked' } }), res, jest.fn());
     await flush();
-    expect(mockShadow).not.toHaveBeenCalled();
+    expect(mockRoute).not.toHaveBeenCalled();
   });
 });
 
@@ -202,7 +191,6 @@ describe("mode='auto'", () => {
     expect(mockRoute.mock.calls[0][0]).toMatchObject({ content: 'Hello', hasWorkspace: false, allowDeepResearch: true, segment: 'user' });
     expect(mockAllowance).toHaveBeenCalledTimes(1);
     expect(mockAllowance.mock.calls[0][0]).toMatchObject({ userId: 'u1', strict: true });
-    expect(mockShadow).not.toHaveBeenCalled();
     const args = mockStartDetachedChatRun.mock.calls[0][0];
     expect(args).toMatchObject({ mode: 'thinking', routingSource: 'auto_heuristic', routing: { level: 'thinking', reasonKey: 'default_ensemble', source: 'heuristic' } });
     expect(events(res).find((e: any) => e.type === 'routing')?.data).toMatchObject({ level: 'thinking', reasonKey: 'default_ensemble' });
@@ -263,8 +251,6 @@ describe('patience_auto_only switch ON', () => {
     expect(mockRoute).toHaveBeenCalledTimes(1);
     expect(mockRoute.mock.calls[0][0]).toMatchObject({ allowDeepResearch: false, allowDeepResearchReason: 'quota_exhausted', modeSource: 'picked', segment: 'user', requestedMode: 'deep_research' });
     expect(mockAllowance.mock.calls[0][0]).toMatchObject({ userId: 'u1', strict: true });
-    expect(mockShadow).toHaveBeenCalledTimes(1);
-    expect(mockShadow.mock.calls[0][1]).toBe('deep_research');
     expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ mode: 'thinking', routingSource: 'auto_heuristic', routing: { requestedMode: 'deep_research', modeSource: 'picked' } });
   });
 
@@ -272,7 +258,7 @@ describe('patience_auto_only switch ON', () => {
   // caller (the Advanced tab that stored web presets is gone): a stored client
   // preset rides as {mode: preset, modeSource:'default'} — under the switch it
   // is routed as Auto like every other human send, the preset kept ONLY as
-  // routing.requestedMode. No label window: 'default' is not a human pick.
+  // routing.requestedMode.
   it("a stored client preset (modeSource 'default') from a signed-in user is routed as Auto with requestedMode kept", async () => {
     mockAutoOnly.mockResolvedValue(true);
     mockAllowance.mockResolvedValue({ allowed: true });
@@ -280,18 +266,16 @@ describe('patience_auto_only switch ON', () => {
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'Hello', mode: 'thinking', modeSource: 'default' } }), res, jest.fn());
     expect(mockRoute).toHaveBeenCalledTimes(1);
     expect(mockRoute.mock.calls[0][0]).toMatchObject({ allowDeepResearch: true, modeSource: 'default', segment: 'user' });
-    expect(mockShadow).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ mode: 'thinking', routingSource: 'auto_heuristic', routing: { level: 'thinking', requestedMode: 'thinking', modeSource: 'default' } });
   });
 
-  it("PATIENCE_AUTO_ONLY_HONOUR_PRESET=1 (opt-in): a SIGNED-IN stored client preset (modeSource 'default') keeps its level under the switch: no router, routingSource user_default, no requestedMode, no label window", async () => {
+  it("PATIENCE_AUTO_ONLY_HONOUR_PRESET=1 (opt-in): a SIGNED-IN stored client preset (modeSource 'default') keeps its level under the switch: no router, routingSource user_default, no requestedMode", async () => {
     process.env.PATIENCE_AUTO_ONLY_HONOUR_PRESET = '1';
     mockAutoOnly.mockResolvedValue(true);
     const res = mkRes();
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'Hello', mode: 'deep_research', modeSource: 'default' } }), res, jest.fn());
     expect(mockRoute).not.toHaveBeenCalled();
     expect(mockAllowance).not.toHaveBeenCalled();
-    expect(mockShadow).not.toHaveBeenCalled();
     const args = mockStartDetachedChatRun.mock.calls[0][0];
     expect(args).toMatchObject({ mode: 'deep_research', routingSource: 'user_default' });
     expect(args.routing).toBeUndefined();

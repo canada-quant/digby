@@ -37,6 +37,7 @@ async function hasEmbeddingsBackend(): Promise<boolean> {
 }
 import { invalidateQuestionsCache } from '../suggested-questions.service';
 import { sanitizeUserFacts, sanitizeUserFactKey, sanitizeUserFactLine } from './user-facts-sanitize';
+import { stripPgUnsafe } from './text-utils';
 export { sanitizeUserFacts, sanitizeUserFactKey };
 import {
   ALWAYS_INJECT_FACT_KEYS,
@@ -47,7 +48,134 @@ import {
   topicalTokens,
   FactRelevanceResult,
 } from '../memory-relevance';
-import type { TurnMemorySignals, NeuralContextGateCandidate } from './neural-memory-gate';
+
+function toFiniteNumber(raw: unknown): number | undefined {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
+}
+
+export interface TurnMemorySignals {
+  /** True when the turn cleanly switches away from the prior conversation topic. */
+  topicShifted?: boolean;
+  /** True when answering depends on the user's city/region/physical location. */
+  needsLocation?: boolean;
+  /** True when the user explicitly asks about their stored memory/profile or asks to personalize. */
+  recallProfile?: boolean;
+  /** True when the user explicitly refers back to a separate/earlier conversation. */
+  referencesPastChat?: boolean;
+  /** Which neural leg produced these signals. */
+  source: 'rerank';
+  /** Calibrated scores (useful for diagnostics & tests). */
+  scores?: {
+    rerankTopicContinuity?: number;
+  };
+}
+
+export interface NeuralContextGateCandidate {
+  id: string;
+  text: string;
+}
+
+// Live production calibration (DashScope qwen3-rerank topic-shift detector):
+//   - Topic shifts: 0.134–0.212
+//   - Anaphoric pronoun follow-ups: 0.370–0.448; same-topic: 0.585
+export const RERANK_TOPIC_SHIFT_FALLBACK_MAX = 0.28;
+
+/**
+ * Extract a compact snippet of the immediately preceding exchange (up to the
+ * last 2 user turns + head of last assistant message) for cross-encoder
+ * topic-shift judgment so earlier user-stated constraints stay visible. Pure.
+ */
+export function buildPriorExchangeSnippet(
+  history: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }> | null | undefined,
+): string {
+  if (!Array.isArray(history) || history.length === 0) return '';
+  const recentUsers: string[] = [];
+  let lastAssistant = '';
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i];
+    if (!m || typeof m.content !== 'string') continue;
+    const trimmed = m.content.trim();
+    if (!trimmed) continue;
+    if (!lastAssistant && m.role === 'assistant') {
+      lastAssistant = stripPgUnsafe(trimmed.slice(0, 500));
+    } else if (m.role === 'user' && recentUsers.length < 2) {
+      recentUsers.unshift(stripPgUnsafe(trimmed.slice(0, 350)));
+    }
+    if (recentUsers.length >= 2 && lastAssistant) break;
+  }
+  const parts: string[] = recentUsers.map((u) => `User: ${u}`);
+  if (lastAssistant) parts.push(`Assistant: ${lastAssistant}`);
+  return parts.join('\n');
+}
+
+/**
+ * Split a free-text `contextState.preferences` string into discrete clauses
+ * purely on structural punctuation (semicolons, newlines, sentence breaks, or
+ * long comma-packed lists). Zero keyword lists.
+ */
+export function splitPreferenceClauses(preferences: string | null | undefined): string[] {
+  const raw = String(preferences ?? '').trim();
+  if (!raw) return [];
+  const rawClauses = raw
+    .split(/[;\n]+|(?<=[.!?])\s+/)
+    .map((s) => s.trim().replace(/^[-•*]\s*/, ''))
+    .filter(Boolean);
+
+  const clauses: string[] = [];
+  for (const c of rawClauses) {
+    if (c.length > 140 && !/[()]/.test(c)) {
+      const sub = c.split(/,\s+/).map((s) => s.trim()).filter(Boolean);
+      if (sub.length >= 3) {
+        clauses.push(...sub);
+        continue;
+      }
+    }
+    clauses.push(c);
+  }
+  return clauses;
+}
+
+/**
+ * Cross-encoder topic-shift check (`rerankTexts`), fail-open and hermetically
+ * skipped under `NODE_ENV === 'test'` unless `deps.rerank` is injected.
+ */
+export async function classifyTopicShiftViaRerank(
+  input: { currentMessage: string; priorExchange?: string; timeoutMs?: number },
+  deps?: { rerank?: typeof rerankTexts },
+): Promise<TurnMemorySignals | null> {
+  const cur = String(input.currentMessage ?? '').trim();
+  const prior = String(input.priorExchange ?? '').trim();
+  if (!cur || !prior) return null;
+  if (process.env.NODE_ENV === 'test' && !deps?.rerank) return null;
+  const rawTimeout = toFiniteNumber(input.timeoutMs);
+  const timeoutMs = rawTimeout !== undefined && rawTimeout > 0
+    ? Math.min(10_000, Math.floor(rawTimeout))
+    : 1200;
+  const safeCur = stripPgUnsafe(cur.slice(0, 900));
+  const safePrior = stripPgUnsafe(prior.slice(0, 900));
+  try {
+    const rerankFn = deps?.rerank ?? rerankTexts;
+    if (typeof rerankFn !== 'function') return null;
+    const ranked = await rerankFn(safeCur, [safePrior], 1, { timeoutMs: Math.min(1500, timeoutMs) });
+    const top = Array.isArray(ranked) && ranked.length > 0 ? ranked[0] : undefined;
+    const score = top && (top.index === 0 || top.index === undefined) ? toFiniteNumber(top.score) : undefined;
+    if (score !== undefined) {
+      return {
+        topicShifted: score < RERANK_TOPIC_SHIFT_FALLBACK_MAX,
+        source: 'rerank',
+        scores: { rerankTopicContinuity: score },
+      };
+    }
+  } catch (err: any) {
+    logger.debug(`user-facts: rerank topic-shift check failed (non-fatal): ${err?.message || err}`);
+  }
+  return null;
+}
 
 // Top-K topical facts injected per query (identity keys are added on top of these).
 // Phase 4 SOTA: tightened 8 → 5 to prevent prompt bloat and dilution.
@@ -305,13 +433,13 @@ interface FactRowHit {
  *     BOTH Stage-1 semantic facts AND `opts.extraContextItems` (`summary`,
  *     `preferences` clauses, `currentFocus`, `recentTopics`) together — zero extra
  *     round-trips, 100% multilingual, zero stem/keyword false positives.
- *   - Fails open cleanly to deterministic fallbacks when embeddings/rerank or
- *     decision-gate are unavailable (keyless tests or provider outage).
+ *   - Fails open cleanly to deterministic fallbacks when embeddings/rerank are
+ *     unavailable (keyless tests or provider outage).
  */
 /**
  * Build the canonical query text used by `selectRelevantFacts` for DashScope
  * query embedding. Exported so `memory.graph.ts` can speculatively prefetch the
- * exact matching embedding concurrently with `classifyTurnMemorySignals` and
+ * exact matching embedding concurrently with `classifyTopicShiftViaRerank` and
  * coalesce / reuse the promise when `!topicShifted` (ticket 86e91b5e). Pure.
  */
 export function buildUserFactsEmbedQueryText(

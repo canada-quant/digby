@@ -15,10 +15,6 @@ import {
 import { turnCostUsd, resolvePrice } from './coding/cost';
 import logger from '../../utils/logger';
 import prisma from '../../config/database';
-import { decisionSpendSummary } from './platform/decision-gate-spend';
-import {
-  decisionPriceFor, decisionCallUsd, DECISION_SPEND_PROFILE, DECISION_GATE_SYNTHETIC_SESSION,
-} from './platform/decision-gate-pricing';
 import { getDeepResearchDailyLimit, getAllDeepResearchUsageToday } from './rate-limit.service';
 
 export class CrossModelAdminMetricsHandlers {
@@ -149,7 +145,7 @@ export class CrossModelAdminMetricsHandlers {
       const [tokenRows, spendSplitRows, perUserRows] = await Promise.all([
         prisma.$queryRaw<Array<{ model: string | null; kind: string; profile: string | null; tokens: number | null; cached: number | null; estimated: boolean | null; runs: number | null }>>`
           SELECT lm."meta"->>'model' AS model, lm."kind" AS kind,
-                 CASE WHEN lm."meta"->>'profile' = ${DECISION_SPEND_PROFILE} THEN ${DECISION_SPEND_PROFILE} ELSE NULL END AS profile,
+                 CASE WHEN lm."meta"->>'profile' = 'decision' THEN 'decision' ELSE NULL END AS profile,
                  SUM(lm."value")::float AS tokens,
                  SUM(COALESCE((lm."meta"->>'cachedTokens')::float, 0))::float AS cached,
                  BOOL_OR(COALESCE((lm."meta"->>'estimated')::boolean, false)) AS estimated,
@@ -171,12 +167,9 @@ export class CrossModelAdminMetricsHandlers {
           FROM "loop_metrics" lm
           LEFT JOIN "crossmodel_chats" c ON c."id" = lm."sessionId"
           WHERE lm."kind" = 'run_spend' AND lm."createdAt" >= ${spendSince}
-            AND COALESCE(lm."sessionId", '') <> ${DECISION_GATE_SYNTHETIC_SESSION}
+            AND COALESCE(lm."sessionId", '') <> 'decision-gate'
           GROUP BY 1, 2`,
       ]);
-      // Decision gate (2026-09-28, owner "add jev to api costs"): the block the panel renders
-      // (calls / tokens / $ per backend + purpose, p50, what-it-replaced estimate). Fail-open: null on error.
-      const decisionGate = await decisionSpendSummary({ since: spendSince, windowDays: spendWindowDays }).catch(() => null);
       // Seats govern sessions (2026-09-28): what GOVERNED each coding run's model in the
       // window (run_spend meta.modelSource — 'explicit' | 'project' | 'preference' | 'seat'
       // | 'stamp'; rows older than the change read 'unstamped'). Fail-open: [] on error.
@@ -206,18 +199,16 @@ export class CrossModelAdminMetricsHandlers {
         } catch { bareToSpec = new Map(); }
       }
       const runsByName = new Map<string, Map<string, number>>();
-      const byModel = new Map<string, { model: string; inTokens: number; outTokens: number; cachedTokens: number; runs: number; estimated: boolean; custom: boolean; listCostUsd: number; cacheHitPct?: number | null; profile?: 'decision'; priceSource?: string; unpriced?: boolean; priceNote?: string }>();
+      const byModel = new Map<string, { model: string; inTokens: number; outTokens: number; cachedTokens: number; runs: number; estimated: boolean; custom: boolean; listCostUsd: number; cacheHitPct?: number | null; priceSource?: string }>();
       for (const row of tokenRows) {
+        // Ignore historical rows from the retired decision-gate profile.
+        if (row.profile === 'decision') continue;
         const recorded = row.model || 'unknown';
-        const model = row.profile === DECISION_SPEND_PROFILE ? recorded : (recorded.includes(':') ? recorded : (bareToSpec.get(recorded) ?? recorded));
-        // Decision-gate rows (profile 'decision') pivot SEPARATELY from the chat / coding rows of the same
-        // vendor (deepseek-flash as the logprob readout vs as the Double Checker) and price via the decision
-        // price table (Jev list / env price, registry price, self-hosted $0) — never DEFAULT_PRICE.
-        const isDecision = row.profile === DECISION_SPEND_PROFILE;
-        const key = isDecision ? `decision:${model}` : model;
+        const model = recorded.includes(':') ? recorded : (bareToSpec.get(recorded) ?? recorded);
+        const key = model;
         let acc = byModel.get(key);
         if (!acc) {
-          acc = { model, inTokens: 0, outTokens: 0, cachedTokens: 0, runs: 0, estimated: false, custom: model.includes(':'), listCostUsd: 0, ...(isDecision ? { profile: 'decision' as const } : {}) };
+          acc = { model, inTokens: 0, outTokens: 0, cachedTokens: 0, runs: 0, estimated: false, custom: model.includes(':'), listCostUsd: 0 };
           byModel.set(key, acc);
         }
         const tokens = Number(row.tokens) || 0;
@@ -230,7 +221,6 @@ export class CrossModelAdminMetricsHandlers {
         acc.runs = [...perName.values()].reduce((a, b) => a + b, 0);
         acc.estimated = acc.estimated || row.estimated === true;
       }
-      // Registry prices for the decision gate's custom backends (Laya on exampleorg-litellm): resolved once per spec.
       const registryPrice = new Map<string, { in?: number; out?: number } | null>();
       // build 2026-10-08 Q-1: chat / coding custom specs resolve their registry price too (it wins over the family price).
       for (const acc of byModel.values()) {
@@ -242,11 +232,6 @@ export class CrossModelAdminMetricsHandlers {
         } catch { registryPrice.set(acc.model, null); }
       }
       const models = [...byModel.values()].map((acc) => {
-        if (acc.profile === 'decision') {
-          const price = decisionPriceFor(acc.model, { registryPrice: registryPrice.get(acc.model) ?? null });
-          const usd = decisionCallUsd(price, acc.inTokens, acc.outTokens);
-          return { ...acc, listCostUsd: Math.round(usd * 10_000) / 10_000, priceSource: price.source, unpriced: price.source === 'unpriced' || price.source === 'self_hosted', priceNote: price.note };
-        }
         // Custom Edge endpoints ('<label>:<modelId>') have no PRICES entry — they price at their registry
         // price, else their model family's list price, else DEFAULT_PRICE (build 2026-10-08 Q-1).
         // audit 2026-10-08 W3-2: cached input prices at the model's cache rate when one is known (cost.ts PRICES cachedIn).
@@ -281,17 +266,16 @@ export class CrossModelAdminMetricsHandlers {
       // (agent.ts stamps schedule/hook wakes; run-executor.ts likewise) — each
       // gets its own bucket; anything missing/unexpected defaults to 'user'
       // (the SQL already COALESCEs absent meta to 'user').
-      const surfaceSpend: Record<string, number> = { coding: 0, chat: 0, chat_research: 0, decision: 0 };
-      const triggerSpend: Record<string, number> = { user: 0, machine: 0, schedule: 0, hook: 0, decision: 0 };
+      const surfaceSpend: Record<string, number> = { coding: 0, chat: 0, chat_research: 0 };
+      const triggerSpend: Record<string, number> = { user: 0, machine: 0, schedule: 0, hook: 0 };
       let totalSpendUsd = 0;
       for (const row of spendSplitRows) {
+        if (row.profile === 'decision') continue;
         const usd = Number(row.usd) || 0;
         totalSpendUsd += usd;
         const profile = row.profile && surfaceSpend[row.profile] !== undefined ? row.profile : 'coding';
         surfaceSpend[profile] += usd;
-        // Decision-gate rows carry no triggerKind (a decision serves whatever consumer asked) — their own bucket,
-        // never 'user' by default.
-        const trigger = profile === DECISION_SPEND_PROFILE ? 'decision' : row.trigger_kind === 'machine' || row.trigger_kind === 'schedule' || row.trigger_kind === 'hook' ? row.trigger_kind : 'user';
+        const trigger = row.trigger_kind === 'machine' || row.trigger_kind === 'schedule' || row.trigger_kind === 'hook' ? row.trigger_kind : 'user';
         triggerSpend[trigger] += usd;
       }
 
@@ -332,10 +316,9 @@ export class CrossModelAdminMetricsHandlers {
           days, spendWindowDays,
           spendRecordedSince: '2026-09-13',
           totalSpendUsd: round2(totalSpendUsd),
-          surfaceSpend: { coding: round2(surfaceSpend.coding), chat: round2(surfaceSpend.chat + surfaceSpend.chat_research), chatResearch: round2(surfaceSpend.chat_research), decision: Math.round(surfaceSpend.decision * 10_000) / 10_000 },
-          triggerSpend: { user: round2(triggerSpend.user), machine: round2(triggerSpend.machine), schedule: round2(triggerSpend.schedule), hook: round2(triggerSpend.hook), decision: Math.round(triggerSpend.decision * 10_000) / 10_000 },
+          surfaceSpend: { coding: round2(surfaceSpend.coding), chat: round2(surfaceSpend.chat + surfaceSpend.chat_research), chatResearch: round2(surfaceSpend.chat_research) },
+          triggerSpend: { user: round2(triggerSpend.user), machine: round2(triggerSpend.machine), schedule: round2(triggerSpend.schedule), hook: round2(triggerSpend.hook) },
           models, perUser,
-          decisionGate,
           modelGovernance,
           promptCacheByProfile,
           totalMessages, modeCounts, dailyTrend,

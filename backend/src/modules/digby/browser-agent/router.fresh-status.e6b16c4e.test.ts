@@ -14,14 +14,6 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  decide: jest.fn(async () => null),
-  decisionMode: () => 'off',
-  decisionThreshold: (_p: string, fallback: number) => fallback,
-  recordDecisionOutcome: jest.fn(),
-  confidenceOf: () => 0,
-}));
 // The real drivers import the Redis command broker (config/redis → config/env,
 // process.exit without env) — mock the leaves so importing the router never
 // triggers env validation (same shape as router.test.ts).

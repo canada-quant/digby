@@ -240,10 +240,9 @@ describe('chat-agent wiring pin (ticket 899554af)', () => {
     expect(SERVICE_SOURCE).not.toContain('crossCheckDelivered: draftsDelivered');
   });
 
-  it('flips crossCheckMerged = true at EXACTLY THREE sites — the non-empty injected-draft branch, the successful late-reconcile (reviewer N1) and the compute-policy drafts_agree ACT skip (2026-09-26: the draft WAS weighed against the answer, the reconcile pass was skipped)', () => {
+  it('flips crossCheckMerged = true at EXACTLY TWO sites — the non-empty injected-draft branch and the successful late-reconcile (reviewer N1)', () => {
     const occurrences = SERVICE_SOURCE.split('crossCheckMerged = true').length - 1;
-    expect(occurrences).toBe(3);
-    expect(SERVICE_SOURCE).toContain('crossCheckMerged = true; // the draft was weighed against the answer — the check completed');
+    expect(occurrences).toBe(2);
     // The gate-timeout branch must NOT set it: the 'gate' raced early-return
     // precedes the only injector-side flip, and the flip is conditioned on a
     // non-empty block.

@@ -108,10 +108,6 @@ describe('loadFleetGoalPaceLines', () => {
     mockPrisma.projectTodo.findMany.mockRejectedValueOnce(new Error('db down'));
     const partial = await loadFleetGoalPaceLines(['p1'], NOW, { goalPace: () => 'no movement in the last week, so no reliable estimate' });
     expect(partial.get('p1')).toContain('top goal g-kpi000');
-    jest.clearAllMocks();
-    process.env.FLEET_BOARD_GOAL_PACE_DISABLED = '1';
-    expect((await loadFleetGoalPaceLines(['p1'], NOW, { goalPace: () => 'x' })).size).toBe(0);
-    expect(mockPrisma.projectGoal.findMany).not.toHaveBeenCalled();
   });
 });
 

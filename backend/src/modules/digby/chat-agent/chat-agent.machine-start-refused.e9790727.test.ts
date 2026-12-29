@@ -133,17 +133,7 @@ jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() })
 // the boundaries — decide() is a controllable promise (the zero-latency
 // contract: shadow never awaits it), the recorder captures the finalize facts.
 const mockDecide: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/decision-gate'),
-  decide: (...a: any[]) => mockDecide(...a),
-}));
 const mockRecordCheckerOutcome: jest.Mock = jest.fn();
-jest.mock('./checker-route-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('./checker-route-gate'),
-  recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
-}));
 jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },

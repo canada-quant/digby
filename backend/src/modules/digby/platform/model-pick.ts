@@ -43,7 +43,7 @@
 
 import { specIsFrontier } from '../model-endpoints/provider-class';
 import { autoPickFrontierEnabled } from './roster-policy';
-import type { TaskKind } from './task-kind';
+import type { TaskKind } from './model-bench-scorecard';
 
 export type PickLane = 'quick' | 'standard' | 'checked' | 'research';
 

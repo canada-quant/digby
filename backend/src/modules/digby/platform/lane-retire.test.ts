@@ -126,7 +126,6 @@ const mockRecordLoopMetric = jest.fn();
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('./loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a), LOOP_METRIC_KINDS: { LANE_RETIRED: 'lane_retired' } }));
-jest.mock('./decision-gate', () => ({ __esModule: true, decide: jest.fn(), decisionMode: jest.fn(() => 'shadow'), decisionThreshold: (_p: string, f: number) => f, stashDecision: jest.fn() }));
 jest.mock('./platform.service', () => ({ __esModule: true, archiveChat: (...a: any[]) => (mockArchiveChat as any)(...a) }));
 jest.mock('../memory/context-store', () => ({
   __esModule: true,

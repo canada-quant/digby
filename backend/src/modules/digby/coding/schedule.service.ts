@@ -79,7 +79,7 @@ export type { ContinuationQueueResult } from './schedule-continuation';
 export {
   busySteerOwnOneShotQueueDisabled, oneShotArmedDuringActiveRun, busySteerDeliveryRungQueueDisabled,
   isZeroToolDeliveryPrompt, busyFiringSteerHeader, planBoardAllComplete, ALL_COMPLETE_BOARD_MARKER,
-  allCompleteBoardNotice, deltaMaterialLastRunOutcome, fireScheduleTarget,
+  allCompleteBoardNotice, fireScheduleTarget,
 } from './schedule-fire';
 export {
   gcTerminalSchedules, BUSY_SKIP_ALARM_FIRST, BUSY_SKIP_ALARM_ESCALATE, BUSY_SKIP_ALARM_REPEAT_EVERY,

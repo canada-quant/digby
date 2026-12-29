@@ -23,7 +23,6 @@ import logger from '../../../utils/logger';
 import { pgSafeDeep } from '../memory/text-utils';
 import { sanitizePgJson } from '../chat-agent/pg-sanitize';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
-import type { DecisionStash } from '../platform/decision-gate';
 
 export type AgentRunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
 
@@ -624,15 +623,6 @@ export interface RunInput {
    * 'completed' — the failure is silent without this link).
    */
   scheduleId?: string;
-  /**
-   * Decision-outcome label (WI-C, 2026-09-25): the shadow decision-gate stash
-   * (platform/decision-gate.ts DecisionStash — wake_triage for a hook wake,
-   * delta_material for a delta-gate firing) that this run's finalize labels
-   * from what the run did. Stamped by fireScheduleTarget → startScheduledRun;
-   * absent on user turns and on every path that did not carry one. Opaque to
-   * the executor except at finalize (decision-outcome-labels.ts).
-   */
-  decision?: DecisionStash;
   /**
    * Child→parent result-hook wake (ticket 56d6b204): true when this run was
    * queued by fireScheduleTarget for the auto-wired sub-session result hook

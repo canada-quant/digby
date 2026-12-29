@@ -21,8 +21,7 @@
  */
 
 import { ghostSingleModelPlan, GHOST_SINGLE_MODEL_PRESET, type GhostCollapsiblePlan } from './ghost-runtime';
-import { shouldSpawnChecker } from './compute-policy-wiring';
-import type { DepthPlan } from '../platform/compute-policy-gate';
+import { shouldSpawnChecker, type DepthPlan } from './depth-wiring';
 
 const plan = (over: Partial<DepthPlan> = {}): DepthPlan => ({
   preset: 'thinking',
@@ -32,7 +31,6 @@ const plan = (over: Partial<DepthPlan> = {}): DepthPlan => ({
   council: 'none',
   reason: 'preset thinking',
   source: 'preset',
-  mode: 'off',
   ...over,
 });
 
@@ -58,14 +56,14 @@ describe('ghostSingleModelPlan — ONE lead inference (owner 2026-11-03)', () =>
     expect(out.spawnChecker).toBe(false);
   });
 
-  it('collapses a gate-ACTED plan that ADDED a background council', () => {
-    const out = ghostSingleModelPlan(plan({ source: 'gate_act', council: 'background', spawnChecker: true }));
+  it('collapses a background council plan', () => {
+    const out = ghostSingleModelPlan(plan({ source: 'preset', council: 'background', spawnChecker: true }));
     expect(out.council).toBe('none');
     expect(out.spawnChecker).toBe(false);
   });
 
   it('collapses a lane-checked plan and lands it on the standard lane (never the checked lane line)', () => {
-    const out = ghostSingleModelPlan(plan({ source: 'turn_plan', lane: 'checked' }));
+    const out = ghostSingleModelPlan(plan({ source: 'preset', lane: 'checked' }));
     expect(out.lane).toBe('standard');
   });
 

@@ -23,7 +23,7 @@ import {
   IntegrationApiError, INTEGRATION_SERVICES, integrationErrorSurfaceDisabled, surfacedOrEmpty,
   connectorTransportError, mcpOperationLabel, isErrorShapedText, classifyUpstreamErrorText, stripErrorPrefix, clipErrorDetail,
 } from '../integrations/integration-error';
-import { githubFileReadToolDisabled, isGitHubFileNotFoundText } from '../coding/integration-tool-schema';
+import { isGitHubFileNotFoundText } from '../coding/integration-tool-schema';
 
 const SERVICE = INTEGRATION_SERVICES.github;
 /** Reads run strict (a failure throws IntegrationApiError) unless the kill switch is set. */
@@ -323,11 +323,8 @@ const CODE_SEARCH_SCOPE_RE = /(?:^|\s)(?:user|org|repo|owner):/i;
 /** Cap on org: qualifiers appended to a scoped query (query-length sanity). */
 const MAX_SCOPE_ORGS = 10;
 
-// The known-path pointer names a tool only while it is exposed
-// (GITHUB_FILE_READ_TOOL_DISABLED=1 removes it — integration-tool-schema.ts).
 const codeSearchIndexNote = (): string =>
-  "GitHub's code-search index covers each repo's default branch only; forks match only with fork:true, and some private repos are not indexed"
-  + (githubFileReadToolDisabled() ? '' : ' (for a known path, use github_get_file_contents)');
+  "GitHub's code-search index covers each repo's default branch only; forks match only with fork:true, and some private repos are not indexed (for a known path, use github_get_file_contents)";
 
 const accountScopeCache = new Map<string, { login?: string; orgs: string[]; at: number }>();
 const ACCOUNT_SCOPE_TTL_MS = 5 * 60 * 1000;

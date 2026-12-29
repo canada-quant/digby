@@ -103,7 +103,7 @@ async function googleReadPrecheck(userId: string, args: any): Promise<string | n
 // Schemas/names live in ./integration-tool-schema (dependency-free) so roles.ts and
 // tests can import them without the env-dependent wrapper chain. Re-exported here
 // for existing consumers (agent.ts, tests).
-import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES, HUMAN_TURN_GOOGLE_WRITES, googleWriteToolsDisabled, CONNECTOR_WRITE_TOOL_NAMES, HUMAN_TURN_CONNECTOR_WRITES, connectorWriteToolsDisabled, githubFileReadToolDisabled, githubFileNotFoundNote } from './integration-tool-schema';
+import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES, HUMAN_TURN_GOOGLE_WRITES, googleWriteToolsDisabled, CONNECTOR_WRITE_TOOL_NAMES, HUMAN_TURN_CONNECTOR_WRITES, connectorWriteToolsDisabled, githubFileNotFoundNote } from './integration-tool-schema';
 import { MICROSOFT_TOOL_NAMES, MICROSOFT_WRITE_TOOL_NAMES, HUMAN_TURN_MICROSOFT_WRITES, microsoftGraphToolsEnabled } from './integration-tool-schema';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 export { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES };
@@ -515,7 +515,6 @@ export async function executeIntegrationTool(userId: string, name: string, args:
       case 'github_get_file_contents': {
         // Read-only file / directory read (fs-code-knowledge 2026-10-22) — the
         // existence check github_search_code's description always pointed at.
-        if (githubFileReadToolDisabled()) return 'github_get_file_contents is switched off on this instance.';
         const target = parseGitHubOwnerRepo(args, name);
         if (!target.ok) return target.error;
         const filePath = S(args.path).trim().replace(/^\/+/, '');

@@ -135,17 +135,7 @@ jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() })
 // the boundaries — decide() is a controllable promise (the zero-latency
 // contract: shadow never awaits it), the recorder captures the finalize facts.
 const mockDecide: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/decision-gate'),
-  decide: (...a: any[]) => mockDecide(...a),
-}));
 const mockRecordCheckerOutcome: jest.Mock = jest.fn();
-jest.mock('./checker-route-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('./checker-route-gate'),
-  recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
-}));
 jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
@@ -418,7 +408,7 @@ async function runOwnerTurn(chatId: string, extra: Record<string, unknown> = {})
 }
 
 describe('supervisor OWNER turn — origin-chosen history, [OWNER THREAD], [SINCE YOUR LAST NOTE]', () => {
-  const ENV = ['SUPERVISOR_OWNER_HISTORY_V2_DISABLED', 'SUPERVISOR_OWNER_LEDGER_DIFF_DISABLED'];
+  const ENV = ['SUPERVISOR_OWNER_LEDGER_DIFF_DISABLED'];
   beforeEach(() => {
     (runCodingAgent as jest.Mock).mockClear();
     mockPrisma.crossModelMessage.create.mockClear();
@@ -473,16 +463,6 @@ describe('supervisor OWNER turn — origin-chosen history, [OWNER THREAD], [SINC
     expect(doctrine.indexOf('[SINCE YOUR LAST NOTE')).toBeLessThan(doctrine.indexOf('[SUPERVISOR STATE'));
     expect(doctrine).toContain('- Digby [written 5h ago — snapshot, not live]: deploy green');
     expect(mockOnSupervisorRunFinalized.mock.calls[0][0]).toMatchObject({ chatId: 'chat-own-2', machineWake: false, wakeLedgerAt: null });
-  });
-
-  it('SUPERVISOR_OWNER_HISTORY_V2_DISABLED=1 ⇒ the legacy 8-row slice byte-for-byte, no thread, no transcript read', async () => {
-    process.env.SUPERVISOR_OWNER_HISTORY_V2_DISABLED = '1';
-    await runOwnerTurn('chat-own-3');
-    expect(mockLoadOwnerTurnRows).not.toHaveBeenCalled();
-    expect(lastInput().history).toEqual(LEGACY.slice(-8));
-    expect(String(lastInput().doctrineOverride)).not.toContain(OWNER_THREAD_HEADING);
-    // The diff is its own switch.
-    expect(String(lastInput().doctrineOverride)).toContain('[SINCE YOUR LAST NOTE');
   });
 
   it('SUPERVISOR_OWNER_LEDGER_DIFF_DISABLED=1 ⇒ no diff read, PROJECT STATUS lines as before', async () => {

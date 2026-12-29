@@ -144,13 +144,9 @@ beforeEach(() => {
   releaseStaged = null;
   mockFindUser.mockResolvedValue({ isChild: false });
   mockStartDetachedChatRun.mockResolvedValue('run-key-1');
-  delete process.env.SSE_EARLY_HEARTBEAT_DISABLED;
-  delete process.env.SSE_DROP_TELEMETRY_DISABLED;
 });
 afterEach(() => {
   jest.useRealTimers();
-  delete process.env.SSE_EARLY_HEARTBEAT_DISABLED;
-  delete process.env.SSE_DROP_TELEMETRY_DISABLED;
 });
 
 /** Start streamQuery and park it on the stalled staged-upload await. */
@@ -187,18 +183,6 @@ describe('streamQuery — the SSE heartbeat starts at the header flush (stream d
     await jest.advanceTimersByTimeAsync(60_000);
     expect(heartbeats(res)).toBe(before + 2); // cleared with the response
   });
-
-  it('SSE_EARLY_HEARTBEAT_DISABLED=1: no heartbeat during the pre-run await (the pre-fix start), one timer after', async () => {
-    process.env.SSE_EARLY_HEARTBEAT_DISABLED = '1';
-    const { res, done } = await startStalled();
-    await jest.advanceTimersByTimeAsync(40_000);
-    expect(heartbeats(res)).toBe(0);
-    await releaseAndAttach(done);
-    await jest.advanceTimersByTimeAsync(20_000);
-    expect(heartbeats(res)).toBe(1);
-    await jest.advanceTimersByTimeAsync(20_000);
-    expect(heartbeats(res)).toBe(2);
-  });
 });
 
 describe('streamQuery — sse_viewer_drop', () => {
@@ -233,14 +217,6 @@ describe('streamQuery — sse_viewer_drop', () => {
     close();
     expect(drops()).toHaveLength(0);
     mockIsRunActive.mockImplementation((k: string) => k === 'run-key-1');
-  });
-
-  it('SSE_DROP_TELEMETRY_DISABLED=1 writes nothing', async () => {
-    process.env.SSE_DROP_TELEMETRY_DISABLED = '1';
-    const { close, done } = await startStalled();
-    await releaseAndAttach(done);
-    close();
-    expect(drops()).toHaveLength(0);
   });
 });
 
@@ -287,14 +263,5 @@ describe('POST /ux/beacon — stream_drop / stream_resume', () => {
     } finally {
       delete process.env.QUOTA_TRUSTED_PROXY_HOPS;
     }
-  });
-
-  it('SSE_DROP_TELEMETRY_DISABLED=1: stream beacons answer 204 and record nothing; other events still record', async () => {
-    process.env.SSE_DROP_TELEMETRY_DISABLED = '1';
-    const res = await beacon({ event: 'stream_drop', sessionId: SID, attempts: 0, outcome: 'retrying' });
-    expect(res.status).toHaveBeenCalledWith(204);
-    await beacon({ event: 'tap', target: 'escalate', sessionId: SID });
-    expect(beaconRows().map((r: any) => r.meta.event)).toEqual(['tap']);
-    expect(beaconRows()[0].meta).not.toHaveProperty('attempts');
   });
 });

@@ -14,9 +14,7 @@
  * worktree had no way to read a file on main before telling the owner a feature
  * did not exist. The read-only executor (github-mcp getFileContents → the
  * MCP server's octokit repos.getContent) already existed.
- * GITHUB_FILE_READ_TOOL_DISABLED=1 removes the tool AND the pointer to it.
  */
-export function githubFileReadToolDisabled(): boolean { return process.env.GITHUB_FILE_READ_TOOL_DISABLED === '1'; }
 
 /**
  * GitHub answers 404 both for a path that is missing AND for a repo / branch the
@@ -56,11 +54,11 @@ export const INTEGRATION_TOOL_SCHEMA = [
   {
     type: 'function' as const,
     function: {
-      name: 'github_search_code', description: 'Search code across the user\'s connected GitHub accounts. Plain queries are auto-scoped to the connected accounts\' repos (user + orgs, incl. forks); add explicit repo:/org:/user: qualifiers to target specific repos. GitHub\'s code-search index covers each repo\'s default branch only and does not include every private repo — a 0-result response can mean "not indexed"' + (githubFileReadToolDisabled() ? '.' : '; use github_get_file_contents for a known path.'),
+      name: 'github_search_code', description: 'Search code across the user\'s connected GitHub accounts. Plain queries are auto-scoped to the connected accounts\' repos (user + orgs, incl. forks); add explicit repo:/org:/user: qualifiers to target specific repos. GitHub\'s code-search index covers each repo\'s default branch only and does not include every private repo — a 0-result response can mean "not indexed"; use github_get_file_contents for a known path.',
       parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
     },
   },
-  ...(githubFileReadToolDisabled() ? [] : [GITHUB_FILE_READ_TOOL_SCHEMA]),
+  GITHUB_FILE_READ_TOOL_SCHEMA,
   {
     type: 'function' as const,
     function: {

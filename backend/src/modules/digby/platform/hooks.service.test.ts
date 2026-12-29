@@ -135,31 +135,12 @@ jest.mock('./loop-metrics.service', () => ({
 // per delivery. Gate BEHAVIOR is pinned in its own suites
 // (browser-agent/router.decision-gate.test.ts, imessage/nlp.decision-gate.test.ts);
 // rows that pre-carry triagedAt bypass the gate either way.
-// WI-C (2026-09-25): the mode/answer are per-test controllable so the outcome-
-// label describe can exercise SHADOW delivery; every other describe keeps 'off'.
 // LANE-IDLE-WAKE (2026-10-20): the delivery revalidation of a lane_idle wake row is mocked (its own suite covers the reads).
 const mockRevalidateLaneIdle: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => ({ action: 'deliver' }));
 jest.mock('../coding/lane-idle', () => ({
   __esModule: true,
   ...(jest.requireActual('../coding/lane-idle')),
   revalidateLaneIdleWake: (...a: any[]) => mockRevalidateLaneIdle(...a),
-}));
-
-const mockDecisionMode = jest.fn((): 'off' | 'shadow' | 'act' => 'off');
-const mockDecide: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => null);
-const mockRecordDecisionOutcome: jest.Mock = jest.fn();
-jest.mock('./decision-gate', () => ({
-  __esModule: true,
-  decide: (...a: any[]) => mockDecide(...a),
-  decisionMode: () => mockDecisionMode(),
-  decisionThreshold: (_p: string, fallback: number) => fallback,
-  // E7: per-option threshold (wake-triage-request.ts shadow readout) — fallback only here.
-  decisionOptionThreshold: (_p: string, _o: string, fallback: number) => fallback,
-  recordDecisionOutcome: (...a: any[]) => mockRecordDecisionOutcome(...a),
-  confidenceOf: () => 0,
-  // Real-shaped stand-ins (the real helpers are pinned in decision-gate.test.ts).
-  stashDecision: (d: any, purpose: string, opts?: any) => (d ? { id: d.id, purpose, mode: d.mode, backend: d.backend, answers: d.answers, decidedAt: 'stashed', ...(opts?.extra ? { extra: opts.extra } : {}) } : null),
-  reconstructDecision: (s: any) => (s && s.id ? { id: s.id, purpose: s.purpose, mode: s.mode, backend: s.backend, answers: s.answers, ms: 0 } : null),
 }));
 
 import {
@@ -175,15 +156,13 @@ import {
   drainHookEventsForTarget,
   oldestPendingHookAgeMs,
   HOOK_STARVATION_MS,
-  WAKE_TRIAGE_DEFER_MS, WAKE_TRIAGE_DEFER_MAX_MIN, STALE_QUIET_EVENT_MS,
+  STALE_QUIET_EVENT_MS,
   hookBacklogStarving, unparkHookEventsForTarget, HOOK_STARVATION_YIELD_MAX_MS, hooksFirstVerdict, drainHookEventsForTargetNow,
   resetParkSeenForTests,
-  lookupWakeSourceLanes,
   hookRowNotYetDue,
   fleetRollupEventKey,
   sourceRunMutated,
 } from './hooks.service';
-import { setWakeTriageControlSampler } from './wake-triage-request';
 import logger from '../../../utils/logger';
 
 const hookRow = (over: any = {}) => ({
@@ -2422,251 +2401,6 @@ describe('stale-event guard at delivery (ticket 2b1609b2)', () => {
  * WI-C (2026-09-25) — wake-triage OUTCOME LABELS: a shadow decision that
  * DELIVERS is no longer closed with actual:null at delivery; its stash rides
  * fireScheduleTarget to the run that finalizes it (labelled there —
- * decision-outcome-labels.test.ts). Every decision still pairs with exactly
- * one outcome: a not-started / steered / queued wake closes it here,
- * unlabelled. Kill switch restores the delivery-time row.
- * WI-R — the triage park can never become a silent stale drop: the defer
- * clamp sits under the 2 h stale bound and a triage-parked row older than
- * the bound delivers with the STALE banner (kill switch restores consume).
- * ==================================================================== */
-describe('WI-C wake-triage outcome labels + WI-R triage stale exemption', () => {
-  const GATE = { id: 'wt1', mode: 'shadow', backend: 'TypeSafe Jev', ms: 8, answers: { needs_turn_now: { type: 'noul', noul: 0.06 } } };
-  const ENV = ['DECISION_GATE_WAKE_TRIAGE_DEFER_MIN'];
-  const savedEnv: Record<string, string | undefined> = {};
-  const suppressionWrite = (id: string) =>
-    mockPrisma.hookEvent.updateMany.mock.calls.map((c: any[]) => c[0])
-      .find((u: any) => u?.where?.id === id && u?.data?.status === 'delivered' && u?.data?.payload?.suppressedAtDelivery);
-
-  beforeEach(() => {
-    for (const k of ENV) { savedEnv[k] = process.env[k]; delete process.env[k]; }
-    mockPrisma.eventHook.findUnique.mockResolvedValue(hookRow({ debounceSec: 0 }));
-    mockPrisma.crossModelChat.findUnique.mockResolvedValue({ userId: 'u1', title: 'Target' });
-    mockDecisionMode.mockReturnValue('shadow');
-    mockDecide.mockResolvedValue(GATE);
-    mockFireScheduleTarget.mockResolvedValue({ started: true, decisionDeferred: true });
-  });
-  afterEach(() => {
-    for (const k of ENV) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
-    mockDecisionMode.mockReturnValue('off');
-    mockDecide.mockResolvedValue(null);
-  });
-
-  it('SHADOW delivery stashes the decision onto the wake (fireScheduleTarget.decision) and writes NO outcome row — the run labels it', async () => {
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(mockDecide).toHaveBeenCalledTimes(1);
-    expect(mockDecide.mock.calls[0][2]).toMatchObject({ purpose: 'wake_triage', sessionId: 'c-tgt' });
-    // E3b: the ask carries the memo-stable projection keyed by the batch's event ids (no memo:false for a plain quiet batch).
-    expect(mockDecide.mock.calls[0][2].memoState).toMatchObject({ event_ids: ['e1'], event_type: 'run_completed' });
-    expect(mockDecide.mock.calls[0][2].memo).toBeUndefined();
-    expect(mockFireScheduleTarget).toHaveBeenCalledTimes(1);
-    const fire = mockFireScheduleTarget.mock.calls[0][0];
-    expect(fire).toMatchObject({ id: 'hook-h1', sessionId: 'c-tgt', origin: 'hook' });
-    expect(fire.decision).toMatchObject({ id: 'wt1', purpose: 'wake_triage', mode: 'shadow', backend: 'TypeSafe Jev', answers: { needs_turn_now: { noul: 0.06 } } });
-    expect(mockRecordDecisionOutcome).not.toHaveBeenCalled();
-    // The wake itself is unchanged: delivered + telemetered exactly as before.
-    expect(updatesWith((d) => d?.status === 'delivered')).toHaveLength(1);
-    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'wake_delivered' }));
-  });
-
-  it('a BUSY target closes the decision here, unlabelled (actual null, "not started: busy") — the re-triage next sweep is a fresh decision', async () => {
-    mockFireScheduleTarget.mockResolvedValue({ started: false, reason: 'busy' });
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(mockRecordDecisionOutcome).toHaveBeenCalledTimes(1);
-    const [decision, purpose, outcome] = mockRecordDecisionOutcome.mock.calls[0];
-    expect(decision).toMatchObject({ id: 'wt1', mode: 'shadow' });
-    expect(purpose).toBe('wake_triage');
-    expect(outcome).toMatchObject({ question: 'needs_turn_now', actual: null, acted: false, sessionId: 'c-tgt', note: 'not started: busy' });
-    // Shadow never stamps triagedAt — the parked row stays re-triageable.
-    expect(updatesWith((d) => d?.payload?.triagedAt)).toHaveLength(0);
-  });
-
-  it('a wake STEERED into an active run (started, no decisionDeferred) closes the decision unlabelled too', async () => {
-    mockFireScheduleTarget.mockResolvedValue({ started: true, steered: true });
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(mockRecordDecisionOutcome).toHaveBeenCalledTimes(1);
-    expect(mockRecordDecisionOutcome.mock.calls[0][2]).toMatchObject({ actual: null, acted: false, note: expect.stringContaining('steered/queued') });
-  });
-
-  it('a null gate answer (no backend) delivers with no stash and no outcome row — fail-open unchanged', async () => {
-    mockDecide.mockResolvedValue(null);
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(mockFireScheduleTarget).toHaveBeenCalledTimes(1);
-    expect(mockFireScheduleTarget.mock.calls[0][0].decision).toBeUndefined();
-    expect(mockRecordDecisionOutcome).not.toHaveBeenCalled();
-  });
-
-  it('WI-R: the defer clamp tops out at 105 min (under the 2 h stale bound); default 30; floor 5', () => {
-    expect(WAKE_TRIAGE_DEFER_MAX_MIN).toBe(105);
-    expect(WAKE_TRIAGE_DEFER_MAX_MIN * 60_000).toBeLessThan(STALE_QUIET_EVENT_MS);
-    process.env.DECISION_GATE_WAKE_TRIAGE_DEFER_MIN = '150';
-    expect(WAKE_TRIAGE_DEFER_MS()).toBe(105 * 60_000);
-    process.env.DECISION_GATE_WAKE_TRIAGE_DEFER_MIN = '180';
-    expect(WAKE_TRIAGE_DEFER_MS()).toBe(105 * 60_000);
-    process.env.DECISION_GATE_WAKE_TRIAGE_DEFER_MIN = '1';
-    expect(WAKE_TRIAGE_DEFER_MS()).toBe(5 * 60_000);
-    delete process.env.DECISION_GATE_WAKE_TRIAGE_DEFER_MIN;
-    expect(WAKE_TRIAGE_DEFER_MS()).toBe(30 * 60_000);
-  });
-
-  it('WI-R: a triage-parked QUIET row 150 min old still WAKES (STALE banner, not consumed); rows carrying triagedAt are never re-triaged', async () => {
-    setPendingRows([eventRow({
-      id: 'e-parked',
-      createdAt: new Date(Date.now() - 150 * 60_000),
-      payload: { eventType: 'run_completed', sourceChatId: 'c-src', sourceChatTitle: 'Source Chat', summary: 'parked completion', depth: 0, triagedAt: '2026-09-25T10:00:00.000Z', triageNoul: 0.06 },
-    })]);
-    await sweepHookEvents();
-    expect(mockFireScheduleTarget).toHaveBeenCalledTimes(1);
-    const prompt = mockFireScheduleTarget.mock.calls[0][0].prompt;
-    expect(prompt).toContain('[STALE — emitted');
-    expect(prompt).toContain('parked completion');
-    expect(suppressionWrite('e-parked')).toBeUndefined();
-    expect(mockDecide).not.toHaveBeenCalled(); // already triaged once — never twice
-  });
-});
-
-/* ====================================================================
- * 2026-10-04 — wake_triage ACT CONTROL SAMPLE (the sweep_triage E12 design).
- * In act, a confident-quiet verdict PARKS the wake (acted:true, actual:null)
- * and the deferred delivery rides with triagedAt (never stashed), so a park
- * never earns a label and the act band held zero act-period labels. One
- * confident park in N now DELIVERS instead with the stash stamped
- * extra.control:true; the run's finalize labels it inside the act band.
- * ==================================================================== */
-describe('2026-10-04 wake_triage ACT control sample', () => {
-  const QUIET_ACT = { id: 'wt-ctl', mode: 'act', backend: 'TypeSafe Jev', ms: 8, answers: { needs_turn_now: { type: 'noul', noul: 0.05 } } };
-  const ENV = ['DECISION_GATE_WAKE_TRIAGE_CONTROL_RATE', 'WAKE_TRIAGE_CONTROL_SAMPLE_DISABLED', 'DECISION_GATE_WAKE_TRIAGE_DEFER_MIN'];
-  const savedEnv: Record<string, string | undefined> = {};
-  const triageParks = () => updatesWith((d) => d?.payload?.triagedAt);
-  const needsTurnRows = () => mockRecordDecisionOutcome.mock.calls.filter((c: any[]) => c[2]?.question === 'needs_turn_now');
-  /** Re-seed the per-test defaults after a jest.clearAllMocks() inside one test. */
-  const reseed = () => {
-    mockRedisGet.mockResolvedValue(null);
-    mockRedisSet.mockResolvedValue('OK');
-    mockRedisDel.mockResolvedValue(1);
-    mockDailyCapExceeded.mockResolvedValue(null);
-    mockClaimCapWindowGate.mockResolvedValue(true);
-    mockPrisma.eventHook.findUnique.mockResolvedValue(hookRow({ debounceSec: 0 }));
-    mockPrisma.crossModelChat.findUnique.mockResolvedValue({ userId: 'u1', title: 'Target' });
-    mockDecisionMode.mockReturnValue('act');
-    mockDecide.mockResolvedValue(QUIET_ACT);
-    mockFireScheduleTarget.mockResolvedValue({ started: true, decisionDeferred: true });
-  };
-
-  beforeEach(() => {
-    for (const k of ENV) { savedEnv[k] = process.env[k]; delete process.env[k]; }
-    reseed();
-  });
-  afterEach(() => {
-    setWakeTriageControlSampler(null);
-    for (const k of ENV) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
-    mockDecisionMode.mockReturnValue('off');
-    mockDecide.mockResolvedValue(null);
-  });
-
-  it('ACT + confident quiet + the draw misses ⇒ the park is unchanged (triagedAt stamped, acted:true row, no wake, no stash)', async () => {
-    setWakeTriageControlSampler(() => 0.99);
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(mockFireScheduleTarget).not.toHaveBeenCalled();
-    expect(triageParks()).toHaveLength(1);
-    expect(triageParks()[0]).toMatchObject({ where: { id: 'e1' }, data: { status: 'pending' } });
-    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'wake_parked', meta: expect.objectContaining({ reason: 'triage' }) }));
-    expect(needsTurnRows()).toHaveLength(1);
-    expect(needsTurnRows()[0][2]).toMatchObject({ actual: null, acted: true });
-    // The park path stamps NO control-sample extra. Phase 1a's durable batch key
-    // DOES ride here (it is the correlation handle the label side needs), so the
-    // assertion is on the control flag specifically, not on the whole object —
-    // pinning the whole object would make an unrelated telemetry key look like a
-    // control-sample regression.
-    expect(needsTurnRows()[0][2].extra ?? {}).not.toHaveProperty('control');
-  });
-
-  it('ACT + confident quiet + the draw hits ⇒ the wake DELIVERS with an act-mode stash stamped extra {control:true, controlReason:sample}; no park, no acted row, no refund', async () => {
-    setWakeTriageControlSampler(() => 0.0);
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(triageParks()).toHaveLength(0);
-    expect(mockFireScheduleTarget).toHaveBeenCalledTimes(1);
-    const fire = mockFireScheduleTarget.mock.calls[0][0];
-    expect(fire.decision).toMatchObject({ id: 'wt-ctl', purpose: 'wake_triage', mode: 'act', extra: { control: true, controlReason: 'sample' } });
-    // The finalize labels it — nothing is closed here (no acted:true park row, no unlabelled close).
-    expect(needsTurnRows()).toHaveLength(0);
-    expect(mockRefundDailyCapToken).not.toHaveBeenCalled();
-    expect(mockRecordLoopMetric).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'wake_parked' }));
-    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'wake_delivered', meta: expect.objectContaining({ triageControl: true }) }));
-    expect(updatesWith((d) => d?.status === 'delivered')).toHaveLength(1);
-  });
-
-  it('the draw follows DECISION_GATE_WAKE_TRIAGE_CONTROL_RATE and never runs on a non-quiet act answer or a shadow answer', async () => {
-    process.env.DECISION_GATE_WAKE_TRIAGE_CONTROL_RATE = '0.5';
-    setWakeTriageControlSampler(() => 0.49);
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(mockFireScheduleTarget.mock.calls[0]?.[0]?.decision).toMatchObject({ extra: { control: true } });
-
-    jest.clearAllMocks(); reseed();
-    setWakeTriageControlSampler(() => 0.51);
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(mockFireScheduleTarget).not.toHaveBeenCalled(); // 0.51 ≥ 0.5 ⇒ parked
-    expect(triageParks()).toHaveLength(1);
-
-    jest.clearAllMocks(); reseed();
-    const sampler = jest.fn(() => 0.0);
-    setWakeTriageControlSampler(sampler);
-    // A non-quiet act answer delivers as before — no draw, no control stamp.
-    mockDecide.mockResolvedValue({ ...QUIET_ACT, answers: { needs_turn_now: { type: 'noul', noul: 0.6 } } });
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(sampler).not.toHaveBeenCalled();
-    expect(mockFireScheduleTarget.mock.calls[0][0].decision).toMatchObject({ mode: 'act' });
-    // No CONTROL stamp — but Phase 1a's durable batch key legitimately rides the
-    // stash, so assert on the control flag, not on the presence of `extra`.
-    expect((mockFireScheduleTarget.mock.calls[0][0].decision as any).extra ?? {}).not.toHaveProperty('control');
-
-    jest.clearAllMocks(); reseed();
-    // A SHADOW answer (shadow mode / an uncalibrated backend) never draws — it delivers with a plain stash.
-    mockDecide.mockResolvedValue({ ...QUIET_ACT, mode: 'shadow' });
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(sampler).not.toHaveBeenCalled();
-    expect(mockFireScheduleTarget.mock.calls[0][0].decision).toMatchObject({ mode: 'shadow' });
-    expect((mockFireScheduleTarget.mock.calls[0][0].decision as any).extra ?? {}).not.toHaveProperty('control');
-  });
-
-  it('kill switch WAKE_TRIAGE_CONTROL_SAMPLE_DISABLED=1 ⇒ park every time, even when the sampler would hit', async () => {
-    process.env.WAKE_TRIAGE_CONTROL_SAMPLE_DISABLED = '1';
-    setWakeTriageControlSampler(() => 0.0);
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(mockFireScheduleTarget).not.toHaveBeenCalled();
-    expect(triageParks()).toHaveLength(1);
-  });
-
-  it('an ALARM row never reaches the gate (no draw); a BUSY control closes unlabelled with the stamp kept and no triagedAt', async () => {
-    const sampler = jest.fn(() => 0.0);
-    setWakeTriageControlSampler(sampler);
-    setPendingRows([eventRow({ id: 'a1', eventType: 'attention_needed', payload: { eventType: 'attention_needed', sourceChatId: 'c-src', sourceChatTitle: 'Source Chat', summary: 'stuck', depth: 0 } })]);
-    mockPrisma.eventHook.findUnique.mockResolvedValue(hookRow({ debounceSec: 0, eventTypes: ['attention_needed'] }));
-    await sweepHookEvents();
-    expect(mockDecide).not.toHaveBeenCalled();
-    expect(sampler).not.toHaveBeenCalled();
-
-    jest.clearAllMocks(); reseed();
-    mockFireScheduleTarget.mockResolvedValue({ started: false, reason: 'busy' });
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    expect(needsTurnRows()).toHaveLength(1);
-    expect(needsTurnRows()[0][2]).toMatchObject({ actual: null, acted: false, note: 'not started: busy', extra: { control: true, controlReason: 'sample' } });
-    // A busy control is NOT a triage park: no triagedAt, so the next sweep re-triages it (a fresh decision + draw).
-    expect(triageParks()).toHaveLength(0);
-  });
-});
-
 /* ====================================================================
  * P3 remediation — spark B21: preempted-wake redelivery.
  * ==================================================================== */
@@ -3808,89 +3542,6 @@ describe('sibling drain (hardening loop 2026-09-24): a wildcard wake carries the
 
 /* ====================================================================
  * E7 (2026-09-25) — wake-triage REQUEST v2: code-computed state + a
- * five-question fan-out, the batch-property nouls labelled at decision
- * time, every run-labelled question closed on a non-started wake, and
- * the kill switch restoring the v1 request byte-for-byte. Delivery and the
- * act contract are untouched (the WI-C block above still passes as-is).
- * ==================================================================== */
-describe('E7 wake-triage request v2 (shadow)', () => {
-  const V2_GATE = {
-    id: 'wt2', mode: 'shadow', backend: 'TypeSafe Jev', ms: 8,
-    answers: {
-      needs_turn_now: { type: 'noul', noul: 0.06 },
-      disposition: { type: 'choice', choice: 'ack', probabilities: { ack: 0.9, coalesce: 0.05, act_now: 0.03, escalate_owner: 0.02 }, confidence: 0.9 },
-      addressed_to_supervisor: { type: 'noul', noul: 0.8 },
-      contains_failure_or_block: { type: 'noul', noul: 0.1 },
-      urgency: { type: 'score', score: 0.5, probabilities: { '0': 0.5, '1': 0.5, '2': 0, '3': 0 }, confidence: 0.5 },
-    },
-  };
-  beforeEach(() => {
-    mockPrisma.eventHook.findUnique.mockResolvedValue(hookRow({ debounceSec: 0 }));
-    mockPrisma.crossModelChat.findUnique.mockResolvedValue({ userId: 'u1', title: 'Target', isSupervisor: true });
-    mockDecisionMode.mockReturnValue('shadow');
-    mockDecide.mockResolvedValue(V2_GATE);
-    mockFireScheduleTarget.mockResolvedValue({ started: true, decisionDeferred: true });
-  });
-  afterEach(() => {
-    mockDecisionMode.mockReturnValue('off');
-    mockDecide.mockResolvedValue(null);
-  });
-
-  it('sends the v2 state (event kinds, flags, lanes — fail-open null facts when the lane tables are unreachable — prose LAST) and the five questions; the two batch-property nouls close at decision time from the code flags', async () => {
-    setPendingRows([eventRow({ id: 'e1', payload: { eventType: 'run_completed', sourceChatId: 'c-src', sourceChatTitle: 'Source Chat', summary: 'Please approve the merge of #12?', depth: 0 } })]);
-    await sweepHookEvents();
-    expect(mockDecide).toHaveBeenCalledTimes(1);
-    const [state, questions, opts] = mockDecide.mock.calls[0];
-    expect(opts).toMatchObject({ purpose: 'wake_triage', sessionId: 'c-tgt' });
-    expect(Object.keys(questions)).toEqual(['needs_turn_now', 'disposition', 'addressed_to_supervisor', 'contains_failure_or_block', 'urgency']);
-    expect(state).toMatchObject({
-      target: 'fleet supervisor chat', events: 1, event_type: 'run_completed',
-      event_kinds: { run_completed: 1 }, any_row_is_question_or_request: true, any_row_reports_failure_or_block: false, distinct_sources: 1,
-      // the unit-test prisma has no chatCodingState / agentRun tables → per-lane reads fail open to nulls
-      source_lanes: [{ chat_id: 'c-src', coding_status: null, last_run: null }],
-      summary: 'Please approve the merge of #12?',
-    });
-    const keys = Object.keys(state);
-    expect(keys[keys.length - 1]).toBe('summary');
-    // decision-time labels for the batch-property nouls (code flags), nothing else yet — the run labels the rest
-    expect(mockRecordDecisionOutcome).toHaveBeenCalledTimes(2);
-    expect(mockRecordDecisionOutcome.mock.calls[0][2]).toMatchObject({ question: 'addressed_to_supervisor', actual: true, acted: false, sessionId: 'c-tgt', note: 'decision-time code flag' });
-    expect(mockRecordDecisionOutcome.mock.calls[1][2]).toMatchObject({ question: 'contains_failure_or_block', actual: false, acted: false });
-    // the stash rides the wake exactly as before
-    expect(mockFireScheduleTarget.mock.calls[0][0].decision).toMatchObject({ id: 'wt2', purpose: 'wake_triage', answers: { disposition: { choice: 'ack' } } });
-    expect(updatesWith((d) => d?.status === 'delivered')).toHaveLength(1);
-  });
-
-  it('a BUSY target closes EVERY run-labelled question the v2 decision answered (needs_turn_now, disposition, urgency), unlabelled', async () => {
-    mockFireScheduleTarget.mockResolvedValue({ started: false, reason: 'busy' });
-    setPendingRows([eventRow({ id: 'e1' })]);
-    await sweepHookEvents();
-    const closes = mockRecordDecisionOutcome.mock.calls.map((c: any[]) => c[2]).filter((o: any) => o.note === 'not started: busy');
-    expect(closes.map((o: any) => o.question)).toEqual(['needs_turn_now', 'disposition', 'urgency']);
-    expect(closes.every((o: any) => o.actual === null && o.acted === false)).toBe(true);
-    expect(updatesWith((d) => d?.payload?.triagedAt)).toHaveLength(0); // shadow never parks
-  });
-
-  it('lookupWakeSourceLanes: bounded to 3 lanes, fails open to null facts on missing tables, null on no ids', async () => {
-    expect(await lookupWakeSourceLanes([])).toBeNull();
-    const facts = await lookupWakeSourceLanes(['a', 'b', 'c', 'd']);
-    expect(facts).toEqual([
-      { chat_id: 'a', coding_status: null, last_run: null },
-      { chat_id: 'b', coding_status: null, last_run: null },
-      { chat_id: 'c', coding_status: null, last_run: null },
-    ]);
-    mockPrisma.chatCodingState = { findUnique: jest.fn(async () => ({ status: 'running' })) };
-    mockPrisma.agentRun = { findFirst: jest.fn(async () => ({ status: 'failed', finishedAt: new Date(Date.now() - 7 * 60_000), error: 'OOM   at verify\nexit 137' })) };
-    try {
-      expect(await lookupWakeSourceLanes(['a'])).toEqual([{ chat_id: 'a', coding_status: 'running', last_run: { status: 'failed', ended_min_ago: 7, error_head: 'OOM at verify exit 137' } }]);
-      expect(mockPrisma.agentRun.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { sessionId: 'a' }, orderBy: { createdAt: 'desc' } }));
-    } finally {
-      delete mockPrisma.chatCodingState;
-      delete mockPrisma.agentRun;
-    }
-  });
-});
-
 /* ====================================================================
  * fixer 2026-09-27 (tt-rd audit, finding upward-chatter-1): the [OWNER ASK
  * UNANSWERED] re-wake (platform/owner-asks.ts) and the [FOLLOW-THROUGH] nudge
@@ -3905,8 +3556,6 @@ describe('owner-ask wake delivery threads ownerAskMessageIds (fixer 2026-09-27)'
   beforeEach(() => {
     mockPrisma.eventHook.findUnique.mockResolvedValue(hookRow({ debounceSec: 0 }));
     mockPrisma.crossModelChat.findUnique.mockResolvedValue({ userId: 'u1', title: 'Target' });
-    mockDecisionMode.mockReturnValue('off');
-    mockDecide.mockResolvedValue(null);
     mockFireScheduleTarget.mockResolvedValue({ started: true });
   });
 

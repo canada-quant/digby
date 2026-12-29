@@ -270,13 +270,12 @@ describe('askVsDecideAdvisory — observe-only, supervisor filer on a machine tu
     expect(rec.reason).toBe('reversible_with_recommendation');
   });
 
-  it('never advises on a lane, a human turn, an owner-only class, or with the switch on', () => {
+  it('never advises on a lane, a human turn, an owner-only class, or when explicitly disabled', () => {
     expect(askVsDecideAdvisory({ supervisorFiler: false, machine: true, ownerOnlyReason: null }).advise).toBe(false);
     expect(askVsDecideAdvisory({ supervisorFiler: null, machine: true, ownerOnlyReason: null }).advise).toBe(false);
     expect(askVsDecideAdvisory({ supervisorFiler: true, machine: false, ownerOnlyReason: null }).advise).toBe(false);
     expect(askVsDecideAdvisory({ supervisorFiler: true, machine: true, ownerOnlyReason: 'money' }).advise).toBe(false);
-    process.env.OWNER_ASK_VS_DECIDE_ADVISORY_DISABLED = '1';
-    expect(askVsDecideAdvisory({ supervisorFiler: true, machine: true, ownerOnlyReason: null }).advise).toBe(false);
+    expect(askVsDecideAdvisory({ supervisorFiler: true, machine: true, ownerOnlyReason: null, disabled: true }).advise).toBe(false);
   });
 });
 

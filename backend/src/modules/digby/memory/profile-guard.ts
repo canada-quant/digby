@@ -116,10 +116,6 @@ const THROTTLE_MAX_USERS = 10_000;
 interface ThrottleEntry { until: number; skipped: number }
 const throttle = new Map<string, ThrottleEntry>();
 
-export function profileExtractThrottleEnabled(): boolean {
-  return process.env.PROFILE_EXTRACT_THROTTLE_DISABLED !== '1';
-}
-
 export type ProfileExtractClaim =
   | { run: true; /** turns this throttle skipped for the user since its previous run */ skippedSinceLast: number }
   | { run: false; retryInMs: number };
@@ -129,7 +125,6 @@ export type ProfileExtractClaim =
  * A refused claim counts the skip; the next run reports it. Never throws.
  */
 export function claimProfileExtraction(userId: string, opts: { bypass?: boolean } = {}): ProfileExtractClaim {
-  if (!profileExtractThrottleEnabled()) return { run: true, skippedSinceLast: 0 };
   const now = Date.now();
   const entry = throttle.get(userId);
   if (entry && entry.until > now && !opts.bypass) {
@@ -143,7 +138,6 @@ export function claimProfileExtraction(userId: string, opts: { bypass?: boolean 
 
 /** Close the claim: a cooldown after a parsed answer, the backoff after a failure. Never throws. */
 export function settleProfileExtraction(userId: string, outcome: MemoryExtractionOutcome): void {
-  if (!profileExtractThrottleEnabled()) return;
   const ok = outcome === 'changed' || outcome === 'noop';
   const skipped = throttle.get(userId)?.skipped ?? 0; // skips counted while the call was in flight
   throttle.set(userId, { until: Date.now() + (ok ? PROFILE_EXTRACT_COOLDOWN_MS : PROFILE_EXTRACT_FAILURE_BACKOFF_MS), skipped });

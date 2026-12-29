@@ -61,7 +61,6 @@ const KEY = 'google:9e3fba7f:403';
 describe('log-signal 3fc80b16 — the meetings calendar-read warn is latched to one row per key per 24 h', () => {
   beforeEach(() => {
     jest.resetModules();
-    delete process.env.MEETINGS_CALENDAR_READ_WARN_LATCH_DISABLED;
     mockLogger.warn.mockClear();
     require('../platform/spawn-claim-store').resetSpawnClaimStoreForTests();
   });
@@ -72,16 +71,6 @@ describe('log-signal 3fc80b16 — the meetings calendar-read warn is latched to 
     const seam = require('../platform/spawn-claim-store');
     return { latch, seam, log: mockLogger };
   }
-
-  it('THE DEFECT, documented — with the latch kill-switched off, every cron pass re-warns (the pre-fix per-pass contract, kept as the release switch)', async () => {
-    process.env.MEETINGS_CALENDAR_READ_WARN_LATCH_DISABLED = '1';
-    const { latch, log } = load();
-    await latch.warnCalendarReadOnce(KEY, ROW);
-    await latch.warnCalendarReadOnce(KEY, ROW);
-    await latch.warnCalendarReadOnce(KEY, ROW);
-    expect(log.warn).toHaveBeenCalledTimes(3);
-    expect(log.warn).toHaveBeenCalledWith(ROW);
-  });
 
   it('no store registered → the per-process contract holds (first call warns, repeats suppressed)', async () => {
     const { latch, log } = load();
@@ -188,7 +177,7 @@ describe('log-signal 3fc80b16 — the meetings calendar-read warn is latched to 
     }
   });
 
-  it('the emit sites route BOTH calendar arms through the latch with the pre-fix message template and the release switch', () => {
+  it('the emit sites route BOTH calendar arms through the latch with the pre-fix message template', () => {
     const mc = read('./meeting-calendar.ts');
     expect(mc).toContain("import { warnCalendarReadOnce } from './calendar-read-warn'");
     expect(mc).toContain('await warnCalendarReadOnce(');
@@ -197,12 +186,7 @@ describe('log-signal 3fc80b16 — the meetings calendar-read warn is latched to 
     // No bare unwatched logger.warn left on either arm.
     expect(mc).not.toMatch(/logger\.warn\(`meetings: (?:Google|Microsoft) calendar read for/);
     const latch = read('./calendar-read-warn.ts');
-    expect(latch).toContain('MEETINGS_CALENDAR_READ_WARN_LATCH_DISABLED');
     expect(latch).toContain('CALENDAR_READ_WARN_WINDOW_SEC = 24 * 60 * 60');
     expect(latch).toContain("from '../platform/spawn-claim-store'");
-  });
-
-  it('the release switch is documented in selfhost.env.example', () => {
-    expect(readRepo('selfhost.env.example')).toContain('MEETINGS_CALENDAR_READ_WARN_LATCH_DISABLED=');
   });
 });

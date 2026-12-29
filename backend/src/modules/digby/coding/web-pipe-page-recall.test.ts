@@ -58,10 +58,6 @@ describe('env knobs (pure)', () => {
     expect(pageRecallTtlSec({ WEB_PIPE_PAGE_RECALL_TTL_MIN: '-5' })).toBe(0);
     expect(pageRecallDisabled({ WEB_PIPE_PAGE_RECALL_TTL_MIN: '0' })).toBe(true);
     expect(pageRecallDisabled({ WEB_PIPE_PAGE_RECALL_TTL_MIN: '-5' })).toBe(true);
-  });
-  it('WEB_PIPE_PAGE_RECALL_DISABLED=1 is the kill switch, independent of TTL', () => {
-    expect(pageRecallDisabled({ WEB_PIPE_PAGE_RECALL_DISABLED: '1' })).toBe(true);
-    expect(pageRecallDisabled({ WEB_PIPE_PAGE_RECALL_DISABLED: '0' })).toBe(false);
     expect(pageRecallDisabled({})).toBe(false);
   });
 });

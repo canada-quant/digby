@@ -129,17 +129,7 @@ jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() })
 // the boundaries — decide() is a controllable promise (the zero-latency
 // contract: shadow never awaits it), the recorder captures the finalize facts.
 const mockDecide: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/decision-gate'),
-  decide: (...a: any[]) => mockDecide(...a),
-}));
 const mockRecordCheckerOutcome: jest.Mock = jest.fn();
-jest.mock('./checker-route-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('./checker-route-gate'),
-  recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
-}));
 jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
@@ -437,7 +427,7 @@ describe('W6-2 — the material gate at the agent-message drain', () => {
     mockPrisma.pendingChatMessage.findFirst.mockReset().mockResolvedValue(null);
   });
 
-  it('a NON-material batch is acked by the harness — no turn starts, the stashes close, the agreement row is written', async () => {
+  it('a NON-material batch is acked by the harness — no turn starts', async () => {
     const verdict = { origin: 'drain', chatId: 'chat-w6-drain', mode: 'act', skip: true, verdict: { material: false, reasons: [], heartbeat: false, sinceMin: 40, floorHours: 4 } };
     mockMaterialGateForDrain.mockResolvedValue(verdict);
     mockPrisma.pendingChatMessage.findFirst.mockResolvedValueOnce(agentRow);
@@ -445,8 +435,6 @@ describe('W6-2 — the material gate at the agent-message drain', () => {
     expect(started).toBe(false);
     expect(mockMaterialGateForDrain).toHaveBeenCalledWith(expect.objectContaining({ chatId: 'chat-w6-drain', rows: [agentRow] }));
     expect(mockAckMaterialGateDrain).toHaveBeenCalledWith(expect.objectContaining({ chatId: 'chat-w6-drain', rows: [agentRow], verdict: verdict.verdict }));
-    expect(mockRecordAgreement).toHaveBeenCalledWith(verdict, [null]);
-    expect(mockCloseStashes).toHaveBeenCalledWith([null], 'chat-w6-drain', 'drain');
     expect(runCodingAgent).not.toHaveBeenCalled();
     expect(isRunActive('chat:chat-w6-drain')).toBe(false);
   });

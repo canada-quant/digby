@@ -81,17 +81,14 @@ import { looksLikeToolFailure } from './learnings-index.service';
 import { editFileMissDiagnostic } from './edit-file-hint';
 import { runViewImage } from './view-image';
 import { switchRegistryViolations, SWITCHES, SWITCH_COUNT_LEDGER, type SwitchScanInput } from '../platform/switch-registry';
-import { updateDecisionModes } from '../platform/decision-gate-modes';
 
-// ── decision-gate-modes mock wiring (verbatim discipline from
-//    decision-gate-modes.test.ts) ──────────────────────────────────────────
 const mockStoreGet = jest.fn(async (..._a: any[]): Promise<any> => null);
 const mockStorePut = jest.fn(async (..._a: any[]): Promise<any> => undefined);
 class FakeAppError extends Error { constructor(public statusCode: number, message: string) { super(message); } }
 jest.mock('../../../middleware/error-handler', () => ({ AppError: FakeAppError }));
 const mockRecordLoopMetric = jest.fn();
 jest.mock('../platform/loop-metrics.service', () => ({
-  LOOP_METRIC_KINDS: { DECISION_GATE: 'decision_gate' },
+  LOOP_METRIC_KINDS: {},
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 
@@ -119,18 +116,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const k of ENV_KEYS) { if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k]; }
-});
-
-// ── ticket 23a873fe — decision-gate W6 cap refusal (designed guard) ────────
-describe('ticket 23a873fe: set_decision_gate_mode wake_triage→act is refused by the W6 code cap (the PUT boundary)', () => {
-  it('DETECTOR-RECALL REPLAY — the exact refusal envelope from the filed text #1 (409, capped at shadow, the SUPERVISOR_MATERIAL_GATE_DISABLED remedy) still fires', async () => {
-    process.env.SUPERVISOR_WAKE_LEDGER_IN_TEST = '1';
-    await expect(updateDecisionModes({ wake_triage: 'act' }, 'admin-1')).rejects.toMatchObject({
-      statusCode: 409,
-      message: expect.stringMatching(/Cannot set wake_triage to act — capped at shadow in code.*Lift the cap on every box with SUPERVISOR_MATERIAL_GATE_DISABLED=1 first/),
-    });
-    expect(mockStorePut).not.toHaveBeenCalled();
-  });
 });
 
 // ── ticket 26254049 — switch-registry guard true positives still fire ──────

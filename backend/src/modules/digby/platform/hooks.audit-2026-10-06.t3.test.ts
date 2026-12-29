@@ -85,21 +85,6 @@ jest.mock('./loop-metrics.service', () => ({
   },
 }));
 
-const mockDecisionMode = jest.fn((): 'off' | 'shadow' | 'act' => 'act');
-const mockDecide: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => null);
-const mockRecordDecisionOutcome: jest.Mock = jest.fn();
-jest.mock('./decision-gate', () => ({
-  __esModule: true,
-  decide: (...a: any[]) => mockDecide(...a),
-  decisionMode: () => mockDecisionMode(),
-  decisionThreshold: (_p: string, fallback: number) => fallback,
-  decisionOptionThreshold: (_p: string, _o: string, fallback: number) => fallback,
-  recordDecisionOutcome: (...a: any[]) => mockRecordDecisionOutcome(...a),
-  confidenceOf: () => 0,
-  stashDecision: (d: any, purpose: string, opts?: any) => (d ? { id: d.id, purpose, mode: d.mode, backend: d.backend, answers: d.answers, decidedAt: 'stashed', ...(d.challengers ? { challengers: d.challengers } : {}), ...(opts?.extra ? { extra: opts.extra } : {}) } : null),
-  reconstructDecision: (s: any) => (s && s.id ? { id: s.id, purpose: s.purpose, mode: s.mode, backend: s.backend, answers: s.answers, ms: 0 } : null),
-}));
-
 const mockStore = new Map<string, any>();
 jest.mock('../memory/context-store', () => ({
   __esModule: true,
@@ -109,36 +94,22 @@ jest.mock('../memory/context-store', () => ({
 }));
 
 import {
-  sweepHookEvents, emitHookEvent, hooksFirstVerdict, unparkHookEventsForTarget, resetParkSeenForTests,
-  WAKE_TRIAGE_MAX_HOLD_MS, isHeldTriagePark, parkRideLabelStashes, redactHookSummary, reportedInRunRows,
+  sweepHookEvents, emitHookEvent, resetParkSeenForTests,
+  redactHookSummary, reportedInRunRows,
   pauseHooksForArchivedSource, resumeHooksForRestoredSource, HOOK_STATUS_REPORTED_IN_RUN, HOOK_STATUS_SOURCE_ARCHIVED,
 } from './hooks.service';
-import { setWakeTriageControlSampler } from './wake-triage-request';
 
 const ENV = [
-  'WAKE_TRIAGE_PARK_RIDE_DISABLED', 'WAKE_TRIAGE_MAX_HOLD_MIN', 'HOOK_FLEET_SHED_PS_ANY_TOGGLE_DISABLED',
+  'HOOK_FLEET_SHED_PS_ANY_TOGGLE_DISABLED',
   'HOOK_FLEET_SHED_PLAIN_CHAT_DISABLED', 'HOOK_FLEET_SHED_DIRECT_COVERED_DISABLED', 'HOOK_SUMMARY_SECRET_REDACT_DISABLED',
   'HOOK_SCHEDULE_DISABLED_ACTOR_SHED_DISABLED', 'HOOK_REPORTED_IN_RUN_SKIP_DISABLED', 'HOOK_SOURCE_ARCHIVED_SKIP_DISABLED',
+  'HOOK_TARGET_ARCHIVED_PAUSE_DISABLED',
 ];
 const saved: Record<string, string | undefined> = {};
-
-const MIN = 60_000;
-const QUIET_ACT = { id: 'wt-park', mode: 'act', backend: 'TypeSafe Jev', ms: 8, answers: { needs_turn_now: { type: 'noul', noul: 0.04 } } };
-const LOUD_ACT = { id: 'wt-loud', mode: 'act', backend: 'TypeSafe Jev', ms: 8, answers: { needs_turn_now: { type: 'noul', noul: 0.9 } } };
 
 const hookRow = (over: any = {}) => ({
   id: 'h1', userId: 'u1', sourceChatId: null, projectId: null, targetChatId: 'c-sup',
   eventTypes: ['run_completed'], promptTemplate: '', enabled: true, debounceSec: 0, lastFiredAt: null, createdVia: 'system:fleet-supervisor', ...over,
-});
-const parked = (id: string, over: any = {}) => ({
-  id, hookId: 'h1', userId: 'u1', eventType: 'run_completed', status: 'pending', attempts: 0,
-  createdAt: new Date(Date.now() - 40 * MIN), retryAt: new Date(Date.now() + 10 * MIN),
-  payload: {
-    eventType: 'run_completed', sourceChatId: 'c-lane', sourceChatTitle: 'Lane', summary: `parked ${id}`, depth: 0,
-    triagedAt: new Date(Date.now() - 20 * MIN).toISOString(), firstTriagedAt: new Date(Date.now() - 20 * MIN).toISOString(),
-    triageNoul: 0.04, triageParkStash: { id: `park-${id}`, purpose: 'wake_triage', mode: 'act', backend: 'TypeSafe Jev', answers: { needs_turn_now: { type: 'noul', noul: 0.04 } }, decidedAt: 'x' },
-  },
-  ...over,
 });
 const fresh = (id: string, over: any = {}) => ({
   id, hookId: 'h1', userId: 'u1', eventType: 'run_completed', status: 'pending', attempts: 0, createdAt: new Date(), retryAt: null,
@@ -162,17 +133,13 @@ const setRows = (scan: any[], backlog: any[] = []) => {
     return all.filter((r) => ids.includes(r.id));
   });
 };
-const parkWrites = () => mockPrisma.hookEvent.updateMany.mock.calls.map((c: any[]) => c[0]).filter((u: any) => u?.data?.payload?.triagedAt);
 const createdHookIds = () => mockPrisma.hookEvent.create.mock.calls.map((c: any[]) => c[0].data.hookId);
 
 beforeEach(() => {
   jest.clearAllMocks();
+  for (const k of ENV) { saved[k] = process.env[k]; delete process.env[k]; }
   resetParkSeenForTests();
   mockStore.clear();
-  for (const k of ENV) { saved[k] = process.env[k]; delete process.env[k]; }
-  setWakeTriageControlSampler(() => 0.99); // never a control draw unless a test says so
-  mockDecisionMode.mockReturnValue('act');
-  mockDecide.mockResolvedValue(QUIET_ACT);
   mockFire.mockResolvedValue({ started: true, decisionDeferred: true });
   mockPrisma.eventHook.findUnique.mockResolvedValue(hookRow());
   mockPrisma.eventHook.findMany.mockResolvedValue([]);
@@ -185,111 +152,11 @@ beforeEach(() => {
     return { id: where?.id, userId: 'u1', projectId: null, archivedAt: null, project: null };
   });
 });
+
 afterEach(() => {
-  setWakeTriageControlSampler(null);
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-});
-
-/* ── T3-1 parked wakes ride ─────────────────────────────────────────────── */
-describe('T3-1 — triage-parked rows ride, never start a solo wake', () => {
-  // The owner-scope wildcard re-checks each source chat at delivery.
-  beforeEach(() => { mockPrisma.crossModelChat.findMany.mockResolvedValue([{ id: 'c-lane', userId: 'u1', projectId: null, project: { supervised: true } }]); });
-
-  it('the run-finalize drain (ignoreRetryAt) does NOT deliver a held park; the kill switch restores the old release', async () => {
-    setRows([parked('p1')]);
-    await sweepHookEvents({ targetChatId: 'c-sup', ignoreRetryAt: true });
-    expect(mockFire).not.toHaveBeenCalled();
-    expect(mockDecide).not.toHaveBeenCalled();
-
-    process.env.WAKE_TRIAGE_PARK_RIDE_DISABLED = '1';
-    await sweepHookEvents({ targetChatId: 'c-sup', ignoreRetryAt: true });
-    expect(mockFire).toHaveBeenCalledTimes(1); // pre-audit: delivered untriaged on the turn end
-    expect(mockDecide).not.toHaveBeenCalled();
-  });
-
-  it('a parked-only batch whose retryAt expired is RE-triaged and re-parks while still quiet — firstTriagedAt kept, retryAt capped by the max hold', async () => {
-    const first = new Date(Date.now() - 100 * MIN); // 20 min of hold left (default 120)
-    setRows([parked('p1', { retryAt: new Date(Date.now() - MIN), payload: { ...parked('p1').payload, firstTriagedAt: first.toISOString() } })]);
-    await sweepHookEvents();
-    expect(mockDecide).toHaveBeenCalledTimes(1);
-    expect(mockFire).not.toHaveBeenCalled();
-    const w = parkWrites();
-    expect(w).toHaveLength(1);
-    expect(w[0].data.payload.firstTriagedAt).toBe(first.toISOString());
-    expect(w[0].data.payload.triageParkStash).toMatchObject({ id: 'wt-park', purpose: 'wake_triage' });
-    const retryMs = new Date(w[0].data.retryAt).getTime();
-    expect(retryMs).toBeLessThanOrEqual(first.getTime() + WAKE_TRIAGE_MAX_HOLD_MS() + 1000);
-    expect(retryMs).toBeLessThan(Date.now() + 25 * MIN);
-    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'wake_parked', meta: expect.objectContaining({ reason: 'triage', retriaged: 1 }) }));
-  });
-
-  it('a FRESH row whose window drain pulls in a held park is triaged as one group (no longer skipped); the kill switch skips triage and delivers', async () => {
-    setRows([fresh('f1')], [parked('p1')]);
-    await sweepHookEvents();
-    expect(mockDecide).toHaveBeenCalledTimes(1);
-    expect(mockFire).not.toHaveBeenCalled(); // quiet ⇒ both park together
-    expect(parkWrites().map((u: any) => u.where.id).sort()).toEqual(['f1', 'p1']);
-
-    jest.clearAllMocks();
-    process.env.WAKE_TRIAGE_PARK_RIDE_DISABLED = '1';
-    setRows([fresh('f1')], [parked('p1')]);
-    await sweepHookEvents();
-    expect(mockDecide).not.toHaveBeenCalled();
-    expect(mockFire).toHaveBeenCalledTimes(1);
-  });
-
-  it('a loud fresh row DELIVERS with the riding park\'s decision as an excludeFromFit sibling of the new stash', async () => {
-    mockDecide.mockResolvedValue(LOUD_ACT);
-    setRows([fresh('f1')], [parked('p1')]);
-    await sweepHookEvents();
-    expect(mockFire).toHaveBeenCalledTimes(1);
-    const d = mockFire.mock.calls[0][0].decision;
-    expect(d).toMatchObject({ id: 'wt-loud', purpose: 'wake_triage' });
-    expect(d.also).toEqual([expect.objectContaining({ id: 'park-p1', extra: expect.objectContaining({ parkRide: 'ride', pinned: true }) })]);
-    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({ kind: 'wake_delivered', meta: expect.objectContaining({ parkedRode: 1 }) }));
-  });
-
-  it('past the MAX HOLD a parked-only batch delivers without a fresh triage and its park label is a clean (in-fit) hold_expired row', async () => {
-    const old = new Date(Date.now() - 400 * MIN).toISOString();
-    setRows([parked('p1', { retryAt: new Date(Date.now() - MIN), payload: { ...parked('p1').payload, firstTriagedAt: old, triagedAt: old } })]);
-    await sweepHookEvents();
-    expect(mockDecide).not.toHaveBeenCalled();
-    expect(mockFire).toHaveBeenCalledTimes(1);
-    const d = mockFire.mock.calls[0][0].decision;
-    expect(d).toMatchObject({ id: 'park-p1', extra: { parkRide: 'hold_expired' } });
-    expect(d.extra.pinned).toBeUndefined();
-  });
-
-  it('WAKE_TRIAGE_MAX_HOLD_MIN is clamped 30..1380 (default 120)', () => {
-    expect(WAKE_TRIAGE_MAX_HOLD_MS()).toBe(120 * MIN);
-    process.env.WAKE_TRIAGE_MAX_HOLD_MIN = '5';
-    expect(WAKE_TRIAGE_MAX_HOLD_MS()).toBe(30 * MIN);
-    process.env.WAKE_TRIAGE_MAX_HOLD_MIN = '99999';
-    expect(WAKE_TRIAGE_MAX_HOLD_MS()).toBe(23 * 60 * MIN);
-  });
-
-  it('hooksFirstVerdict ignores held parks (no yield to a drain that would deliver nothing); un-park releases only BUSY parks', async () => {
-    const now = new Date();
-    mockPrisma.hookEvent.findMany.mockResolvedValue([{ ...parked('p1'), createdAt: new Date(now.getTime() - 30 * MIN), hook: { debounceSec: 0, lastFiredAt: null } }]);
-    expect(await hooksFirstVerdict('c-sup', { ageMs: 0, source: null }, now)).toMatchObject({ hooksFirst: false, reason: 'no_hooks' });
-    process.env.WAKE_TRIAGE_PARK_RIDE_DISABLED = '1';
-    expect(await hooksFirstVerdict('c-sup', { ageMs: 0, source: null }, now)).toMatchObject({ hooksFirst: true, reason: 'hooks_first' });
-    delete process.env.WAKE_TRIAGE_PARK_RIDE_DISABLED;
-
-    mockPrisma.hookEvent.findMany.mockResolvedValue([{ id: 'p1', payload: parked('p1').payload }, { id: 'b1', payload: { eventType: 'run_completed' } }]);
-    mockPrisma.hookEvent.updateMany.mockResolvedValue({ count: 1 });
-    expect(await unparkHookEventsForTarget('c-sup')).toBe(1);
-    expect(mockPrisma.hookEvent.updateMany).toHaveBeenLastCalledWith({ where: { id: { in: ['b1'] }, status: 'pending' }, data: { retryAt: null } });
-  });
-
-  it('isHeldTriagePark / parkRideLabelStashes are pure and dedupe one stash per park decision', () => {
-    const now = Date.now();
-    expect(isHeldTriagePark(parked('p1'), now)).toBe(true);
-    expect(isHeldTriagePark(parked('p1', { retryAt: new Date(now - 1) }), now)).toBe(false);
-    expect(isHeldTriagePark(fresh('f1', { retryAt: new Date(now + MIN) }), now)).toBe(false); // a BUSY park is not a triage park
-    const two = [parked('a'), parked('b', { payload: { ...parked('b').payload, triageParkStash: parked('a').payload.triageParkStash } })];
-    expect(parkRideLabelStashes(two, { clean: false })).toHaveLength(1);
-  });
+  for (const k of ENV) {
+    if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+  }
 });
 
 /* ── T3-2 fleet feed + T3-3 redaction + T3-5 actor ─────────────────────── */
@@ -409,7 +276,6 @@ describe('T3-2 / T3-3 / T3-5 — emission routes into the Fleet wildcard', () =>
 describe('T3-11 / T3-12 — delivery-time skips', () => {
   const ps = () => hookRow({ id: 'h1', sourceChatId: null, projectId: 'p1', targetChatId: 'c-ps', createdVia: null });
   beforeEach(() => {
-    mockDecisionMode.mockReturnValue('off');
     mockPrisma.crossModelChat.findUnique.mockImplementation(async ({ where }: any) =>
       where.id === 'c-ps' ? { userId: 'u1', archivedAt: null, isSupervisor: false, isProjectSupervisor: true, codingState: null } : { userId: 'u1', archivedAt: null });
     mockPrisma.crossModelChat.findMany.mockResolvedValue([{ id: 'c-lane', userId: 'u1', projectId: 'p1', project: { supervised: true } }]);

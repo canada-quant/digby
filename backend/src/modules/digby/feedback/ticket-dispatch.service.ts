@@ -109,8 +109,6 @@ import {
   type ScorableTicketRow,
 } from './ticket-priority';
 import { manifestClosePending } from './closure-manifest';
-// INCIDENT-TWIN-STRICT part 3 (2026-10-20): the lane brief lists the ticket's linked twins (leaf — pure helpers).
-import { incidentTwinStrictDisabled } from './incident-twin';
 // fffacaee (2026-10-20): the infra-alert stable-key leaf (pure — context-key
 // read + re-derivation from a row's own alert shape; no env-validating chain).
 import { extractInfraAlertKey, infraAlertDedupDisabled, infraAlertKeyOfContext, infraAlertKeyString } from './infra-alert-key';
@@ -2077,7 +2075,7 @@ async function buildTicketLaneBrief(ticket: DispatchableTicket & { adminNote?: s
   const healed = await healPackedImages(ticket);
   const screenshots = await renderScreenshotLines(healed.description);
   const prevNote = isDispatcherNote(ticket.adminNote) ? '' : String(ticket.adminNote).trim().slice(0, 1500);
-  const twinIds = incidentTwinStrictDisabled() ? [] : linkedTwinIds(ticket);
+  const twinIds = linkedTwinIds(ticket);
   const twins = renderLinkedTwinsSection(twinIds, await loadLinkedTwins(twinIds));
   const challengeHint = opts.harnessChallenge?.hint || harnessCheckHintFromContext(ticket.context);
   return [
@@ -2287,14 +2285,6 @@ async function readLaneStates(sessionIds: string[]): Promise<Map<string, LaneSta
     if (g.status === 'queued' || g.status === 'running') s.live = true;
   }
   return states;
-}
-
-/** Kill switch (ticket bf656696): '1' restores the pre-fix archive-only
- *  behavior — the dispatcher leaves a lane's schedules alone, a
- *  schedule-blocked lane retries the archive every drain, and only the 30-min
- *  stuck backstop frees its slot. Read at CALL time. */
-export function laneArchivePauseDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.TICKET_LANE_ARCHIVE_PAUSE_DISABLED === '1';
 }
 
 /** Kill switch (TFD-1, 2026-10-30): '1' restores ALWAYS-DISPATCH for the
@@ -2580,7 +2570,7 @@ async function archiveTicketLane(sessionId: string, stats?: LaneArchiveStats, op
     // Sixth review (2026-10-22): whether the pause step RAN (or was skipped on purpose) — the pauseOnly caller
     // releases its once-per-episode claim when it did not, so a failed attempt is retried by the next drain.
     let pauseRan = true;
-    if (!laneArchivePauseDisabled() && !chat.isSupervisor && !chat.isProjectSupervisor && sessionId !== laneChatId()) {
+    if (!chat.isSupervisor && !chat.isProjectSupervisor && sessionId !== laneChatId()) {
       pauseRan = false;
       // Its own try: a pause failure (or the schedule module failing to load
       // in a constrained env) must not skip the archive attempt itself — the

@@ -272,7 +272,7 @@ describe('compute depth cannot bypass the reservation', () => {
     // entry — so no rung can be selected before the reservation is paid.
     const svc = fs.readFileSync(path.join(root, 'digby', 'chat-agent', 'chat-agent.service.ts'), 'utf8');
     const runEntry = svc.indexOf('export async function startDetachedChatRun');
-    const plan = svc.indexOf('decideComputePlan(');
+    const plan = svc.indexOf('presetPlan(depthPreset');
     expect(runEntry).toBeGreaterThan(-1);
     expect(plan).toBeGreaterThan(-1);
     expect(plan).toBeGreaterThan(runEntry);

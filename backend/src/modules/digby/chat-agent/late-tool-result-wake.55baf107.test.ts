@@ -6,8 +6,6 @@
 import {
   armLateToolResultWake,
   decideLateResultWake,
-  lateToolResultWakeDisabled,
-  LATE_TOOL_RESULT_WAKE_DISABLED_ENV,
   type LateResultMessageRow,
   type LateResultWakeDeps,
 } from './late-tool-result-wake';
@@ -54,7 +52,7 @@ describe('late background tool result wake', () => {
       arm: (inp) => armTurnContinuation(inp, { enqueue: async (a) => { enqueued.push(a as any); return { id: 'p1' }; } }),
       nudge: (chatId, userId) => nudges.push([chatId, userId]),
     };
-    const res = await armLateToolResultWake({ chatId: 'chat-1', correlationId: ATT, tool: 'browser_task' }, deps, {});
+    const res = await armLateToolResultWake({ chatId: 'chat-1', correlationId: ATT, tool: 'browser_task' }, deps);
     expect(res.armed).toBe(true);
     expect(res.reason).toBe('ok');
     expect(res.round?.reason).toBe('late_tool_result');
@@ -97,24 +95,14 @@ describe('late background tool result wake', () => {
     expect(decideLateResultWake({ correlationId: ATT, rows: [staleContinuationReply, lateResultRow], pendingContents: [] })).toMatchObject({ ok: false, reason: 'already_answered' });
   });
 
-  it('respects LATE_BG_TOOL_RESULT_WAKE_DISABLED=1 and never throws on DB errors', async () => {
-    expect(lateToolResultWakeDisabled({ [LATE_TOOL_RESULT_WAKE_DISABLED_ENV]: '1' })).toBe(true);
-    expect(lateToolResultWakeDisabled({})).toBe(false);
-    const loadChat = jest.fn(async () => ({ userId: 'u1', mode: 'auto', isCoding: false }));
-    const deps: LateResultWakeDeps = {
-      loadChat,
-      loadRecentMessages: async () => [lateResultRow, userAsk],
+  it('never throws on DB errors', async () => {
+    const throwingDeps: LateResultWakeDeps = {
+      loadChat: async () => { throw new Error('db down'); },
+      loadRecentMessages: async () => [],
       loadPendingContents: async () => [],
       arm: async () => null,
-      nudge: jest.fn(),
+      nudge: () => {},
     };
-    expect(await armLateToolResultWake({ chatId: 'c1', correlationId: ATT, tool: 'browser_task' }, deps, { [LATE_TOOL_RESULT_WAKE_DISABLED_ENV]: '1' })).toEqual({ armed: false, reason: 'disabled' });
-    expect(loadChat).not.toHaveBeenCalled();
-
-    const throwingDeps: LateResultWakeDeps = {
-      ...deps,
-      loadChat: async () => { throw new Error('db down'); },
-    };
-    expect(await armLateToolResultWake({ chatId: 'c1', correlationId: ATT, tool: 'browser_task' }, throwingDeps, {})).toEqual({ armed: false, reason: 'error' });
+    expect(await armLateToolResultWake({ chatId: 'c1', correlationId: ATT, tool: 'browser_task' }, throwingDeps)).toEqual({ armed: false, reason: 'error' });
   });
 });

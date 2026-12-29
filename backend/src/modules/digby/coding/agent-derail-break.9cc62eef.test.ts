@@ -288,8 +288,8 @@ describe('ticket 9cc62eef — hallucinated flat-path read_file streak: honest-er
     // follow-up (+12: the +1 import plus the 11-line capability-in-url refusal
     // guard in getRelayFrames)):
     // deliverResult + the tail.
-    const ranged2 = await executeCodingTool(mkCtx(), 'read_file', { path: REAL_CONTROLLER, start_line: 1101, end_line: 1110 });
-    expect(ranged2).toMatch(/^1101\t {2}async agentResult\(req: AgentRequest, res: Response\) \{/);
+    const ranged2 = await executeCodingTool(mkCtx(), 'read_file', { path: REAL_CONTROLLER, start_line: 1085, end_line: 1094 });
+    expect(ranged2).toMatch(/^1085\t {2}async agentResult\(req: AgentRequest, res: Response\) \{/);
     expect(ranged2).toContain('deliverResult');
   });
 

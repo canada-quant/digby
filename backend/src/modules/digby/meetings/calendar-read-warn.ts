@@ -49,11 +49,6 @@ const CALENDAR_READ_WARN_CLAIM_TIMEOUT_MS = 500;
 /** latch key → epoch ms of this process's last local decision (claim won, lost, timed out or no store). */
 const calendarReadWarnedAt = new Map<string, number>();
 
-/** Kill switch: =1 restores the pre-fix per-pass warn (this site had NO latch before 3fc80b16, so the escape hatch is the full restore). */
-export function calendarReadWarnLatchDisabled(): boolean {
-  return process.env.MEETINGS_CALENDAR_READ_WARN_LATCH_DISABLED === '1';
-}
-
 /** Test isolation only — forget the per-process half of the latch. */
 export function __resetCalendarReadWarnLatchForTests(): void {
   calendarReadWarnedAt.clear();
@@ -78,10 +73,6 @@ function timeoutRejection(ms: number, what: string): { promise: Promise<never>; 
  * builds the exact pre-fix line so the message text stays byte-identical.
  */
 export async function warnCalendarReadOnce(key: string, line: string): Promise<void> {
-  if (calendarReadWarnLatchDisabled()) {
-    logger.warn(line);
-    return;
-  }
   const last = calendarReadWarnedAt.get(key);
   if (last !== undefined && Date.now() - last < CALENDAR_READ_WARN_WINDOW_SEC * 1000) return;
   try {

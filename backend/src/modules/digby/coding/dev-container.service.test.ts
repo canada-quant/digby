@@ -400,26 +400,7 @@ describe('dev-container.service (hardened)', () => {
       mockPrisma.userPreferences.findUnique.mockResolvedValue({ devContainerEnabled: false });
       await reapDisabledDevContainers();
       expect(rm()).toBe(false);
-      // 10) kill switch DEV_CONTAINER_REAP_DISABLED=1 short-circuits BEFORE any
-      //     DB or docker call — one env flip, no deploy, no sweep cost.
-      dockerCalls.length = 0;
-      mockPrisma.userPreferences.findUnique.mockClear();
-      process.env.DEV_CONTAINER_REAP_DISABLED = '1';
-      await reapDisabledDevContainers();
-      expect(rm()).toBe(false);
-      expect(dockerCalls).toHaveLength(0);
-      expect(mockPrisma.userPreferences.findUnique).not.toHaveBeenCalled();
-      // 11) the switch is =1-ONLY (compose forwards empty strings): '0',
-      //     'true' and '' must NOT disable the sweep.
-      psLine = `digby-dev-gone-user-00\tgone-user-0000\t${OWN}\texited`;
-      for (const v of ['0', 'true', '']) {
-        process.env.DEV_CONTAINER_REAP_DISABLED = v;
-        dockerCalls.length = 0;
-        await reapDisabledDevContainers();
-        expect(rm()).toBe(true);
-      }
     } finally {
-      delete process.env.DEV_CONTAINER_REAP_DISABLED;
       cp.execFile = realExec;
     }
   });

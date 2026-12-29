@@ -40,20 +40,19 @@ function supervisorReads(s: FinishRunSession): void {
   s.observeToolResult('get_chat_messages', { chatId: CHAT, limit: 20 }, JSON.stringify({ chatId: CHAT, messages: [{ id: MSG, role: 'assistant', content: 'merged; head 5d180129aa' }], hasMore: false }), true);
   s.observeToolResult('get_fleet_telemetry', { view: 'deploy', kind: 'collab' }, JSON.stringify({ deploys: [{ runId: 38107160690, sha: '5d180129aabbccdd', status: 'success' }] }), true);
   s.observeToolResult('github_list_prs', { owner: 'o', repo: 'r' }, JSON.stringify([{ number: 1425, title: 't' }, { number: 56, title: 'u' }, { number: 55, title: 'v' }]), true);
-  s.observeToolResult('get_decision_gate_status', {}, JSON.stringify({ act: ['wake_triage', 'sweep_triage'], shadow: ['self_audit'] }), true);
 }
 
 describe('FA-1 — a verify claim is backed by what this run READ (args or returned ids)', () => {
-  it('the supervisor replay shapes verify via the read index: oq id, 8-hex chat / message prefixes, a CI run id, PR numbers, a decision purpose, a read-arg word', async () => {
+  it('the supervisor replay shapes verify via the read index: oq id, 8-hex chat / message prefixes, a CI run id, PR numbers, a read-arg word', async () => {
     const s = new FinishRunSession('daee2916-fa75-4159-94a1-3d767abfd192', { actMode: 'off' });
     supervisorReads(s);
     s.onCall({ status: 'done', summary: 'Checked the fleet.', claims: [
       claim('verify', 'oq_1215f6f0'), claim('verify', '4ed5ca2d'), claim('verify', 'msg 749bb6c0'), claim('verify', '38107160690'),
-      claim('verify', '#1425'), claim('verify', 'pr #56'), claim('verify', '55'), claim('verify', 'wake_triage'), claim('verify', 'collab'),
+      claim('verify', '#1425'), claim('verify', 'pr #56'), claim('verify', '55'), claim('verify', 'collab'),
       claim('verify', '5d180129'), claim('verify', 'get_chat_messages lane read'),
-    ] }, 0, 6);
+    ] }, 0, 5);
     const rec = await finalize(s);
-    expect(rec).toMatchObject({ valid: true, claims: 11, verified: 11, unverified: 0, byVia: { read: 11 }, readsIndexed: 5, rejectedOnFirst: false });
+    expect(rec).toMatchObject({ valid: true, claims: 10, verified: 10, unverified: 0, byVia: { read: 10 }, readsIndexed: 4, rejectedOnFirst: false });
   });
 
   it('anything never seen this run STAYS rejected: an id only the wake prompt / the own state-save args carried, a forged full uuid, a PR no read returned', async () => {
@@ -89,7 +88,7 @@ describe('FA-1 — a verify claim is backed by what this run READ (args or retur
   });
 
   it('read tools = the platform read set, the observation set and connector reads (never a write, never mcp_ / file tools)', () => {
-    for (const t of ['get_chat_messages', 'list_owner_questions', 'get_fleet_telemetry', 'get_run_receipts', 'goal_get', 'get_decision_gate_status', 'github_list_prs', 'gmail_search', 'slack_get_channel_history']) {
+    for (const t of ['get_chat_messages', 'list_owner_questions', 'get_fleet_telemetry', 'get_run_receipts', 'goal_get', 'github_list_prs', 'gmail_search', 'slack_get_channel_history']) {
       expect(isFinishReadTool(t)).toBe(true);
       expect(finishRunObservesTool(t)).toBe(true);
     }
@@ -98,11 +97,10 @@ describe('FA-1 — a verify claim is backed by what this run READ (args or retur
     }
   });
 
-  it('the index extractors: result ids / PR numbers / run ids (purposes only from the decision-status read); arg words + ids', () => {
+  it('the index extractors: result ids / PR numbers / run ids; arg words + ids', () => {
     const res = readResultTokens('get_fleet_telemetry', '{"runs":[{"runId":38107160690,"sha":"5d180129aabb"}],"pr":"#77","items":[{"number":12}],"purpose":"wake_triage"}');
     expect(res).toEqual(expect.arrayContaining(['id:38107160690', 'id:5d180129aabb', 'pr:77', 'pr:12']));
     expect(res).not.toContain('w:wake_triage');
-    expect(readResultTokens('get_decision_gate_status', '{"act":["wake_triage"]}')).toContain('w:wake_triage');
     expect(readArgTokens({ chatId: CHAT, view: 'deploy', prNumber: 9, note: 'see PR #44 and 0a1b2c3d' })).toEqual(expect.arrayContaining([
       `w:${CHAT}`, `id:${CHAT}`, 'w:deploy', 'pr:9', 'pr:44', 'id:0a1b2c3d',
     ]));

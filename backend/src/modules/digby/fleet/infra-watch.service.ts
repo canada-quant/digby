@@ -103,8 +103,6 @@ import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.se
 // Fleet Supervisor is off — before the dedupe key, so a still-true alert fires
 // once the switch is back on.
 import { getFleetSupervisorEnabled, recordSupervisorSwitchSkip } from '../platform/supervisor-switch';
-// Ticket 4d476b9a: the stall-vs-egress verdict decide() stamps on all_legs_failed rows (pure leaf, perf_hooks only).
-import { allFailedCauseText, isStallExemptAllFailedRow, type AllFailedCause } from '../platform/decision-gate-stall';
 // The ONE DEPLOY_SHA rule (leaf: os only) — `deploySha()` below delegates here so
 // a metric row's `proc` tag and fleet build attribution cannot disagree (c0c0c52a).
 import { shortDeploySha } from '../platform/process-tag';
@@ -1239,131 +1237,6 @@ export function renderCardCostAlert(d: CardCostDigest, now: Date, tickets: CardC
   return `[INFRA ALERT — owner-click cost] ${d.total} confirmation cards were staged for the owner in the last 24 h (${classes}) as of ${hhmmz(now)}. A repeated staging class is a FRAMEWORK DEFECT, not an owner chore (2026-09-18: nine send_chat_message cards in a week were one mistyped-chat-id class the owner kept clicking through).${ticketLine} Playbook: read the staged cards with get_fleet_telemetry view 'cards' (hours 24 — byChat says which lane keeps staging, each card's summary says what it tried), dispatch ONE platform task per class with those summaries as evidence and the expected autonomous path, and verify the class stops staging the next day (get_fleet_telemetry view 'metrics' kind 'confirmation_staged', hours 24: the tool's count is zero). Never ask the owner to keep clicking.`;
 }
 
-// ── Decision backend down (audit budgets-cost-6, 2026-09-26) ──────────────────
-// platform/decision-gate.ts latches a backend that answered 401/403 (revoked /
-// exhausted key) and calls alertDecisionBackendDown on the FIRST latch of an
-// episode (and on an all-legs-failed streak); the sweep below re-reads the
-// same loop_metrics kind so an alert whose direct delivery failed (redis down,
-// the web box's dynamic import refused) still lands within one watchdog tick.
-// Both paths share the dedupe key, so a delivered direct alert makes the
-// sweep a no-op. Kill switch: INFRA_WATCH_DISABLED (everything here).
-
-export const DECISION_BACKEND_DOWN_KIND = 'decision_gate_backend_down';
-/** The sweep's lookback over decision_gate_backend_down rows (two watchdog ticks). */
-export const DECISION_BACKEND_DOWN_LOOKBACK_MS = 30 * 60 * 1000;
-/** all_legs_failed rows inside the lookback that make the sweep alert (decision-gate.ts alerts at the same streak in-process). */
-export const DECISION_ALL_FAILED_SWEEP_MIN = 3;
-/** The in-process streak's own window, in minutes — the span decision-gate.ts's
- *  DECISION_ALL_FAILED_STREAK_WINDOW_MS (platform/decision-gate.ts:571) counts over, and the
- *  wording the all-failed alert uses when it is raised from that path (no windowMinutes).
- *  Named rather than inlined so the renderer cannot silently drift from the source again
- *  (ticket 2e086227: it hardcoded "5 minutes" while the sweep counted a 30-minute lookback). */
-export const DECISION_ALL_FAILED_STREAK_WINDOW_MIN = 5;
-
-export interface DecisionBackendDownAlertInput {
-  event: 'latched' | 'all_legs_failed';
-  purpose: string;
-  /** ISO time of the event. */
-  at: string;
-  spec?: string;
-  backend?: string;
-  status?: number;
-  cooldownMs?: number;
-  legErrors?: string[];
-  streak?: number;
-  /** 4d476b9a: the measured cause of the newest all-failed ask (decision-gate-stall.ts); absent on pre-change rows. */
-  cause?: AllFailedCause;
-  /** The window the streak was counted over, in minutes: 5 for the in-process streak
-   *  (DECISION_ALL_FAILED_STREAK_WINDOW_MS), the sweep's 30-min lookback (DECISION_BACKEND_DOWN_LOOKBACK_MS)
-   *  when it re-reads stored rows. Rendering it as a fixed "5 minutes" misstated the span on the sweep path
-   *  (ticket 2e086227). */
-  windowMinutes?: number;
-}
-
-const ALL_FAILED_CAUSES: ReadonlySet<string> = new Set(['stall', 'egress', 'provider', 'mixed', 'budget']);
-
-const decisionBackendKey = (a: DecisionBackendDownAlertInput): string =>
-  a.event === 'latched'
-    ? ALERT_KEY('decision_backend', String(a.spec || a.backend || 'unknown'), String(a.status ?? 'auth'))
-    : ALERT_KEY('decision_backend', 'all_legs_failed', 'streak');
-
-export function renderDecisionBackendDownAlert(a: DecisionBackendDownAlertInput, now: Date): string {
-  if (a.event === 'latched') {
-    const backend = a.backend || a.spec || 'the decision backend';
-    const cooldownS = Math.round((a.cooldownMs ?? 90_000) / 1000);
-    const keyHint = a.spec === 'jev' ? 'TYPESAFE_API_KEY (the TypeSafe key — revoked, rotated or over quota)' : a.spec === 'deepseek-flash' ? 'DEEPSEEK_API_KEY' : `the registered endpoint's key for ${a.spec ?? backend}`;
-    return `[INFRA ALERT — decision backend down] ${backend} (spec ${a.spec ?? 'unknown'}) answered HTTP ${a.status ?? '401/403'} to the decision gate at ${a.at} (seen ${hhmmz(now)}, first noticed by purpose ${a.purpose}). The gate has LATCHED it for ${cooldownS} s at a time (one probe per cooldown) and every ask falls through to the next leg; the fallback logprob readout is UNCALIBRATED, so every act purpose on this backend (sweep_triage, wake_triage, auto_route, drain_triage, imessage_send as of 2026-09-26) is silently running its pre-gate heuristic — no bad answers, but ~0.5–1.3 s added per gated site and zero act-band labels accrue while it lasts. Most likely cause: ${keyHint}. Playbook: (1) get_fleet_telemetry view 'boxes' — the decisionGate tile names the latched backend, since when and whether it recovered; a recovered:true tile with no active latch means a transient episode (the 2026-09-26 06:34–06:40Z class) and nothing to do, and a stale:true episode (newest latch row older than 2 h, no recovered row) means the process that latched it died latched — recovery was never recorded but the latch is gone with it (e7b9521b); (2) still active after 15 min ⇒ dispatch_platform_task "Decision backend ${a.spec ?? backend} answering HTTP ${a.status ?? 403}" — the lane checks the key on the box (docker-compose.app.yml passes ${a.spec === 'jev' ? 'TYPESAFE_API_KEY / TYPESAFE_BASE_URL / TYPESAFE_MODEL' : 'the provider key'} to backend + worker; a 403 with a present key is quota / plan on the vendor side — read the vendor dashboard, never guess), rotates it via the owner if revoked (ONE flag_owner_question naming the key and the vendor), and confirms with the Model roles Test button (Account → Admin → Endpoints → Model roles → Decision gate) — from an agent, the same probe is test_model_role {role:'decision', candidate:'${a.spec ?? 'jev'}'} (the seat key is 'decision'; backend specs are candidate values, never seats); (3) verify: get_fleet_telemetry view 'metrics' kind 'decision_gate_backend_down' shows a 'recovered' event after the fix and view 'boxes' decisionGate.active is empty (a stale episode reads inactive too — its note says 'died latched'); loop_metrics decision_gate rows for the act purposes stop carrying modeDowngrade:'uncalibrated'.`;
-  }
-  const errs = (a.legErrors ?? []).slice(0, 4).join(' | ') || 'no leg detail';
-  return `[INFRA ALERT — decision gate: every backend failing] ${a.streak ?? DECISION_ALL_FAILED_SWEEP_MIN}+ decision-gate asks in the last ${a.windowMinutes ?? DECISION_ALL_FAILED_STREAK_WINDOW_MIN} minutes had EVERY leg fail (latest ${a.at}, purpose ${a.purpose}, seen ${hhmmz(now)}): ${errs}.${a.cause ? ` Measured cause of the latest: ${allFailedCauseText(a.cause)}.` : ''} Every gated site is running its pre-gate path (fail-open — no wrong answers, but no act savings and no labels). Playbook: (1) read get_fleet_telemetry view 'boxes' (decisionGate tile) and view 'metrics' kind 'decision_gate' hours 1 — a run of 'deadline exhausted' / 'timeout' on every leg is provider latency or egress (compare box_health load), HTTP 4xx on the first leg is a key / quota problem (see the decision-backend-down playbook), 'not servable' means no key is configured at all; (2) if the readout leg (deepseek-flash) is failing too, the DeepSeek key or api.deepseek.com egress is the common cause — check with the Model roles Test button for both built-ins (from an agent: test_model_role {role:'decision', candidate:'jev'} and {role:'decision', candidate:'deepseek-flash'} — the seat key is 'decision', backend specs are candidate values, never seats); (3) verify: no new all_legs_failed rows in the next 15 min (get_fleet_telemetry view 'metrics' kind 'decision_gate_backend_down').`;
-}
-
-/**
- * Deliver ONE [INFRA ALERT — decision backend down] wake for the event to every
- * admin owner's Fleet Supervisor, deduped per (spec, status) / the streak key
- * for INFRA_ALERT_DEDUPE_SEC. Called by platform/decision-gate.ts on the first
- * latch of an episode / an all-failed streak (fire-and-forget) and by the
- * sweep from the stored rows. Never throws; returns the wakes delivered.
- */
-export async function alertDecisionBackendDown(a: DecisionBackendDownAlertInput, deps: Pick<InfraWatchDeps, 'now' | 'enqueueDirectWake'> = {}): Promise<number> {
-  if (infraWatchDisabled()) return 0;
-  try {
-    const now = deps.now ?? new Date();
-    const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../platform/hooks.service')).enqueueDirectWake(o));
-    const targets = await adminFleetSupervisors();
-    if (!targets.length) return 0;
-    const meta = { kind: 'decision_backend', event: a.event, purpose: a.purpose, spec: a.spec ?? null, backend: a.backend ?? null, status: a.status ?? null, at: a.at, ...(typeof a.streak === 'number' ? { streak: a.streak } : {}), ...(a.cause ? { cause: a.cause } : {}) };
-    return await deliver(targets, decisionBackendKey(a), INFRA_ALERT_DEDUPE_SEC, renderDecisionBackendDownAlert(a, now), meta, wake);
-  } catch (err: any) {
-    logger.warn(`${SOURCE}: decision-backend alert failed (non-fatal): ${err?.message ?? err}`, { source: SOURCE });
-    return 0;
-  }
-}
-
-/** Pure: the alerts the sweep raises from the window's decision_gate_backend_down rows — one per latched backend
- *  (spec + status; its NEWEST latched/relatched row, skipped once a later 'recovered' row exists) plus the streak alert
- *  when ≥ DECISION_ALL_FAILED_SWEEP_MIN all_legs_failed rows sit in the window. Rows without a known `event` are ignored.
- *  4d476b9a: an all_legs_failed row decide() attributed to an event-loop STALL (cause 'stall') is not counted — the
- *  same exemption as the in-process streak (DECISION_GATE_STALL_RECOVERY_DISABLED=1 in this process counts it again).
- *  Round 2: only when the row itself carries the confirming evidence (every timed-out leg `stallConfirmed`); a cause
- *  'stall' row without it counts. */
-export function selectDecisionBackendDownAlerts(rows: Array<{ meta: any; createdAt: Date | string }>, min: number = DECISION_ALL_FAILED_SWEEP_MIN): DecisionBackendDownAlertInput[] {
-  const newestByKey = new Map<string, { at: number; alert: DecisionBackendDownAlertInput }>();
-  const recoveredAt = new Map<string, number>();
-  const allFailed: Array<{ at: number; purpose: string; legErrors: string[]; cause?: AllFailedCause }> = [];
-  for (const r of rows) {
-    const m = r?.meta;
-    if (!m || typeof m !== 'object') continue;
-    const at = r.createdAt instanceof Date ? r.createdAt.getTime() : Date.parse(String(r.createdAt));
-    if (!Number.isFinite(at)) continue;
-    const spec = typeof m.spec === 'string' ? m.spec : undefined;
-    const status = typeof m.status === 'number' ? m.status : undefined;
-    const key = `${spec ?? m.backend ?? 'unknown'}::${status ?? 'auth'}`;
-    if (m.event === 'latched' || m.event === 'relatched') {
-      const cur = newestByKey.get(key);
-      if (!cur || at > cur.at) {
-        newestByKey.set(key, { at, alert: { event: 'latched', purpose: String(m.purpose ?? 'unknown'), at: new Date(at).toISOString(), spec, backend: typeof m.backend === 'string' ? m.backend : undefined, status, cooldownMs: typeof m.cooldownMs === 'number' ? m.cooldownMs : undefined } });
-      }
-    } else if (m.event === 'recovered') {
-      recoveredAt.set(key, Math.max(recoveredAt.get(key) ?? 0, at));
-    } else if (m.event === 'all_legs_failed') {
-      if (isStallExemptAllFailedRow(m)) continue;
-      const cause = typeof m.cause === 'string' && ALL_FAILED_CAUSES.has(m.cause) ? (m.cause as AllFailedCause) : undefined;
-      allFailed.push({ at, purpose: String(m.purpose ?? 'unknown'), legErrors: Array.isArray(m.legErrors) ? m.legErrors.map(String) : [], ...(cause ? { cause } : {}) });
-    }
-  }
-  const out: DecisionBackendDownAlertInput[] = [];
-  for (const [key, { at, alert }] of newestByKey) {
-    if ((recoveredAt.get(key) ?? -1) >= at) continue;
-    out.push(alert);
-  }
-  if (allFailed.length >= Math.max(1, min)) {
-    const newest = allFailed.reduce((a, b) => (b.at > a.at ? b : a));
-    out.push({ event: 'all_legs_failed', purpose: newest.purpose, at: new Date(newest.at).toISOString(), legErrors: newest.legErrors, streak: allFailed.length, windowMinutes: Math.round(DECISION_BACKEND_DOWN_LOOKBACK_MS / 60_000), ...(newest.cause ? { cause: newest.cause } : {}) });
-  }
-  return out;
-}
-
 // ── Sweep ─────────────────────────────────────────────────────────────────────
 
 export interface InfraWatchDeps {
@@ -1785,23 +1658,6 @@ export async function sweepInfraWatch(deps: InfraWatchDeps = {}): Promise<{ aler
       }
     } catch (err: any) {
       logger.warn(`${SOURCE}: card-cost sweep failed (non-fatal): ${err?.message ?? err}`, { source: SOURCE });
-    }
-
-    // 4. decision backends down (audit budgets-cost-6, 2026-09-26): the latched /
-    //    all-failed rows decision-gate.ts wrote in the lookback — the direct
-    //    alert shares the dedupe key, so this only fires when that one did not land.
-    try {
-      const rows = (await prisma.loopMetric.findMany({
-        where: { kind: DECISION_BACKEND_DOWN_KIND, createdAt: { gte: new Date(now.getTime() - DECISION_BACKEND_DOWN_LOOKBACK_MS) } },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
-        select: { meta: true, createdAt: true },
-      }).catch(() => [])) as Array<{ meta: any; createdAt: Date }>;
-      for (const a of selectDecisionBackendDownAlerts(rows)) {
-        counters.alerts += await deliver(targets, decisionBackendKey(a), INFRA_ALERT_DEDUPE_SEC, renderDecisionBackendDownAlert(a, now), { kind: 'decision_backend', event: a.event, purpose: a.purpose, spec: a.spec ?? null, backend: a.backend ?? null, status: a.status ?? null, at: a.at, ...(typeof a.streak === 'number' ? { streak: a.streak } : {}), viaSweep: true }, wake);
-      }
-    } catch (err: any) {
-      logger.warn(`${SOURCE}: decision-backend sweep failed (non-fatal): ${err?.message ?? err}`, { source: SOURCE });
     }
 
     // 5. capacity (todo 0f58ddde, 2026-10-16): drainer pool full / dev-container

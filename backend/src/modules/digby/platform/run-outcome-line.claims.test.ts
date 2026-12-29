@@ -6,7 +6,7 @@
  * lane's claims the harness could not back BEFORE it relays them.
  */
 
-import { RUN_CLAIMS_PREFIX, buildRunClaimsLine, frontLoadRunOutcome, runOutcomeClaimsLineDisabled } from './run-outcome-line';
+import { RUN_CLAIMS_PREFIX, buildRunClaimsLine, frontLoadRunOutcome } from './run-outcome-line';
 import { isNearDuplicateRunSummary, normalizeRunSummary } from './wake-material-rule';
 
 const savedEnv = process.env.RUN_OUTCOME_CLAIMS_LINE_DISABLED;
@@ -60,11 +60,8 @@ describe('buildRunClaimsLine', () => {
     expect(line).toBe('CLAIMS: 3 receipted · 1 unverified (verify Final_answer:_x_RUN_OUTCOME:_completed: no_receipt)');
   });
 
-  it('no record or the kill switch ⇒ no line', () => {
+  it('no record ⇒ no line', () => {
     expect(buildRunClaimsLine(null)).toBe('');
-    process.env.RUN_OUTCOME_CLAIMS_LINE_DISABLED = '1';
-    expect(runOutcomeClaimsLineDisabled()).toBe(true);
-    expect(buildRunClaimsLine(rec())).toBe('');
   });
 });
 

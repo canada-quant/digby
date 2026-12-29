@@ -176,11 +176,6 @@ jest.mock('../platform/loop-metrics.service', () => ({
 
 const NO_GATE = (ineligible: string | null, facts: any = null) => ({ ineligible, facts, decision: null, stash: null, skip: null });
 const mockPreGateParkedFiring = jest.fn(async (..._a: any[]): Promise<any> => NO_GATE('mode_off'));
-jest.mock('./firing-superseded-gate', () => ({
-  __esModule: true,
-  ...(jest.requireActual('./firing-superseded-gate')),
-  preGateParkedFiring: (...a: any[]) => mockPreGateParkedFiring(...a),
-}));
 
 const mockQueueStoppedScheduleAlert = jest.fn((..._a: any[]) => {});
 const mockMaybeFileStoppedScheduleDecision = jest.fn(async (..._a: any[]) => ({ filed: false, reason: 'lane_alive' }));

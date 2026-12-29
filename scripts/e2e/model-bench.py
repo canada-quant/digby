@@ -948,7 +948,7 @@ def account_refusal(email, base):
 
 
 # ── self-test (no network) ───────────────────────────────────────────────────
-TASK_KIND_TS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'backend', 'src', 'modules', 'digby', 'platform', 'task-kind.ts')
+TASK_KIND_TS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'backend', 'src', 'modules', 'digby', 'platform', 'model-bench-scorecard.ts')
 
 
 def ts_task_kind_twins(path=TASK_KIND_TS):
@@ -959,9 +959,9 @@ def ts_task_kind_twins(path=TASK_KIND_TS):
             src = fh.read()
     except OSError:
         return None, None
-    m = re.search(r'TASK_KINDS\s*:\s*readonly\s+TaskKind\[\]\s*=\s*\[([^\]]*)\]', src)
+    m = re.search(r'export\s+const\s+TASK_KINDS\s*:\s*readonly\s+TaskKind\[\]\s*=\s*\[([^\]]*)\]', src)
     kinds = tuple(re.findall(r"'([a-z]+)'", m.group(1))) if m else None
-    m = re.search(r'BENCH_GROUP_KIND\b[^=]*=\s*\{([^}]*)\}', src)
+    m = re.search(r'export\s+const\s+BENCH_GROUP_KIND\b[^=]*=\s*\{([^}]*)\}', src)
     group_kind = dict(re.findall(r"([A-Za-z_]+)\s*:\s*'([a-z]+)'", m.group(1))) if m else None
     return kinds, group_kind
 

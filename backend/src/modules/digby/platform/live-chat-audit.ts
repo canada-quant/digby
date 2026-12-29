@@ -30,8 +30,6 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { recordLoopMetric } from './loop-metrics.service';
 import { MODEL_BENCH_ACCOUNT_EMAIL, MODEL_BENCH_TITLE_PREFIX } from './model-bench-scorecard';
-import { backendSpecOfRow } from './decision-gate-fit';
-import { turnPlanFromMetadata } from '../chat-agent/turn-plan-labels';
 // Self-host setup hardening (2026-10-20): on an instance with no search backend the
 // honest "I can't search the web on this instance" is correct, never a refusal signal.
 import { webSearchMissingOnInstance } from './instance-setup';
@@ -1273,20 +1271,8 @@ export interface ReplayTurnState {
   liveBackend?: string | null;
 }
 
-async function defaultReplayLane(message: string, priorUserTurns: string[], state?: ReplayTurnState): Promise<{ lane: Lane | null; backend: string | null }> {
-  const [{ decide }, tp] = await Promise.all([import('./decision-gate'), import('./turn-plan')]);
-  const res = await decide(
-    tp.turnPlanState({
-      message, priorUserTurns,
-      images: state?.images ?? 0, documents: state?.documents ?? 0,
-      ...(state?.priorLane ? { priorLane: state.priorLane } : {}),
-      turnIndex: state?.turnIndex ?? priorUserTurns.length,
-    }),
-    tp.turnPlanQuestions(priorUserTurns.length > 0),
-    { purpose: 'turn_plan', timeoutMs: 4000, sessionId: `replay:${SOURCE}`, memo: false, segment: REPLAY_SEGMENT, challengers: false },
-  ).catch(() => null);
-  const cls = res ? tp.classFromAnswers(res.answers) : null;
-  return { lane: (cls?.lane as Lane | undefined) ?? null, backend: res?.backendSpec ?? res?.backend ?? null };
+async function defaultReplayLane(): Promise<{ lane: Lane | null; backend: string | null }> {
+  return { lane: null, backend: null };
 }
 
 /**
@@ -1761,7 +1747,8 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
         where: { chatId: a.chatId, role: 'assistant', createdAt: { lt: a.createdAt } },
         orderBy: { createdAt: 'desc' }, select: { metadata: true },
       }).catch(() => null);
-      const priorLane = turnPlanFromMetadata(lastAnswer?.metadata)?.lane ?? null;
+      const lastTp = asRecord(asRecord(asRecord(lastAnswer?.metadata).depth).turnPlan);
+      const priorLane = lastTp.stash && typeof lastTp.stash === 'object' && (LANES as readonly string[]).includes(String(lastTp.lane)) ? lastTp.lane as Lane : null;
       const questionRow = prior[0] ? await prisma.crossModelMessage.findFirst({
         where: { chatId: a.chatId, role: 'user', createdAt: { lt: a.createdAt }, content: message },
         orderBy: { createdAt: 'desc' }, select: { createdAt: true, metadata: true },
@@ -1774,10 +1761,7 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
       const documents = atts.length - images;
       const tpMeta = asRecord(asRecord(asRecord(a.metadata).depth).turnPlan);
       const sig = turnSignals(a, undefined, { webSearchConfigured: !webSearchMissingOnInstance() });
-      // B2 (review of bdf892138): tpMeta.backend is the LABEL turnPlanMetadata stamps
-      // ('TypeSafe Jev', …) while the replay returns a SPEC ('jev', '<label>:<id>') — compare
-      // them through backendSpecOfRow so the same physical backend never reads as drift.
-      const liveBackend = backendSpecOfRow(tpMeta) !== 'unknown' ? backendSpecOfRow(tpMeta) : null;
+      const liveBackend = typeof tpMeta.backend === 'string' && tpMeta.backend ? tpMeta.backend : null;
       const hadDecision = typeof tpMeta.decisionId === 'string' && !!tpMeta.decisionId;
       const replayOut = await replayLane(message, earlier, {
         ...(priorLane ? { priorLane } : {}),

@@ -52,7 +52,7 @@ import {
 } from './wake-material-rule';
 import { failureResumeQueued, hookAlarmCauseAwareDisabled, quietAlarmCause } from './alarm-cause';
 import { allLanesSelfDriving, SELF_DRIVING_MAX_LANES } from './lane-self-driving';
-import { fleetAlarmPsFirstDisabled, fleetDiffPsCoveredDisabled } from './fleet-ps-first';
+import { fleetAlarmPsFirstDisabled } from './fleet-ps-first';
 import { laneIdleWakeDisabled, scheduleArmsLane } from '../coding/lane-idle';
 
 /** Window bound: a mark older than this is clamped (a long outage never scans a week). */
@@ -327,7 +327,7 @@ export async function computeWakeLedgerDiff(chatId: string, since: Date, now: Da
   // project's supervisor and counted in ONE line instead; failures, stalls,
   // owner rows, decision-tier transitions, schedule stops and tickets stay.
   // Kill switch FLEET_DIFF_PS_COVERED_EXCLUDE_DISABLED=1.
-  const coveredProjects = fleet && !fleetDiffPsCoveredDisabled() ? await readPsCoveredProjects(chat.userId) : new Set<string>();
+  const coveredProjects = fleet ? await readPsCoveredProjects(chat.userId) : new Set<string>();
   const coveredLane = new Set<string>(coveredProjects.size
     ? scopeRows.filter((c) => typeof c.projectId === 'string' && coveredProjects.has(c.projectId)).map((c) => c.id)
     : []);
@@ -949,47 +949,7 @@ export async function materialGateForDrain(input: { chatId: string; rows: Array<
   });
 }
 
-// ── 4. Agreement + outcome ──────────────────────────────────────────────────
-
-/** What a Jev stash said at the site: the act question's p / choice and whether it read "quiet". Pure. */
-export function jevVerdictFromStash(stash: unknown): { purpose: string; question: string; p?: number; choice?: string; quiet: boolean | null } | null {
-  const s = stash as { purpose?: unknown; answers?: Record<string, any> } | null;
-  if (!s || typeof s !== 'object' || typeof s.purpose !== 'string' || !s.answers) return null;
-  const question = s.purpose === 'drain_triage' ? 'disposition' : s.purpose === 'supervisor_turn_noop' ? 'will_act' : 'needs_turn_now';
-  const a = s.answers[question];
-  if (!a || typeof a !== 'object') return { purpose: s.purpose, question, quiet: null };
-  if (a.type === 'noul' && typeof a.noul === 'number') return { purpose: s.purpose, question, p: Number(a.noul.toFixed(3)), quiet: a.noul <= 0.15 };
-  if (a.type === 'choice' && typeof a.choice === 'string') return { purpose: s.purpose, question, choice: a.choice, quiet: a.choice !== 'act_now' };
-  return { purpose: s.purpose, question, quiet: null };
-}
-
-/**
- * ONE row per site decision comparing the deterministic verdict with every
- * Jev purpose that asked at the same site (the stash + its siblings).
- * agree = the Jev purpose's "quiet" equals ¬material. Never throws.
- */
-export function recordMaterialGateAgreement(result: MaterialGateResult | null, stashes: unknown[]): void {
-  try {
-    if (!result?.verdict) return;
-    const flat: unknown[] = [];
-    for (const s of stashes) {
-      if (!s) continue;
-      flat.push(s);
-      const also = (s as any)?.also;
-      if (Array.isArray(also)) flat.push(...also);
-    }
-    const jev = flat.map(jevVerdictFromStash).filter((x): x is NonNullable<ReturnType<typeof jevVerdictFromStash>> => !!x);
-    if (!jev.length) return;
-    const material = result.verdict.material;
-    recordLoopMetric({
-      kind: 'supervisor_material_gate_agreement', sessionId: result.chatId, value: jev.filter((j) => j.quiet !== null && j.quiet === !material).length,
-      meta: {
-        origin: result.origin, mode: result.mode, material, skipped: result.skip, reasons: result.verdict.reasons,
-        jev: jev.map((j) => ({ ...j, agree: j.quiet === null ? null : j.quiet === !material })),
-      },
-    });
-  } catch { /* telemetry never blocks a wake */ }
-}
+// ── 4. Outcome ──────────────────────────────────────────────────────────────
 
 /** Gate verdicts that let a wake through, waiting for the run's finalize (in-process; same process starts the run). */
 const pendingVerdicts = new Map<string, { origin: WakeGateOrigin; verdict: MaterialVerdict; mode: MaterialGateMode; at: number; tiers?: ProgressTierEval | null }>();
@@ -1024,7 +984,7 @@ export async function onSupervisorRunFinalized(input: {
     const pending = pendingVerdicts.get(input.chatId);
     if (!pending || pending.at < input.runStartedAt - 120_000 || Date.now() - pending.at > PENDING_TTL_MS) return;
     pendingVerdicts.delete(input.chatId);
-    const { realActionToolNames } = await import('./decision-outcome-labels');
+    const { realActionToolNames } = await import('./platform-tool-names');
     const actions = input.failed ? [] : realActionToolNames(input.parts, input.chatId);
     recordLoopMetric({
       kind: 'supervisor_material_gate_outcome', sessionId: input.chatId, value: actions.length,
@@ -1079,22 +1039,4 @@ export async function ackMaterialGateDrain(input: {
     logger.warn(`wake-ledger: material-gate drain ack failed for ${input.chatId.slice(0, 8)} (${err?.message ?? err}) — draining normally`);
     return false;
   }
-}
-
-/** Close the decision stashes of a wake the material gate skipped: one unlabelled outcome row per stash / sibling. Never throws. */
-export async function closeStashesForGateSkip(stashes: unknown[], sessionId: string, origin: WakeGateOrigin): Promise<void> {
-  try {
-    const { reconstructDecision, recordDecisionOutcome, stashSiblings } = await import('./decision-gate');
-    const { PURPOSE_QUESTION } = await import('./decision-outcome-labels');
-    for (const stash of stashes) {
-      if (!stash) continue;
-      for (const s of [...stashSiblings(stash), stash]) {
-        const decision = reconstructDecision(s);
-        if (!decision) continue;
-        const question = (PURPOSE_QUESTION as Record<string, string | undefined>)[decision.purpose];
-        if (!question) continue;
-        recordDecisionOutcome(decision, decision.purpose, { question, actual: null, acted: false, sessionId, note: `not started: material gate skip (${origin})` });
-      }
-    }
-  } catch { /* telemetry never blocks */ }
 }

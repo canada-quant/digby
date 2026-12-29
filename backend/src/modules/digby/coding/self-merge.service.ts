@@ -80,7 +80,7 @@ export function selfMergeMaxCycles(): number {
 // matches, the loop runs against explicitly configured targets), configured to
 // the production repo ⇒ IsolationBoundaryError (hard fail, never a prod read).
 import { resolveInstanceOwnRepoSlug } from '../platform/instance-targets';
-import { classifyRedWindow, DEPLOY_FIX_LABEL, DEPLOY_WORKFLOW_PATH, redWindowMergeGateDisabled } from './red-window-merge-gate';
+import { classifyRedWindow, DEPLOY_FIX_LABEL, DEPLOY_WORKFLOW_PATH } from './red-window-merge-gate';
 import { selfMergeAutoUpdateBranchDisabled } from './merge-intent';
 import { classifyHeadCi } from './head-ci-verdict';
 import {
@@ -1135,9 +1135,6 @@ export async function evaluateMergeGates(opts: {
   // every error class (snapshot unreadable, base unresolvable) — a flaky
   // gate must never wedge the fleet's merges (the 2026-10-17 P0 class).
   try {
-    if (redWindowMergeGateDisabled()) {
-      notes.push('red_window: kill switch RED_WINDOW_MERGE_GATE_DISABLED=1 — mechanism off');
-    } else {
       const slug = `${owner}/${repo}`.toLowerCase();
       const own = ownRepoSlug().toLowerCase();
       if (!own || slug !== own) {
@@ -1222,7 +1219,6 @@ export async function evaluateMergeGates(opts: {
           }
         }
       }
-    }
   } catch (err: any) {
     notes.push(`red_window: window unreadable (fail-open) — ${String(err?.message ?? err).slice(0, 120)}`);
   }

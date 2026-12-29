@@ -91,17 +91,7 @@ jest.mock('../coding/deliverable-handoff', () => ({
 jest.mock('../mcp-search', () => ({ searchWithBrightData: jest.fn(async () => ''), SEARCH_UNAVAILABLE_NOTE: '[search unavailable]' }));
 jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
 const mockDecide: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('../platform/decision-gate'),
-  decide: (...a: any[]) => mockDecide(...a),
-}));
 const mockRecordCheckerOutcome: jest.Mock = jest.fn();
-jest.mock('./checker-route-gate', () => ({
-  __esModule: true,
-  ...jest.requireActual('./checker-route-gate'),
-  recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
-}));
 
 const mockVerifySupervisorRunAsync = jest.fn();
 const mockVerifyRunActionClaimsAsync = jest.fn();

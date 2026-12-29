@@ -45,10 +45,7 @@ import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.se
 import { normalizeAssistantMarkdown } from '../markdown-normalize';
 import { parseCanvasTags, parseFollowUps, stripAnswerMarkup } from '../langgraph/pipeline-utils';
 import { CROSS_CHECK_HARD_MS } from '../coding/agent-profiles';
-// Compute policy (cp/harness, 2026-09-26): the revision_material verdict decides
-// rewrite vs "Checked ✓"; a conversation_moved reconcile lands as an ADDENDUM
-// under the newer turn; every terminal outcome persists metadata.check.
-import { checkStateForLateOutcome, compactDecisionStash, CHECK_ADDENDUM_KIND, type CheckStatePayload } from './compute-policy-wiring';
+import { checkStateForLateOutcome, CHECK_ADDENDUM_KIND, type CheckStatePayload } from './depth-wiring';
 
 const SOURCE = 'late-crosscheck';
 export const LATE_CROSSCHECK_MAX_WAIT_MS = CROSS_CHECK_HARD_MS;
@@ -57,37 +54,25 @@ export const REVISION_PREVIOUS_MAX_CHARS = 20_000;
 
 export type LateCrossCheckOutcome = 'revised' | 'unchanged' | 'no_draft' | 'conversation_moved' | 'reconcile_failed' | 'timeout' | 'addendum';
 
-/** The revision_material verdict shape (platform/compute-policy-gate decideRevisionMaterial). */
+/** The revision_material verdict shape (deterministic diff / fallback). */
 export interface RevisionVerdict {
-  material: boolean; changed: string[]; source: 'diff' | 'gate' | 'fallback'; decisionId?: string;
-  /** cp/labels (2026-09-26): the gate's mode + stash ride the verdict so the persisted row (metadata.check.verdict.decision) can be labelled by a LATER thumbs / tap. */
-  mode?: 'off' | 'shadow' | 'act';
-  stash?: unknown;
-  /** source 'diff' only (2026-09-26): the direction-aware reading (a claim of `prev` removed / replaced, or a polarity / negation / recommendation flip) — the drafts_agree label reads it; since the 2026-10-06 audit (T6-2) decideRevisionMaterial also derives a diff verdict's `material` from it (additions-only ⇒ no rewrite, no addendum). */
+  material: boolean; changed: string[]; source: 'diff' | 'fallback';
+  /** source 'diff' only: the direction-aware reading (a claim of `prev` removed / replaced, or a polarity / negation / recommendation flip) — additions-only ⇒ no rewrite, no addendum. */
   contradicts?: boolean;
 }
 
 /**
- * The verdict as persisted on metadata.check.verdict (pure): material / source
- * / decisionId as before, plus — cp/labels 2026-09-26 — the gate's compact
- * decision stash when the gate answered, so a later thumbs / Dig-deeper tap
- * can write the revision_material label (compute-policy-labels
- * labelRevisionMaterialFromMetadata). A diff / fallback verdict carries none.
+ * The verdict as persisted on metadata.check.verdict (pure).
  */
 export function revisionVerdictMeta(verdict: RevisionVerdict): Record<string, unknown> {
-  const decision = verdict.stash ? compactDecisionStash(verdict.stash) : null;
   return {
     material: verdict.material, source: verdict.source,
-    // Audit 2026-10-06 T6-2: the direction-aware reading rides the row — a diff verdict with material:false +
-    // contradicts:false is an additions-only / stamp-drift reconcile that was NOT posted (queryable).
     ...(typeof verdict.contradicts === 'boolean' ? { contradicts: verdict.contradicts } : {}),
-    ...(verdict.decisionId ? { decisionId: verdict.decisionId } : {}),
-    ...(decision ? { decision } : {}),
   };
 }
 
-/** The late-path drafts_agree verdict (the gate's result + whether it ACTS: act-mode ∧ agree ∧ p ≥ the act bar). */
-export interface LateDraftsAgree { act: boolean; agree: boolean | null; p: number | null; mode: string; decisionId?: string; stash?: unknown }
+/** The late-path drafts_agree verdict (deterministic diff). */
+export interface LateDraftsAgree { act: boolean; agree: boolean | null; p: number | null; mode: string }
 
 /** The addendum message posted under the newer turn when the user moved on and the late check changed a material claim. */
 export const CHECK_ADDENDUM_HEADER = '**Update to an earlier answer** — the Double Checker finished after you moved on and a material point changed:';
@@ -438,10 +423,7 @@ export async function runLateCrossCheck(input: LateCrossCheckInput): Promise<{ o
     unit: 'ms',
     meta: {
       outcome, ...(checkerTimeMs != null ? { checkerTimeMs } : {}), ...(reconcileMs != null ? { reconcileMs } : {}), waitedMs: Date.now() - t0, ...(failReason ? { reason: failReason } : {}),
-      // Audit gate-runtime-4: the revision_material verdict on the row (material
-      // / source / decisionId) so a one-query readout tells a diff-decided
-      // reconcile from a gate-decided one without joining the message row.
-      ...(verdict ? { material: verdict.material, verdictSource: verdict.source, ...(typeof verdict.contradicts === 'boolean' ? { contradicts: verdict.contradicts } : {}), ...(verdict.decisionId ? { decisionId: verdict.decisionId } : {}) } : {}),
+      ...(verdict ? { material: verdict.material, verdictSource: verdict.source, ...(typeof verdict.contradicts === 'boolean' ? { contradicts: verdict.contradicts } : {}) } : {}),
       // The wait bound this pass ran under + what set it; a 'timeout' outcome IS the background bound firing.
       maxWaitMs: maxWait, ...(input.boundSource ? { boundSource: input.boundSource } : {}), ...(outcome === 'timeout' ? { backgroundTimeout: true } : {}),
     },

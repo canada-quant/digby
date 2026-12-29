@@ -54,7 +54,7 @@ import {
 const MAX_STREAM_BYTES = 4 * 1024 * 1024;
 
 export interface EndpointModelVerifyShapeResult {
-  shape: 'chat_stream' | 'utility' | 'embeddings' | 'rerank' | 'decision';
+  shape: 'chat_stream' | 'utility' | 'embeddings' | 'rerank';
   ok: boolean;
   latencyMs: number;
   detail?: string;
@@ -260,36 +260,6 @@ export async function verifyEndpointModel(spec: string): Promise<EndpointModelVe
   const reg = await resolveRegistryModel(spec).catch(() => null);
   if (!reg) {
     throw new AppError(400, `"${spec}" does not resolve — check the endpoint label, model id, and that the endpoint is enabled.`);
-  }
-  const { isTypedDecisionSpec } = await import('../platform/decision-gate');
-  if (reg.providerShape === 'systemone' || reg.providerShape === 'systemone_chat' || reg.decision === 'systemone_chat' || reg.kind === 'decision'
-    // Review 3c18284e (condition 6): a spec THIS process learned is typed-decision (guard
-    // 400 on its logit leg) verifies over its own transport too — an unflagged spec drew
-    // the 4-probe chat battery and "verified" broken while healthy.
-    || isTypedDecisionSpec(spec)) {
-    // A decision server speaks only /systemone (or, for the typed-decision chat
-    // proxy — the `systemone_chat` shape or a model flagged decision:'systemone_chat'
-    // on an OpenAI-compatible endpoint, 2026-09-26 — a questions-carrying
-    // /chat/completions) — the chat/embeddings/rerank battery would 404 / 400 on
-    // it. One real typed-decision probe over the model's own transport is the verdict.
-    // Ticket 2df5ed65: a DECISION-KIND model (unflagged but read as decision by
-    // the [typed decisions] chip, a detection, or the id heuristic — e.g. an
-    // `exampleaccel-laya` route on a LiteLLM openai_chat row) is in the same class: the
-    // chat battery's plain call draws its usage-guide 400 and the model verified
-    // "broken" while healthy. registryDecisionTransport is the single source of
-    // truth for the transport (shape > flag > kind).
-    // Review 3c18284e (condition 6): the latch is consulted TOO — a spec this process
-    // LEARNED is typed-decision (guard 400 on its logit leg) verifies over the chat
-    // transport even when no flag/kind says so; before the latch existed an unflagged
-    // spec drew the 4-probe chat battery and "verified" broken while healthy.
-    const { registryDecisionTransport } = await import('../platform/decision-gate');
-    const transport = registryDecisionTransport(reg, spec) ?? 'chat' as const;
-    logger.info(`endpoint-verifier: verifying "${spec}" (${reg.providerShape === 'systemone' ? 'systemone' : 'systemone_chat'} decision probe)`);
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
-    const r = await probeSystemOneServer({ baseUrl: reg.baseUrl, apiKey: reg.apiKey, model: reg.model, transport }).catch((err: any) => ({
-      ok: false, target: spec, latencyMs: 0, error: scrubError(err, reg.apiKey),
-    }));
-    return { model: spec, results: [shapeResult('decision', r)] };
   }
   logger.info(`endpoint-verifier: verifying "${spec}" (4 probes, sequential)`);
   const results: EndpointModelVerifyShapeResult[] = [];

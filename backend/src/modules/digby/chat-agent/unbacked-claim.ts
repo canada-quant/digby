@@ -337,23 +337,11 @@ export async function inventedToolNounIds(chatId: string, ids: string[]): Promis
 // The cited receipt's tool must belong to that class; a mismatch is the SAME
 // strike path as a phantom id. OBSERVE-ONLY FIRST: the metric
 // receipt_tool_mismatch (loop_metrics) carries a 7-day baseline before any
-// enforcement (same ladder as 6f8b52b7 / PR #1548). Kill switch
-// RECEIPT_TOOL_TRIPLE_GROUNDING_DISABLED=1.
+// enforcement. Kill switch RECEIPT_TOOL_TRIPLE_GROUNDING_DISABLED=1.
 
 /** Kill switch for the (verb, tool, id) triple check (metric-only today). */
 export function receiptTripleGroundingDisabled(): boolean {
   return process.env.RECEIPT_TOOL_TRIPLE_GROUNDING_DISABLED === '1';
-}
-
-/**
- * (ticket f05b38c1) Kill switch for the ENFORCEMENT half only — the pre-delivery
- * rewrite of an act-grade verb mismatch on a supervisor final. The observe-only
- * metric (every grade) keeps recording when this is set; an operator who
- * suspects a false strike restores the pre-f05b38c1 observe-only behaviour in
- * one box-env var while the data still accumulates.
- */
-export function receiptTripleEnforceDisabled(): boolean {
-  return process.env.RECEIPT_TOOL_TRIPLE_ENFORCE_DISABLED === '1';
 }
 
 export {

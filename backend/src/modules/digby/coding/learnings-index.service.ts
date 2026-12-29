@@ -28,7 +28,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { storeGet, storePut } from '../memory/context-store';
 import { memReplaceRef, memSearch } from '../memory/unified-memory.service';
-import { isProviderPlanWindowQuotaText, planQuotaHoldExemptDisabled } from './provider-quota';
+import { isProviderPlanWindowQuotaText } from './provider-quota';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 
@@ -483,7 +483,7 @@ export function looksLikeToolFailure(result: string): boolean {
   // classifier is plan-window wording + a 402/403/429 status token
   // (isProviderPlanWindowQuotaText — a per-minute 429 never lands here,
   // ticket 6d633649); SEAT_QUOTA_HOLD_EXEMPT_DISABLED=1 restores counting.
-  if (!planQuotaHoldExemptDisabled() && isProviderPlanWindowQuotaText(text)) return false;
+  if (isProviderPlanWindowQuotaText(text)) return false;
   if (FAILURE_MARKERS.some(re => re.test(text))) return true;
   return EXIT_MARKER_TAIL_RE.test((result || '').slice(-500));
 }

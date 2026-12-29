@@ -23,12 +23,6 @@
  */
 import { armTurnContinuation, CONTINUATION_PROMPT_PREFIX, type ArmContinuationInput, type ContinuationRun } from './turn-continuation';
 
-export const LATE_TOOL_RESULT_WAKE_DISABLED_ENV = 'LATE_BG_TOOL_RESULT_WAKE_DISABLED';
-
-export function lateToolResultWakeDisabled(env: Record<string, string | undefined> = process.env): boolean {
-  return String(env[LATE_TOOL_RESULT_WAKE_DISABLED_ENV] ?? '').trim() === '1';
-}
-
 export interface LateResultMessageRow {
   id: string;
   role: string;
@@ -134,10 +128,8 @@ export interface LateResultWakeResult {
 export async function armLateToolResultWake(
   input: LateResultWakeInput,
   deps: LateResultWakeDeps,
-  env: Record<string, string | undefined> = process.env,
 ): Promise<LateResultWakeResult> {
   try {
-    if (lateToolResultWakeDisabled(env)) return { armed: false, reason: 'disabled' };
     const chat = await deps.loadChat(input.chatId);
     if (!chat) return { armed: false, reason: 'no_chat' };
     if (chat.isCoding) return { armed: false, reason: 'coding_chat' };
@@ -179,7 +171,6 @@ export async function armLateToolResultWake(
  */
 export async function notifyLateBackgroundToolResult(input: LateResultWakeInput): Promise<LateResultWakeResult> {
   try {
-    if (lateToolResultWakeDisabled()) return { armed: false, reason: 'disabled' };
     const [prismaMod, queueMod, svcMod] = await Promise.all([
       import('../../../config/database'),
       import('./message-queue.service'),

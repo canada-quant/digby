@@ -90,8 +90,8 @@ describe('DepthBudget consumer pin — every budget key the row records has an e
     expect({ missingConsumer: missing, staleAllowlist: stale }).toEqual({ missingConsumer: [], staleAllowlist: [] });
   });
 
-  it('maxBackgroundMs is enforced by researchRungDeadlineMs (H2) in chat-agent/compute-policy-wiring.ts', () => {
-    expect(enforcingReads('maxBackgroundMs', files).some(h => h.startsWith('chat-agent/compute-policy-wiring.ts:'))).toBe(true);
+  it('maxBackgroundMs is enforced by researchRungDeadlineMs (H2) in chat-agent/depth-wiring.ts', () => {
+    expect(enforcingReads('maxBackgroundMs', files).some(h => h.startsWith('chat-agent/depth-wiring.ts:'))).toBe(true);
   });
 
   it('the copier idiom is recognised (a telemetry copy is not an enforcing read) and a plain read is', () => {

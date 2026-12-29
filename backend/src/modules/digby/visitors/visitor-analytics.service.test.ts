@@ -14,10 +14,9 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 
 import {
   trafficSources, trafficUsers, trafficFlow, rollupSpendDaily, sweepVisitEvents, runVisitorAnalyticsMaintenanceOnce,
-  resolveRange, spendSplit, likeEscape, resolveSpendSql, SqlParams, USER_SORTS, redactTouch, DECISION_GATE_SPEND_SESSION,
+  resolveRange, spendSplit, likeEscape, resolveSpendSql, SqlParams, USER_SORTS, redactTouch,
   visitEventsRetentionDays, ROLLUP_SENTINEL_KIND, RETENTION_BATCH,
 } from './visitor-analytics.service';
-import { DECISION_GATE_SYNTHETIC_SESSION } from '../platform/decision-gate-pricing';
 
 const NOW = new Date('2026-10-07T12:00:00.000Z');
 const DAY = 86_400_000;
@@ -30,21 +29,16 @@ beforeEach(() => {
 });
 
 describe('spend attribution SQL (resolveSpendSql)', () => {
-  it('maps chat → owner, anon- → the visitor that carried that spendSessionId else guest, chatless, decision-gate, other', () => {
+  it('maps chat → owner, anon- → the visitor that carried that spendSessionId else guest, chatless, other', () => {
     const p = new SqlParams();
     const sql = resolveSpendSql(p, new Date(0), NOW);
     expect(sql).toContain(`WHEN c."userId" IS NOT NULL THEN 'user'`);
     expect(sql).toContain(`WHEN lm."sessionId" LIKE 'anon-%' AND ve."visitorId" IS NOT NULL THEN 'visitor'`);
     expect(sql).toContain(`WHEN lm."sessionId" LIKE 'anon-%' THEN 'guest'`);
     expect(sql).toContain(`WHEN lm."sessionId" LIKE 'chatless-%' THEN 'chatless'`);
-    expect(sql).toContain(`WHEN lm."sessionId" = 'decision-gate' THEN 'decision_gate'`);
     expect(sql).toContain(`e."spendSessionId" = lm."sessionId"`);
     expect(sql).toContain(`lm."kind" = 'run_spend'`);
     expect(p.values).toEqual([new Date(0), NOW]);
-  });
-
-  it('the decision-gate synthetic session literal matches platform/decision-gate-pricing', () => {
-    expect(DECISION_GATE_SPEND_SESSION).toBe(DECISION_GATE_SYNTHETIC_SESSION);
   });
 
   it('the live/rollup split is UTC midnight 28 days before today (inside the 30-day loop_metrics retention)', () => {

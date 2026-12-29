@@ -26,7 +26,7 @@ import {
   OWNER_HISTORY_CHAR_BUDGET, OWNER_HISTORY_FETCH_ROWS, OWNER_ROW_MAX_CHARS, OWNER_THREAD_HEADING, OWNER_THREAD_MAX_CHARS,
   OWNER_THREAD_WINDOW_MS, OWNER_TURN_ELIDED_WAKE, OWNER_TURN_NO_REPLY, OWNER_TURN_NOTICE_MAX_CHARS, OWNER_TURN_NOTICE_PREFIX, OWNER_TURN_RELAY_MAX_CHARS,
   OWNER_TURN_READ_BOUND_MS, OWNER_TURN_READ_CEILING_MS,
-  classifyOwnerTurnUserRow, isHarnessAssistantRow, ownerHistoryV2Disabled, ownerLedgerDiffDisabled, ownerThreadEntriesFromRows,
+  classifyOwnerTurnUserRow, isHarnessAssistantRow, ownerLedgerDiffDisabled, ownerThreadEntriesFromRows,
   ownerTurnReadFailOpen, pendingConfirmationNoteFrom, renderOwnerThreadBlock, selectOwnerTurnHistory, startOwnerTurnRead, type OwnerTurnRow,
 } from './owner-turn-history';
 import { OWNER_TURN_CONTEXT_TIMEOUT_MS } from './owner-turn-history.loader';
@@ -240,13 +240,10 @@ describe('[OWNER THREAD — last 48 h] (gap #1)', () => {
 });
 
 describe('kill switches (1 / true / on)', () => {
-  it('both read off by default and on for 1 / true / on', () => {
-    expect(ownerHistoryV2Disabled()).toBe(false);
+  it('reads off by default and on for 1 / true / on', () => {
     expect(ownerLedgerDiffDisabled()).toBe(false);
     for (const v of ['1', 'true', 'on']) {
-      process.env.SUPERVISOR_OWNER_HISTORY_V2_DISABLED = v;
       process.env.SUPERVISOR_OWNER_LEDGER_DIFF_DISABLED = v;
-      expect(ownerHistoryV2Disabled()).toBe(true);
       expect(ownerLedgerDiffDisabled()).toBe(true);
     }
   });

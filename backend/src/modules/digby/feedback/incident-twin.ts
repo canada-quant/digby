@@ -64,11 +64,6 @@ export function incidentTwinDedupeDisabled(env: NodeJS.ProcessEnv = process.env)
   return /^(1|true|on|yes)$/i.test(String(env.FEEDBACK_INCIDENT_TWIN_DEDUPE_DISABLED ?? '').trim());
 }
 
-/** INCIDENT-TWIN-STRICT kill switch: '1' restores shingle-alone twins, no burst exemption, no twins section in the lane brief. */
-export function incidentTwinStrictDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return /^(1|true|on|yes)$/i.test(String(env.INCIDENT_TWIN_STRICT_DISABLED ?? '').trim());
-}
-
 const STOPWORDS = new Set((
   'the a an and or of to in on for is are was were be been it its this that with as at by from not no but if then than so into out up via per '
   + 'has have had do does did can could will would should may might must also only just over under after before about when while which who what '
@@ -133,7 +128,7 @@ export interface IncidentTwinScore {
 
 /** Score two filings; `twin` applies the calibrated bar (STRICT by default — see the header). Pure given opts. */
 export function scoreIncidentTwin(a: IncidentText, b: IncidentText, opts: { strict?: boolean } = {}): IncidentTwinScore {
-  const strict = opts.strict ?? !incidentTwinStrictDisabled();
+  const strict = opts.strict ?? true;
   const textA = `${a.title ?? ''} ${a.description ?? ''}`.slice(0, TEXT_MAX);
   const textB = `${b.title ?? ''} ${b.description ?? ''}`.slice(0, TEXT_MAX);
   const shingle = overlapCoefficient(shingles(textA), shingles(textB));
@@ -216,15 +211,14 @@ export function findIncidentTwin(
   now: number = Date.now(),
 ): { candidate: IncidentTwinCandidate; score: IncidentTwinScore } | null {
   if (isHarnessTicketContext(filing.context)) return null;
-  const strict = !incidentTwinStrictDisabled();
   for (const c of candidates) {
     if (!c || isHarnessTicketContext(c.context)) continue;
     const created = new Date(c.createdAt as any).getTime();
     if (!Number.isFinite(created) || now - created > INCIDENT_TWIN_WINDOW_MS || now - created < 0) continue;
     const ctx = (c.context && typeof c.context === 'object' ? c.context : {}) as Record<string, unknown>;
     if (typeof ctx.duplicateOf === 'string') continue; // a linked record never anchors another link
-    if (strict && incidentTwinBurstExemption(c, filing, now)) continue; // one run's burst of distinct findings
-    const score = scoreIncidentTwin(c, filing, { strict });
+    if (incidentTwinBurstExemption(c, filing, now)) continue; // one run's burst of distinct findings
+    const score = scoreIncidentTwin(c, filing, { strict: true });
     if (score.twin) return { candidate: c, score };
   }
   return null;

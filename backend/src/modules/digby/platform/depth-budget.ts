@@ -59,7 +59,7 @@
  * bound is recorded but applied to no deadline (a time switch, not a cost one).
  */
 
-import type { DepthPlan } from './compute-policy-gate';
+import type { DepthPlan } from '../chat-agent/depth-wiring';
 
 export interface DepthBudget {
   checker: boolean;

@@ -52,16 +52,6 @@ jest.mock('../memory/memory-audit', () => ({
 jest.mock('../memory/episodic.service', () => ({ buildEpisodicBlock: jest.fn() }));
 jest.mock('../memory-relevance', () => ({ filterFactsByRelevance: jest.fn(), isTextRelevantToMessage: jest.fn() }));
 jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
-// The memory_extract decision gate: OFF (the fleet default for this test) unless a test sets act.
-const mockDecide: jest.Mock = jest.fn();
-const mockMode: jest.Mock = jest.fn(() => 'off');
-jest.mock('../platform/decision-gate', () => ({
-  __esModule: true,
-  decide: (...a: any[]) => mockDecide(...a),
-  decisionMode: (...a: any[]) => mockMode(...a),
-  decisionThreshold: (_p: string, fallback: number) => fallback,
-  recordDecisionOutcome: jest.fn(),
-}));
 
 // A context store that PERSISTS what the pipeline writes — the bug lives in the read-back.
 const store = new Map<string, any>();
@@ -125,9 +115,7 @@ async function turns(n: number, msg = USER_MSG): Promise<void> {
 beforeEach(() => {
   jest.clearAllMocks();
   afterThreadRead = null;
-  delete process.env.THREAD_STATE_DEBOUNCE_FIX_DISABLED;
   resetProfileExtractionThrottle();
-  mockMode.mockImplementation(() => 'off');
   store.clear();
   summaryN = 0;
   routeLLM();
@@ -135,7 +123,6 @@ beforeEach(() => {
     threadSummary: 'stale summary from turn 6', confirmedFacts: {}, openTopics: [], lastUserGoal: 'old', messageCount: 12, lastUpdated: '2026-10-01T00:00:00.000Z',
   });
 });
-afterAll(() => { delete process.env.THREAD_STATE_DEBOUNCE_FIX_DISABLED; });
 
 describe('thread-state debounce from a stored 12', () => {
   it('10 consecutive substantive turns re-extract the thread summary at least 4 times (every other turn)', async () => {
@@ -172,46 +159,9 @@ describe('thread-state debounce from a stored 12', () => {
     expect(storedThread().messageCount).toBe(20);
   });
 
-  it('a decision-gate (act) skip of the thread extractor also advances the counter', async () => {
-    mockMode.mockImplementation(() => 'act');
-    mockDecide.mockResolvedValue({ id: 'd1', backend: 'test', ms: 1, mode: 'act', answers: { thread_change: { type: 'noul', noul: 0.05 } } });
-    await turns(2); // turn 7 debounce-skipped, turn 8 gate-skipped
-    expect(threadPrompts()).toHaveLength(0);
-    expect(storedThread().messageCount).toBe(16);
-  });
-
-  it('the RESTORED user/project cadence still goes through the memory_extract gate (act drops a confident no; shadow asks and runs)', async () => {
-    // From stored 12: turn 7 (14) nothing due, turn 8 (16) thread, turn 9 (18) FULL only (odd turn; 18 % 6 === 0).
-    mockMode.mockImplementation(() => 'act');
-    mockDecide.mockResolvedValue({ id: 'd1', backend: 'test', ms: 1, mode: 'act', answers: { thread_change: { type: 'noul', noul: 0.95 }, user_fact: { type: 'noul', noul: 0.05 } } });
-    await turns(3);
-    const asked = mockDecide.mock.calls.map((c) => Object.keys(c[1]).sort());
-    expect(asked).toEqual([['thread_change'], ['user_fact']]); // the restored full turn asks user_fact
-    expect(fullPrompts()).toHaveLength(0); // … and act drops it on a confident no
-    expect(threadPrompts()).toHaveLength(1);
-    expect(storedThread().messageCount).toBe(18); // the gate-dropped turn still advanced the counter
-
-    jest.clearAllMocks(); routeLLM(); resetProfileExtractionThrottle();
-    store.set(key([CHAT, 'thread'], 'state'), { threadSummary: 's', confirmedFacts: {}, openTopics: [], lastUserGoal: 'g', messageCount: 12, lastUpdated: '' });
-    mockMode.mockImplementation(() => 'shadow');
-    mockDecide.mockResolvedValue({ id: 'd2', backend: 'test', ms: 1, mode: 'shadow', answers: { thread_change: { type: 'noul', noul: 0.05 }, user_fact: { type: 'noul', noul: 0.05 } } });
-    await turns(3);
-    expect(mockDecide).toHaveBeenCalledTimes(2); // asked on both due turns, never on the debounce-skipped one
-    expect(fullPrompts()).toHaveLength(1); // shadow never skips
-  });
-
   it('machine runs never touch the thread counter', async () => {
     await runUpdateContextPipeline({ userId: 'u1', projectId: null, chatId: CHAT, userMessage: USER_MSG, synthesis: ANSWER, machineRun: true });
     expect(storedThread().messageCount).toBe(12);
-  });
-
-  it('kill switch: the counter freezes at 12 again (old behaviour — zero re-extractions)', async () => {
-    process.env.THREAD_STATE_DEBOUNCE_FIX_DISABLED = '1';
-    await turns(10);
-    expect(threadPrompts()).toHaveLength(0);
-    expect(fullPrompts()).toHaveLength(0);
-    expect(storedThread().messageCount).toBe(12);
-    expect(storedThread().threadSummary).toBe('stale summary from turn 6');
   });
 
   it('RACE: the counter bookkeeping never clobbers a newer summary an overlapping extraction saved mid-turn', async () => {
@@ -248,7 +198,6 @@ describe('thread-state debounce from a stored 12', () => {
     expect(threadCounterBookkeepingDue({ ran: false, hasState: true })).toBe(true);
     expect(threadCounterBookkeepingDue({ ran: true, hasState: true })).toBe(false);
     expect(threadCounterBookkeepingDue({ ran: false, hasState: false })).toBe(false);
-    expect(threadCounterBookkeepingDue({ ran: false, hasState: true }, { THREAD_STATE_DEBOUNCE_FIX_DISABLED: '1' } as any)).toBe(false);
   });
 });
 
@@ -277,19 +226,6 @@ describe('skipThreadState (a born-coding session)', () => {
     expect(storedThread()).toMatchObject({ messageCount: 20, threadSummary: '' });
     // Bootstrap (2, 4, 6) + 12 + 18 — not a full extraction on every turn.
     expect(fullPrompts()).toHaveLength(5);
-  });
-
-  it('THREAD_STATE_DEBOUNCE_FIX_DISABLED=1 ignores the flag (the previous behaviour)', async () => {
-    process.env.THREAD_STATE_DEBOUNCE_FIX_DISABLED = '1';
-    store.clear();
-    await turns(3);
-    const without = threadPrompts().length;
-    const stateWithout = storedThread();
-    expect(without).toBeGreaterThan(0);
-    mockUtilityChat.mockClear(); store.clear(); summaryN = 0;
-    await coding(3);
-    expect(threadPrompts()).toHaveLength(without);
-    expect(storedThread()).toEqual({ ...stateWithout, lastUpdated: storedThread().lastUpdated });
   });
 });
 

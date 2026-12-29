@@ -18,8 +18,7 @@
  * data reaching the maturity bar — never here.
  *
  * Pure decision leaf — the DB reads live in the wiring (run-executor), so the
- * decision is unit-testable without a database, mirroring
- * machine-firing-effort.ts.
+ * decision is unit-testable without a database.
  */
 
 export interface FiringProfileRow {

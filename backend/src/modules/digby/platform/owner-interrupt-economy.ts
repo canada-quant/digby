@@ -68,20 +68,11 @@ import type { OwnerQuestionOption, OwnerQuestionRoutingReason, OwnerQuestionView
 
 // ── Kill switches (read per call) ────────────────────────────────────────────
 
-export function ownerPriorDecisionRecallDisabled(): boolean {
-  return process.env.OWNER_PRIOR_DECISION_RECALL_DISABLED === '1';
-}
 export function ownerDecisionDigestDisabled(): boolean {
   return process.env.OWNER_DECISION_DIGEST_DISABLED === '1';
 }
 export function ownerQuestionReversibleDefaultDisabled(): boolean {
   return process.env.OWNER_QUESTION_REVERSIBLE_DEFAULT_DISABLED === '1';
-}
-export function ownerAskVsDecideAdvisoryDisabled(): boolean {
-  return process.env.OWNER_ASK_VS_DECIDE_ADVISORY_DISABLED === '1';
-}
-export function ownerInterruptMetricsDisabled(): boolean {
-  return process.env.OWNER_INTERRUPT_METRICS_DISABLED === '1';
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -563,7 +554,7 @@ export function askVsDecideAdvisory(input: {
   hasRecommendation?: boolean;
   disabled?: boolean;
 }): { advise: boolean; reason: string; message?: string } {
-  if (input.disabled ?? ownerAskVsDecideAdvisoryDisabled()) return { advise: false, reason: 'disabled' };
+  if (input.disabled) return { advise: false, reason: 'disabled' };
   if (input.supervisorFiler !== true) return { advise: false, reason: 'not_supervisor' };
   if (!input.machine) return { advise: false, reason: 'owner_present' };
   if (input.ownerOnlyReason) return { advise: false, reason: `owner_only:${input.ownerOnlyReason}` };
@@ -838,7 +829,6 @@ export function fitOwnerDecisionDigest(input: {
 /** Record one loop_metrics row (dynamic import; never throws). */
 export async function recordOwnerInterruptMetric(kind: string, meta: Record<string, unknown>, sessionId?: string): Promise<void> {
   try {
-    if (ownerInterruptMetricsDisabled()) return;
     const m: any = await import('./loop-metrics.service');
     if (typeof m?.recordLoopMetric !== 'function') return;
     m.recordLoopMetric({ kind, ...(sessionId ? { sessionId } : {}), meta });

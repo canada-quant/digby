@@ -349,7 +349,6 @@ const EXPECTED_TOOLS = [
   // live seat probe (WI-M 2026-09-25) — the POST /admin/model-roles/test twin; admin-gated at execution
   'test_model_role',
   // decision-gate self-knowledge (rollout self-governance, 2026-09-27) — read + the Fleet Supervisor's mode flip
-  'get_decision_gate_status', 'set_decision_gate_mode',
   // T5 self-service (platform/self-service-tools.ts), 2026-09-24
   'consolidate_memory', 'rebuild_memory', 'memory_rebuild_status', 'delete_document', 'list_chat_uploads', 'read_chat_upload', 'delete_chat_upload', 'share_project', 'add_project_member', 'remove_project_member', 'resolve_feedback',
   // #32 close-out (2026-09-25)

@@ -48,8 +48,6 @@
  *  surface must add its name here, so an unmeasured cap cannot appear silently. */
 export const INLINE_SPILL_SURFACES = [
   'chat_messages',
-  'drain_triage',
-  'decision_gate',
   'supervisor_wake',
   'run_receipts',
   'search_memory',

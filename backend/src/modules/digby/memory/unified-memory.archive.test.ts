@@ -68,19 +68,22 @@ beforeEach(() => {
   mockExec.mockReset(); mockExec.mockImplementation(async () => 0);
   mockQuery.mockReset(); mockQuery.mockImplementation(async () => []);
   mockRecordLoopMetric.mockClear(); mockWarn.mockClear();
-  delete process.env.MEMORY_ARCHIVE_DISABLED; delete process.env.MEMORY_CEILING_TIERED_EVICTION_DISABLED;
+  delete process.env.MEMORY_CEILING_TIERED_EVICTION_DISABLED;
   __resetMemoryTablesForTests();
 });
 
-/** Run one sweep with archiving ON and once with the kill switch, returning both statements. */
+/** Run one sweep archiving cleanly and once falling back to plain DELETE on move failure, returning both statements. */
 async function bothForms(run: () => Promise<void>): Promise<{ moved: { sql: string; params: any[] }[]; plain: { sql: string; params: any[] }[] }> {
   await run();
   const moved = moves();
-  mockExec.mockClear();
-  process.env.MEMORY_ARCHIVE_DISABLED = '1';
+  mockExec.mockReset();
+  mockExec.mockImplementation(async (sql: string) => {
+    if (String(sql).startsWith('WITH moved AS')) throw new Error('archive unavailable');
+    return 0;
+  });
   await run();
   const plain = plainDeletes();
-  delete process.env.MEMORY_ARCHIVE_DISABLED;
+  mockExec.mockReset(); mockExec.mockImplementation(async () => 0);
   return { moved, plain };
 }
 
@@ -144,23 +147,6 @@ describe('enforceScopeCap moves evicted rows into the archive (same predicate as
     expect(moved[0].params).toEqual([...plain[0].params, reason]);
   });
 
-  it('MEMORY_ARCHIVE_DISABLED=1 is today\'s DELETE byte-for-byte (plain cap + hit-aware floor + tiered ceiling)', async () => {
-    process.env.MEMORY_ARCHIVE_DISABLED = '1';
-    await enforceScopeCap({ type: 'user', id: 'u1' }, 800);
-    await enforceScopeCap({ type: 'session', id: 's1' }, 800, 'orchestrator', { minAgeHours: 24, reason: 'source_cap', hitAware: true });
-    await enforceScopeCap({ type: 'session', id: 's1' }, 6000, undefined, { reason: 'hard_ceiling', tiered: true });
-    const d = plainDeletes();
-    expect(moves()).toHaveLength(0);
-    expect(d[0].sql).toBe(`DELETE FROM digby_memory WHERE scope_type = $1 AND scope_id = $2 AND id NOT IN (
-         SELECT id FROM digby_memory WHERE scope_type = $1 AND scope_id = $2 ORDER BY created_at DESC LIMIT 800)`);
-    expect(d[0].params).toEqual(['user', 'u1']);
-    expect(d[1].sql).toBe(`DELETE FROM digby_memory WHERE scope_type = $1 AND scope_id = $2 AND source = $3 AND created_at < now() - make_interval(hours => 24) AND id NOT IN (
-         SELECT id FROM digby_memory WHERE scope_type = $1 AND scope_id = $2 AND source = $3 ORDER BY (last_hit_at IS NOT NULL AND last_hit_at > now() - make_interval(days => ${MEM_HIT_KEEP_DAYS_DEFAULT})) DESC, created_at DESC LIMIT 800)`);
-    expect(d[1].params).toEqual(['session', 's1', 'orchestrator']);
-    expect(d[2].sql).toBe(`DELETE FROM digby_memory WHERE scope_type = $1 AND scope_id = $2 AND id NOT IN (
-         SELECT id FROM digby_memory WHERE scope_type = $1 AND scope_id = $2 ${sessionCeilingKeepOrderSql()} LIMIT 6000)`);
-  });
-
   it('a session store archives both of its sweeps (source cap with the floor, then the tiered ceiling)', async () => {
     await applyStoreCap({ type: 'session', id: 's9' }, 'orchestrator');
     const m = moves();
@@ -209,8 +195,7 @@ describe('explicit deletions purge the archive too', () => {
     expect(c[1].params).toEqual(['session', 's1']);
   });
 
-  it('memClear still purges the archive under MEMORY_ARCHIVE_DISABLED=1 and when the hot delete fails', async () => {
-    process.env.MEMORY_ARCHIVE_DISABLED = '1';
+  it('memClear still purges the archive when the hot delete fails', async () => {
     mockExec.mockImplementation(async (sql: string) => { if (String(sql).startsWith('DELETE FROM digby_memory WHERE')) throw new Error('boom'); return 0; });
     await expect(memClear({ type: 'project', id: 'p1' })).resolves.toBeUndefined();
     expect(archivePurges().map((p) => p.params)).toEqual([['project', 'p1']]);
@@ -252,16 +237,6 @@ describe('memArchiveRefs — a whole-ref cap eviction MOVES rows into the archiv
     expect(m[0].params).toEqual([...P, 'code_index_tiered']);
     expect(plainDeletes()).toHaveLength(0);
     expect(archivePurges()).toHaveLength(0); // never a purge of what was just archived
-  });
-
-  it('MEMORY_ARCHIVE_DISABLED=1 is the plain delete + archived-copy purge (memDeleteRefs semantics)', async () => {
-    process.env.MEMORY_ARCHIVE_DISABLED = '1';
-    mockExec.mockImplementation(async (sql: string) => (String(sql).startsWith('DELETE FROM digby_memory WHERE') ? 4 : 0));
-    const out = await memArchiveRefs({ type: 'project', id: 'p1' }, 'code', ['a.ts', 'b.ts'], 'code_index_tiered');
-    expect(out).toEqual({ evicted: 4, archived: false, archiveFailed: false });
-    expect(refMoves()).toHaveLength(0);
-    expect(plainDeletes().map((c) => [c.sql, c.params])).toEqual([['DELETE FROM digby_memory WHERE scope_type = $1 AND scope_id = $2 AND source = $3 AND ref = ANY($4::text[])', P]]);
-    expect(archivePurges().map((c) => c.params)).toEqual([P]);
   });
 
   it('a failing move falls back to the plain delete + purge (warned once, archiveFailed) — the eviction is never skipped', async () => {

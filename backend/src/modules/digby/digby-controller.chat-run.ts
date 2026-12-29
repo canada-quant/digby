@@ -22,10 +22,8 @@ import { chatReadAccessGranted } from './chat-agent/chat-gate';
 // CHAT-14: live shared conversations — participant sends, the member stream cut-off, the room hints.
 import { memberChatAccess } from './shared-chats/chat-members.service';
 import { registerMemberConnection } from './shared-chats/chat-room';
-// Compute policy (2026-09-26, branch cp/harness): DIG DEEPER (escalationOf →
-// the next rung on a persisted assistant message), the DepthBudget refusal of
-// the next rung, the early SSE header flush switch and the UX beacon endpoint.
-import { attachGuestStateChips } from './chat-agent/compute-policy-wiring';
+// Depth UX wiring: guest state chips.
+import { attachGuestStateChips } from './chat-agent/depth-wiring';
 import { GUEST_SESSION_ID_RE, elapsedSince } from './digby-controller.shared';
 
 // ── Stream Query Pre-registration ─────────────────────────────────────────────

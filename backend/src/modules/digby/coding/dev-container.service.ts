@@ -1963,10 +1963,6 @@ export async function reconnectDevTailnet(userId: string): Promise<{ outcome: Re
  */
 const DEV_ORPHAN_AGE_MS = 7 * 24 * 3600 * 1000; // SIB convention (container.service.ts MAX_CONTAINER_AGE_MS)
 export async function reapDisabledDevContainers(): Promise<void> {
-  // Kill switch (CWR-2, PROJECT_DIGEST_DISABLED pattern): the container-reaper
-  // cron calls this hourly, so one env flip halts any further reap without
-  // waiting for a deploy.
-  if (process.env.DEV_CONTAINER_REAP_DISABLED === '1') return;
   try {
     if (!(await isDockerAvailable())) return;
     // The reap decision needs more than the owner label — it needs the

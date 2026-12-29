@@ -69,8 +69,6 @@ export type ModelRoleKey =
   | 'grounding'           // "Grounding" (AGT-6, public 2bc1ee4) — target description + labelled elements + screenshot → the element/pixel; unset FOLLOWS Computer-use vision
   | 'kids'                // "Digby Kids" — every child sub-account chat (was a fixed qwen3.6-flash)
   | 'tts'                 // text-to-speech — '' = built-in DashScope qwen3-tts-flash (was OpenAI tts-1)
-  // ── Decision seat (2026-09-24, owner: "build it all … with TypeSafe's API, then deploy the open-source alternative") ──
-  | 'decision'            // "Decision gate" — typed noul/choice/score judgments for the harness's own gates (platform/decision-gate.ts)
   // ── Image generator seat (2026-09-24, owner: "add image generation model and admin endpoint and defaults to generate images") ──
   | 'image_generate'      // "Image generator" — the generate_image tool + POST /images/generate (image-generate.ts); built-ins are IMAGE models, never chat ids
   // ── Video generator seat (public c8f80ec / #57, owner: "add a video generation model as an option for the endpoints …") ──
@@ -115,9 +113,7 @@ export const LEGACY_UTILITY_FALLBACK_KEY = 'utility_fallback';
  * lands on the decision seat, exactly as LEGACY_ROLE_ALIASES keys already
  * do (same class, admin-only route).
  */
-export const ROLE_SYNONYMS: Record<string, ModelRoleKey> = {
-  decision_gate: 'decision',
-};
+export const ROLE_SYNONYMS: Record<string, ModelRoleKey> = {};
 
 export interface ModelRoleDef {
   key: ModelRoleKey;
@@ -157,7 +153,7 @@ export interface ModelRoleDef {
  *  model-roles.service.test.ts pins the coding ones. */
 export const MODEL_ROLES: ModelRoleDef[] = [
   { key: 'chat_orchestrator', persona: 'Digby', defaultModel: 'kimi-k3', fallbackable: true,
-    description: 'Primary conversation lead. Answers chats, runs tools, autonomously decides when to consult Checker models, and synthesizes parallel findings on Dig deeper.',
+    description: 'Unified primary lead for both chats and workspace/coding sessions. Answers chats, runs workspace coding tasks, executes tools, autonomously decides when to consult Checker models, and synthesizes parallel findings on Dig deeper.',
     builtInFallback: 'Uses your custom fallback when set; otherwise falls back to the configured hosted default if available.' },
   { key: 'chat_quick', persona: 'Quick answers', defaultModel: '', inheritsFrom: 'coding_helper', fallbackable: true,
     description: 'Fast lookup lane for live facts (weather, scores, prices, definitions, simple how-tos) with web search and thinking off. Dig deeper still launches full parallel Deep Research.',
@@ -174,9 +170,9 @@ export const MODEL_ROLES: ModelRoleDef[] = [
   { key: 'triple_checker', persona: 'Triple Checker', defaultModel: 'glm-5.3', fallbackable: true, deprecated: true,
     description: 'Legacy fallback seat — configure Checker models above instead. Used only when the Checker models list is empty.',
     builtInFallback: 'If unavailable, Digby and the remaining Checker models cover Deep Research.' },
-  { key: 'coding_default', persona: 'Workspace default', defaultModel: 'glm-5.3', fallbackable: true,
-    description: 'Default coding model stamped on new workspace sessions when no explicit session, project, or personal pick exists.',
-    builtInFallback: 'On transient provider errors (429/5xx/connection), retries with backoff then fails over to your custom fallback (with attribution). Hard failures surface honestly.' },
+  { key: 'coding_default', persona: 'Workspace default (legacy)', defaultModel: '', inheritsFrom: 'chat_orchestrator', fallbackable: true, deprecated: true,
+    description: 'Deprecated legacy seat — unset follows the primary Digby (chat_orchestrator) lead seat for both chats and workspace/coding sessions, eliminating hidden chat-vs-workspace model drift. Leave unset unless you explicitly want workspace/coding sessions to run a different model than Digby.',
+    builtInFallback: 'When unset, inherits Digby\'s custom fallback too. On transient provider errors (429/5xx/connection), retries with backoff then fails over to your custom fallback (with attribution). Hard failures surface honestly.' },
   { key: 'coding_helper', persona: 'The Helper', defaultModel: 'qwen3.6-27b', fallbackable: true,
     description: 'Fast non-streaming tier for web/YouTube digests, verifier subagents, and helper workers. Flag default-thinking custom models as "no-think" on their endpoint entry.',
     builtInFallback: 'Uses your custom fallback when set (with attribution); otherwise falls back to the configured hosted helper if available.' },
@@ -222,9 +218,6 @@ export const MODEL_ROLES: ModelRoleDef[] = [
   { key: 'tts', persona: 'Text-to-speech', defaultModel: '', fallbackable: false,
     description: 'Read-aloud speech synthesis via an OpenAI-compatible POST /audio/speech model (returns audio bytes).',
     builtInFallback: 'Falls back to hosted TTS only when enabled; otherwise reports an honest error.' },
-  { key: 'decision', persona: 'Decision gate', defaultModel: 'jev', fallbackable: true,
-    description: 'Optional fast typed-decision or logprob classifier for internal harness gates (wake triage, delta materiality, routing, memory, self-audit). Runs shadow by default and fails open.',
-    builtInFallback: 'Uses your custom fallback when set; when no decision backend can serve, every gated check fails open to its deterministic default.' },
   { key: 'image_generate', persona: 'Image generator', defaultModel: 'qwen-image-3.0', fallbackable: true,
     description: `Generates and edits images for generate_image and POST ${CANONICAL_API_PREFIX}/images/generate. Assign an endpoint model flagged [image] (and [edits] for reference-image edits) or a hosted image model.`,
     builtInFallback: 'Uses your custom fallback when set, then any configured hosted image legs (content-safety refusals stop immediately).' },
@@ -293,7 +286,6 @@ const AGENT_BUILT_IN_MODEL_IDS = ['kimi-k3', 'glm-5.3', 'deepseek-flash', 'qwen3
  */
 export function builtInOptionsFor(key: ModelRoleKey): string[] {
   if (NON_CHAT_ROLES.has(key)) return [];
-  if (key === 'decision') return [...DECISION_BUILT_IN_OPTIONS];
   if (IMAGE_ROLES.has(key)) return [...IMAGE_BUILT_IN_OPTIONS];
   if (VIDEO_ROLES.has(key)) return [...VIDEO_BUILT_IN_OPTIONS];
   if (NON_STREAMING_ROLES.has(key)) return [...FAST_BUILT_IN_MODEL_IDS];
@@ -368,8 +360,6 @@ const aliasBuiltIn = (v: string): string => LEGACY_BUILT_IN_ALIASES[v] ?? v;
  * review finding).
  */
 const NON_STREAMING_ROLES = new Set<ModelRoleKey>(['utility', 'coding_helper']);
-/** The decision seat's own built-in vocabulary — NOT chat models (decision-gate.ts). */
-const DECISION_BUILT_IN_OPTIONS: readonly string[] = ['jev', 'deepseek-flash'];
 /** The Image generator seat's own built-in vocabulary (2026-09-24) — image
  *  models, NOT chat models. Pinned equal to image-generate.ts IMAGE_BUILT_INS
  *  (the runtime table: provider, sizes, timeouts) by the drift test. The
@@ -548,7 +538,7 @@ export async function firstServableModel(
   return fallback;
 }
 
-async function providerAwareAgentDefault(): Promise<string> {
+async function providerAwareAgentDefault(overrides: RoleOverrides = {}): Promise<string> {
   if (agentDefaultCache && agentDefaultCache.expiresAt > Date.now()) return agentDefaultCache.model;
   let model = AGENT_FALLBACK_MODEL_ID;
   try {
@@ -557,8 +547,10 @@ async function providerAwareAgentDefault(): Promise<string> {
     if (builtIn) {
       model = builtIn;
     } else {
-      const instanceDefault = await resolveRoleModel('coding_default');
-      if (instanceDefault && !(await seatServability(instanceDefault)).reason) model = instanceDefault;
+      // Check ONLY an explicit legacy coding_default override — never recurse into
+      // resolveRoleModel('coding_default'), which inherits from chat_orchestrator.
+      const legacyOverride = overrides.coding_default;
+      if (legacyOverride && !(await seatServability(legacyOverride)).reason) model = legacyOverride;
     }
   } catch { /* fail open to the built-in default */ }
   agentDefaultCache = { model, expiresAt: Date.now() + SERVABILITY_WALK_TTL_MS };
@@ -581,12 +573,12 @@ async function roleDefaultModelForRun(key: ModelRoleKey, overrides: RoleOverride
     if (overrides[parentKey]) return overrides[parentKey];
     const sovereignParent = sovereignRoleDefault(parentKey);
     if (sovereignParent) return sovereignParent;
-    if (PROVIDER_AWARE_ROLES.has(parentKey)) return providerAwareAgentDefault();
+    if (PROVIDER_AWARE_ROLES.has(parentKey)) return providerAwareAgentDefault(overrides);
     return ROLE_BY_KEY[parentKey].defaultModel;
   }
   const sovereign = sovereignRoleDefault(key);
   if (sovereign) return sovereign;
-  if (PROVIDER_AWARE_ROLES.has(key)) return providerAwareAgentDefault();
+  if (PROVIDER_AWARE_ROLES.has(key)) return providerAwareAgentDefault(overrides);
   return def.defaultModel;
 }
 
@@ -782,15 +774,6 @@ async function roleServability(key: ModelRoleKey, effective: string): Promise<{ 
       }
       return { reason: null }; // custom specs: resolvability is the `resolves` flag; keyless is legitimate
     }
-    if (key === 'decision') {
-      // Built-ins name their env key; registry specs are vetted by `resolves`.
-      const { decisionSpecEnvKey } = await import('../platform/decision-gate');
-      const envKey = decisionSpecEnvKey(effective);
-      if (!envKey) return { reason: null };
-      if (sovereignStrictMode()) return { reason: sovereignStrictRefusalMessage('decision seat', `"${effective}"`) };
-      if (externalProviderEnvKey(envKey)) return { reason: null };
-      return { reason: `its backend "${effective}" needs the ${envKey} environment variable, which is not set on this instance`, missingEnvKey: envKey };
-    }
     if (IMAGE_ROLES.has(key)) {
       // Image built-ins name their provider key (DashScope / Z.AI); registry
       // specs are vetted by `resolves`. Never fall through to seatServability —
@@ -966,18 +949,6 @@ export function resolveDynamicRoleCopy(
           ? 'Falls back to hosted TTS if an override fails; otherwise reports an honest error.'
           : `Assign an OpenAI-compatible /audio/speech endpoint model. ${noHostedSuffix}`,
       };
-    case 'decision': {
-      const legs = [
-        hostedKey('TYPESAFE_API_KEY') ? 'jev' : null,
-        hostedKey('DEEPSEEK_API_KEY') ? 'deepseek-flash readout' : null,
-      ].filter(Boolean);
-      return {
-        description,
-        builtInFallback: legs.length > 0
-          ? `Uses your custom fallback when set, then ${legs.join(' → ')}; when unavailable, every gated check fails open to its deterministic default.`
-          : 'Uses your custom fallback when set; when no decision backend can serve, every gated check fails open to its deterministic default.',
-      };
-    }
     case 'image_generate':
     case 'video_generate': {
       const hostedAvailable = hostedKey('DASHSCOPE_API_KEY') || hostedKey('ZAI_API_KEY');
@@ -1021,7 +992,7 @@ export async function listModelRoles(userId?: string): Promise<ModelRoleView[]> 
         if (counts) {
           const { resolveOneCodingPick } = await import('../coding/coding-data.service');
           const resolved = await resolveOneCodingPick(stored, userId).catch(() => null);
-          const seatEffective = overrides['coding_default'] || ROLE_BY_KEY.coding_default.defaultModel;
+          const seatEffective = overrides['coding_default'] || roleDefaultModel('coding_default', overrides);
           if (resolved && resolved !== seatEffective) viewerPick = { stored, resolved };
         }
       }
@@ -1235,8 +1206,8 @@ export function listFixedChains(): FixedChain[] {
       steps: ['One retry on the seat\'s custom fallback (when set)', 'Level 2 continues on Digby\'s answer alone (flagged lower confidence)'] },
     { key: 'council_colleague_rerun', title: 'Council colleague — failure mid-mission', seats: ['Double Checker', 'Triple Checker'],
       steps: ['One re-run on the seat\'s custom fallback (kept for the rest of the run)', 'The research lead covers the mission itself'] },
-    { key: 'coding_lead_failover', title: 'Coding lead — transient provider failure (429 / 5xx / connection / billing)', seats: ['Workspace default'],
-      steps: ['Back off and retry the chosen model (Retry-After honored)', '3 consecutive hard failures (5xx / first-byte timeout) on the spec quarantine it for 15 min (doubling to 60) — runs start on the next legs and the first attempt after the hold re-probes it', 'Workspace default custom fallback (when set)', 'Built-in order glm-5.3 → deepseek-flash → kimi-k3 (custom-endpoint seats only; first servable wins)', 'A hard failure still surfaces as a failed run — never a silent swap'] },
+    { key: 'coding_lead_failover', title: 'Coding lead — transient provider failure (429 / 5xx / connection / billing)', seats: ['Digby', 'Workspace default (legacy)'],
+      steps: ['Back off and retry the chosen model (Retry-After honored)', '3 consecutive hard failures (5xx / first-byte timeout) on the spec quarantine it for 15 min (doubling to 60) — runs start on the next legs and the first attempt after the hold re-probes it', 'Custom fallback (Workspace default override if set, otherwise Digby\'s custom fallback)', 'Built-in order glm-5.3 → deepseek-flash → kimi-k3 (custom-endpoint seats only; first servable wins)', 'A hard failure still surfaces as a failed run — never a silent swap'] },
     { key: 'helper_fallback', title: 'The Helper — custom model failure', seats: ['The Helper'],
       steps: ['The Helper\'s custom fallback (when set)', 'Built-in qwen3.6-27b, once, with attribution'] },
     { key: 'image_reader_chain', title: 'Image reader — describe an image', seats: ['Image reader'],
@@ -1280,22 +1251,6 @@ export function listFixedChains(): FixedChain[] {
       steps: ['No paired Mac → cloud browser (BrightData read)', 'Paired Mac → the Browser agent seat reasons cloud vs Mac vs computer use (no keywords)', 'Computer use is offered only when the Computer-use vision seat is servable'] },
     { key: 'kids_path', title: 'Digby Kids', seats: ['Digby Kids'],
       steps: ['Bounded BrightData search when the question needs it', 'Digby Kids seat streams the Socratic answer', 'Status lines come from the Utility chain'] },
-    { key: 'decision_chain', title: 'Decision gate — typed judgments for the harness\'s own gates', seats: ['Decision gate'],
-      steps: [
-        // Rendered live on the admin model map — every switch named here is read by code in backend/src
-        // (2026-09-26 integration of the open-weight decision-backends wave: platform/decision-gate-backends.ts
-        // for the per-purpose primary / challengers, platform/decision-gate.ts for the systemone adapter
-        // tolerance + per-(backend, purpose) calibration, platform/decision-gate-readiness*.ts for the autofit).
-        'The purpose\'s PRIMARY backend when one is set on the Decision gate seat\'s "Decision backends per purpose" panel (store row instance:decision-gate/backends, every box within 30 s)',
-        'Decision gate seat model: jev = TypeSafe /v1/systemone (TYPESAFE_API_KEY; TYPESAFE_BASE_URL / TYPESAFE_MODEL override the host and model id), deepseek-flash = one-prefill logprob readout (DEEPSEEK_API_KEY), or a registered "Decision model (/systemone)" endpoint — TypeSafe Jev, or a self-hosted Laya / JevK5 / NeoHorse-Jev / openjev server (registration recipe + each server\'s wire quirks: docs/SELF_HOST.md "Self-hosting an open-weight decision model") — a typed-decision model behind an OpenAI-compatible PROXY (LiteLLM fronting Laya — llm.example.test exampleaccel-laya: the model flagged [typed decisions] on its endpoint, or a "Typed-decision proxy" endpoint; the gate then POSTs /chat/completions with the questions map and reads the JSON answers envelope from the message content — the systemone_chat transport; max state chars ≈ 3800) — or any logprobs-capable OpenAI-compatible server. Since 2026-09-26 a NON-jev systemone backend\'s confidence is put on the max-probability scale (Laya reports 1 − normalised entropy)',
-        'Its custom fallback (when set)',
-        'Built-in jev, then built-in deepseek-flash readout (first servable leg wins, all inside the caller\'s deadline)',
-        'CHALLENGERS (the purpose\'s own list, else the panel\'s default challengers) are asked in PARALLEL with the chain — never on memo hits, probes or a pinned-spec caller — at most DECISION_GATE_CHALLENGER_MAX (default 2), DETACHED since 2026-09-26: they add ZERO latency — the primary answers as soon as its chain settles, a still-running challenger continues in the background under its own DECISION_GATE_CHALLENGER_TIMEOUT_MS (default 20000 — DECISION_GATE_CHALLENGER_LONG_TIMEOUT_DISABLED=1 restores 5000; ok:false challenger_timeout on expiry), DECISION_GATE_CHALLENGER_GRACE_MS is an optional wait (default 0); each writes its own decision_gate row {challenger:true, primaryId, backendSpec} and its own outcome row (a challenger settling after the outcome was labelled in the same process is paired through the late-outcome registry; across processes only what had settled by stash time pairs), never answers, never acts, never feeds auto-demote',
-        'Nothing servable / error / timeout → the gated site runs its pre-gate behaviour (fail-open); every call and its later outcome land in loop_metrics decision_gate. A backend that answers HTTP 401/403 is LATCHED for DECISION_GATE_AUTH_LATCH_MS (default 90 s; one probe ask per cooldown; the Test button always calls) — the first latch writes loop_metrics decision_gate_backend_down and raises an [INFRA ALERT — decision backend down] wake to the Fleet Supervisor; the readiness stamp carries per-purpose `health` {downgraded, fellThrough, latched} and get_fleet_telemetry view boxes a decisionGate tile (audit budgets-cost-6, 2026-09-26). A primary change on an act purpose drops that purpose to shadow on the PUT (loop_metrics decision_gate_backend_changed) until a fresh READY stamp re-admits act — the readiness job runs every 6 h. Opt-in sampled STATE corpus (2026-09-26): DECISION_GATE_STATE_SAMPLE_RATE (default 0) / DECISION_GATE_STATE_SAMPLE_RATE_<PURPOSE> write one loop_metrics decision_gate_state row per drawn ask (state ≤ DECISION_GATE_STATE_SAMPLE_MAX_CHARS, 12000; pruned by the readiness job after DECISION_GATE_STATE_RETENTION_DAYS, 28; `npm run decision-gate:export` prints the laya-evals JSONL; `npm run decision-gate:cascade` prints the OFFLINE cascade ruler — no act-path cascade exists)',
-        'Calibrated = the built-in jev, a registered model the admin flagged [calibrated], or any backend with a FITTED temperature for (backend, purpose) — store row instance:decision-gate/backends `temps` (written by the 6 h readiness job only when DECISION_GATE_TEMP_AUTOFIT_ENABLED=1; DECISION_GATE_TEMP_AUTOFIT_DISABLED=1 kills it), else the readout\'s env temperature. A plain self-hosted systemone server (Laya ships ECE ≈ 0.47 raw) is NOT presumed calibrated; an act purpose answered by an uncalibrated backend is downgraded to shadow. Registry systemone bodies get stock noul criteria (Laya needs them) and are cut at the model\'s [max state chars]',
-        'Per purpose: the fleet-wide mode set on the Decision gate seat above (stored once, every box within 30 s — no redeploy) → else DECISION_GATE_MODE_<PURPOSE> = off | shadow (default) | act; DECISION_GATE_THRESHOLD_<PURPOSE>; DECISION_GATE_TEMP_<PURPOSE> for the readout (fit with `npm run decision-gate:fit`); kill switch DECISION_GATE_DISABLED=1 (no calls)',
-      ],
-      envKeys: ['TYPESAFE_API_KEY', 'TYPESAFE_BASE_URL', 'TYPESAFE_MODEL', 'DEEPSEEK_API_KEY', 'DECISION_GATE_DEFAULT_MODE', 'DECISION_GATE_DISABLED', 'DECISION_GATE_CHALLENGER_MAX', 'DECISION_GATE_CHALLENGER_GRACE_MS', 'DECISION_GATE_CHALLENGER_TIMEOUT_MS', 'DECISION_GATE_CHALLENGER_LONG_TIMEOUT_DISABLED', 'DECISION_GATE_STATE_SAMPLE_RATE', 'DECISION_GATE_STATE_SAMPLE_MAX_CHARS', 'DECISION_GATE_STATE_SAMPLE_DISABLED', 'DECISION_GATE_TEMP_AUTOFIT_ENABLED', 'DECISION_GATE_TEMP_AUTOFIT_DISABLED', 'DECISION_GATE_AUTH_LATCH_MS'] },
   ];
 }
 
@@ -1323,7 +1278,6 @@ const PROVIDER_KEY_DEFS: Array<Omit<ProviderKeyStatus, 'present'>> = [
   { envKey: 'DEEPSEEK_API_KEY', provider: 'DeepSeek (api.deepseek.com)', serves: ['deepseek-flash (V4.1 Flash)', 'Computer-use vision default', 'utility chain (primary leg)'] },
   { envKey: 'ZAI_API_KEY', provider: 'Z.AI (api.z.ai)', serves: ['glm-5.3', 'glm-5.3-flash (Image reader + PDF reader defaults)', 'glm-image / cogview-4-250304 (Image generator fallback legs)'] },
   { envKey: 'DASHSCOPE_API_KEY', provider: 'Alibaba DashScope intl', serves: ['qwen3.6-27b', 'qwen3.6-flash (Digby Kids default)', 'qwen-image-3.0 (Image generator default), qwen-image-2.0, z-image-turbo, wan2.7-image', 'embeddings default (text-embedding-v4)', 'rerank default (qwen3-rerank)', 'text-to-speech default (qwen3-tts-flash)', 'speech-to-text fallback leg (qwen3-asr-flash)', 'utility chain (safety-net leg)'] },
-  { envKey: 'TYPESAFE_API_KEY', provider: 'TypeSafe AI (api.typesafe.ai — Jev decision model)', serves: ['jev (Decision gate default)'] },
   // Self-host setup hardening (2026-10-20): web search is a provider key too — the
   // panel used to show every model key while the instance silently had no search.
   // `present` = a search backend is configured (direct token OR gateway token + URL).
@@ -1349,47 +1303,6 @@ export function listProviderKeyStatus(): ProviderKeyStatus[] {
  * Non-chat roles (embeddings/rerank): any registered endpoint model — the
  * [coding] flag is meaningless there, and built-in chat ids are rejected.
  */
-/**
- * The DECISION seat's assignability rule, shared by the seat save, the seat's
- * custom fallback, the live tester and (2026-09-26, plan F) the per-purpose
- * backends PUT (decision-gate-backends.ts): the seat has its own built-in
- * vocabulary (jev / deepseek-flash readout) and accepts ANY registered endpoint
- * model — a 'systemone'-shape endpoint (a TypeSafe-compatible decision server:
- * JevK5, NeoHorse, Laya, openjev) or an OpenAI-compatible server that returns
- * logprobs. The [coding] flag is meaningless here. Throws AppError(400) with the
- * precise reason; an empty value is a clear and passes.
- */
-export async function assertDecisionSpecAssignable(value: string): Promise<void> {
-  if (!value) return; // clear
-  if (DECISION_BUILT_IN_OPTIONS.includes(value)) return;
-  if (!value.includes(':')) {
-    throw new AppError(400, `"${value}" is not offered for the "Decision gate" seat. Built-ins: ${DECISION_BUILT_IN_OPTIONS.join(' / ')} — or assign a registered endpoint model (a "Decision model (/v1/systemone)" endpoint, or an OpenAI-compatible server that returns logprobs).`);
-  }
-  const reg = await resolveRegistryModel(value).catch(() => null);
-  if (!reg) {
-    throw new AppError(400, `"${value}" for the "Decision gate" seat does not resolve — check the endpoint label, model id, and that the endpoint is enabled.`);
-  }
-}
-
-/**
- * The decision backend spec a purpose's PRIMARY leg is configured to run on,
- * fleet-wide (plan D, 2026-09-26): the STORED per-purpose primary from the
- * backends row (decision-gate-backends.ts resolveEffectivePrimarySpec; a
- * fresh, deduped read), else the decision seat's model. The readiness stamp /
- * admission that compare their measured `backendSpec` against THIS judge the
- * fleet's configuration (reviewer 2026-09-26). Fail-open to the seat model.
- */
-export async function effectivePrimarySpec(purpose: string): Promise<string> {
-  const seat = await resolveRoleModel('decision');
-  try {
-    const { resolveEffectivePrimarySpec } = await import('../platform/decision-gate-backends');
-    return (await resolveEffectivePrimarySpec(purpose)) || seat;
-  } catch (err: any) {
-    logger.warn(`model-roles: decision backends row unavailable for ${purpose} (${err?.message}) — the seat model is the primary`);
-    return seat;
-  }
-}
-
 /** `probe`: the caller is a read-only live test (never refused by seat
  *  governance); `ownerConfirmed`: the write rides an owner-confirmed card. */
 async function assertAssignable(key: ModelRoleKey, value: string, opts?: { probeEmbeddingDims?: boolean; asFallback?: boolean; probe?: boolean; ownerConfirmed?: boolean; warnings?: string[] }): Promise<void> {
@@ -1407,10 +1320,6 @@ async function assertAssignable(key: ModelRoleKey, value: string, opts?: { probe
     if (key === 'utility' && !value.includes(':')) {
       throw new AppError(400, `The utility seat's custom fallback exists to ride out a cloud outage on YOUR OWN node — assign a "<label>:<modelId>" custom endpoint spec (e.g. nebius-b300:Qwen/Qwen3-32B). Built-in ids are already legs of the built-in chain (DeepSeek primary / DashScope safety net).`);
     }
-  }
-  if (key === 'decision') {
-    await assertDecisionSpecAssignable(value);
-    return;
   }
   if (VIDEO_ROLES.has(key)) {
     // The Video generator seat (public c8f80ec / #57) mirrors the Image
@@ -2090,19 +1999,29 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
     } else {
       payload.max_tokens = 16;
     }
-    // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09): the admin Test button must show the
-    // request the RUN would actually send, not the bare seat default. For the two supervisor seats
-    // coding/supervisor-max-effort.ts forces each selected model's highest SUPPORTED setting at the
-    // agent's single provider seam, so the probe composes the SAME mapping here — otherwise a
-    // healthy kimi-k3 supervisor read `reasoning_effort=omitted` while the run sends max.
-    const supersMax = (await import('../coding/supervisor-max-effort'));
-    const supervisorShaped = supersMax.isSupervisorMaxEffortRole(opts?.role);
-    if (supervisorShaped) {
-      const want = supersMax.supervisorMaxEffortExtra(provider as any, cm.reasoningEffortLatch(provider as any) as any);
-      if (Object.keys(want).length) Object.assign(payload, want);
-    }
+    // Explicit reasoning-effort policy (`coding/effort-policy.ts`): the admin Test button must
+    // probe the exact request shape the RUN would send for this role's tier (`interactive`, `max`,
+    // or `fast`), respecting `effort-latch.ts`, `reasoningEffort: 'unsupported'`, and documented
+    // no-effort model tables.
+    const effortPolicy = await import('../coding/effort-policy');
+    const roleTier = opts?.role ? effortPolicy.resolveEffortTier({ role: opts.role }) : null;
+    const applyProbeEffortPolicy = (targetPayload: Record<string, any>, prov: any): void => {
+      if (!roleTier) return;
+      const shaped = effortPolicy.applyEffortPolicy(
+        targetPayload,
+        prov,
+        roleTier,
+        cm.reasoningEffortLatch(prov) as any,
+        { qwenThinkingOffDisabled: cm.fastSeatQwenThinkingOffDisabled() },
+      );
+      for (const k of Object.keys(targetPayload)) {
+        if (!(k in shaped)) delete targetPayload[k];
+      }
+      Object.assign(targetPayload, shaped);
+    };
+    applyProbeEffortPolicy(payload, provider);
     const initialEffort = payload.reasoning_effort as string | undefined;
-    const shape = `${toolsToSend.length} tool(s)${trimmed ? ` (trimmed from ${trimmed.from} to the model's ${limit}-tool limit)` : ''}, reasoning_effort=${payload.reasoning_effort ?? 'omitted'}${supervisorShaped ? supersMax.supervisorMaxEffortShapeNote(provider as any, opts?.role, cm.reasoningEffortLatch(provider as any) as any) : ''}`;
+    const shape = `${toolsToSend.length} tool(s)${trimmed ? ` (trimmed from ${trimmed.from} to the model's ${limit}-tool limit)` : ''}, reasoning_effort=${payload.reasoning_effort ?? 'omitted'}${roleTier ? effortPolicy.effortPolicyShapeNote(provider as any, opts?.role ?? roleTier, cm.reasoningEffortLatch(provider as any) as any, { qwenThinkingOffDisabled: cm.fastSeatQwenThinkingOffDisabled() }) : ''}`;
     const post = (body: any) => axios.post(provider.url, body, {
       headers: authHeaders(provider.apiKey),
       timeout: roleTestTimeoutMs(spec),
@@ -2187,7 +2106,9 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
           const direct = await cm.resolveProviderForRun(spec);
           if (direct?.apiKey && direct.url !== provider.url) {
             try {
-              resp = await axios.post(direct.url, { ...currentPayload, model: direct.model }, {
+              const directPayload = { ...currentPayload, model: direct.model };
+              applyProbeEffortPolicy(directPayload, direct);
+              resp = await axios.post(direct.url, directPayload, {
                 headers: authHeaders(direct.apiKey),
                 timeout: roleTestTimeoutMs(spec),
                 responseType: 'stream',
@@ -2432,12 +2353,6 @@ async function testModelRoleInner(roleKeyIn: string, candidate?: string, opts?: 
       ...(r.video ? { video: r.video } : {}),
     };
   }
-  if (roleKey === 'decision') {
-    // The gate's REAL call shape (one noul + one choice over a fixed sanity
-    // state) against exactly the chosen spec — never the seat chain.
-    const { probeDecisionSpec } = await import('../platform/decision-gate');
-    return probeDecisionSpec(value || roleDefaultModel(roleKey, overrides));
-  }
   // Agent-shaped roles run a chat-completion probe. An empty utility role
   // means "the built-in chain" — probe its primary leg (DeepSeek, else the
   // DashScope fallback) so the button verifies what would actually serve.
@@ -2456,8 +2371,8 @@ async function testModelRoleInner(roleKeyIn: string, candidate?: string, opts?: 
   // probe the Workspace default seat as the representative of what most lanes
   // run, and say so (a per-project pick can differ).
   if (ROLE_BY_KEY[roleKey].followsSession && !spec) {
-    spec = overrides['coding_default'] || ROLE_BY_KEY.coding_default.defaultModel;
-    target = `unset — follows each lane's own coding model (probing the Workspace default seat: ${spec})`;
+    spec = overrides['coding_default'] || roleDefaultModel('coding_default', overrides);
+    target = `unset — follows each lane's own coding model (probing the Digby / Workspace default seat: ${spec})`;
   }
   // AGT-6: the grounding seat probes its REAL call shape — a screenshot
   // inline + the select_target tool — so a model that reads images but never

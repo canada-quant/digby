@@ -43,8 +43,7 @@
  * than its own budget. Never throws.
  */
 import type { ModelEvidence, PickLane } from './model-pick';
-import { MODEL_BENCH_ACCOUNT_EMAIL } from './model-bench-scorecard';
-import type { TaskKind } from './task-kind';
+import { MODEL_BENCH_ACCOUNT_EMAIL, type TaskKind } from './model-bench-scorecard';
 
 export const MODEL_BENCH_NS = ['instance', 'model-bench'];
 export const MODEL_BENCH_KEY = 'scorecard';

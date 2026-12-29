@@ -40,11 +40,9 @@ import path from 'path';
 const here = __dirname;
 const schemaPath = path.resolve(here, '../../../../prisma/schema.prisma');
 const migrationsDir = path.resolve(here, '../../../../prisma/migrations');
-const turnNoopPath = path.resolve(here, 'supervisor-turn-noop.ts');
 
-describe('iter 22 (FO firing 32): loop_metrics sessionId+createdAt index — supervisor-turn-noop facts timeout', () => {
+describe('iter 22 (FO firing 32): loop_metrics sessionId+createdAt index', () => {
   const schema = fs.readFileSync(schemaPath, 'utf8');
-  const turnNoopSrc = fs.readFileSync(turnNoopPath, 'utf8');
 
   const loopMetricBlock = (() => {
     const m = schema.match(/^model LoopMetric \{[\s\S]*?^\}/m);
@@ -102,17 +100,5 @@ describe('iter 22 (FO firing 32): loop_metrics sessionId+createdAt index — sup
       '20260927104600_loop_metrics_session_idx',
       '20260927120000_loop_metrics_session_kind_idx',
     ]);
-  });
-
-  // 3. QUERY SHAPE — the live facts query filters sessionId + createdAt on
-  //    the loopMetric leg, so the indexed columns are the queried columns.
-  it('computeSupervisorTurnNoopFacts filters loopMetric by sessionId + createdAt (desc, take-capped)', () => {
-    expect(turnNoopSrc).toContain('prisma.loopMetric.findMany({');
-    expect(turnNoopSrc).toMatch(/where:\s*\{\s*sessionId:\s*chatId,\s*kind:\s*\{\s*in:/);
-    expect(turnNoopSrc).toMatch(/orderBy:\s*\{\s*createdAt:\s*'desc'\s*\}/);
-  });
-
-  it('the facts deadline the index must fit is still 1500 ms (SUPERVISOR_TURN_NOOP_FACTS_TIMEOUT_MS)', () => {
-    expect(turnNoopSrc).toContain('SUPERVISOR_TURN_NOOP_FACTS_TIMEOUT_MS = 1500');
   });
 });

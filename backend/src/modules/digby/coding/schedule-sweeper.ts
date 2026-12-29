@@ -11,23 +11,12 @@ import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { recordDelegationTask } from '../platform/delegation-tasks'; // build 2026-10-08 D-1 (SHADOW ledger)
-import {
-  decide, decisionMode, decisionThreshold, recordDecisionOutcome, stashDecision, reconstructDecision,
-  type DecisionStash,
-} from '../platform/decision-gate';
 import { classifySweepPrompt } from '../platform/sweep-doctrine-rebuild';
-import { preTriageSweepFiring, sweepSkipStatus, SWEEP_TRIAGE_QUESTION } from '../platform/sweep-triage';
-// agent-decisions 2026-09-27: the per-target supervisor turn pre-triage (sweep origin).
-import {
-  preTriageSupervisorTurn, supervisorTurnNoopActive, supervisorTurnNoopConsulted, consecutiveTurnNoopSkips,
-  turnNoopSkipStatus, closeUnstartedTurnNoop, withSiblingStash, loadSweepPendingInputs,
-  type TurnNoopPendingInput,
-} from '../platform/supervisor-turn-noop';
 // audit 2026-10-08 W6-2: the deterministic material-change gate (stock sweeps on supervisor chats).
-import { closeStashesForGateSkip, materialGateForSweep, recordMaterialGateAgreement, type MaterialGateResult } from '../platform/supervisor-wake-ledger';
+import { materialGateForSweep, type MaterialGateResult } from '../platform/supervisor-wake-ledger';
 import { SCHEDULE_STATUS_NO_MATERIAL_CHANGE, SCHEDULE_STATUS_PROGRESS_SELF_DRIVING } from '../platform/wake-material-rule';
 import { CHARTER_DONE_LAST_STATUS } from './allcomplete-charter';
-import { preGateParkedFiring, BUSY_REARM_MIN, FIRING_SUPERSEDED_QUESTION, SUPERSEDED_SKIP_STATUS, supersededAskEligibleAtSite, closeUnstartedSupersededStash, type FiringSupersededResult } from './firing-superseded-gate';
+const BUSY_REARM_MIN = 10;
 // wake-cadence (2026-09-27 tt-rd audit): steer dedupe + delta header, adaptive
 // cadence stretch, stock-sweep floor + backoff, [SCHEDULE STATE] renewal
 // clause, prompt lint, busy re-arm backoff — pure leaf, every piece kill-switched.
@@ -72,7 +61,7 @@ import {
 } from './schedule-core';
 import { foldDuplicateSweepsAtFire, rememberArchivePausedSchedules } from './schedule-crud';
 import { recordCapSkip, resetDeltaGateErrorStreak, recordDeltaGateErrorStreak } from './schedule-alarms';
-import { deltaMaterialLastRunOutcome, fireScheduleTarget } from './schedule-fire';
+import { fireScheduleTarget } from './schedule-fire';
 
 const GC_INTERVAL_MS = 60 * 60 * 1000;                 // run GC at most hourly
 const TERMINAL_ROW_TTL_MS = 30 * 24 * 60 * 60 * 1000;  // keep terminal rows 30 days (audit trail of what fired and why it stopped)
@@ -866,10 +855,6 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
   // the delta next tick (fail-open).
   let deltaFireGate: { original: unknown; updated: DeltaGate } | null = null;
   let deltaDiffSnippet: string | undefined;
-  // WI-C (2026-09-25): a shadow delta_material decision that FIRES is no longer
-  // closed with actual:null here — its stash rides the fired run and the
-  // finalize labels it from what the run did (decision-outcome-labels.ts).
-  let deltaDecision: DecisionStash | null = null;
   if (s.kind === 'recurring' && (s as any).deltaGate != null) {
     try {
       const gate = parseStoredDeltaGate((s as any).deltaGate);
@@ -899,65 +884,6 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
           await resetDeltaGateErrorStreak(s.id);
           return { outcome: 'skipped', reason: 'delta_unchanged' };
         }
-        // DECISION GATE — DELTA MATERIALITY (2026-09-24): a probe DID change,
-        // but is the change the kind of event this lane waits for, or noise
-        // (a timestamp, a counter, a rotating id)? SHADOW records; ACT skips
-        // a confidently immaterial delta exactly like an unchanged one
-        // (markers persisted so the same churn is not re-judged next tick;
-        // the heartbeat floor still fires). Fail-open to firing.
-        if (verdict.reason === 'delta') {
-          const dmode = decisionMode('delta_material');
-          if (dmode !== 'off') {
-            try {
-              // E5 (2026-09-25): the state gains the eval doc's "last run
-              // one-line outcome" — what the PREVIOUS delta-gated firing of
-              // this lane measurably did (its labelled outcome row), so the
-              // gate can tell a status flip the lane acted on from churn it
-              // only noted. Harness-derived, fail-open (absent on any error).
-              const lastRunOutcome = await deltaMaterialLastRunOutcome(s, now);
-              const gateAnswer = await decide(
-                {
-                  schedule_prompt: String((s as any).prompt || '').slice(0, 2500),
-                  watched_change: String(verdict.detail || '').slice(0, 1500),
-                  ...(lastRunOutcome ? { last_run_outcome: lastRunOutcome } : {}),
-                },
-                {
-                  material: {
-                    type: 'noul',
-                    instructions: 'The watched value changed in a way that matters for what this schedule exists to do — the scheduled run would have real work to act on now.',
-                    criteria: {
-                      true: 'the change is the kind of event the schedule waits for (a status flip, a new result, a finished job, a new version or release, a failure)',
-                      false: 'the change is cosmetic or noise (a timestamp, a counter, a rotating id, whitespace, unrelated churn) that the run would only note and ignore',
-                    },
-                  },
-                },
-                { purpose: 'delta_material', timeoutMs: 4000, sessionId: s.sessionId },
-              );
-              if (gateAnswer) {
-                const p = (gateAnswer.answers.material as { noul: number }).noul;
-                const threshold = decisionThreshold('delta_material', 0.85);
-                // E2 (2026-09-25): the RESULT's mode gates acting (an uncalibrated backend answers as 'shadow').
-                if (gateAnswer.mode === 'act' && p <= 1 - threshold) {
-                  const skipWrite = await prisma.chatSchedule.updateMany({
-                    where: { id: s.id, deltaGate: { equals: (s as any).deltaGate } },
-                    data: { lastStatus: 'skipped:delta_immaterial', deltaGate: verdict.gate as any },
-                  }).catch(() => ({ count: 0 }));
-                  if (skipWrite.count === 0) {
-                    await prisma.chatSchedule.update({ where: { id: s.id }, data: { lastStatus: 'skipped:delta_immaterial' } }).catch(() => {});
-                  }
-                  await refundDailyCapToken(s.sessionId);
-                  recordDecisionOutcome(gateAnswer, 'delta_material', { question: 'material', actual: null, acted: true, sessionId: s.sessionId, note: (verdict.detail || '').slice(0, 120) });
-                  logger.info(`coding schedule: ${s.id} skipped (delta_immaterial) — decision gate judged the change immaterial (material ${p.toFixed(2)}): ${(verdict.detail || '').slice(0, 120)}`);
-                  await resetDeltaGateErrorStreak(s.id);
-                  return { outcome: 'skipped', reason: 'delta_immaterial' };
-                }
-                deltaDecision = stashDecision(gateAnswer, 'delta_material');
-              }
-            } catch (err: any) {
-              logger.warn(`coding schedule: ${s.id} delta materiality gate failed open (${err?.message || err}) — firing`);
-            }
-          }
-        }
         if (verdict.markersChanged) deltaFireGate = { original: (s as any).deltaGate, updated: verdict.gate };
         if (verdict.diffSnippet) deltaDiffSnippet = verdict.diffSnippet;
         if (verdict.reason === 'error') {
@@ -976,92 +902,21 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
     }
   }
 
-  // DECISION GATE — SWEEP PRE-TRIAGE (N2, 2026-09-25; platform/sweep-triage.ts):
-  // a stock fleet/project SWEEP firing is judged over a CODE-COMPUTED delta
-  // since the previous sweep. SHADOW (default): the firing is unchanged and the
-  // stash rides the run like delta_material's does. ACT (designed, not enabled):
-  // a confidently quiet sweep is skipped exactly like a delta skip (lastStatus
-  // 'skipped:sweep_quiet:<n>', cap token refunded, no run/maxRuns budget), with
-  // a heartbeat floor inside the leaf. A delta-gated row is never re-judged
-  // here (one stash per firing). Fail-open to firing.
-  let sweepDecision: DecisionStash | null = null;
-  // agent-decisions 2026-09-27: once supervisor_turn_noop is in ACT it REPLACES
-  // sweep_triage at this site (one act consumer per firing); while it is shadow
-  // both are asked and both stashes ride the run (DecisionStash.also).
-  const turnNoopGoverns = supervisorTurnNoopActive();
-  const askSweepTriage = !deltaDecision && s.kind === 'recurring' && !turnNoopGoverns;
-  // DECISION GATE — SUPERVISOR TURN PRE-TRIAGE (agent-decisions 2026-09-27;
-  // platform/supervisor-turn-noop.ts, sweep origin): a stock fleet/project
-  // SWEEP firing is judged over the TARGET's own record (7-day no-op / action
-  // rates, consecutive no-ops, last action, last notes, board counts) + the
-  // hook events still pending for it. SHADOW (default): the firing is
-  // unchanged and the stash rides the run as a SIBLING of the sweep stash.
-  // ACT (designed, admitted by the readiness ruler only): a confidently quiet
-  // turn with no new input / alarm / cap bypass is skipped exactly like a
-  // sweep_triage skip (lastStatus 'skipped:turn_noop:<n>', cap token refunded,
-  // wake_parked reason 'turn_noop'), bounded by the heartbeat floor inside the
-  // leaf. Fail-open to firing.
-  // Fixer 2026-09-27: asked CONCURRENTLY with the sweep triage under the
-  // sibling's wall clock (facts 1.5 s + decide 4 s inside snapshot 8 s + decide
-  // 4 s) — the shadow ask adds no serial latency to the 30 s sweeper tick, and
-  // its two pending-input queries run only when the purpose is consulted at all.
-  const askTurnNoop = !deltaDecision && s.kind === 'recurring' && !!classifySweepPrompt(s.prompt) && supervisorTurnNoopConsulted();
-  let turnNoopStash: DecisionStash | null = null;
   // MATERIAL-CHANGE GATE (audit 2026-10-08 W6-2; platform/supervisor-wake-ledger.ts):
   // a stock SWEEP firing on a supervisor chat is skipped when nothing material
   // happened since the supervisor's last completed wake (heartbeat floor of N h;
-  // a lane idle while holding in-progress work is material for a sweep). Asked
-  // CONCURRENTLY with the Jev asks above (they run shadow beside it — capped
-  // while it acts); fail-open to firing. Kill switch SUPERVISOR_MATERIAL_GATE_DISABLED=1.
+  // a lane idle while holding in-progress work is material for a sweep).
+  // Fail-open to firing. Kill switch SUPERVISOR_MATERIAL_GATE_DISABLED=1.
   const askMaterialGate = s.kind === 'recurring' && !!classifySweepPrompt(s.prompt);
-  const [sweepTriage, turnTriage, materialGate] = await Promise.all([
-    askSweepTriage
-      ? Promise.resolve()
-          .then(() => preTriageSweepFiring(
-            { id: s.id, sessionId: s.sessionId, prompt: s.prompt, lastFiredAt: s.lastFiredAt, intervalSec: s.intervalSec, lastStatus: s.lastStatus },
-            now,
-          ))
-          .catch((err: any) => { logger.warn(`coding schedule: ${s.id} sweep pre-triage failed open (${err?.message ?? err}) — firing`); return null; })
-      : Promise.resolve(null),
-    askTurnNoop
-      ? Promise.resolve()
-          .then(() => loadSweepPendingInputs(s.sessionId))
-          .then((pending: TurnNoopPendingInput[]) => preTriageSupervisorTurn({ origin: 'sweep', chatId: s.sessionId, pending, consecutiveSkips: consecutiveTurnNoopSkips(s.lastStatus), now }))
-          .catch((err: any) => { logger.warn(`coding schedule: ${s.id} supervisor turn pre-triage failed open (${err?.message ?? err}) — firing`); return null; })
-      : Promise.resolve(null),
-    askMaterialGate
-      ? materialGateForSweep({ chatId: s.sessionId }).catch((): MaterialGateResult | null => null)
-      : Promise.resolve(null as MaterialGateResult | null),
-  ]);
-  if (sweepTriage?.skip) {
-    await prisma.chatSchedule.update({ where: { id: s.id }, data: { lastStatus: sweepSkipStatus(sweepTriage.skip.consecutive) } }).catch(() => {});
-    await refundDailyCapToken(s.sessionId);
-    recordLoopMetric({
-      kind: LOOP_METRIC_KINDS.SCHEDULE_SWEEP_SKIP, sessionId: s.sessionId,
-      meta: { scheduleId: s.id, sweep: sweepTriage.skip.sweep, needsTurn: Number(sweepTriage.skip.needsTurn.toFixed(3)), consecutive: sweepTriage.skip.consecutive },
-    });
-    logger.info(`coding schedule: ${s.id} skipped (sweep_quiet) — decision gate judged the ${sweepTriage.skip.sweep} sweep a no-op (needs_turn ${sweepTriage.skip.needsTurn.toFixed(2)}, consecutive ${sweepTriage.skip.consecutive})`);
-    // The concurrent turn-noop ask (shadow) never started a turn — close it unlabelled so it still pairs.
-    closeUnstartedTurnNoop(turnTriage?.stash ?? null, s.sessionId, 'sweep_triage skip');
-    return { outcome: 'skipped', reason: 'sweep_quiet' };
-  }
-  sweepDecision = sweepTriage?.stash ?? null;
-  if (turnTriage?.skip) {
-    await prisma.chatSchedule.update({ where: { id: s.id }, data: { lastStatus: turnNoopSkipStatus(turnTriage.skip.consecutive) } }).catch(() => {});
-    await refundDailyCapToken(s.sessionId);
-    logger.info(`coding schedule: ${s.id} skipped (turn_noop) — decision gate judged the sweep turn a no-op (will_act ${turnTriage.skip.p.toFixed(2)}, consecutive ${turnTriage.skip.consecutive})`);
-    return { outcome: 'skipped', reason: 'turn_noop' };
-  }
-  turnNoopStash = turnTriage?.stash ?? null;
-  // W6-2: record the deterministic verdict beside the Jev shadow asks, then skip a non-material sweep.
-  if (materialGate) recordMaterialGateAgreement(materialGate, [sweepDecision, turnNoopStash]);
+  const materialGate: MaterialGateResult | null = askMaterialGate
+    ? await materialGateForSweep({ chatId: s.sessionId }).catch((): MaterialGateResult | null => null)
+    : null;
   if (materialGate?.skip) {
     // SUP-WAKE-TIERS (2026-10-20): a progress-only sweep whose source lanes drive themselves is held
     // (lastStatus 'skipped:progress_self_driving'); the next wake's diff still lists what it saw.
     const progressHold = materialGate.skipReason === 'progress_self_driving';
     await prisma.chatSchedule.update({ where: { id: s.id }, data: { lastStatus: progressHold ? SCHEDULE_STATUS_PROGRESS_SELF_DRIVING : SCHEDULE_STATUS_NO_MATERIAL_CHANGE } }).catch(() => {});
     await refundDailyCapToken(s.sessionId);
-    void closeStashesForGateSkip([sweepDecision, turnNoopStash], s.sessionId, 'sweep');
     if (progressHold) {
       logger.info(`coding schedule: ${s.id} skipped (progress_self_driving) — progress only (${(materialGate.verdict?.reasons ?? []).join(', ')}) and every source lane is driving itself, ${materialGate.verdict?.sinceMin ?? '?'} min since the supervisor's last wake (SUP-WAKE-TIERS 2026-10-20)`);
       return { outcome: 'skipped', reason: 'progress_self_driving' };
@@ -1069,67 +924,10 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
     logger.info(`coding schedule: ${s.id} skipped (no_material_change) — nothing material since the supervisor's last wake ${materialGate.verdict?.sinceMin ?? '?'} min ago (audit 2026-10-08 W6)`);
     return { outcome: 'skipped', reason: 'no_material_change' };
   }
-  // DECISION GATE — SUPERSEDED FIRING (N7, 2026-09-25; coding/firing-superseded-gate.ts):
-  // a firing that sat busy-parked (busySkips > 0) and now claims a free lane is
-  // judged against the run that held the lane — did it already do this
-  // firing's work? Eligibility is bounded inside the leaf (recurring +
-  // machine-authored + not owner-subscribed; one-shots and owner rows never).
-  // SHADOW (default): the firing is unchanged and the stash rides the run;
-  // ACT (designed, not enabled — keyed on the RESULT's mode): a confident
-  // drop/merge skips the firing (lastStatus 'skipped:superseded' |
-  // 'skipped:merged_next', cap token refunded, busySkips reset, the row keeps
-  // the nextRunAt the claim slid to). Fail-open. (The pre-2026-09-28 "one stash per
-  // firing" rule is gone — see E09 below.)
-  // backlog E09 (2026-09-28): the gate is asked for EVERY eligible parked row —
-  // a busy-parked stock sweep already carries the sweep_triage stash, and the
-  // old `!deltaDecision && !sweepDecision` guard meant the ask NEVER happened
-  // (0 decision rows all-time). With a primary stash present the superseded
-  // stash rides as a SIBLING (supersededAskEligibleAtSite).
-  let parkedGate: FiringSupersededResult | null = null;
-  const otherStash: DecisionStash | null = deltaDecision ?? sweepDecision;
-  if (supersededAskEligibleAtSite(s)) {
-    try {
-      parkedGate = await preGateParkedFiring(s, now);
-      if (parkedGate.skip) {
-        const { disposition, confidence, finishedRunId } = parkedGate.skip;
-        await prisma.chatSchedule.update({ where: { id: s.id }, data: { lastStatus: SUPERSEDED_SKIP_STATUS[disposition], busySkips: 0 } }).catch(() => {});
-        await refundDailyCapToken(s.sessionId);
-        recordLoopMetric({
-          kind: LOOP_METRIC_KINDS.SCHEDULE_SUPERSEDED_SKIP, sessionId: s.sessionId,
-          meta: { scheduleId: s.id, disposition, confidence: Number(confidence.toFixed(3)), finishedRunId, busySkips: s.busySkips },
-        });
-        logger.info(`coding schedule: ${s.id} skipped (${disposition}) — decision gate judged the parked firing superseded by run ${finishedRunId.slice(0, 8)} (confidence ${confidence.toFixed(2)}, parked ${s.busySkips * BUSY_REARM_MIN}m)`);
-        // The sibling asks (sweep / delta stash, turn-noop) never started a turn — close them unlabelled so they still pair.
-        if (otherStash) {
-          recordDecisionOutcome(reconstructDecision(otherStash), deltaDecision ? 'delta_material' : 'sweep_triage', {
-            question: deltaDecision ? 'material' : SWEEP_TRIAGE_QUESTION, actual: null, acted: false, sessionId: s.sessionId, note: `not started: firing_superseded skip (${disposition})`,
-          });
-        }
-        closeUnstartedTurnNoop(turnNoopStash, s.sessionId, `firing_superseded skip (${disposition})`);
-        return { outcome: 'skipped', reason: disposition };
-      }
-    } catch (err: any) {
-      logger.warn(`coding schedule: ${s.id} superseded-firing gate failed open (${err?.message ?? err}) — firing`);
-    }
-  }
-  const supersededDecision: DecisionStash | null = parkedGate?.stash ?? null;
-  // ONE PRIMARY stash rides the firing: the delta gate's (delta-gated rows), the
-  // sweep triage's (stock sweeps) or the superseded-firing gate's (parked rows
-  // nothing else judged); its purpose/question decide the close-out. A
-  // superseded stash beside a delta / sweep stash rides as a SIBLING (E09).
-  const primaryDecision = deltaDecision ?? sweepDecision ?? supersededDecision;
-  const supersededSibling: DecisionStash | null = otherStash && supersededDecision ? supersededDecision : null;
-  const firingPurpose = deltaDecision ? 'delta_material' : sweepDecision ? 'sweep_triage' : 'firing_superseded';
-  const firingQuestion = deltaDecision ? 'material' : sweepDecision ? SWEEP_TRIAGE_QUESTION : FIRING_SUPERSEDED_QUESTION;
-  // agent-decisions 2026-09-27: the supervisor_turn_noop stash rides as a SIBLING
-  // of the primary stash (or alone when no other purpose asked) — the finalize
-  // labels every rider from the same run evidence. E09: so does the superseded stash.
-  const firingDecision = withSiblingStash(withSiblingStash(primaryDecision, turnNoopStash), supersededSibling);
 
   try {
     const res = await fireScheduleTarget({
       ...s,
-      ...(firingDecision ? { decision: firingDecision } : {}),
       ...(cadence.stretch ? { cadenceStretch: cadence.stretch } : {}),
       ...(cadence.blockBackoff ? { blockStreakBackoff: cadence.blockBackoff } : {}),
       ...(deltaDiffSnippet ? { deltaDiffSnippet } : {}),
@@ -1144,21 +942,6 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
         childRef: s.id, brief: s.prompt, deliveredAs: res.steered ? 'steer' : res.queued ? 'queued' : 'started',
         origin: s.promptSetBy === 'user' || s.ownerSubscribed === true ? 'user' : 'machine',
       });
-    }
-    // WI-C: a stash reaches a finalize only when a run STARTED and carried it;
-    // otherwise (busy re-arm, steer, plain-chat queue) close the decision row
-    // here, unlabelled, so every decision still pairs with one outcome.
-    if (primaryDecision && !(res.started && res.decisionDeferred)) {
-      recordDecisionOutcome(reconstructDecision(primaryDecision), firingPurpose, {
-        question: firingQuestion, actual: null, acted: false, sessionId: s.sessionId,
-        note: res.started ? 'fired (steered/queued — outcome not attributable)' : `not started: ${res.reason ?? 'unknown'}`,
-      });
-    }
-    if (turnNoopStash && !(res.started && res.decisionDeferred)) {
-      closeUnstartedTurnNoop(turnNoopStash, s.sessionId, res.started ? 'fired (steered/queued — outcome not attributable)' : (res.reason ?? 'unknown'));
-    }
-    if (supersededSibling && !(res.started && res.decisionDeferred)) {
-      closeUnstartedSupersededStash(supersededSibling, s.sessionId, res.started ? 'fired (steered/queued — outcome not attributable)' : (res.reason ?? 'unknown'));
     }
     if (res.started) {
       // Delta gate (ticket 0b1dbe75): the post-eval markers persist ONLY on
@@ -1249,9 +1032,6 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
           kind: LOOP_METRIC_KINDS.SCHEDULE_PARKED_CLAIM, sessionId: s.sessionId, value: s.busySkips,
           meta: {
             scheduleId: s.id, busySkips: s.busySkips, parkedMin: s.busySkips * BUSY_REARM_MIN, kind: s.kind, promptSetBy: s.promptSetBy ?? null,
-            ...(parkedGate?.facts ? { finishedRunId: parkedGate.facts.runId, finishedAgoMin: parkedGate.facts.finishedAgoMin, finishedRunNote: parkedGate.facts.noteKind, ownFiring: parkedGate.facts.wasThisSchedulesFiring } : {}),
-            ...(parkedGate?.decision ? { decisionId: parkedGate.decision.id } : {}),
-            ...(parkedGate?.ineligible ? { gate: parkedGate.ineligible } : {}),
           },
         });
       }

@@ -15,13 +15,10 @@ import {
   busySteerDeltaBody, scheduleRunWrapupNote, RUN_WRAPUP_INTERVAL_FACTOR,
   latestIntervalAttribution, INTERVAL_ATTRIBUTION_OWNER_SOURCE, INTERVAL_ATTRIBUTION_MACHINE_SOURCE, projectSweepFloorHealOwnerRowsEnabled,
 } from './schedule-cadence';
-import { parkedMinutes, BUSY_REARM_MIN } from './firing-superseded-gate';
 import { nearCapFractionFor, nearCapRunThreshold, scheduleNearCapCause, NEAR_CAP_FRACTION, NEAR_CAP_FRACTION_NO_RENEW } from './schedule-near-cap';
 
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../platform/decision-gate', () => ({ __esModule: true, decide: jest.fn(), decisionMode: jest.fn(), decisionThreshold: jest.fn(), recordDecisionOutcome: jest.fn(), stashDecision: jest.fn() }));
-jest.mock('../platform/decision-outcome-labels', () => ({ __esModule: true, evidenceToolCallCount: jest.fn(() => 0), toolNamesCalled: jest.fn(() => []), tookPlatformAction: jest.fn(() => false) }));
 
 const ENV_KEYS = [
   'SCHEDULE_ADAPTIVE_CADENCE_OWNER_ROWS', 'SCHEDULE_ADAPTIVE_CADENCE_MAX_SEC',
@@ -261,17 +258,16 @@ describe('busy re-arm backoff (wake-cadence-6)', () => {
     expect([0, 1, 2, 3].map((k) => busyRearmDelayMs(k, 1800) / 60_000)).toEqual([3, 6, 12, 15]); // half of 30 min
     expect([0, 1, 2].map((k) => busyRearmDelayMs(k, 900) / 60_000)).toEqual([3, 6, 7.5]);
     expect(busyRearmDelayMs(5, 240) / 60_000).toBe(3); // half-cadence 2 min < base → base
-    expect(BUSY_REARM_BASE_MIN).toBe(BUSY_REARM_MIN);
+    expect(BUSY_REARM_BASE_MIN).toBe(3);
   });
   it('one-shots (no interval) keep the flat 3 min', () => {
     expect(busyRearmDelayMs(4, null) / 60_000).toBe(3);
     expect(busyRearmDelayMs(4, undefined) / 60_000).toBe(3);
   });
-  it('parkedMinutes (the superseded gate\'s window) sums the geometric delays', () => {
+  it('parkedMinutesWithBackoff sums the geometric delays', () => {
     expect(parkedMinutesWithBackoff(4, 7200)).toBe(3 + 6 + 12 + 24);
-    expect(parkedMinutes({ busySkips: 4, intervalSec: 7200 })).toBe(45);
-    expect(parkedMinutes({ busySkips: 0, intervalSec: 7200 })).toBe(3);
-    expect(parkedMinutes({ busySkips: 2 })).toBe(6); // no interval → flat
+    expect(parkedMinutesWithBackoff(0, 7200)).toBe(3);
+    expect(parkedMinutesWithBackoff(2, null)).toBe(6); // no interval → flat
   });
 });
 

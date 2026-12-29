@@ -64,30 +64,7 @@ import {
 } from './frontier-providers';
 
 export const PROVIDER_SHAPE_OPENAI_CHAT = 'openai_chat';
-/** A TypeSafe-compatible DECISION server (POST <baseUrl>/systemone, GET
- *  <baseUrl>/models): TypeSafe Jev itself, or a self-hosted JevK5 / NeoHorse-
- *  Jev / Kev / Laya server. Assignable ONLY to the Decision gate seat
- *  (model-roles.service assertAssignable); the chat/coding run path never
- *  resolves it (resolveProviderForRun requires [coding], which this shape's
- *  models never carry). 2026-09-24. */
-export const PROVIDER_SHAPE_SYSTEMONE = 'systemone';
-/** A LiteLLM-style TYPED-DECISION PROXY (2026-09-26, Laya follow-up): the same
- *  systemone REQUEST semantics carried over an OpenAI chat route — POST
- *  <baseUrl>/chat/completions with `{ model, messages:[{role:'user', content:
- *  <state text>}], questions }`; the answer map rides back as a JSON STRING in
- *  `choices[0].message.content` (`{ model, result:{ model, answers, usage } }`).
- *  Live-probed on llm.example.test (`exampleaccel-laya`): `/v1/systemone` 404s there and a
- *  chat call with logprobs 400s ("a typed-decision model, not a chat model").
- *  Assignable ONLY to the Decision gate seat (like 'systemone'); the chat /
- *  coding run path never resolves it. GET <baseUrl>/models is served. */
-export const PROVIDER_SHAPE_SYSTEMONE_CHAT = 'systemone_chat';
-export const PROVIDER_SHAPES: readonly string[] = [PROVIDER_SHAPE_OPENAI_CHAT, PROVIDER_SHAPE_SYSTEMONE, PROVIDER_SHAPE_SYSTEMONE_CHAT];
-/** The DECISION shapes: a TypeSafe-compatible /systemone server or the typed-decision chat proxy. */
-export const DECISION_PROVIDER_SHAPES: readonly string[] = [PROVIDER_SHAPE_SYSTEMONE, PROVIDER_SHAPE_SYSTEMONE_CHAT];
-/** True for a providerShape the decision gate drives with its systemone client (either transport). */
-export function isDecisionProviderShape(shape: unknown): boolean {
-  return typeof shape === 'string' && DECISION_PROVIDER_SHAPES.includes(shape);
-}
+export const PROVIDER_SHAPES: readonly string[] = [PROVIDER_SHAPE_OPENAI_CHAT];
 /** Lowercase alnum + - _ (no ':' — it is the label/modelId separator). */
 export const ENDPOINT_LABEL_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const TEST_TIMEOUT_MS = 5000;
@@ -185,39 +162,10 @@ export interface EndpointModelEntry {
    *  baseUrl (the documented fallback: clear the field and the seat reverts).
    *  Read by image-generate.ts legForSpec. Meaningless on non-image models. */
   imagesUrl?: string;
-  /** 2026-09-26 (decision backends): the admin asserts this server returns
-   *  CALIBRATED probabilities. Without it a registry decision backend (a
-   *  systemone server or a logprob readout) is uncalibrated until the
-   *  readiness job fits a temperature for it — an act purpose then never
-   *  acts on its answers (decision-gate.ts isCalibratedBackend). */
-  calibrated?: boolean;
-  /** 2026-09-26 (decision backends): per-backend state cap in characters
-   *  (Laya's 512-token window ≈ 1,200 chars; JevK5 / openjev 16k tokens). The
-   *  gate cuts the state at min(this, DECISION_STATE_MAX_CHARS) and stamps
-   *  meta.stateTruncated. Meaningless on the chat/coding run path. */
-  maxStateChars?: number;
-  /** 2026-09-28 (decision-gate spend rows): the price this endpoint's model bills
-   *  at, USD per 1M input / output tokens. Unset = the endpoint's
-   *  settings.usdPerMTokIn/Out, else $0 badged "self-hosted" in API costs
-   *  (never a silent list-price guess). Read by the decision gate today. */
+  /** Per-model price (USD per 1M input / output tokens). Unset = endpoint settings price. */
   usdPerMTokIn?: number;
   usdPerMTokOut?: number;
-  /** 2026-09-26 (Laya follow-up): THIS model on an OpenAI-compatible endpoint is
-   *  a TYPED-DECISION model served through /chat/completions — LiteLLM fronting
-   *  Laya (llm.example.test `exampleaccel-laya`, registered in prod under the `exampleorg-litellm`
-   *  endpoint next to 36 chat / embedding ids). The decision gate then calls it
-   *  with the `systemone_chat` transport (the questions map in the body, the
-   *  JSON answers envelope in the message content) instead of the logprob
-   *  readout, which that proxy 400s ("a typed-decision model, not a chat
-   *  model"). The DOCUMENTED way to register Laya-via-LiteLLM; the dedicated
-   *  PROVIDER_SHAPE_SYSTEMONE_CHAT endpoint shape is the alternative for a
-   *  proxy that serves only decision models. Meaningless on the chat/coding
-   *  run path; never flag a chat model. Pair it with maxStateChars ≈ 3800 (the
-   *  proxy silently cuts the state at 1,024 input tokens). */
-  decision?: 'systemone_chat';
-  // ── 2026-09-27 seat/provider limits (owner incident: the Fleet Supervisor on
-  //    `exampleorg-litellm:api-openai-gpt-6-astra` 400'd every turn — 195 tools on a
-  //    128-tool OpenAI cap, then reasoning_effort injected by the proxy). ──
+  // ── 2026-09-27 seat/provider limits ──
   /** Per-model TOOL cap (tools array length the server accepts). Unset = the
    *  endpoint's settings.maxTools, else the provider-class default (OpenAI-like
    *  ids → 128), else unlimited. The run path TRIMS the tool list to it
@@ -259,8 +207,8 @@ export interface EndpointModelEntry {
   unservable?: boolean;
 }
 
-export type EndpointModelKind = 'chat' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'image' | 'video' | 'decision';
-export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'video', 'decision'];
+export type EndpointModelKind = 'chat' | 'embeddings' | 'rerank' | 'asr' | 'tts' | 'image' | 'video';
+export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'video'];
 
 // 2026-10-23 (ticket 04c8ffd1): the save-time clamp for a per-model image
 // generation timeout (EndpointModelEntry.imageTimeoutMs). The MAX stays
@@ -277,15 +225,10 @@ export const IMAGE_MODEL_TIMEOUT_MAX_MS = 720_000; // 12 min — leaves the whol
 
 export type DetectCapability =
   | 'chat_stream' | 'tool_calling' | 'max_tools' | 'reasoning_effort' | 'thinking_default'
-  | 'vision' | 'embeddings' | 'rerank' | 'typed_decisions' | 'image_generation' | 'video_generation' | 'context_window'
-  /** 2026-09-28: the ONLY probe a DECISION model gets (a model flagged decision:'systemone_chat',
-   *  kind 'decision', or on a decision-shaped endpoint) — the same typed-decision call /verify
-   *  makes; the chat probes are not applicable and are never sent (they 500 on LiteLLM → Laya). */
-  | 'decision';
+  | 'vision' | 'embeddings' | 'rerank' | 'image_generation' | 'video_generation' | 'context_window';
 export const DETECT_CAPABILITIES: readonly DetectCapability[] = [
   'chat_stream', 'tool_calling', 'max_tools', 'reasoning_effort', 'thinking_default',
-  'vision', 'embeddings', 'rerank', 'typed_decisions', 'image_generation', 'video_generation', 'context_window',
-  'decision',
+  'vision', 'embeddings', 'rerank', 'image_generation', 'video_generation', 'context_window',
 ];
 
 export interface DetectedCapabilityResult {
@@ -393,7 +336,7 @@ function normalizeLabel(raw: string): string {
 function validateShape(shape: string): string {
   const s = String(shape || '').trim();
   if (!PROVIDER_SHAPES.includes(s)) {
-    throw new AppError(400, `providerShape "${shape}" is not supported — use "${PROVIDER_SHAPE_OPENAI_CHAT}" (OpenAI-compatible /chat/completions), "${PROVIDER_SHAPE_SYSTEMONE}" (TypeSafe-compatible decision server: POST /systemone) or "${PROVIDER_SHAPE_SYSTEMONE_CHAT}" (a typed-decision proxy such as LiteLLM serving Laya: POST /chat/completions with a questions map, JSON answers in the message content).`);
+    throw new AppError(400, `providerShape "${shape}" is not supported — use "${PROVIDER_SHAPE_OPENAI_CHAT}" (OpenAI-compatible /chat/completions).`);
   }
   return s;
 }
@@ -471,13 +414,9 @@ function validateModels(models: EndpointModelEntry[]): EndpointModelEntry[] {
         try { new URL(u); entry.imagesUrl = u; } catch { /* garbage — dropped */ }
       }
     }
-    // 2026-09-26 decision-backend flags (whitelist copy like the others).
-    if (m.calibrated === true) entry.calibrated = true;
-    if (typeof m.maxStateChars === 'number' && Number.isFinite(m.maxStateChars) && m.maxStateChars > 0) entry.maxStateChars = Math.floor(m.maxStateChars);
-    // 2026-09-28 decision-gate spend rows: per-model price (USD / M tokens), whitelist copy.
+    // Per-model price (USD / M tokens), whitelist copy.
     if (typeof m.usdPerMTokIn === 'number' && Number.isFinite(m.usdPerMTokIn) && m.usdPerMTokIn >= 0) entry.usdPerMTokIn = m.usdPerMTokIn;
     if (typeof m.usdPerMTokOut === 'number' && Number.isFinite(m.usdPerMTokOut) && m.usdPerMTokOut >= 0) entry.usdPerMTokOut = m.usdPerMTokOut;
-    if (m.decision === PROVIDER_SHAPE_SYSTEMONE_CHAT) entry.decision = PROVIDER_SHAPE_SYSTEMONE_CHAT;
     // 2026-09-27 seat/provider limits + detection (whitelist copy like the others).
     if (typeof m.maxTools === 'number' && Number.isFinite(m.maxTools) && m.maxTools > 0) entry.maxTools = Math.floor(m.maxTools);
     if (m.reasoningEffort === 'supported' || m.reasoningEffort === 'unsupported' || m.reasoningEffort === 'auto') entry.reasoningEffort = m.reasoningEffort;
@@ -547,7 +486,6 @@ const KIND_ID_HEURISTICS: Array<[RegExp, EndpointModelKind]> = [
   // falls through to 'image'.
   [/t2v|i2v|text-to-video|image-to-video|cogvideo|\bveo\b|\bsora\b|kling|vidu|hunyuan-video|wan2\.[0-9]+-video/i, 'video'],
   [/dall-e|flux|stable-diffusion|sdxl|cogview|imagen|z-image|wan2|qwen-image|\bimage\b/i, 'image'],
-  [/\bjev\b|\blaya\b|systemone|neohorse|\bkev\b/i, 'decision'],
 ];
 
 /**
@@ -575,7 +513,6 @@ export function detectedModelKind(caps: DetectedCapabilities | undefined | null)
   if (!caps || !Array.isArray(caps.results)) return null;
   const get = (c: DetectCapability) => caps.results.find((r) => r.capability === c && r.ok && !r.skipped);
   if (get('chat_stream')?.value || get('tool_calling')?.value === true) return 'chat';
-  if (get('typed_decisions')?.value === true) return 'decision';
   if (get('image_generation')?.value === true) return 'image';
   if (get('video_generation')?.value === true) return 'video';
   if (typeof get('embeddings')?.value === 'number') return 'embeddings';
@@ -599,7 +536,6 @@ export function modelKindOf(entry: EndpointModelEntry | undefined | null): Endpo
   if (entry.coding === true) return 'chat';
   if (entry.image === true) return 'image';
   if (entry.video === true) return 'video';
-  if (entry.decision === PROVIDER_SHAPE_SYSTEMONE_CHAT) return 'decision';
   const detected = detectedModelKind(entry.capabilities);
   if (detected) return detected;
   return heuristicModelKind(entry.id) ?? 'chat';
@@ -851,8 +787,8 @@ function completionAuthError(err: any, apiKey: string | null): string {
  * typed-decision USAGE GUIDE and then failed the typed-decision re-probe is
  * named as such — the admin must see both shapes failed, not a bare 400.
  */
-function completionAuthErrorAll(failures: { model: string; err: any; usageGuide?: boolean; decisionError?: string }[], apiKey: string | null): string {
-  const detail = failures.map(f => `${f.model} (${safeTestError(f.err, apiKey)}${f.usageGuide ? ` — a typed-decision usage guide; the typed-decision re-probe failed too${f.decisionError ? `: ${f.decisionError}` : ''}` : ''})`).join('; ');
+function completionAuthErrorAll(failures: { model: string; err: any }[], apiKey: string | null): string {
+  const detail = failures.map(f => `${f.model} (${safeTestError(f.err, apiKey)})`).join('; ');
   const anyAuth = failures.some(f => {
     const s = f.err?.response?.status;
     return s === 401 || s === 403;
@@ -860,59 +796,6 @@ function completionAuthErrorAll(failures: { model: string; err: any; usageGuide?
   return `models list OK, but POST /chat/completions failed on all ${failures.length} probed model(s): ${detail}${anyAuth ? ' — check the key' : ''}`;
 }
 
-/**
- * Ticket 2df5ed65: a typed-decision server's USAGE-GUIDE 400 — the refusal a
- * decision model gives a plain chat call (the LiteLLM gateway's verbatim
- * shape, live-probed on llm.example.test `exampleaccel-laya`: "exampleaccel-laya is a typed-decision
- * model, not a chat model. Send `\"questions\": {key: {\"instructions\": str,
- * \"type\": \"choice\"|\"noul\"|\"score\", \"criteria\": [..]}}` … in the request
- * body alongside the user message (the state)"). Narrow on purpose: an
- * auth/billing 400 or a malformed-request 400 must stay a failure. Pure.
- */
-function isTypedDecisionUsageGuide400(err: any): boolean {
-  if (err?.response?.status !== 400) return false;
-  let body = '';
-  try {
-    body = typeof err?.response?.data === 'string' ? err.response.data : JSON.stringify(err?.response?.data ?? '');
-  } catch { body = ''; }
-  const m = `${String(err?.message ?? '')} ${body.slice(0, 2000)}`.toLowerCase();
-  // The key: a questions-map schema named in the refusal. The JSON-key match
-  // accepts both a raw-string body (`"questions":`) and an object body that
-  // JSON.stringify double-quotes (`\"questions\":`) — reviewer A4: the old
-  // `includes('"questions"')` form could never match the object shape.
-  const namesQuestions = /['\\"]?questions['\\"]?\s*:/.test(m);
-  return m.includes('typed-decision model, not a chat model')
-    || (namesQuestions && m.includes('choice') && (m.includes('noul') || m.includes('score')));
-}
-
-/**
- * Ticket 2df5ed65: re-probe a model that 400'd the chat shape with its
- * typed-decision usage guide using the DECISION gate's own client — one noul
- * + one choice over the sanity state through POST /chat/completions with the
- * questions map (the systemone_chat transport; the same Authorization header
- * and route, so a pass proves the key exactly as well as the 1-token chat
- * probe). Returns the probe's own { ok, detail | error } — never throws.
- */
-async function reprobeAsTypedDecision(baseUrl: string, apiKey: string | null, model: string, declared: boolean): Promise<{ ok: true; detail?: string } | { ok: false; error?: string }> {
-  try {
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
-    const r = await probeSystemOneServer({ baseUrl, apiKey: apiKey ?? undefined, model, transport: 'chat' as const });
-    if (!r.ok) return { ok: false, error: r.error };
-    return {
-      ok: true,
-      detail: `"${model}" is a typed-decision model, not a chat model — the 1-token chat probe it rejected is the wrong shape for it, not a broken endpoint. ${r.detail ?? ''}${declared ? '' : ` Tick [typed decisions] on "${model}" so every Test surface drives it with the questions map.`}`.trim(),
-    };
-  } catch (err: any) {
-    return { ok: false, error: safeTestError(err, apiKey) };
-  }
-}
-
-/**
- * GET /models, then — only when a key is set and the list is non-empty — the
- * completion-auth probe, walking up to PROBE_MAX_ATTEMPTS listed models until
- * one answers (ticket 1dc89d48). Never leaks the key. Shared by
- * testEndpointConnection (saved row) and probeEndpointModels (unsaved draft).
- */
 async function runConnectivityCheck(baseUrl: string, apiKey: string | null, rowModels?: EndpointModelEntry[]): Promise<EndpointTestResult> {
   let models: string[];
   try {
@@ -921,35 +804,12 @@ async function runConnectivityCheck(baseUrl: string, apiKey: string | null, rowM
     return { ok: false, error: safeTestError(err, apiKey) };
   }
   if (!apiKey || !models.length) return { ok: true, models };
-  // Ticket 2df5ed65 — the walk is KIND-AWARE. A typed-decision model (flagged
-  // [typed decisions], kind "decision", or an id the registry already reads
-  // as decision — e.g. exampleaccel-laya on a LiteLLM openai_chat row) is NOT a chat
-  // model: the 1-token chat probe draws its usage-guide 400 and a healthy
-  // endpoint rendered broken. Three guards:
-  //   1. non-chat listed models are SKIPPED by the auth walk (a chat model
-  //      answers it instead — decision/embeddings/rerank routes 400 by design);
-  //   2. a 400 carrying the typed-decision usage guide is RE-PROBED with the
-  //      decision gate's own client — a pass is an "endpoint healthy, wrong
-  //      test shape" verdict with the [typed decisions] hint, never a failure;
-  //   3. when NO chat-capable model can answer, the decision model IS the
-  //      endpoint's contract: its typed-decision probe is the verdict. A row
-  //   that DECLARES a decision model gets it probed alongside the chat walk,
-  //   and a failing declared decision model fails the Test (mirrors
-  //   runSystemOneCheck).
   const rowList = Array.isArray(rowModels) ? rowModels.filter(m => m && m.id) as EndpointModelEntry[] : [];
   const rowById = new Map(rowList.map(m => [m.id as string, m]));
   const kindOfListed = (id: string): EndpointModelKind => {
     const row = rowById.get(id);
     return row ? modelKindOf(row) : (heuristicModelKind(id) ?? 'chat');
   };
-  const declaredDecision = rowList.find(m => modelKindOf(m) === 'decision');
-  const listedDecisionIds = models.filter(id => kindOfListed(id) === 'decision');
-  // Bounded per-model fallback (ticket 1dc89d48): the first-listed model is
-  // not special — LiteLLM-style routers list routes with no live engine, so a
-  // dead/slow FIRST model must not kill discovery while later models answer.
-  // Ticket 2df5ed65: the walk only probes CHAT-capable entries. When none of
-  // the first-listed models is chat-capable, the decision probe carries the
-  // verdict and the walk stands down entirely.
   const indexedModels = models.map((model, index) => ({ model, index }));
   const orderedModels = frontierProviderForBaseUrl(baseUrl)
     ? (() => {
@@ -960,137 +820,33 @@ async function runConnectivityCheck(baseUrl: string, apiKey: string | null, rowM
       })()
     : indexedModels;
   const eligible = orderedModels.filter(e => kindOfListed(e.model) === 'chat');
-  const attempts = (eligible.length || !listedDecisionIds.length)
-    ? (eligible.length ? eligible : orderedModels).slice(0, PROBE_MAX_ATTEMPTS)
-    : [];
-  // The typed-decision target: the declared row model first; when the row
-  // declares none and no chat model can answer the auth probe, the first
-  // decision-kind LISTED id (the undeclared exampleaccel-laya case).
-  // Reviewer A3: a declared id that is NOT in the fetched /models list is a
-  // NOTE, never the probe target — runSystemOneCheck treats the same class
-  // as a note (a renamed LiteLLM route must not false-red the Test).
-  const declaredListed = declaredDecision && models.includes(declaredDecision.id) ? declaredDecision : undefined;
-  const decisionTarget = declaredListed?.id ?? (attempts.length ? undefined : listedDecisionIds[0]);
-  const decisionDeclared = declaredDecision?.id === decisionTarget;
-  const decisionNote = declaredDecision && !declaredListed
-    ? `"${declaredDecision.id}" is declared [typed decisions] but is not in the server's /models list (renamed route?) — the decision probe was skipped.`
-    : undefined;
-  // Reviewer B2: one shared wall-clock budget across the walk + every
-  // decision probe — 3×5 s chat + 15 s rescue + 15 s declared probe could
-  // reach 45 s, exactly the frontend client's API_TIMEOUT_MS, and a
-  // healthy-but-slow endpoint rendered broken (the ticket's own symptom,
-  // reintroduced). The deadline leaves 10 s of headroom under the client
-  // timeout; probes skipped for time are named in the verdict, never silent.
+  const attempts = (eligible.length ? eligible : orderedModels).slice(0, PROBE_MAX_ATTEMPTS);
   const deadline = Date.now() + 35_000;
   const inBudget = () => Date.now() < deadline;
-  // Reviewer B2: at most ONE typed-decision RESCUE per check (15 s hard
-  // deadline each) — the budget above is the hard stop, the counter keeps
-  // the common path fast.
-  let rescuesUsed = 0;
-  const runDecisionProbe = () => { rescuesUsed += 1; return reprobeAsTypedDecision(baseUrl, apiKey, String(decisionTarget), decisionDeclared); };
-  const failures: { model: string; err: any; usageGuide?: boolean; decisionError?: string }[] = [];
+  const failures: { model: string; err: any }[] = [];
   for (const [attemptNo, { model, index }] of attempts.entries()) {
-    // Reviewer B2: the shared budget — a walk that has already spent its
-    // budget stops here; the remaining models are named as skipped, never
-    // silently dropped.
     if (attemptNo > 0 && !inBudget()) {
       failures.push({ model, err: new Error(`skipped: the connectivity check's 35 s budget ran out`) });
       continue;
     }
     try {
       await probeCompletionAuth(baseUrl, apiKey, model);
-      // A declared decision model rides along (ticket 2df5ed65): the
-      // endpoint's contract includes it, so its route is probed with the
-      // decision shape and a failure is the verdict.
-      if (decisionTarget) {
-        const r = inBudget() ? await runDecisionProbe() : { ok: false as const, error: 'skipped: the check budget ran out' };
-        if (!r?.ok) {
-          return {
-            ok: false,
-            models,
-            completionAuth: 'ok',
-            error: `models list OK and the chat probe authenticated via "${model}", but the typed-decision probe on "${decisionTarget}" failed: ${r?.error || 'no answer'} — the decision model's route is this endpoint's declared purpose.`,
-          };
-        }
-        return { ok: true, models, completionAuth: 'ok', detail: r?.detail };
-      }
       return {
         ok: true,
         models,
         completionAuth: 'ok',
-        // Name the answering model ONLY when the probe walked past the
-        // first-listed one — the admin should know the list order hides a
-        // dead/slow route. Omitted on a first-model hit so the healthy
-        // success shape stays byte-identical. The comparison is INDEX-based
-        // (ticket f380838a): an exotic list can repeat the same model id
-        // within the first attempts, and a value-based check would treat the
-        // answering duplicate as a first-model hit and omit probedModel.
         ...(index === (eligible[0]?.index ?? 0) ? {} : { probedModel: model }),
-        ...(decisionNote ? { detail: decisionNote } : {}),
       };
     } catch (err: any) {
-      // The usage guide is the model telling us the test SHAPE is wrong, not
-      // that it is broken: re-probe with the decision gate's client before
-      // counting the failure (the undeclared decision-model case). Reviewer
-      // B2: the rescue budget is ONE — after that the failure stands.
-      if (rescuesUsed === 0 && isTypedDecisionUsageGuide400(err)) {
-        rescuesUsed += 1;
-        const rescue = await reprobeAsTypedDecision(baseUrl, apiKey, model, rowById.has(model) && declaredDecision?.id === model);
-        if (rescue?.ok) return { ok: true, models, completionAuth: 'ok', detail: rescue.detail };
-        failures.push({ model, err, usageGuide: true, decisionError: rescue && !rescue.ok ? rescue.error : undefined });
-      } else {
-        failures.push({ model, err });
-      }
+      failures.push({ model, err });
     }
-  }
-  // No chat model answered (or none was eligible): the decision model is the
-  // endpoint's contract — its probe is the verdict.
-  // Reviewer B1: chat-probe failures are NEVER erased on this path. If chat
-  // attempts ran and ALL failed, that is a failure — a passing decision
-  // probe cannot convert it to ok (the ticket's own bug class, inverted: a
-  // per-route key that cannot call chat routes must not render "Connected ·
-  // chat-completion auth verified"). And when NO chat probe ran at all (an
-  // all-decision list), completionAuth is OMITTED, not 'ok' — the field's
-  // contract says it is present only when the chat probe ran.
-  const chatAllFailed = attempts.length > 0 && failures.length === attempts.length;
-  if (decisionTarget) {
-    const r = await runDecisionProbe();
-    if (r?.ok) {
-      if (chatAllFailed) {
-        return {
-          ok: false,
-          models,
-          completionAuth: 'failed',
-          error: `${failures.length === 1 ? completionAuthError(failures[0].err, apiKey) : completionAuthErrorAll(failures, apiKey)} — the typed-decision probe on "${decisionTarget}" answered, but the chat route(s) did not; a key that cannot call the chat routes is still a failed Test.`,
-        };
-      }
-      // No chat attempt ran: the decision probe is the whole contract — a
-      // pass is healthy, and completionAuth is omitted (no chat probe ran).
-      return { ok: true, models, detail: `${r.detail ?? ''}${decisionNote ? ` ${decisionNote}` : ''}`.trim() };
-    }
-    // The decision probe failed: name the chat failures too when any ran.
-    const chatPart = attempts.length === 0
-      ? ''
-      : failures.length
-        ? `${failures.length === 1 ? completionAuthError(failures[0].err, apiKey) : completionAuthErrorAll(failures, apiKey)}; and `
-        : 'no chat-capable model answered; ';
-    return {
-      ok: false,
-      models,
-      ...(attempts.length ? { completionAuth: 'failed' as const } : {}),
-      error: `${chatPart}the typed-decision probe on "${decisionTarget}" failed: ${r?.error || 'no answer'}.${decisionNote ? ` ${decisionNote}` : ''}`,
-    };
   }
   return {
     ok: false,
     models,
     completionAuth: 'failed',
-    // Single-model lists keep the original single-probe message byte-identical
-    // (a usage-guide 400 that also failed its decision re-probe says so).
     error: failures.length === 1
-      ? completionAuthError(failures[0].err, apiKey) + (failures[0].usageGuide
-        ? ` — "${failures[0].model}" answered with its typed-decision usage guide and the typed-decision re-probe failed too${failures[0].decisionError ? `: ${failures[0].decisionError}` : ''}`
-        : '')
+      ? completionAuthError(failures[0].err, apiKey)
       : completionAuthErrorAll(failures, apiKey),
   };
 }
@@ -1131,48 +887,10 @@ export async function testEndpointConnection(id: string): Promise<EndpointTestRe
   if (!row) throw new AppError(404, 'Model endpoint not found');
   const { apiKey, error } = decryptRowKey(row);
   if (error) return { ok: false, error };
-  if (isDecisionProviderShape(row.providerShape)) return runSystemOneCheck(row.baseUrl, apiKey, row.models as any, row.providerShape);
+  if (row.providerShape && row.providerShape !== PROVIDER_SHAPE_OPENAI_CHAT) {
+    return { ok: false, error: `Unsupported legacy endpoint providerShape "${row.providerShape}" — only "${PROVIDER_SHAPE_OPENAI_CHAT}" is supported.` };
+  }
   return runConnectivityCheck(row.baseUrl, apiKey, row.models as any);
-}
-
-/**
- * Connectivity check for a DECISION server: GET <baseUrl>/models (TypeSafe
- * serves it; a self-hosted server may not — a 404 there is tolerated when the
- * row already lists models), then one real /systemone probe on the first
- * listed model through the decision gate's own client. Never leaks the key.
- *
- * 2026-09-26 (`systemone_chat`, the LiteLLM typed-decision proxy): GET /models
- * is EXPECTED to answer (LiteLLM serves it — no 404 tolerance), the probe goes
- * through POST /chat/completions, and the probe model is the FIRST ROW MODEL
- * (the proxy lists every route it fronts, most of them chat models — the
- * first listed id is not the decision model). A row model absent from the
- * proxy's list is reported in the detail, never a failure by itself: the
- * typed-decision probe is the verdict.
- */
-async function runSystemOneCheck(baseUrl: string, apiKey: string | null, rowModels?: EndpointModelEntry[], shape: string = PROVIDER_SHAPE_SYSTEMONE): Promise<EndpointTestResult> {
-  const chat = shape === PROVIDER_SHAPE_SYSTEMONE_CHAT;
-  let models: string[] = [];
-  try {
-    models = await fetchRemoteModelIds(baseUrl, apiKey);
-  } catch (err: any) {
-    if (chat || err?.response?.status !== 404 || !Array.isArray(rowModels) || !rowModels.length) {
-      return { ok: false, error: safeTestError(err, apiKey) };
-    }
-    models = rowModels.map(m => m.id);
-  }
-  const firstRowModel = (Array.isArray(rowModels) && rowModels[0]?.id) || '';
-  const probeModel = chat ? (firstRowModel || models[0] || '') : (models[0] || firstRowModel);
-  if (!probeModel) return { ok: true, models };
-  const unlisted = chat && firstRowModel && models.length && !models.includes(firstRowModel) ? ` — NOTE: "${firstRowModel}" is not in the proxy's /models list (${models.length} listed); check the model id` : '';
-  try {
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
-    const r = await probeSystemOneServer({ baseUrl, apiKey: apiKey ?? undefined, model: probeModel, ...(chat ? { transport: 'chat' as const } : {}) });
-    return r.ok
-      ? { ok: true, models, completionAuth: 'ok', ...(r.detail || unlisted ? { detail: `${r.detail ?? ''}${unlisted}` } : {}) }
-      : { ok: false, models, completionAuth: 'failed', error: `${r.error || (chat ? 'the typed-decision probe through /chat/completions failed' : 'the /systemone probe failed')}${unlisted}` };
-  } catch (err: any) {
-    return { ok: false, models, completionAuth: 'failed', error: safeTestError(err, apiKey) };
-  }
 }
 
 export interface ProbeInput {
@@ -1286,21 +1004,9 @@ export interface RegistryModelResolution {
    *  override (already normalized at save). Present ONLY when set — image
    *  consumers fall back to baseUrl; chat consumers never read it. */
   imagesUrl?: string;
-  /** 2026-09-26: the admin asserted calibrated probabilities on this decision
-   *  backend. Present ONLY when true (same convention as `image`). */
-  calibrated?: true;
-  /** 2026-09-26: the per-backend state cap for the decision gate. Present ONLY
-   *  when the entry carries a positive value. */
-  maxStateChars?: number;
-  /** 2026-09-28 (decision-gate spend rows): the price in force for this model —
-   *  the entry's usdPerMTokIn/Out, else the endpoint's settings.usdPerMTokIn/Out.
-   *  Present ONLY when set somewhere (absent = self-hosted / unpriced). */
+  /** Effective price for this model (entry override or endpoint settings). */
   usdPerMTokIn?: number;
   usdPerMTokOut?: number;
-  /** 2026-09-26 (Laya follow-up): the model is flagged as a typed-decision model
-   *  behind an OpenAI-compatible proxy — the decision gate uses the
-   *  systemone_chat transport for it. Present ONLY when flagged. */
-  decision?: 'systemone_chat';
   /** 2026-09-27 (audit E3, seat governance): the model's GOVERNANCE class from
    *  its host OR id (provider-class.ts). Present ONLY when 'frontier' — the same
    *  present-only convention as `image`, so every open-model resolution pin
@@ -1397,11 +1103,12 @@ export async function resolveRegistryModel(spec: string, userId?: string): Promi
         return null;
       }
       const apiKey: string | undefined = resolvedKey.apiKey ?? undefined;
-      // A DECISION-shape endpoint (systemone / systemone_chat) serves decision
-      // models only — never chat-capable, whatever the entry's flags say (the
-      // chat/coding run path must never resolve it; it always resolved
-      // `coding:false` before 2026-09-27).
-      const kind: EndpointModelKind = isDecisionProviderShape(row.providerShape) ? 'decision' : modelKindOf(entry);
+      // Ignore legacy non-openai_chat endpoints (e.g. retired systemone rows) safely on read.
+      if (row.providerShape && row.providerShape !== PROVIDER_SHAPE_OPENAI_CHAT) {
+        registryCache.set(cacheKey, { resolution: null, expiresAt: Date.now() + REGISTRY_CACHE_TTL_MS });
+        return null;
+      }
+      const kind: EndpointModelKind = modelKindOf(entry);
       const chatCapable = kind === 'chat';
       // 2026-09-28 decision-gate spend rows: model price > endpoint price > unset.
       const endpointSettings = validateSettings((row as any).settings);
@@ -1440,11 +1147,8 @@ export async function resolveRegistryModel(spec: string, userId?: string): Promi
         ...(typeof entry.videosUrl === 'string' && entry.videosUrl ? { videosUrl: entry.videosUrl } : {}),
         ...(typeof entry.imageTimeoutMs === 'number' && entry.imageTimeoutMs > 0 ? { imageTimeoutMs: entry.imageTimeoutMs } : {}),
         ...(typeof entry.imagesUrl === 'string' && entry.imagesUrl ? { imagesUrl: entry.imagesUrl } : {}),
-        ...(entry.calibrated === true ? { calibrated: true as const } : {}),
-        ...(typeof entry.maxStateChars === 'number' && Number.isFinite(entry.maxStateChars) && entry.maxStateChars > 0 ? { maxStateChars: Math.floor(entry.maxStateChars) } : {}),
         ...(typeof priceIn === 'number' ? { usdPerMTokIn: priceIn } : {}),
         ...(typeof priceOut === 'number' ? { usdPerMTokOut: priceOut } : {}),
-        ...(entry.decision === PROVIDER_SHAPE_SYSTEMONE_CHAT ? { decision: 'systemone_chat' as const } : {}),
         ...(modelProviderClass(row.baseUrl, entry.id) === 'frontier' ? { governanceClass: 'frontier' as const } : {}),
       };
     }

@@ -18,7 +18,7 @@ import { webSearchStatus } from './platform/instance-setup';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from './platform/loop-metrics.service';
 import contextService from './context.service';
 import { isGuestSessionRunActive } from './chat-agent/guest-session-run';
-import { sseEarlyHeartbeatDisabled, recordSseViewerDrop, streamSessionKey } from './chat-agent/stream-drops';
+import { recordSseViewerDrop, streamSessionKey } from './chat-agent/stream-drops';
 import { reportAuthzDenial } from '../../middleware/authz-denial-signal';
 import logger from '../../utils/logger';
 import { bindTracePrivacy } from '../../utils/run-telemetry-context';
@@ -52,21 +52,14 @@ import {
   reserveDeepResearchQuota, reserveAnonDeepResearchQuota, refundDeepResearchQuota, queuedCouncilQuotaDisabled,
   deepResearchAllowance,
 } from './rate-limit.service';
-// Patience plan 1a (2026-09-25): the explicit-level LABEL WINDOW + modeSource.
-import { shadowAutoRouteAgainst, normalizeModeSource } from './platform/auto-router-gate';
+import { normalizeModeSource } from './platform/auto-router';
 // 2026-09-26 audit (unify-routing): THE per-send level resolver every entry point
 // shares (web stream here, REST / tool seam in platform.service, Telegram).
 import { resolveSendMode, demoteForQuota, type SendRouting } from './platform/send-mode';
-// Compute policy (2026-09-26, branch cp/harness): DIG DEEPER (escalationOf →
-// the next rung on a persisted assistant message), the DepthBudget refusal of
-// the next rung, the early SSE header flush switch and the UX beacon endpoint.
+// Depth UX wiring: DIG DEEPER (escalationOf → the next rung on a persisted assistant message).
 import {
   nextRungForMessage, digDeeperDisabled, escalationPlan, type NextRung,
-} from './chat-agent/compute-policy-wiring';
-import {
-  labelComputePolicyEscalated, labelRevisionMaterialFromMetadata, labelDraftsAgreeFromMetadata,
-  factsFromDepthMetadata,
-} from './chat-agent/compute-policy-labels';
+} from './chat-agent/depth-wiring';
 // 2026-06-15: IP normalization to fix IPv4-mapped IPv6 mismatches in stream token verification
 import { sameIpSession, maskIp } from './langgraph/pipeline-utils';
 import {
@@ -432,7 +425,7 @@ export class CrossModelStreamQueryHandlers {
           });
         }
         res.flushHeaders();
-        if (!sseEarlyHeartbeatDisabled()) startKeepalive();
+        startKeepalive();
       };
       const sendEvent = (type: string, data: any) => {
         if (!res.writableEnded && !clientDisconnected) {
@@ -484,17 +477,8 @@ export class CrossModelStreamQueryHandlers {
         if (!row || row.chatId !== chatId || row.role !== 'assistant') { refuseEscalation('That answer was not found in this chat.', 'ESCALATION_NOT_FOUND'); return; }
         const rung = nextRungForMessage(row.metadata);
         if (!rung) { refuseEscalation('This answer has already had the deepest look available.', 'ESCALATION_EXHAUSTED'); return; }
-        const escMeta = (row.metadata && typeof row.metadata === 'object') ? row.metadata as Record<string, any> : {};
-        // Owner directive 2026-09-27 ("no cost caps anywhere in the framework
-        // unless set by a user at the project settings level"): the per-message
-        // USD refusal (`DEPTH_BUDGET_EXCEEDED` against `budget.maxUsd`, default
-        // $0.25) is GONE — a Dig-deeper tap is never refused on cost. The
-        // message's cumulative spend (`messageSpentUsd`) stays a RECORD on the
-        // row for readouts; nothing gates on it.
         // A research rung is a council: refuse on an exhausted daily allowance
-        // BEFORE the label is written / the mode is rewritten (audit 2026-09-26
-        // routing-unify-2 — the tap used to die at the reserve with the generic
-        // RATE_LIMIT_DEEP_RESEARCH after the chip promised ~20 minutes).
+        // BEFORE the mode is rewritten (audit 2026-09-26 routing-unify-2).
         if (rung === 'research') {
           const allowance = await deepResearchAllowance({ userId, strict: true }).catch(() => ({ allowed: false, reasonKey: 'quota_unavailable' as const, remaining: 0, limit: 0 }));
           if (!allowance.allowed) {
@@ -513,21 +497,9 @@ export class CrossModelStreamQueryHandlers {
         if (!original) { refuseEscalation('The question behind that answer could not be found.', 'ESCALATION_NO_QUESTION'); return; }
         message = original;
         uploadIds = [];
-        // The ONE escalation resolver (compute-policy-wiring escalationPlan — the
-        // gate's duplicate was deleted 2026-09-26): the rung's preset IS the mode.
+        // The ONE escalation resolver (depth-wiring escalationPlan): the rung's preset IS the mode.
         mode = escalationPlan(rung, 0).preset;
         escalation = { ofMessageId: row.id, rung };
-        // The tap IS the label (design §4 D2: `escalated`, primary; ≤ 30 min window;
-        // cp/labels: a later tap writes the SECONDARY `escalated_late` row instead of
-        // nothing, and a tap on an 'updated' row — or a 'checked' row whose gate
-        // withheld the rewrite in act (acted:true; audit 2026-09-26) — also labels
-        // revision_material).
-        labelComputePolicyEscalated({ decisionStash: escMeta.depth?.decision, messageCreatedAt: row.createdAt, rung, sessionId: chatId, facts: factsFromDepthMetadata(escMeta) });
-        labelRevisionMaterialFromMetadata(escMeta, 'escalated', chatId);
-        // drafts_agree (2026-09-26): a tap on an answer whose reconcile was SKIPPED (acted) says the skip mattered — acted:true, actual false.
-        labelDraftsAgreeFromMetadata(escMeta, 'escalated', chatId);
-        // Dynamic roster (2026-10-03): the tap says the turn needed the NEXT lane up (turn_plan primary label).
-        void import('./chat-agent/turn-plan-labels').then(m => m.labelTurnPlan(escMeta, 'tap', { sessionId: chatId, messageCreatedAt: row.createdAt })).catch(() => {});
         logger.info(`dig deeper: userId=${userId} chat=${chatId.slice(0, 8)} message=${row.id.slice(0, 8)} rung=${rung}`);
       }
 
@@ -591,13 +563,8 @@ export class CrossModelStreamQueryHandlers {
             // `escalation` is the Dig-deeper descriptor ({ofMessageId, rung}) or
             // null — the resolver only needs "is this an escalation".
             escalation: !!escalation,
-            // The kid read already happened above (isChild / req.user.isChild)
-            // — pass it so the resolver never re-queries it.
             senderIsChild: false,
           });
-          if (decision.attached) {
-            logger.info(`userspace: router attached workspace to chat ${String(chatId).slice(0, 8)} (code-intent send; ${decision.gate?.reason ?? 'attached'})`);
-          }
           if (decision.profile === 'coding') {
             const { default: codingStreamController } = await import('./coding/coding-stream.controller');
             // 7f546b03: the parsed uploadIds ride along — staged chat uploads
@@ -724,22 +691,6 @@ export class CrossModelStreamQueryHandlers {
       routingSource = resolved.routingSource;
       const autoOnly = resolved.autoOnly;
       const autoRouted = resolved.autoRouted;
-      // Label window (patience plan 1a §4.1 stream 2): a PICKED explicit level
-      // from a signed-in adult in a non-supervisor chat is a human label of
-      // this message — armed here (also under the switch, which routes the
-      // send as Auto: settings-switches-4 option A), FIRED only once the send
-      // is actually admitted (after the deep-research reserve below — a
-      // refused Level 3 send is not a label either). Non-blocking.
-      let fireLabelWindow: (() => void) | null = null;
-      if (resolved.labelWindowLevel && userId) {
-        const explicitLevel = resolved.labelWindowLevel;
-        fireLabelWindow = () => {
-          fireLabelWindow = null;
-          void resolveHasWorkspace()
-            .then(hasWorkspace => shadowAutoRouteAgainst({ content: message, hasWorkspace, sessionId: chatId || undefined }, explicitLevel, { modeSource, segment: 'user' }))
-            .catch(() => { /* never surfaces */ });
-        };
-      }
 
       // ── Web search: model-disciplined, not harness-forced (owner 2026-09-03) ──
       // The 2026-06 always-on force (`webSearch = true` here, plus the eager B1
@@ -807,47 +758,7 @@ export class CrossModelStreamQueryHandlers {
         attachment.uploadId = loadedOk[0].id;
       }
 
-      // ── Research routing by the TURN PLAN (roster 2026-10-06 A-3, platform/lane-depth.ts) ──
-      // For a sender the research-lane feature acts for (store flag laneResearch + the operator's configured
-      // canary — empty by default), the
-      // turn plan is asked HERE — before the routing card and the quota reserve — so a confident research lane
-      // routes to the council through the reserve below (an Auto send that loses it is demoted to Ensemble,
-      // never an error) and a keyword Level 3 the turn plan does not call research is retired to Ensemble. The
-      // answered plan rides into the run (args.turnPlanPrefetched — one ask per turn). Anyone else: no ask, no
-      // added latency. Fails open: any error / no answer ⇒ the router's level stands.
-      let turnPlanPrefetched: import('./platform/turn-plan').TurnPlan | null = null;
-      let laneResearchRouted = false;
-      if (!escalation && !isChild && autoRouted && mode !== 'browser_agent') {
-        try {
-          const { routeResearchLane } = await import('./platform/lane-depth');
-          const laneFiles = attachment ? [attachment, ...((attachment as Attachment).additionalFiles ?? [])] : [];
-          const laneImages = laneFiles.filter((f: any) => f?.type === 'image').length;
-          const lr = await routeResearchLane({
-            seam: 'web', userId: userId ?? null, chatId: chatId ?? null, message,
-            images: laneImages, documents: laneFiles.length - laneImages,
-            mode, routing, autoRouted, segment: resolved.segment, isSupervisorChat, isChild, escalation: false,
-            // 2026-10-20: the router's Level 3 allowance verdict — a guest / quota-denied sender is never lane-routed to a council.
-            deepResearchAllowed: resolved.allowDeepResearch, deepResearchDenyReason: resolved.allowDeepResearchReason,
-            // Ghost mode (integ/ghost-composer review fix): the turn plan is a CLOUD decision call carrying the
-            // message + prior turns — a ghost turn is never asked here (the run's own ghost_skip then applies). The
-            // row's stored flag governs a chat with a row (as in the run); a chatId-less send (guest / the
-            // createChat-failure fallback) — or a row read that failed — carries the per-send opt-in.
-            ghost: targetChat ? targetChat.ghostMode === true : ghostSend,
-          });
-          if (lr.mode !== mode) {
-            mode = lr.mode as typeof mode;
-            routing = (lr.routing ?? routing) as SendRouting | null;
-            if (lr.routingSource) routingSource = lr.routingSource;
-          }
-          laneResearchRouted = lr.route === 'research';
-          turnPlanPrefetched = lr.turnPlan;
-        } catch (err: any) {
-          logger.warn(`streamQuery: research lane routing failed (${err?.message ?? err}) — the router's level stands`);
-        }
-      }
-
-      // SSE keepalive — already running since the header flush (stream drops
-      // 2026-10-20); here only under SSE_EARLY_HEARTBEAT_DISABLED=1 (no-op otherwise).
+      // SSE keepalive — already running since the header flush.
       // NOTE: 'routing' is deliberately emitted strictly AFTER the busy/queue/
       // parked-question/quota admission gates once a run is actually starting —
       // never before 'queued', 'question_answered', or 'RERUN_BUSY'.
@@ -997,7 +908,7 @@ export class CrossModelStreamQueryHandlers {
         // with or without attachments. The legacy LangGraph pipeline (and the
         // chatEngine/modelSet engine prefs) are gone. decideChatGate is the pure
         // decision; quota + integration pre-fetch stay here (I/O).
-        const gate = decideChatGate({ mode, userId, ...(laneResearchRouted ? { lane: 'research' as const } : {}) });
+        const gate = decideChatGate({ mode, userId });
         // CHAT-2: a rerun answers on the chat-agent engine only (the routes never
         // mint a browser_agent token; this is the backstop — that path persists
         // its own rows and would duplicate the kept user turn).
@@ -1355,7 +1266,7 @@ export class CrossModelStreamQueryHandlers {
               logger.info(`auto router: quota demotion after reserve refusal (userId=${userId || 'anon'} ${quota.used}/${quota.limit})`);
               recordLoopMetric({
                 kind: LOOP_METRIC_KINDS.DEEP_RESEARCH_QUOTA_REJECTED, sessionId: chatId ?? (sessionId ? `anon-${sessionId}` : undefined),
-                meta: { scope: userId ? 'user' : 'anon', anon: !userId, mode: 'deep_research', routingSource, limit: quota.limit, used: quota.used, autoOnly, autoRouted: true, demoted: true, ...(laneResearchRouted ? { lane: 'research', laneSource: 'turn_plan' } : {}) },
+                meta: { scope: userId ? 'user' : 'anon', anon: !userId, mode: 'deep_research', routingSource, limit: quota.limit, used: quota.used, autoOnly, autoRouted: true, demoted: true },
               });
             } else if (!quota.allowed) {
               // Telemetry gap (patience plan 1a §2 "Telemetry that already
@@ -1381,9 +1292,6 @@ export class CrossModelStreamQueryHandlers {
             }
             logger.info(`${mode} (agent council): userId=${userId} usage=${quota.used}/${quota.limit}`);
           }
-          // The send is admitted (access, busy-queue and quota gates passed):
-          // a picked explicit level now becomes a label-window row.
-          fireLabelWindow?.();
           logger.info(`streamQuery (agent): userId=${userId || 'anon'}, chatId=${chatId || 'none'}, mode=${mode}`);
 
           // Attachments → agent inputs (images → vision orchestrator override;
@@ -1442,10 +1350,8 @@ export class CrossModelStreamQueryHandlers {
             ...(ghostSend ? { ghost: true } : {}),
             ...(routing ? { routing } : {}),
             ...(routingSource ? { routingSource } : {}),
-            // Dig deeper (compute policy): the rung + the message it deepens.
+            // Dig deeper: the rung + the message it deepens.
             ...(escalation ? { escalation } : {}),
-            // Roster 2026-10-06 A-3: the turn plan the research route already asked (the run never asks twice).
-            ...(turnPlanPrefetched ? { turnPlanPrefetched } : {}),
             additionalContext,
             imessagePairedAgentId,
             userImages,

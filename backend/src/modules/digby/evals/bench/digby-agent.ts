@@ -41,7 +41,7 @@ export interface DigbyAgentDeps {
 
 export interface DigbyAgentRunnerOptions {
   userId?: string;
-  /** Lower the lead seat's reasoning effort to this level (coding/effort-cap.ts); omitted = the product's own effort. */
+  /** Lower the lead seat's reasoning effort to this level (coding/effort-policy.ts); omitted = the product's own effort. */
   effortCap?: 'low' | 'medium' | 'high';
   noWebTools?: boolean;
   maxSteps?: number;

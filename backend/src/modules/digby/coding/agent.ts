@@ -9,7 +9,6 @@
  * Emits rich SSE events for the UI and returns the assembled message `parts`.
  */
 
-import { capReasoningEffort } from './effort-cap';
 import { isStatuslessTransportAbort, isExternalTransportFailure } from './turn-failure-classification';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -58,12 +57,22 @@ import {
   isInferredContextSource,
   reasoningEffortLatch,
   maxOutputTokensFor,
+  fastSeatQwenThinkingOffDisabled,
 } from './coding-model';
 import { enforceInputBudget, resolveInputBudget, seatInputWindow, messagesTokens, toolsTokens, INPUT_PREFLIGHT_TOOL_GROUPS_RATIO } from './input-budget';
 import { logHandled } from '../../../utils/log-level';
-import { mergeSupervisorMaxEffort } from './supervisor-max-effort';
+import {
+  applyEffortPolicy,
+  applyTurnEffortCap,
+  capEffortExtra,
+  documentedNoEffort,
+  isSupervisorRole,
+  resolveEffortTier,
+  stripStaleReasoningEffort,
+  type EffortCap,
+  type EffortTier,
+} from './effort-policy';
 import { spendModelKey, replaysReasoning, type ProviderConfig } from './coding-model';
-import type { MachineFiringEffort } from './machine-firing-effort';
 import type { ClientWorkspace } from './client-workspace'; // ENG-12 — local-checkout sessions (type only)
 import {
   resolveWorkerModel, buildWorkerSummary, workerEnvelopeInstruction, parseWorkerEnvelope,
@@ -173,8 +182,7 @@ import type { AsyncToolPlan } from '../platform/async-tool-calls';
 import { AsyncToolRegistry, formatAsyncToolResult, formatOwedToolResults, type AsyncToolDone } from '../platform/async-tool-registry';
 import { originalRequest, shouldRunIndependentReview, independentReviewBrief, isUsableReviewReport, originalRequestAuditBlock, reviewFindingsBlock, countWorkToolCalls, REVIEW_WORK_TOOLS, addOpenChoices, reviewKeepAnswerDisabled, keptAnswerWithReviewLine, selfAuditReviewerSkipDisabled, reviewerIsCrossFamily, reviewerReplacesAuditMessage } from './independent-review';
 import { independentReviewDiffGateDisabled, isAssignedWorkRequest, readRunStartHead, reviewDiffGate, countMutatingWorkCalls, isMutatingWorkCall } from './review-diff-gate';
-import { selfAuditGateDecide, completedStepIds, selfAuditReopened, recordSelfAuditOutcome, recordSelfAuditStepOutcomes, labelSelfAuditOutcome, type SelfAuditGateDecision } from './self-audit-gate';
-import { selfAuditPlanSig, laneAuditedThisRun, receiptRuleWouldSkip, selfAuditReceiptRuleMode, selfAuditControlSample, checkReceiptRuleDemotion, checkReceiptRulePromotion, type ReceiptRuleVerdict } from './self-audit-receipt-rule';
+import { selfAuditPlanSig, laneAuditedThisRun, receiptRuleWouldSkip, selfAuditReceiptRuleMode, selfAuditControlSample, checkReceiptRuleDemotion, checkReceiptRulePromotion, completedStepIds, selfAuditReopened, type ReceiptRuleVerdict } from './self-audit-receipt-rule';
 import { recordRunReceiptAsync, getRecentChatReceipts } from './run-receipts.service';
 import { resolveReceiptRunId } from '../../../utils/run-telemetry-context';
 import { isRetiring } from './retiring';
@@ -187,7 +195,6 @@ import { repairToolCallTranscript } from './transcript-repair';
 import { ContextGauge, contextGaugeDisabled, chatClearingDecision, chatFastPathClear, CONTEXT_EDIT_KIND, keepClearedTexts } from './context-gauge'; // build 2026-10-08 C (+ 2026-10-11 T1: tier-1 act)
 import { classifyMalformedToolHistory, repairMalformedToolCallArguments, historyRepairDisabled, MAX_HISTORY_REPAIRS_PER_RUN } from './context-clearing'; // build 2026-10-08 C-2
 import { groundingHaystack, findUngroundedIdArgs, detectIntendedToolChannels, ungroundedIdRefusal, toolNotOfferedRefusal, isNoopShellCommand, detectNarratedToolIntent, sameNarration, wakePromptHaystack, intentMismatchDiscount, intentMeasureSystemExcludeDisabled } from './tool-preflight';
-import { createToolIntentShadow } from './tool-intent-gate';
 import { parseToolArguments, toolArgumentRejection, classifyToolCallLoss, isUnrecoveredSeverance, isTransportSeveredRejection, sanitizeLeakedXmlToolName, type ToolCallTurnEvidence } from './tool-arguments'; // ticket 5bdbb126: lossless arg repair at the execution seam; ticket aa59535b: per-class rejection text; 8b62e61e: classify a cut from the TURN's own arithmetic (severed-in-transit vs unclassified); 1425001e: the LOSS-signal predicate for the acceptance metric; cffd0d0a: a never-executed (severed) call is exempt from the repeat-break loops
 import { createEvidenceLedger } from '../chat-agent/evidence-ledger';
 import { isAccountTool } from '../platform/account-tools';
@@ -230,7 +237,7 @@ import { storeFindings, buildSessionMemoryInventory } from './coding-retrieval.s
 import { recordVerify, captureVerifyFingerprint, getVerifyState, captureWorktreeTree, readHeadSha, recordVerifyAbsent } from './verify-state';
 import { autoVerifyUnchangedSkipDisabled, verifyChainSignature, greenCoversChain, unchangedSinceGreenText } from './verify-unchanged-skip';
 import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, executeIntegrationTool } from './coding-integrations';
-import { githubFileReadToolDisabled, INTEGRATION_WRITE_TOOL_NAMES } from './integration-tool-schema';
+import { INTEGRATION_WRITE_TOOL_NAMES } from './integration-tool-schema';
 import { microsoftGraphToolsEnabled } from './integration-tool-schema'; // AGT-3: the Microsoft 365 prompt line rides the same on/off as the tools
 // SUP-1: the user's approval rules (allow / ask / hand-off + custom rules + the public-post content check) at the write seams.
 import { gateIntegrationWrite, evaluateActionRules, buildHandoffEnvelope, isMachineRun } from '../action-rules/action-gate';
@@ -453,7 +460,7 @@ import {
 import { runGatedVerifyChain } from './verify-container-slots'; // build 2026-10-09 VS: per-process FIFO + per-container slot
 import { raceToolHardTimeout, toolHardTimeoutText } from './tool-hard-timeout';
 import { raceToolWait, TOOL_WAIT_CANCELLED_RESULT, type ToolWaitLimit } from './tool-wait-bound';
-import { webPipeDeadlineDisabled, webPipeForegroundDeadline } from './web-pipe';
+import { webPipeForegroundDeadline } from './web-pipe';
 import { messagesChars, compactMessages, clipOversizedMessages, shrinkLargestToolResults, CONTEXT_CHAR_BUDGET, compactionTriggerChars, modelErrorTerminalNote, MEMORY_READ_TOOLS, memoryReadReoffloadSkipDisabled, compactStepDecision, estimateImageWireBytes, downgradeOldestImages, DEFAULT_MAX_IMAGE_WIRE_BYTES } from './compaction';
 import { UsageAccumulator, estimateTurnUsage } from './cost';
 import { trimToPreModel, RunCheckpoint } from './run-state';
@@ -772,27 +779,16 @@ export interface AgentRunInput {
    *  (run_spend / run_tokens meta.goalId). Omitted = not attributed (supervisors, plain chats, workers inherit
    *  the input). GOAL_SPEND_ATTRIBUTION_DISABLED=1 ⇒ run-executor never sets it. */
   goalId?: string;
-  /** A4 machine-firing effort step-down (2026-10-04, machine-firing-effort.ts):
-   *  set by run-executor ONLY for a schedule / hook firing — `cap` 'high' on an
-   *  all-complete plan board (the lead seat's existing reasoning_effort is
-   *  lowered via coding/effort-cap.ts capReasoningEffort, never added), null = keep the
-   *  seat's effort. Applied to the TOP-LEVEL run's lead seat only (workers keep
-   *  their seats); the effort + reason ride run_spend. Omitted = byte-identical. */
-  machineFiringEffort?: MachineFiringEffort;
   /** The model-roles SEAT this run is on ('supervisor', 'project_supervisor',
    *  'chat_orchestrator', 'coding_default'; 2026-09-27) — names the seat whose
    *  ADMIN CUSTOM FALLBACK the lead-seat fallback lanes consult
    *  (pickLeadFallback) and the role a seat_fallback row is filed under.
    *  Omitted = coding_default (the coding lanes; byte-identical to before). */
   seatRole?: string;
-  /** SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09; coding/supervisor-max-effort.ts):
-   *  set to `true` for a Fleet / Project Supervisor chat turn — the run then asks for
-   *  its selected model's highest SUPPORTED reasoning setting on the lead seat AND on
-   *  every failover leg, overriding any lower-only cap (wake_effort act,
-   *  CHAT_HUMAN_TURN_EFFORT, the lead-effort A/B cap, a machine-firing cap).
-   *  Omitted = today's shape, byte-identical. The chat agent derives it from the
-   *  shared supervisor-chat predicate rather than from seat-key plumbing. */
-  supervisorMaxEffort?: boolean;
+  /** Explicit reasoning-effort tier (`coding/effort-policy.ts`): `'interactive'` | `'max'` | `'fast'`. */
+  effortTier?: EffortTier;
+  /** True when this run is a Fleet / Project Supervisor chat turn (ALWAYS `'max'` effort, never capped). */
+  isSupervisor?: boolean;
   /** Interactive plain-chat per-call source cap for web_pipe (undefined ⇒ full default). */
   webPipeMaxSources?: number;
   /** Interactive plain-chat per-call batch query cap for web_pipe (undefined ⇒ full default). */
@@ -959,13 +955,6 @@ export interface AgentRunInput {
    */
   userAttendedContinuation?: boolean;
   /**
-   * Decision-gate cost stamp (E5, 2026-09-25): the `meta.id` of the shadow
-   * decision that gated THIS run's existence (RunInput.decision — wake_triage /
-   * delta_material), threaded by run-executor so the run's run_spend row
-   * carries `decisionId` and shed cost can be joined exactly. Telemetry only.
-   */
-  decisionId?: string;
-  /**
    * Backoff-class inheritance for DELEGATE WORKERS (ticket cffaa701, review
    * finding): the delegate spread strips machineTriggered (the zero-tool
    * gate is top-level-only — a delegated summarize legitimately answers
@@ -1054,11 +1043,10 @@ export interface AgentRunInput {
    */
   providerExtra?: Record<string, any>;
   /**
-   * Per-run reasoning-effort CAP (2026-10-04 lead-effort A/B, coding/effort-cap.ts): lowers a
-   * `reasoning_effort` the resolved provider ALREADY sends (built-in or custom endpoint) to this level;
-   * never adds the param. Applied wherever providerExtra merges (lead + every fallback provider).
+   * Optional lower-only reasoning-effort cap (`coding/effort-policy.ts`; used by
+   * benchmark CLI `--effort-cap` and bounded per-turn caps). Never caps supervisors.
    */
-  effortCap?: import('./effort-cap').EffortCap;
+  effortCap?: EffortCap;
   /**
    * Per-run EXTRA TOOLS (L3 Deep Council: dispatch_colleagues / spawn_self /
    * send_note). Schemas are appended to the run's toolset; execution is
@@ -1602,7 +1590,7 @@ ${viewImageToolDisabled() ? '' : `${VIEW_IMAGE_PROMPT_LINE}\n`}- **Memory first:
 - Reach the web with search_engine / scrape_as_markdown for unfamiliar APIs; when you need SEVERAL pages read and remembered, call **web_pipe** once (deterministic search→scrape→session-memory→digest — no step-by-step scraping). When the answer may live in VIDEO content (talks, tutorials, interviews, lectures), call **youtube_pipe** once (YouTube search/URLs → captions or local-STT transcript → session memory). browser_task only when a task truly needs a live browser.
 - Google WRITES (2026-09-23): you can CREATE and EDIT the user's Google files — docs_create_document / docs_append_text, sheets_create_spreadsheet / sheets_write_values / sheets_append_rows, slides_create_presentation, drive_upload_file (convertTo doc|sheet|slides) / drive_create_folder, calendar_create_event, gmail_create_draft, and gmail_send_email (ONLY on a human-attended turn where the user asked for the send — machine runs draft instead). Pass 'label' when several Google accounts are connected. A 'missing_scopes' refusal means the user must click "Update permissions" on that account in Account → Integrations — tell them, never retry. Quote the returned link/id. Connector WRITES (2026-09-24, Discord added 2026-10-05): imessage_send / slack_post_message / x_post / discord_send_message / discord_send_dm on a human-attended turn only (the user asked for that send with that text); asana_create_task / asana_update_task anytime. Machine runs put the draft in the final instead.${microsoftGraphToolsEnabled() ? '\n- Microsoft 365 (AGT-3): outlook_search_mail / outlook_read_mail / outlook_list_events / outlook_get_event / teams_list_teams / teams_list_channels / teams_channel_messages / teams_list_chats / teams_chat_messages / onedrive_search_files / onedrive_read_file / sharepoint_search_files / sharepoint_read_file read the user\'s connected Microsoft account; outlook_create_draft / outlook_create_event / outlook_update_event / onedrive_upload_file write anytime; outlook_send_mail / outlook_reply / teams_post_channel_message / teams_send_chat_message ONLY on a human-attended turn where the user asked for that send. A missing_scopes or feature_off refusal means the user turns that feature on in Account → Integrations → Microsoft 365 — tell them, never retry. Quote the returned link/id.' : ''}
 - **A capped listing is a sample, not an absence (rule evidence.capped-listing):** "quiet", "nothing found", "no new emails" needs the tool's own completion marker, never a capped sample — an [INCOMPLETE] page means N results are unreachable, so report "could not fully verify — N unreachable". Judge completeness by the WALK, never a total or estimate above the rows shown: an exhausted walk is COMPLETE even over an over-counting estimate.
-- Pull external context with the connector tools when the task references it: gmail_search / gmail_get_message / gmail_get_attachment / calendar_list_events / drive_search / drive_get_doc / sheets_get_data / slack_search / slack_list_channels / slack_get_channel_history / asana_search / asana_list_tasks / asana_list_projects / github_search_code${githubFileReadToolDisabled() ? "" : " / github_get_file_contents"} / github_list_issues / github_get_issue / github_list_prs / x_search / x_get_user_profile / x_get_trends / xero_get_organisation / xero_get_contacts / xero_get_invoices / plaid_get_accounts / plaid_get_balances / plaid_get_transactions / imessage_list_chats / imessage_get_messages / discord_list_guilds / discord_list_channels / discord_channel_history / discord_list_dms / discord_scrape_channel (the same integrations as chat; they no-op gracefully if not connected).
+- Pull external context with the connector tools when the task references it: gmail_search / gmail_get_message / gmail_get_attachment / calendar_list_events / drive_search / drive_get_doc / sheets_get_data / slack_search / slack_list_channels / slack_get_channel_history / asana_search / asana_list_tasks / asana_list_projects / github_search_code / github_get_file_contents / github_list_issues / github_get_issue / github_list_prs / x_search / x_get_user_profile / x_get_trends / xero_get_organisation / xero_get_contacts / xero_get_invoices / plaid_get_accounts / plaid_get_balances / plaid_get_transactions / imessage_list_chats / imessage_get_messages / discord_list_guilds / discord_list_channels / discord_channel_history / discord_list_dms / discord_scrape_channel (the same integrations as chat; they no-op gracefully if not connected).
 - **Watched resources (money on the meter):** when your work holds an EXTERNAL resource that costs money or expires unattended (a GPU reservation, a training box, a paid sandbox), call **register_watched_resource** the moment you acquire it (label, $/h, when the reservation ends, how often you'll check) and **observe_resource** after every real check — an unobserved resource alarms the owner. Record what it produces with **register_artifact** (checkpoint/dataset/eval/model + its durable uri) and, once you have CONFIRMED the artifact exists outside the resource (an ls/HEAD/s3-ls this run), stamp it with **verify_durable**. NEVER release or tear down a watched resource until every artifact it produced verifies durable — hours of training that existed only on the box you just released is the exact loss this exists to prevent. If durability cannot be verified, keep the resource, say so, and flag the owner. When the resource is DONE (torn down, reservation ended, or you spot a stale/duplicate registration in get_account_overview → watchedResources), retire it with **release_watched_resource** so the watchdog never ghost-alarms the owner — resources past their reservationEndsAt are auto-suppressed, everything else needs this explicit release.
 - **Tickets vs project work:** file_feedback tickets are ONLY for the Digby platform itself (the product hosting this session) — NEVER for this project. A problem the user reports in this chat is presumptively about THIS project: reproduce and fix it here (or in a child session), do not file it as a Digby ticket. A genuine Digby-platform filing from here requires about='digby_platform' plus digbyEvidence (positive evidence it is Digby's, not this project's). If you cannot tell whether they mean their app or Digby, ask the user.
 - Finish with a short summary of what changed and how you verified it — not a replay of every step.
@@ -2404,40 +2392,38 @@ async function agentLoopBody(
     anchor: input.intentScopeAnchor ?? (input.userTurnAt ? new Date(input.userTurnAt).toISOString() : null),
   }));
   const agentLabel = opts.agentLabel || (roleDef ? roleDef.label : 'Digby');
-  // Run-level provider extras, applied to the chosen seat AND every seat the
-  // run later fails over to (each site below calls this). A4 (2026-10-04,
-  // machine-firing-effort.ts): a schedule / hook firing on an all-complete
-  // board caps the lead seat's reasoning_effort (lower-only — an endpoint that
-  // sends no effort still gets none). Top-level only: workers keep their seats.
-  // The chat lead-effort A/B (input.effortCap, 2026-10-04 — human-turn-effort.ts leadEffortArm) rides the SAME
-  // seam: one lower-only cap (coding/effort-cap.ts), applied to the lead, every failover seat, and interactive
-  // `peerResearch` chat checkers when the caller explicitly passes `effortCap` (unclocked Dig deeper omits it
-  // and keeps full max; coding delegate workers remain unaffected).
-  const runEffortCap = opts.allowSubagents
-    ? (input.effortCap ?? input.machineFiringEffort?.cap ?? null)
-    : (opts.peerResearch ? (input.effortCap ?? null) : null);
-  // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09; coding/supervisor-max-effort.ts):
-  // the Fleet Supervisor and Project Supervisor seats ALWAYS ask for their selected
-  // model's highest SUPPORTED setting — primary or any failover leg. This runs AFTER
-  // every lower-only cap on purpose: wake_effort act ('high'), CHAT_HUMAN_TURN_EFFORT
-  // ('high'), the lead-effort A/B cap and any future rail all land in `p.extra` /
-  // input.providerExtra first, and the invariant restores max for these two roles only.
-  // For every other role `mergeSupervisorMaxEffort` returns the SAME reference — the
-  // ordinary-lane payload is byte-identical to before this change.
-  const supervisorMaxEffort: string | boolean | null = input.supervisorMaxEffort ?? input.seatRole ?? null;
-  const applyRunProviderExtras = (p: { extra?: Record<string, any>; model?: string; label?: string; reasoningEffort?: 'supported' | 'unsupported' | 'auto' }): void => {
+  // Explicit reasoning-effort policy (`coding/effort-policy.ts`), applied ONCE
+  // at this single seam to the primary seat AND every failover leg:
+  //   - interactive: human plain-chat lead turns & bounded interactive chat checkers ('high')
+  //   - max: supervisors (human & machine), Deep Research / Dig deeper, coding/workspace runs, machine wakes
+  //   - fast: Quick lane, helper workers, fast/utility seats (thinking off / low)
+  const isSupervisorRun = Boolean(input.isSupervisor) || isSupervisorRole(input.seatRole);
+  const resolvedEffortTier: EffortTier = input.effortTier ?? resolveEffortTier({
+    fastSeat: Boolean(input.fastSeat),
+    profileKind: profile.kind,
+    isSupervisor: isSupervisorRun,
+    role: input.seatRole ?? opts.role ?? null,
+    machineTriggered: input.machineTriggered === true,
+  });
+  const runEffortCap: EffortCap | null = opts.allowSubagents || opts.peerResearch
+    ? (input.effortCap ?? null)
+    : null;
+  const applyRunProviderExtras = (p: { extra?: Record<string, any>; model?: string; label?: string; reasoningEffort?: 'supported' | 'unsupported' | 'auto'; servingPlanOrig?: { url?: string; model?: string } }): void => {
+    const shaped = { model: p.model ?? '', label: p.label ?? '', reasoningEffort: p.reasoningEffort, servingPlanOrig: p.servingPlanOrig };
+    const latch = reasoningEffortLatch(shaped as any);
     if (input.providerExtra) p.extra = { ...p.extra, ...input.providerExtra };
-    if (runEffortCap && p.extra) p.extra = capReasoningEffort(p.extra, runEffortCap);
-    if (supervisorMaxEffort) {
-      const shaped = p as { model: string; label: string; reasoningEffort?: 'supported' | 'unsupported' | 'auto' };
-      p.extra = mergeSupervisorMaxEffort(p.extra ?? {}, shaped, supervisorMaxEffort, reasoningEffortLatch(shaped as any));
+    p.extra = applyEffortPolicy(p.extra, shaped, resolvedEffortTier, latch, {
+      qwenThinkingOffDisabled: fastSeatQwenThinkingOffDisabled(),
+    });
+    if (runEffortCap && p.extra && !isSupervisorRun) p.extra = capEffortExtra(p.extra, runEffortCap);
+    if (isSupervisorRun) p.extra = applyEffortPolicy(p.extra, shaped, 'max', latch);
+    if (p.extra) p.extra = stripStaleReasoningEffort(p.extra, shaped);
+    if (p.extra && documentedNoEffort(p.model) && 'reasoning_effort' in p.extra) {
+      const { reasoning_effort: _noEffort, ...rest } = p.extra;
+      p.extra = rest;
     }
   };
   applyRunProviderExtras(provider);
-  // A4: what the lead seat was GIVEN at run start, stamped on run_spend (spend per effort).
-  const machineEffortStamp: { reasoningEffort: string; effortReason: string } | null = opts.allowSubagents && input.machineFiringEffort
-    ? { reasoningEffort: typeof provider.extra?.reasoning_effort === 'string' ? provider.extra.reasoning_effort : 'default', effortReason: input.machineFiringEffort.reason }
-    : null;
   // Per-run metric stamp (remediation P0 item N6): built ONCE, merged under
   // every loop_metrics row this loop records (provider derives from model).
   const metricStamp: MetricStamp = {
@@ -2446,9 +2432,6 @@ async function agentLoopBody(
     profile: profile.kind,
     // audit 2026-10-06 T8-11: a delegate worker inherits the parent's stamp (parentTriggerKind) — telemetry only.
     triggerKind: metricTriggerKindFor(input),
-    // E5 cost stamp: the run-level gate decision (wake_triage / delta_material)
-    // rides every row of this run, run_spend included — join key for shed cost.
-    ...(input.decisionId ? { decisionId: input.decisionId } : {}),
     // Seats govern sessions (2026-09-28): what governed the model (run_spend meta.modelSource).
     ...(input.modelSource ? { modelSource: input.modelSource } : {}),
     // 2026-10-04: the durable agent_runs.id (top-level worker runs) so run_spend joins agent_runs (meta.agentRunId).
@@ -3453,7 +3436,7 @@ async function agentLoopBody(
           // the same long transient table as the parent — otherwise they
           // silently kept the short interactive table and died inside the
           // same provider rate window the parent just survived.
-          { ...input, worktree: workerWorktree, userMessage: task, history: [], model: workerModel, fastSeat, onCheckpoint: undefined, resumeFrom: undefined, schedulerNotice: undefined, machineClaimBar: undefined, evidenceGuardRejectBack: undefined, machineTriggered: undefined, ownerDispatch: undefined, workerUnattended: input.machineTriggered === true || input.ownerDispatch === true || undefined, parentTriggerKind: metricStamp.triggerKind, ...workerEnvInput },
+          { ...input, worktree: workerWorktree, userMessage: task, history: [], model: workerModel, fastSeat, effortTier: undefined, effortCap: undefined, isSupervisor: undefined, onCheckpoint: undefined, resumeFrom: undefined, schedulerNotice: undefined, machineClaimBar: undefined, evidenceGuardRejectBack: undefined, machineTriggered: undefined, ownerDispatch: undefined, workerUnattended: input.machineTriggered === true || input.ownerDispatch === true || undefined, parentTriggerKind: metricStamp.triggerKind, ...workerEnvInput },
           workerOpts,
         );
         // A worker that produced NO final text is a silent failure (session
@@ -3464,7 +3447,7 @@ async function agentLoopBody(
         if (!sub.finalText?.trim()) {
           dEmit('subagent_start', { title: `${title} (retry)`, role });
           sub = await agentLoop(
-            { ...input, worktree: workerWorktree, userMessage: `${task}\n\nIMPORTANT: your previous attempt returned no output. Complete the task and END with a written report of what you did/found — your final message IS the deliverable.`, history: [], model: workerModel, fastSeat, onCheckpoint: undefined, resumeFrom: undefined, schedulerNotice: undefined, machineClaimBar: undefined, evidenceGuardRejectBack: undefined, machineTriggered: undefined, ownerDispatch: undefined, workerUnattended: input.machineTriggered === true || input.ownerDispatch === true || undefined, parentTriggerKind: metricStamp.triggerKind, ...workerEnvInput },
+            { ...input, worktree: workerWorktree, userMessage: `${task}\n\nIMPORTANT: your previous attempt returned no output. Complete the task and END with a written report of what you did/found — your final message IS the deliverable.`, history: [], model: workerModel, fastSeat, effortTier: undefined, effortCap: undefined, isSupervisor: undefined, onCheckpoint: undefined, resumeFrom: undefined, schedulerNotice: undefined, machineClaimBar: undefined, evidenceGuardRejectBack: undefined, machineTriggered: undefined, ownerDispatch: undefined, workerUnattended: input.machineTriggered === true || input.ownerDispatch === true || undefined, parentTriggerKind: metricStamp.triggerKind, ...workerEnvInput },
             workerOpts,
           );
         }
@@ -4014,10 +3997,6 @@ async function agentLoopBody(
   };
 
   const parts: MessagePart[] = [];
-  // N10 (2026-09-25): tool-intent attribution SHADOW — one per run; observes
-  // every dispatched call next to the regex detector, fire-and-forget, acts on
-  // nothing (coding/tool-intent-gate.ts; inert under mode 'off' / the kill switch).
-  const toolIntentShadow = createToolIntentShadow({ sessionId: input.sessionId, runId: input.runId });
   // Per-part wall-clock stamp (ISO): the transcript renders a hover timestamp
   // per text block (owner report 2026-08-31 — with only the message-level
   // stamp, a long run's blocks all looked simultaneous). Stamp at PUSH time:
@@ -4171,11 +4150,6 @@ async function agentLoopBody(
   // ladder also caught). Reset with derailNoticeTool.
   let derailNoticeChurned = false;
   let reflectionConsults = 0; // cross-checker consults this run (owner doctrine 2026-09-10; cap in reflection.ts)
-  // N8 (2026-09-25): the reflection_route decision awaiting its label — the
-  // lane's NEXT tool call (or prose final) after a streak consult. Labelled at
-  // the next completed model turn (labelReflectionRoute); a run that ends
-  // before another turn leaves the decision row unpaired (never guessed).
-  let pendingReflectionRoute: import('./reflection').ReflectionRoutePending | null = null;
   // ── F2 FRONTIER REFLECTION COUNCIL (coding/frontier-council.ts; owner 2026-10-06 late): repeated failures in a
   //    top-level run (a second streak trip, a trip after a troubled previous run, two red verifies, two evidence-guard
   //    reject-backs, two failed runs before this one) ⇒ a [REFLECT — REPEATED FAILURES] note at the next step, then the
@@ -4462,7 +4436,7 @@ async function agentLoopBody(
   // outside the control sample writes the self_audit_shadow label row — the
   // shadow readout used to have NO outcome (a label existed only when Jev
   // happened to return a stash, 7.5 % of rounds).
-  let pendingSelfAuditLabel: { stash: SelfAuditGateDecision['stash']; completedBefore: string[]; rejectBacksBefore: number; guardPartsBefore: number; roundId: string; control?: boolean; receiptRule?: ReceiptRuleVerdict | null; receiptRuleMode?: 'shadow' | 'act' } | null = null;
+  let pendingSelfAuditLabel: { completedBefore: string[]; rejectBacksBefore: number; guardPartsBefore: number; roundId: string; control?: boolean; receiptRule?: ReceiptRuleVerdict | null; receiptRuleMode?: 'shadow' | 'act' } | null = null;
   // Guard-struck / guard-marker parts in the transcript so far (a struck final,
   // a reject-back or zero-tool discard marker) — the loop's own strike ledger.
   const countGuardParts = (): number => parts.reduce((n, p) => n + ((p as { marker?: string; struck?: boolean }).marker === 'guard' || (p as { struck?: boolean }).struck ? 1 : 0), 0);
@@ -4470,7 +4444,7 @@ async function agentLoopBody(
     if (!pendingSelfAuditLabel) return;
     const label = pendingSelfAuditLabel;
     pendingSelfAuditLabel = null;
-    if (!label.stash && !label.control && !label.receiptRule) return;
+    if (!label.control && !label.receiptRule) return;
     try {
       const planAfter = await getPlan(input.sessionId).catch(() => null);
       const reopened = planAfter ? selfAuditReopened(label.completedBefore, planAfter.steps) : null;
@@ -4485,11 +4459,6 @@ async function agentLoopBody(
         });
         void checkReceiptRuleDemotion().catch(() => null);
       } else if (label.receiptRule) {
-        // Fixer 2026-09-27 (finding 5): the SHADOW readout — every evaluated
-        // round that ran gets the same harness label the control sample gets
-        // (reopened ⇔ the rule would have been WRONG to skip). The promotion
-        // readout reads these; sampled 1-in-10 by round id so the query never
-        // rides every finish.
         recordLoopMetric({
           kind: LOOP_METRIC_KINDS.SELF_AUDIT_SHADOW,
           sessionId: input.sessionId, runId: input.runId,
@@ -4498,27 +4467,8 @@ async function agentLoopBody(
         });
         if (selfAuditControlSample(label.roundId, input.sessionId)) void checkReceiptRulePromotion().catch(() => null);
       }
-      if (!label.stash) return;
-      const verdict = labelSelfAuditOutcome({
-        reopened,
-        rejectBacksAfter,
-        guardStrikesAfter,
-        completedBefore: label.completedBefore.length,
-      });
-      recordSelfAuditOutcome(label.stash, verdict.actual, input.sessionId, verdict.note);
-      // E8: the v2 fan-out's per-question rows (claims/steps nouls + one per reviewed step); a v1 stash records none.
-      // The composite (E5) verdict is the holistic truth the per-question rows pair against.
-      recordSelfAuditStepOutcomes(label.stash, label.completedBefore, planAfter?.steps ?? null, input.sessionId, verdict.actual);
     } catch { /* labels never break the run */ }
   };
-  // E5 cost stamp: the self_audit decision whose round this run granted — the
-  // run's run_spend row carries it so the audit's shed cost is joinable.
-  let selfAuditDecisionId: string | undefined;
-  // Harness-minted self-audit ROUND id (tt-rd audit 2026-09-27 finding 6): set
-  // whenever a round is granted OR skipped, stamped on self_audit_run /
-  // self_audit_skip / self_audit_control AND the run's run_spend row — the E5
-  // decision id joined only 7.5 % of rounds (it exists only when Jev returned
-  // a stash); this id joins every one.
   let selfAuditRoundId: string | undefined;
   let truncationRecovered = false; // ONE retry of an answer-less turn whose budget went to thinking (turn-recovery.ts)
   let truncatedToolCallRetries = 0; // bounded cap-boost retries when finish_reason='length' cuts tool JSON (max 2)
@@ -6083,18 +6033,6 @@ async function agentLoopBody(
           model: provider.model, step, finishReason: String(turn.finishReason ?? ''), content: String(turn.content ?? ''),
           toolCalls: turn.toolCalls.map((tc) => ({ id: tc.id, name: tc.name })),
         });
-      }
-
-      // N8: label the pending reflection_route decision with what the lane
-      // actually did on this completed turn (first tool called; null = prose
-      // final). Error / cancelled turns are not a next step — keep waiting.
-      if (pendingReflectionRoute && turn.finishReason !== 'error' && turn.finishReason !== 'cancelled') {
-        const pending = pendingReflectionRoute;
-        pendingReflectionRoute = null;
-        try {
-          const { labelReflectionRoute } = await import('./reflection');
-          if (typeof labelReflectionRoute === 'function') labelReflectionRoute(pending, turn.toolCalls[0]?.name ?? null);
-        } catch { /* labels never break the loop */ }
       }
 
       // Remove the transient per-turn notes (clock + plan reminder + evidence
@@ -7794,7 +7732,7 @@ async function agentLoopBody(
         };
         if (capKey === 'max_completion_tokens') delete nextExtra.max_tokens;
         const alwaysOnThinkingModel = /^(?:glm-5|kimi-k)/i.test(provider.model);
-        const supervisorKeepsMax = Boolean(supervisorMaxEffort);
+        const supervisorKeepsMax = isSupervisorRun;
         if (!supervisorKeepsMax) {
           if (disableThinking && !alwaysOnThinkingModel) {
             nextExtra.thinking = { type: 'disabled' };
@@ -8026,11 +7964,10 @@ async function agentLoopBody(
       const refreshWebPipeDeadline = (): void => {
         try {
           const wl = input.toolWaitLimit?.('web_pipe');
-          const fgCut = !webPipeDeadlineDisabled() && wl && Number.isFinite(wl.cutAt)
+          const fgCut = wl && Number.isFinite(wl.cutAt)
             ? webPipeForegroundDeadline(wl.cutAt)
             : undefined;
-          const interactiveCut = !webPipeDeadlineDisabled()
-            && typeof input.webPipeInteractiveTimeoutMs === 'number'
+          const interactiveCut = typeof input.webPipeInteractiveTimeoutMs === 'number'
             && Number.isFinite(input.webPipeInteractiveTimeoutMs)
             && input.webPipeInteractiveTimeoutMs > 0
             ? Date.now() + input.webPipeInteractiveTimeoutMs
@@ -8181,14 +8118,6 @@ async function agentLoopBody(
         // success legs below use; recent tools = this run's earlier tool_call
         // parts (tool results never enter the state); the batch size rides
         // the state + note so batched turns are filterable.
-        if (tci === 1) {
-          toolIntentShadow.observe({
-            emitted: tc.name, reasoning: `${turn.reasoning || ''}`, content: `${turnText || turn.content || ''}`,
-            offeredNames: offeredNames, step, batchCalls: dispatchCalls.length,
-            recentTools: () => parts.filter((p) => p.type === 'tool_call').slice(-20).map((p) => (p as { name?: string }).name ?? '').filter(Boolean),
-            regexVerdict: () => internalOrNull(detectIntendedToolChannels(`${turn.reasoning || ''}`, `${turnText || turn.content || ''}`, tc.name, offeredNamesBothForms(offeredNames), argsPreview)),
-          });
-        }
         parts.push(stampPart({ type: 'tool_call', name: tc.name, args: argsPreview }));
         if (!parallelReads.has(tc.id)) emit('tool_call', { name: tc.name, args: argsPreview }); // pre-emitted by the parallel phase otherwise
 
@@ -9684,30 +9613,15 @@ async function agentLoopBody(
           };
           void fileStreakInvestigation(evidence);
           if (reflectionConsults < REFLECTION_MAX_PER_RUN && !councilEscalates) {
-            // N8: the route gate rides the consult (shadow: concurrent; act:
-            // a confident route skips it). The pending handle is labelled at
-            // the lane's next completed turn (see the post-turn hook above).
-            reflectionAdvice = await consultCrossCheckerOnStreak(evidence, { onRoutePending: (p) => { pendingReflectionRoute = p; } });
+            reflectionAdvice = await consultCrossCheckerOnStreak(evidence);
             if (reflectionAdvice) reflectionConsults += 1;
           }
         } catch { /* reflection must never block the breaker */ }
-        // N8 ACT only: the consult was skipped on a confident typed route — render
-        // the one-line hint in its place (never as "second-model diagnosis").
-        let routeHint = '';
-        try {
-          // (assigned inside the consult's callback — widen past TS's flow narrowing)
-          const p = pendingReflectionRoute as import('./reflection').ReflectionRoutePending | null;
-          if (p?.acted && p.route && p.route !== 'needs_diagnosis') {
-            const { REFLECTION_ROUTE_HINT } = await import('./reflection');
-            const hint = REFLECTION_ROUTE_HINT?.[p.route];
-            if (hint) routeHint = `\n[REFLECTION ROUTE — harness decision gate] ${hint}`;
-          }
-        } catch { /* the notice stands without the hint */ }
         const adviceNote = reflectionAdvice
           ? `\n[CROSS-CHECK REFLECTION — independent second-model diagnosis of your failure loop] ${reflectionAdvice}`
           : councilEscalates
             ? '\n[FRONTIER COUNCIL] These failures repeat — before your next step the harness posts a reflect note: write your reflection, then consult the frontier council.'
-            : routeHint;
+            : '';
         messages.push({ role: 'user', content: (derailNoticeShape === 'supervisor_only'
           // D5: a deterministic refusal — name the reason and the honest outlet, never "try a different tool".
           ? `[HARNESS NOTICE — not typed by the user] ${modelToolName(derailNoticeTool)} is only available on a supervisor chat (Fleet / Project Supervisor) and THIS chat is not one, so every call of it is refused before it can do anything — ${supervisorOnlyRefusals.get(derailNoticeTool) ?? 0} refusals this run. It has been REMOVED FOR THE REST OF THIS RUN. Do not try to save supervisor state from a lane: put what you wanted to record in your final answer (or a message to your supervisor chat) and continue with the tool that advances the task.`
@@ -10068,22 +9982,8 @@ async function agentLoopBody(
         // blocker re-probe is the round's other job. The verdict already carries
         // reason 'blocked_steps'; this term is the belt to that brace.
         const receiptRuleSkip = !!receiptRule?.skip && receiptRuleMode === 'act' && !control && !blockedSteps.length;
-        // DECISION GATE — SELF-AUDIT (2026-09-24): the audit round fired on
-        // 99.5% of runs. A typed noul over {plan, acceptance criteria, final
-        // summary, this run's tool receipts} asks whether the final claims
-        // work the receipts do not evidence. SHADOW records; ACT skips the
-        // +20-step round on a confident "everything is evidenced" and pins the
-        // plan signature exactly like a run audit would. Fail-open = audit.
-        // 2026-09-27: the purpose is ACT-CAPPED in code (decision-gate-modes
-        // PURPOSE_ACT_CAPS — AUROC 0.232); it still records in shadow.
-        const gateDecision: SelfAuditGateDecision = (alreadyAudited || dup.duplicate || receiptRuleSkip) ? { skip: false, stash: null } : await selfAuditGateDecide({
-          plan: planNow, finalText, receipts: input.receipts ?? [], sessionId: input.sessionId,
-        }).catch((): SelfAuditGateDecision => ({ skip: false, stash: null }));
-        const gateSkip = gateDecision.skip;
         const receiptRuleMeta = receiptRule ? { receiptRule: { wouldSkip: receiptRule.skip, mode: receiptRuleMode, source: receiptRuleSource, steps: receiptRule.steps, receipted: receiptRule.receipted, blockedSteps: receiptRule.blockedSteps, reasons: receiptRule.reasons, ...receiptRuleCapture } } : {};
         if (alreadyAudited) {
-          // self_audit_skip row (finding 6): the P0 chart counts audits that RAN;
-          // this row makes the dedupe's effectiveness readable from the DB.
           recordSkip('plan_unchanged');
           emit('progress', { message: 'Auto-audit skipped: plan unchanged since this session’s last self-audit', stage: 'loop' });
         } else if (dup.duplicate) {
@@ -10098,40 +9998,17 @@ async function agentLoopBody(
           emit('progress', { message: `Auto-audit skipped: every completed step (${receiptRule!.steps}) is receipt-evidenced this run and the last verify holds (receipt rule, act)`, stage: 'loop' });
           try { await recordSelfAuditPlanSig(input.sessionId, auditSig); }
           catch { /* best-effort — the dedupe write must never break the run */ }
-        } else if (gateSkip) {
-          selfAudited = true;
-          recordSkip('gate', receiptRuleMeta);
-          emit('progress', { message: 'Auto-audit skipped: the decision gate found every completion claim evidenced by this run’s tool receipts', stage: 'loop' });
-          try { await recordSelfAuditPlanSig(input.sessionId, auditSig); }
-          catch { /* best-effort — the dedupe write must never break the run */ }
         } else {
         selfAudited = true;
         autoContinueRounds += 1;
-        // WI-C: label the shadow decision once this audit round has run.
-        // E5: snapshot the loop's strike / reject-back ledgers at the grant so
-        // the post-round label reads only what THIS round caused.
-        // 2026-09-27: a receipt-rule CONTROL round labels itself too (no stash needed).
-        // Fixer 2026-09-27 (finding 5): so does EVERY round the receipt rule
-        // evaluated (the self_audit_shadow readout).
-        if (gateDecision.stash || control || receiptRule) {
-          pendingSelfAuditLabel = { stash: gateDecision.stash, completedBefore: completedStepIds(planNow.steps), rejectBacksBefore: guardRejectBacks, guardPartsBefore: countGuardParts(), roundId: selfAuditRoundId, control, receiptRule, receiptRuleMode };
-          if (gateDecision.stash) selfAuditDecisionId = gateDecision.stash.id;
+        if (control || receiptRule) {
+          pendingSelfAuditLabel = { completedBefore: completedStepIds(planNow.steps), rejectBacksBefore: guardRejectBacks, guardPartsBefore: countGuardParts(), roundId: selfAuditRoundId, control, receiptRule, receiptRuleMode };
         }
-        // Telemetry (remediation P0): count self-audit rounds so the "did the
-        // pre-finish audit actually run?" rate is chartable per model/trigger.
-        // meta.blockedSteps splits blocked-plan audits from all-complete ones.
-        // E5 cost stamp: the row names the gate decision (selfAuditDecisionId)
-        // and the run's spend/turns BEFORE the round, so `run_spend − before`
-        // on the same decision id is the audit's exact shed cost. The harness
-        // round id (selfAuditRoundId) joins EVERY round the same way.
         const spendBefore = usageAcc.snapshot();
-        // audit 2026-10-08 W2-13: recorded AFTER the independent review below —
-        // a round the cross-family reviewer replaces records a self_audit_skip
-        // ('reviewer_ran') instead (no same-model audit ran).
         const recordSelfAuditRun = (): void => recordLoopMetric({
           kind: LOOP_METRIC_KINDS.SELF_AUDIT_RUN,
           sessionId: input.sessionId, runId: input.runId,
-          stamp: { ...roundStamp, ...(selfAuditDecisionId ? { selfAuditDecisionId } : {}) },
+          stamp: roundStamp,
           meta: {
             blockedSteps: blockedSteps.length,
             costUsdBefore: Number((Number(spendBefore.totalCostUsd) || 0).toFixed(6)),
@@ -10513,7 +10390,7 @@ async function agentLoopBody(
           ? finishRunLastTools
           : [FINISH_RUN_SCHEMA as any];
         const nudgeMessages = repairToolCallTranscript([...messages, { role: 'user', content: FINISH_RUN_NUDGE }]) as any[];
-        const nudgeProvider = { ...provider, extra: capReasoningEffort(provider.extra, FINISH_RUN_NUDGE_EFFORT_CAP) };
+        const nudgeProvider = { ...provider, extra: applyTurnEffortCap(provider.extra, provider, FINISH_RUN_NUDGE_EFFORT_CAP, { isSupervisor: isSupervisorRun, latch: reasoningEffortLatch(provider as any) }) };
         const promptChars = messagesChars(nudgeMessages as any);
         if (profile.kind === 'coding') emit('progress', { message: 'Recording the run\'s finish (finish_run, shadow) — your answer is final', stage: 'finish-run' });
         const nt = await runModelTurn(
@@ -10607,14 +10484,7 @@ async function agentLoopBody(
     // accumulator — lead + Double Checker + council + reconcile) is written
     // ONCE by its settle callback when the last participant releases it;
     // writing here too would double-count every lead retry.
-    // E5 cost stamp: the run_spend row also names the self_audit decision whose
-    // round this run granted (selfAuditDecisionId) — paired with the
-    // self_audit_run row's costUsdBefore, the audit's shed cost is exact.
-    // 2026-09-27: the harness round id (selfAuditRoundId) rides too — it exists
-    // for EVERY audit decision (granted or skipped), the decision id only for
-    // the 7.5 % of rounds where Jev returned a stash.
-    // A4 (2026-10-04): a judged machine firing also stamps the effort its lead seat was given + why.
-    if (!usageAcc.shared) recordRunSpend(usageAcc.runId, input.sessionId, usageAcc.snapshot(), { ...metricStamp, ...(selfAuditDecisionId ? { selfAuditDecisionId } : {}), ...(selfAuditRoundId ? { selfAuditRoundId } : {}), ...(machineEffortStamp ?? {}) });
+    if (!usageAcc.shared) recordRunSpend(usageAcc.runId, input.sessionId, usageAcc.snapshot(), { ...metricStamp, ...(selfAuditRoundId ? { selfAuditRoundId } : {}) });
     contextGauge?.finish({ compactions: compactionCount, chatClears, model: provider.model, receipts: receiptCollector, endState: input.isCancelled?.() ? 'cancelled' : modelErrored ? 'model_error' : 'ok' }); // build 2026-10-08 C: one run-summary row (+ 2026-10-11 T1: arm, outcomes, guardrails)
     if (committed) {
       emit('context', { chars: messagesChars(messages), budget: effectiveContextBudget(), ...ctxBudgetSourceField(), compactions: compactionCount, usage: usageAcc.snapshot(), sessionUsage: committed });

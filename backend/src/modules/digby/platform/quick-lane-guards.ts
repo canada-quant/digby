@@ -69,7 +69,7 @@ export const QUICK_LANE_LOW_STAKES_CONTESTED_CEILING = 0.2;
 // Empirically calibrated from live prod UI replay (2026-12-24): true single-step lookups
 // (weather/time/scores/prices: multi_step ~0.05-0.20) belong on thinking-off Quick Lane;
 // multi-clause puzzle walkthroughs / how-tos (multi_step ~0.35, taskKind=explain) belong on
-// fast Standard (effortCap='low', 34 tools) so answers stay both fast (~4-10s) and accurate.
+// Standard (`interactive` effort tier, 34 tools) so answers stay both fast and accurate.
 export const QUICK_LANE_LOW_STAKES_MULTI_STEP_CEILING = 0.25;
 export const QUICK_LANE_LOW_STAKES_LOWER_MASS_FLOOR = 0.95;
 

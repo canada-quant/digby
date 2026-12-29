@@ -3365,12 +3365,6 @@ export const INFLIGHT_PREEMPT_WINDOW_MS = 2 * 60 * 60 * 1000;
 /** Cap on journal rows the block reads (the window is 2 h — a sweep is noisy). */
 const INFLIGHT_PREEMPT_MAX_ROWS = 40;
 
-/** Kill switch for the whole IN-FLIGHT checkpoint path (marker + block). */
-export function inflightPreemptDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = String(env.SUPERVISOR_INFLIGHT_PREEMPT_DISABLED ?? '').trim().toLowerCase();
-  return v === '1' || v === 'true' || v === 'on';
-}
-
 /**
  * Harness-only writer (ticket a5b36dc6): stamp the preemption time so the next
  * turn renders the IN-FLIGHT guard. Fire-and-forget from the preempt path;
@@ -3378,7 +3372,6 @@ export function inflightPreemptDisabled(env: NodeJS.ProcessEnv = process.env): b
  */
 export async function markPreemptedInflight(chatId: string): Promise<void> {
   try {
-    if (inflightPreemptDisabled()) return;
     // Supervisor-class chats only (the block renders on their wakes; a plain
     // chat's preempt must not mint supervisor_states rows).
     const chat = await prisma.crossModelChat.findUnique({
@@ -3409,7 +3402,6 @@ export async function markPreemptedInflight(chatId: string): Promise<void> {
  */
 export async function buildInflightPreemptBlock(chatId: string, opts: { now?: Date } = {}): Promise<string> {
   try {
-    if (inflightPreemptDisabled()) return '';
     const doc = await getSupervisorState(chatId);
     const at = Date.parse(doc.inflightPreemptAt);
     const now = (opts.now ?? new Date()).getTime();

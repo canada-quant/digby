@@ -141,15 +141,6 @@ describe('per-user profile throttle', () => {
     expect(claimProfileExtraction('u1', { bypass: true }).run).toBe(true);
   });
 
-  it('PROFILE_EXTRACT_THROTTLE_DISABLED=1: every claim runs and nothing is recorded', () => {
-    process.env.PROFILE_EXTRACT_THROTTLE_DISABLED = '1';
-    claimProfileExtraction('u1');
-    settleProfileExtraction('u1', 'parse_error');
-    expect(claimProfileExtraction('u1')).toEqual({ run: true, skippedSinceLast: 0 });
-    delete process.env.PROFILE_EXTRACT_THROTTLE_DISABLED;
-    expect(claimProfileExtraction('u1').run).toBe(true); // nothing was held while it was off
-  });
-
   it('the table stays bounded: a full table of live claims drops the oldest, never refuses a new user', () => {
     for (let i = 0; i < 10_000; i++) claimProfileExtraction(`u${i}`);
     expect(claimProfileExtraction('newcomer').run).toBe(true);

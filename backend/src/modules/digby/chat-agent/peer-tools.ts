@@ -60,7 +60,6 @@ export const CHAT_PEER_BLOCKED_TOOLS: ReadonlySet<string> = new Set([
   'get_fleet_telemetry',
   'list_instances',
   'test_model_role',
-  'get_decision_gate_status',
   'list_batch_trains',
   'deploy_wave_status',
   'list_infra_blockers',

@@ -41,8 +41,7 @@ jest.mock('../platform/supervisor.service', () => ({ __esModule: true, classifyS
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { crossCheckPlatformScopeRule, crossCheckFleetScopeNote, crossCheckVerifySilenceRule } from './cross-check-scope';
-import { shouldSpawnChecker } from './compute-policy-wiring';
-import { presetPlan } from '../platform/compute-policy-gate';
+import { shouldSpawnChecker, presetPlan } from './depth-wiring';
 
 // SEC-10 (2026-11-20): chat-agent.service.ts was split into sibling modules (pure moves). The service source is the
 // entry plus the split-out files, read in their original order.
@@ -166,13 +165,12 @@ describe('lane wiring — the exemption reaches both affected cross_checker lane
     expect(spawnCalls).toHaveLength(1);
     for (const arg of [
       'plan',
-      'machineTurnSkipsChecker: machineTurnSkipsChecker && !gateSpawnedOnMachine',
+      'machineTurnSkipsChecker',
       'checkerSeatProblem: null',
       'isCouncil: isCouncilMode',
       'ghost: ghostSingleModel',
       'checkerSameModel',
     ]) expect(spawnCalls[0]).toContain(arg);
-    expect(SERVICE_SOURCE).toContain('const gateSpawnedOnMachine = machineGateSpawnsChecker(plan, usesMachineRails);');
     expect(SERVICE_SOURCE).toContain('const usesMachineRails = runIsMachineTriggered && machineTurnSkipsChecker;');
     expect(SERVICE_SOURCE).toContain('const spawnChecker = wantsChecker && !checkerSeatProblem;');
     expect(SERVICE_SOURCE).toContain('if (spawnChecker) {');
@@ -186,7 +184,7 @@ describe('lane wiring — the exemption reaches both affected cross_checker lane
     // (doubleCheckerFallback || seatDoubleChecker). On a single-model self-host
     // that seat IS the lead's own model, so without a guard on the FALLBACK the
     // defect returns behind the same "independent check" promise.
-    const fallbackGuard = SERVICE_SOURCE.match(/const fallbackSameAsLead = !checkerSameModelGuardDisabled\(\) && checkerSameModelAsLead\([^)]*\)/);
+    const fallbackGuard = SERVICE_SOURCE.match(/const fallbackSameAsLead = checkerSameModelAsLead\([^)]*\)/);
     expect(fallbackGuard).not.toBeNull();
     // ...and it must actually be part of the fallback condition (not computed
     // and then ignored, which would read as fixed while changing nothing).
@@ -194,8 +192,5 @@ describe('lane wiring — the exemption reaches both affected cross_checker lane
     // The skip must be user-visible: a chat that showed "Checked ✓" last turn
     // has to be able to tell "not needed" from "dropped".
     expect(SERVICE_SOURCE).toContain('if (plan.spawnChecker && !spawnChecker && checkerSameModel) checkState = { state: \'skipped\' };');
-    // Telemetry must name the model that actually SERVED, not the planned seat —
-    // otherwise a fallback turn still reads as an independent check.
-    expect(SERVICE_SOURCE).toContain("checkerModel: spawnChecker ? (String(models[SEAT_CARD_KEYS.double]?.modelUsed || '') || crossCheckers[0]) : null");
   });
 });

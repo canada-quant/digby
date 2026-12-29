@@ -46,7 +46,6 @@ import {
 import { currentIdForFingerprint, loadDurablePending, markDurableResolved } from './pending-durable';
 import { validateImages, describeImagesForTextOnlyModel, ChatImage } from './chat-images';
 import { validateFiles, SessionFilePayload, MAX_FILES } from './chat-files';
-import type { DecisionStash } from '../platform/decision-gate';
 import { modelSupportsVisionForRun } from './coding-model';
 import { consumeCapSkipNotice, restoreCapSkipNotice } from './schedule.service';
 import { machineFiringHeader } from '../chat-agent/machine-wake';
@@ -1350,9 +1349,6 @@ class CodingStreamController {
     /** Resolved chat-upload files (7f546b03) — ride RunInput.files; the
      *  executor stages them into the worktree at input consumption. */
     files?: SessionFilePayload[];
-    /** WI-C (2026-09-25): the shadow decision-gate stash this run's finalize
-     *  labels — passed ONLY by fireScheduleTarget; rides RunInput.decision. */
-    decision?: DecisionStash;
     /** Child→parent result-hook wake (ticket 56d6b204): passed ONLY by
      *  fireScheduleTarget for a child-result hook delivery; rides
      *  RunInput.childResult so the executor stamps the wake user row's
@@ -1415,7 +1411,6 @@ class CodingStreamController {
       ...(opts?.files?.length ? { files: opts.files } : {}),
       ...(opts?.userTurnAt ? { userTurnAt: opts.userTurnAt.toISOString() } : {}),
       ...(opts?.scheduleId ? { scheduleId: opts.scheduleId } : {}),
-      ...(opts?.decision ? { decision: opts.decision } : {}),
       // Child→parent result-hook wake (ticket 56d6b204): the executor stamps
       // the wake user row's metadata.childResult so the sub-session's
       // delivered verdict renders EXPANDED, never behind the accordion.
@@ -1626,10 +1621,8 @@ export function startScheduledRun(sessionId: string, prompt: string, opts?: {
   scheduleId?: string;
   /** 3405e332: kind:'once' firings only — queue behind a busy session instead of returning 'busy'. */
   queueBehindBusy?: boolean;
-  /** Resolved chat-upload files (7f546b03) — ride RunInput.files. */
+  /** Resolved chat-upload files (7f546b03) — staged into the worktree at drain. */
   files?: SessionFilePayload[];
-  /** WI-C: the shadow decision-gate stash the run's finalize labels (fireScheduleTarget only). */
-  decision?: DecisionStash;
   /** Child→parent result-hook wake (ticket 56d6b204): fireScheduleTarget only
    *  — stamps metadata.childResult on the wake user row (frontend renders the
    *  sub-session's delivered result EXPANDED). */

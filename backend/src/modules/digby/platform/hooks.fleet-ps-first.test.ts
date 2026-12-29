@@ -82,17 +82,6 @@ jest.mock('./loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: new Proxy({}, { get: (_t, k) => String(k).toLowerCase() }),
 }));
 
-jest.mock('./decision-gate', () => ({
-  __esModule: true,
-  decide: jest.fn(async () => null),
-  decisionMode: () => 'off',
-  decisionThreshold: (_p: string, fallback: number) => fallback,
-  decisionOptionThreshold: (_p: string, _o: string, fallback: number) => fallback,
-  recordDecisionOutcome: jest.fn(),
-  confidenceOf: () => 0,
-  stashDecision: () => null,
-  reconstructDecision: () => null,
-}));
 
 const mockStore = new Map<string, any>();
 jest.mock('../memory/context-store', () => ({

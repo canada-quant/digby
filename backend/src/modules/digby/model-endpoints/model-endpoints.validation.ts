@@ -58,31 +58,15 @@ export const endpointModelSchema = z.object({
   // service's validateModels normalizes (trim, trailing-slash strip, http(s)
   // URL-parse) and DROPS garbage instead of rejecting the save.
   imagesUrl: z.string().max(2048).optional(),
-  // 2026-09-26 (owner: self-hosted Laya / open-weight Jev): decision-backend flags.
-  // `calibrated` — the admin asserts the server's probabilities are calibrated
-  // (else a registry decision backend is uncalibrated until a temperature is
-  // fitted for it); `maxStateChars` — the per-backend state cap (Laya's 512-token
-  // window ≈ 1,200 chars; JevK5 / openjev 16k tokens), clamped by the gate to
-  // DECISION_STATE_MAX_CHARS.
-  calibrated: z.boolean().optional(),
-  maxStateChars: z.number().int().min(200).max(200_000).optional(),
-  // 2026-09-28 (decision-gate spend rows): the price this model bills at, USD per
-  // 1M input / output tokens (0 is a valid "free" price; unset = the endpoint's
-  // settings price, else badged self-hosted in API costs).
+  // Per-model price (USD per 1M input / output tokens).
   usdPerMTokIn: z.number().min(0).max(10_000).optional(),
   usdPerMTokOut: z.number().min(0).max(10_000).optional(),
-  // 2026-09-26 (Laya follow-up): the model on an OpenAI-compatible endpoint is a
-  // TYPED-DECISION model served through /chat/completions (LiteLLM fronting
-  // Laya) — the decision gate calls it with the systemone_chat transport.
-  decision: z.enum(['systemone_chat']).optional(),
-  // 2026-09-27 seat/provider limits (owner incident: 195 tools on a 128-tool
-  // OpenAI cap behind LiteLLM; reasoning_effort injected by the proxy):
-  // per-model tool cap, reasoning-effort support, provider-class override,
-  // what the model IS, its context window, and the last capability detection.
+  // 2026-09-27 seat/provider limits: per-model tool cap, reasoning-effort support,
+  // provider-class override, model kind, context window, and last capability detection.
   maxTools: z.number().int().min(1).max(4096).optional(),
   reasoningEffort: z.enum(['supported', 'unsupported', 'auto']).optional(),
   providerClass: z.enum(['openai', 'anthropic', 'google', 'moonshot', 'deepseek', 'zai', 'dashscope', 'other']).optional(),
-  kind: z.enum(['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'video', 'decision']).optional(),
+  kind: z.enum(['chat', 'embeddings', 'rerank', 'asr', 'tts', 'image', 'video']).optional(),
   contextWindow: z.number().int().min(256).max(100_000_000).optional(),
   capabilities: z.object({
     detectedAt: z.string().max(64),
@@ -211,51 +195,6 @@ export const updateGhostEndpointSchema = z.object({
     spec: z.string().max(300).nullable(),
     enabled: z.boolean().optional(),
   }),
-});
-
-// Decision-gate modes (WI-S, 2026-09-25): per-purpose fleet-wide mode map —
-// '' clears a purpose back to its env/default mode. Purpose + value rules
-// (known purpose, off|shadow|act) live in platform/decision-gate-modes.ts for
-// precise 400s.
-// Rollout self-governance (2026-09-27): the automaton's switch.
-export const updateDecisionRolloutSchema = z.object({
-  body: z.object({
-    enabled: z.boolean(),
-  }),
-});
-
-export const updateDecisionModesSchema = z.object({
-  body: z.object({
-    modes: z.record(z.string(), z.string().max(16)),
-  }),
-});
-
-// Decision-gate backends (open-weight decision-model plan F, 2026-09-26): the
-// per-purpose PRIMARY + CHALLENGER map, fleet-wide. `primary` '' clears (the
-// seat model applies); `challengers` null clears (inherit defaultChallengers),
-// [] = explicitly none; an absent key leaves that field untouched;
-// `defaultChallengers` [] clears. Spec rules (the decision seat's own
-// assignability: built-in vocabulary or a registered endpoint model that
-// resolves) and purpose names live in platform/decision-gate-backends.ts for
-// precise 400s.
-export const updateDecisionBackendsSchema = z.object({
-  body: z.object({
-    purposes: z.record(z.string(), z.object({
-      primary: z.string().max(300).optional(),
-      challengers: z.array(z.string().max(300)).max(8).nullable().optional(),
-    })).optional(),
-    defaultChallengers: z.array(z.string().max(300)).max(8).optional(),
-  }),
-});
-
-// Review 3c18284e: clear the runtime's learned typed-decision latch —
-// { spec: 'label:model' } unlatches ONE; {} unlatches EVERY (the whole map).
-// Also drops every cached chain (clearDecisionBackendCache), so the next ask
-// resolves transports from the flag/kind alone.
-export const clearTypedDecisionLatchSchema = z.object({
-  body: z.object({
-    spec: z.string().max(300).optional(),
-  }).optional(),
 });
 
 // Seats govern sessions (2026-09-28): "Apply seats to existing sessions" —

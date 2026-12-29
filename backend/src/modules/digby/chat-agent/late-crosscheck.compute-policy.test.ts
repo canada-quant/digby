@@ -26,7 +26,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
 }));
 
 import { runLateCrossCheck, abandonPendingLateCrossChecks, CHECK_ADDENDUM_HEADER } from './late-crosscheck';
-import { CHECK_ADDENDUM_KIND } from './compute-policy-wiring';
+import { CHECK_ADDENDUM_KIND, evaluateRevisionMaterial } from './depth-wiring';
 
 const NOW = new Date('2026-09-26T20:36:15.000Z');
 const ROW = {
@@ -50,8 +50,8 @@ function input(over: Partial<Parameters<typeof runLateCrossCheck>[0]> = {}) {
   };
 }
 const material = jest.fn(async (prev: string, next: string) => (prev.includes('$30') && next.includes('$35')
-  ? { material: true, changed: ['number: $30 → $35'], source: 'diff' as const, decisionId: 'rm-1' }
-  : { material: false, changed: [], source: 'gate' as const, decisionId: 'rm-1' }));
+  ? { material: true, changed: ['number: $30 → $35'], source: 'diff' as const }
+  : { material: false, changed: [], source: 'diff' as const }));
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -66,7 +66,7 @@ describe('revision_material at the late reconcile', () => {
     expect(out.outcome).toBe('revised');
     const upd = mockPrisma.crossModelMessage.update.mock.calls[0][0];
     expect(upd.data.content).toBe('The fee is $35 per month.');
-    expect(upd.data.metadata.check).toMatchObject({ state: 'updated', changed: ['number: $30 → $35'], verdict: { material: true, source: 'diff', decisionId: 'rm-1' } });
+    expect(upd.data.metadata.check).toMatchObject({ state: 'updated', changed: ['number: $30 → $35'], verdict: { material: true, source: 'diff' } });
     expect(upd.data.metadata.revision).toMatchObject({ reason: 'double_checker', changed: ['number: $30 → $35'], previousContent: ROW.content });
     expect(upd.data.metadata.pendingCrossCheck).toBe(false);
     expect(onOutcome).toHaveBeenCalledTimes(1);
@@ -80,24 +80,8 @@ describe('revision_material at the late reconcile', () => {
     expect(mockPrisma.crossModelMessage.update).toHaveBeenCalledTimes(1);
     const upd = mockPrisma.crossModelMessage.update.mock.calls[0][0];
     expect(upd.data.content).toBeUndefined();
-    expect(upd.data.metadata.check).toMatchObject({ state: 'checked', verdict: { material: false, source: 'gate' } });
+    expect(upd.data.metadata.check).toMatchObject({ state: 'checked', verdict: { material: false, source: 'diff' } });
     expect(onOutcome.mock.calls[0][0]).toMatchObject({ outcome: 'unchanged', check: { state: 'checked' } });
-  });
-
-  it('cp/labels: a verdict that carries the gate\'s stash persists its COMPACT decision on metadata.check.verdict.decision (challengers dropped) so a later thumbs / tap can label revision_material; a diff verdict carries none', async () => {
-    const stash = { id: 'rm-9', purpose: 'revision_material', mode: 'shadow', backend: 'TypeSafe Jev', answers: { material: { type: 'noul', noul: 0.2 } }, decidedAt: '2026-09-26T20:00:00Z', calibrated: true, challengers: [{ ok: true, answers: {} }] };
-    const gateVerdict = jest.fn(async () => ({ material: false, changed: [], source: 'gate' as const, decisionId: 'rm-9', mode: 'shadow' as const, stash }));
-    await runLateCrossCheck(input({ reconcile: jest.fn(async () => RECONCILED_WORDING), decideRevision: gateVerdict }));
-    const upd = mockPrisma.crossModelMessage.update.mock.calls[0][0];
-    expect(upd.data.metadata.check.verdict).toEqual({
-      material: false, source: 'gate', decisionId: 'rm-9',
-      decision: { id: 'rm-9', purpose: 'revision_material', mode: 'shadow', backend: 'TypeSafe Jev', answers: { material: { type: 'noul', noul: 0.2 } }, decidedAt: '2026-09-26T20:00:00Z', calibrated: true },
-    });
-    jest.clearAllMocks();
-    mockPrisma.crossModelMessage.findUnique.mockResolvedValue({ ...ROW });
-    mockPrisma.crossModelMessage.findFirst.mockResolvedValue({ id: 'msg-1' });
-    await runLateCrossCheck(input({ decideRevision: material }));
-    expect(mockPrisma.crossModelMessage.update.mock.calls[0][0].data.metadata.check.verdict).toEqual({ material: true, source: 'diff', decisionId: 'rm-1' });
   });
 
   it('drafts_agree label semantics (2026-09-26): a diff verdict\'s `contradicts` rides the onOutcome verdict untouched (the label reads it; the rewrite still follows `material`)', async () => {
@@ -111,11 +95,11 @@ describe('revision_material at the late reconcile', () => {
     expect(mockRecordLoopMetric.mock.calls.find((c: any[]) => c[0]?.kind === 'crosscheck_late_reconcile')?.[0].meta).toMatchObject({ material: true, verdictSource: 'diff', contradicts: false });
   });
 
-  it('audit gate-runtime-4: the crosscheck_late_reconcile row carries the verdict (material / verdictSource / decisionId) for one-query readouts; no verdict ⇒ no such keys', async () => {
+  it('audit gate-runtime-4: the crosscheck_late_reconcile row carries the verdict (material / verdictSource) for one-query readouts; no verdict ⇒ no such keys', async () => {
     await runLateCrossCheck(input({ decideRevision: material }));
     expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'crosscheck_late_reconcile',
-      meta: expect.objectContaining({ outcome: 'revised', material: true, verdictSource: 'diff', decisionId: 'rm-1' }),
+      meta: expect.objectContaining({ outcome: 'revised', material: true, verdictSource: 'diff' }),
     }));
     jest.clearAllMocks();
     mockPrisma.crossModelMessage.findUnique.mockResolvedValue({ ...ROW });
@@ -161,9 +145,8 @@ describe('the user moved on (conversation_moved)', () => {
 
   // Audit 2026-10-06 T6-2 (schooltime F2 / others.md F3): with the REAL verdict function, a reconcile that only
   // re-stamps UTC reads or adds detail posts NO "Update to an earlier answer" addendum; a changed claim still does.
-  it('audit 2026-10-06: the real decideRevisionMaterial — stamp drift / additions-only ⇒ NO addendum ("Checked ✓"); a replaced number ⇒ addendum; the kill switch restores the addendum', async () => {
-    const { decideRevisionMaterial } = jest.requireActual('../platform/compute-policy-gate');
-    const real = (p: string, n: string) => decideRevisionMaterial(p, n);
+  it('audit 2026-10-06: the real evaluateRevisionMaterial — stamp drift / additions-only ⇒ NO addendum ("Checked ✓"); a replaced number ⇒ addendum', async () => {
+    const real = async (p: string, n: string) => evaluateRevisionMaterial(p, n);
     const supervisorRow = { ...ROW, content: 'All 3 lanes idle (read 00:29Z). VLAN up.', parts: [{ type: 'text', text: 'All 3 lanes idle (read 00:29Z). VLAN up.' }] };
     mockPrisma.crossModelMessage.findUnique.mockResolvedValue({ ...supervisorRow });
     const drift = 'All 3 lanes idle (read 00:31Z). VLAN up; MTU 9000 on 4 ports.';
@@ -257,7 +240,7 @@ describe('interrupted states', () => {
 
 describe('audit 2026-09-26 (telemetry-readiness-6 / gate-runtime-3 / tests-gaps-6): drafts_agree on the LATE path', () => {
   it('a draft that lands late is judged ONCE before the reconcile; shadow ⇒ the reconcile runs and the verdict rides onOutcome.draftsAgree', async () => {
-    const decideAgree = jest.fn(async () => ({ act: false, agree: false, p: 0.2, mode: 'shadow', decisionId: 'da-1' }));
+    const decideAgree = jest.fn(async () => ({ act: false, agree: false, p: 0.2, mode: 'shadow' }));
     const onOutcome = jest.fn();
     const reconcile = jest.fn(async () => RECONCILED_MATERIAL);
     const out = await runLateCrossCheck(input({ decideAgree, decideRevision: material, onOutcome, reconcile }));
@@ -265,10 +248,10 @@ describe('audit 2026-09-26 (telemetry-readiness-6 / gate-runtime-3 / tests-gaps-
     expect(decideAgree).toHaveBeenCalledTimes(1);
     expect(decideAgree).toHaveBeenCalledWith(ROW.content, '--- Double Checker ---\nIt is $35.');
     expect(reconcile).toHaveBeenCalledTimes(1);
-    expect(onOutcome.mock.calls[0][0]).toMatchObject({ outcome: 'revised', draftsAgree: { act: false, p: 0.2, decisionId: 'da-1' } });
+    expect(onOutcome.mock.calls[0][0]).toMatchObject({ outcome: 'revised', draftsAgree: { act: false, p: 0.2 } });
   });
   it('act ∧ agree ⇒ the reconcile pass is SKIPPED: outcome unchanged, pill checked, the delivered text stands', async () => {
-    const decideAgree = jest.fn(async () => ({ act: true, agree: true, p: 0.95, mode: 'act', decisionId: 'da-2' }));
+    const decideAgree = jest.fn(async () => ({ act: true, agree: true, p: 0.95, mode: 'act' }));
     const onOutcome = jest.fn();
     const reconcile = jest.fn(async () => RECONCILED_MATERIAL);
     const out = await runLateCrossCheck(input({ decideAgree, decideRevision: material, onOutcome, reconcile }));

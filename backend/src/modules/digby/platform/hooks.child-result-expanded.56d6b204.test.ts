@@ -141,15 +141,6 @@ jest.mock('./loop-metrics.service', () => ({
 // idiom): with it shadow-mode-live (this container holds provider keys) every
 // delivery would fire a REAL DeepSeek call and double-count the wake telemetry.
 const mockDecide: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => null);
-jest.mock('./decision-gate', () => ({
-  __esModule: true,
-  decide: (...a: any[]) => mockDecide(...a),
-  decisionMode: () => 'off',
-  decisionThreshold: (_p: string, fallback: number) => fallback,
-  recordDecisionOutcome: jest.fn(),
-  stashDecision: () => null,
-  reconstructDecision: () => null,
-}));
 
 import {
   sweepHookEvents,

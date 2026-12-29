@@ -62,10 +62,6 @@ jest.mock('../rate-limit.service', () => ({
 // Roster 2026-10-06 A-3: the research route by the turn plan (platform/lane-depth.ts) — not governed by default here.
 const mockRouteResearch: jest.Mock = jest.fn(async (i: any) => ({ mode: i.mode, routing: i.routing, turnPlan: null, route: 'not_governed', why: 'test' }));
 jest.mock('./lane-depth', () => ({ __esModule: true, routeResearchLane: (...a: any[]) => mockRouteResearch(...a) }));
-// 2026-10-20 workspace attach gate: the real gate by default (its task_kind ask fails open here ⇒ the keyword attach);
-// a test overrides one call to model the decision's verdict.
-const mockAttachGate = jest.fn((...a: any[]) => jest.requireActual('./workspace-attach-gate').shouldAttachWorkspace(...a));
-jest.mock('./workspace-attach-gate', () => ({ __esModule: true, ...jest.requireActual('./workspace-attach-gate'), shouldAttachWorkspace: (...a: any[]) => mockAttachGate(...a) }));
 // Display-only sidebar nesting (2026-10-21): startCodingSession stamps the folder
 // supervisor for an agent-origin spawn — spied so the call sites are pinned
 // without the real lookup consuming crossModelChat.findFirst fixtures.
@@ -2021,55 +2017,28 @@ describe('sendChatMessage', () => {
     );
   });
 
-  it('ROUTER ATTACH (§4a): a code-intent send to a satellite-less capable chat attaches the workspace, then THIS message runs coding', async () => {
+  it('ROUTING RULE: a code-intent send to a satellite-less capable chat stays PLAIN — never auto-attaches a workspace on a keyword', async () => {
     mockChatAccess(CHAT, null);
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, repoProvider: 'blank' });
     mockPrisma.userPreferences.findUnique.mockResolvedValue(null);
-    mockPrisma.chatCodingState.create.mockResolvedValue({
-      id: CHAT.id, projectId: PROJECT.id, status: 'provisioning', worktreePath: null,
-    });
     const r = await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'fix the failing test in tests/auth.spec.ts', userTurnAt: new Date() });
-    expect(r).toMatchObject({ queued: true, chatId: CHAT.id, profile: 'coding' });
-    // The satellite was created by the ROUTER gate BEFORE the satellite
-    // branch (sharing the chat id, filed under the folder's workspace;
-    // status/worktreePath stay at Prisma defaults — the first run provisions
-    // via ensureRunnable)…
-    expect(mockPrisma.chatCodingState.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ id: CHAT.id, projectId: PROJECT.id, userId: OWNER, branch: `digby/session-${CHAT.id}` }),
-      }),
-    );
-    // …and ONLY THEN was the run started (pre-fix this 409'd 'not_found').
-    expect(mockStartScheduledRun).toHaveBeenCalledWith(CHAT.id, 'fix the failing test in tests/auth.spec.ts', {
-      userTurnAt: expect.any(Date), origin: 'user',
-    });
-    expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
-  });
-
-  it('router gate (2026-10-20): a keyword hit the task_kind decision calls confidently NOT code stays a PLAIN send', async () => {
-    mockChatAccess(CHAT, null);
-    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, repoProvider: 'blank' });
-    mockPrisma.userPreferences.findUnique.mockResolvedValue(null);
-    mockAttachGate.mockResolvedValueOnce({ attach: false, reason: 'kind_not_code', label: 'code intent', kind: 'writing', p: 0.97 });
-    const r = await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'fix the grammar: their going to there house later', userTurnAt: new Date() });
-    expect(mockAttachGate).toHaveBeenCalledWith('fix the grammar: their going to there house later', { chatId: CHAT.id, origin: 'user', hasUploads: false });
     expect((r as any).profile).toBeUndefined();
     expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
     expect(mockStartScheduledRun).not.toHaveBeenCalled();
-    expect(mockStartDetachedChatRun).toHaveBeenCalledWith(expect.objectContaining({ chatId: CHAT.id, message: 'fix the grammar: their going to there house later' }));
+    expect(mockStartDetachedChatRun).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: OWNER, chatId: CHAT.id, message: 'fix the failing test in tests/auth.spec.ts' }),
+    );
   });
 
-  it('router gate (2026-10-20): a WEBHOOK fire hands its origin to the gate (its frame text says "delete the branch" — a webhook never converts a chat in act)', async () => {
+  it('ROUTING RULE: a WEBHOOK fire to a satellite-less capable chat stays PLAIN and never converts the chat', async () => {
     mockChatAccess(CHAT, null);
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, repoProvider: 'blank' });
-    mockAttachGate.mockResolvedValueOnce({ attach: false, wouldAttach: false, mode: 'act', reason: 'webhook_origin', label: 'code intent', kind: null, p: null });
     await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: '[WEBHOOK] disk 91% — rules: never delete the branch', origin: { kind: 'webhook' } });
-    expect(mockAttachGate).toHaveBeenCalledWith('[WEBHOOK] disk 91% — rules: never delete the branch', expect.objectContaining({ chatId: CHAT.id, origin: 'webhook' }));
     expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
     expect(mockStartScheduledRun).not.toHaveBeenCalled();
   });
 
-  it('router gate: never attaches for a CHILD sender (§4c belt-and-braces) — the send stays plain', async () => {
+  it('ROUTING RULE: never attaches for a CHILD sender — the send stays plain', async () => {
     mockChatAccess(CHAT, null);
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, repoProvider: 'blank' });
     mockPrisma.user.findUnique.mockResolvedValue({ isChild: true });
@@ -2080,7 +2049,7 @@ describe('sendChatMessage', () => {
     expect(mockStartDetachedChatRun).toHaveBeenCalled();
   });
 
-  it('router gate: never attaches to the Fleet Supervisor chat (isSupervisor)', async () => {
+  it('ROUTING RULE: never attaches to the Fleet Supervisor chat (isSupervisor)', async () => {
     mockChatAccess({ ...CHAT, isSupervisor: true }, null);
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, repoProvider: 'blank' });
     await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'fix the failing test in tests/auth.spec.ts' });
@@ -2089,7 +2058,7 @@ describe('sendChatMessage', () => {
     expect(mockStartDetachedChatRun).toHaveBeenCalled();
   });
 
-  it('router gate: owner-only — an EDITOR member\'s code-intent send to a satellite-less capable chat stays plain (§4c shared-project divergence)', async () => {
+  it('ROUTING RULE: an EDITOR member\'s code-intent send to a satellite-less capable chat stays plain', async () => {
     mockChatAccess(CHAT, 'editor');
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJECT, repoProvider: 'blank' });
     await platform.sendChatMessage({ userId: EDITOR, chatId: CHAT.id, content: 'fix the failing test in tests/auth.spec.ts' });
@@ -2482,46 +2451,6 @@ describe('sendChatMessage', () => {
       call = mockStartDetachedChatRun.mock.calls.at(-1)![0];
       expect(call.mode).toBe('thinking');
       expect(mockReserve).not.toHaveBeenCalled();
-    });
-
-    describe('roster 2026-10-06 A-3 — research routing by the turn plan on the REST seam', () => {
-      afterEach(() => { mockRouteResearch.mockImplementation(async (i: any) => ({ mode: i.mode, routing: i.routing, turnPlan: null, route: 'not_governed', why: 'test' })); });
-      it('a human Auto send asks the route; a research route runs the council through THIS seam\'s reserve and hands the plan to the run', async () => {
-        const plan = { lane: 'research', decisionId: 'tp-r' };
-        mockRouteResearch.mockImplementation(async (i: any) => ({ mode: 'deep_research', routingSource: 'auto_turn_plan', turnPlan: plan, route: 'research', why: 'x', routing: { ...i.routing, level: 'deep_research', reasonKey: 'turn_plan_research', source: 'turn_plan' } }));
-        mockChatAccess({ ...CHAT, mode: 'auto' }, null);
-        await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'Explain the history of Quebec sovereignty' });
-        expect(mockRouteResearch.mock.calls.at(-1)![0]).toMatchObject({ seam: 'rest', userId: OWNER, chatId: CHAT.id, autoRouted: true, escalation: false, isSupervisorChat: false });
-        const call = mockStartDetachedChatRun.mock.calls.at(-1)![0];
-        expect(call).toMatchObject({ mode: 'deep_research', routingSource: 'auto_turn_plan', turnPlanPrefetched: plan, routing: { reasonKey: 'turn_plan_research' } });
-        expect(mockReserve).toHaveBeenCalledWith(OWNER);
-      });
-      it('2026-10-20: the route gets the router\'s Level 3 ALLOWANCE verdict (a quota-denied sender is never lane-routed to a council)', async () => {
-        mockChatAccess({ ...CHAT, mode: 'auto' }, null);
-        await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'Explain the history of Quebec sovereignty' });
-        expect(mockRouteResearch.mock.calls.at(-1)![0]).toMatchObject({ deepResearchAllowed: true });
-        mockAllowance.mockResolvedValueOnce({ allowed: false, reasonKey: 'quota_exhausted' });
-        mockChatAccess({ ...CHAT, mode: 'auto' }, null);
-        await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'Explain the history of Quebec sovereignty' });
-        expect(mockRouteResearch.mock.calls.at(-1)![0]).toMatchObject({ deepResearchAllowed: false, deepResearchDenyReason: 'quota_exhausted' });
-      });
-      it('integ/ghost-composer review fix: a GHOST chat hands ghost:true to the route (its text never reaches the cloud turn plan); a normal chat ghost:false', async () => {
-        mockChatAccess({ ...CHAT, mode: 'auto', ghostMode: true }, null);
-        await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'Explain the history of Quebec sovereignty' });
-        expect(mockRouteResearch.mock.calls.at(-1)![0]).toMatchObject({ seam: 'rest', ghost: true });
-        mockChatAccess({ ...CHAT, mode: 'auto' }, null);
-        await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'Explain the history of Quebec sovereignty' });
-        expect(mockRouteResearch.mock.calls.at(-1)![0]).toMatchObject({ seam: 'rest', ghost: false });
-      });
-      it('fails OPEN (a throwing route keeps the level) and never runs for an agent-origin send', async () => {
-        mockRouteResearch.mockImplementation(async () => { throw new Error('boom'); });
-        mockChatAccess({ ...CHAT, mode: 'auto' }, null);
-        await expect(platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'What time is it?' })).resolves.toBeTruthy();
-        expect(mockStartDetachedChatRun.mock.calls.at(-1)![0].mode).not.toBe('deep_research');
-        mockRouteResearch.mockClear();
-        await platform.sendChatMessage({ userId: OWNER, chatId: CHAT.id, content: 'sweep', origin: { kind: 'agent', sourceChatId: 'sup-1' } });
-        expect(mockRouteResearch).not.toHaveBeenCalled();
-      });
     });
   });
 
@@ -3499,99 +3428,122 @@ describe('startCodingSession', () => {
   // Seats govern sessions (2026-09-28): a stored preference is a pick ONLY when the user set
   // it themselves — the context-store marker ['user',<id>,'coding-prefs']/codingModelExplicit
   // names the current value (coding/seat-governance.ts). These Edge pins mark it.
-  const markCodingModelExplicit = (model: string) => {
-    const { storeGet } = jest.requireMock('../memory/context-store');
-    storeGet.mockImplementation(async (ns: string[], key: string) => (key === 'codingModelExplicit' && ns.join('/') === `user/${OWNER}/coding-prefs` ? { model, at: 'x', via: 'settings' } : null));
-  };
+  describe('Digby Edge & seat-governed defaults', () => {
+    const markCodingModelExplicit = (model: string) => {
+      const { storeGet } = jest.requireMock('../memory/context-store');
+      storeGet.mockImplementation(async (ns: string[], key: string) => (key === 'codingModelExplicit' && ns.join('/') === `user/${OWNER}/coding-prefs` ? { model, at: 'x', via: 'settings' } : null));
+    };
+    // Keep provider-aware agent default resolution hermetic even when a developer shell exports ZAI_API_KEY / DEEPSEEK_API_KEY.
+    const PROVIDER_ENV_KEYS = ['MOONSHOT_API_KEY', 'ZAI_API_KEY', 'DEEPSEEK_API_KEY', 'DASHSCOPE_API_KEY'] as const;
+    let savedProviderEnv: Partial<Record<(typeof PROVIDER_ENV_KEYS)[number], string | undefined>> = {};
+    beforeEach(async () => {
+      savedProviderEnv = {};
+      for (const k of PROVIDER_ENV_KEYS) {
+        savedProviderEnv[k] = process.env[k];
+        delete process.env[k];
+      }
+      const { clearModelRoleCache } = await import('../model-endpoints/model-roles.service');
+      clearModelRoleCache();
+    });
+    afterEach(async () => {
+      for (const k of PROVIDER_ENV_KEYS) {
+        if (savedProviderEnv[k] === undefined) delete process.env[k];
+        else process.env[k] = savedProviderEnv[k];
+      }
+      const { clearModelRoleCache } = await import('../model-endpoints/model-roles.service');
+      clearModelRoleCache();
+    });
 
-  it('Digby Edge (68b1aba3): a "<label>:<modelId>" pref stamps the SPEC (not the glm-5.3 default) while it resolves coding-capable', async () => {
-    mockPrisma.crossModelProject.findFirst.mockResolvedValue(CODING_PROJECT);
-    mockPrisma.userPreferences.findUnique.mockResolvedValue({ codingModel: 'mybox:llama-3-70b' });
-    markCodingModelExplicit('mybox:llama-3-70b');
-    mockPrisma.crossModelChat.create.mockResolvedValue({
-      id: 'sess-1', userId: OWNER, projectId: 'proj-1', title: 'Fix bug', mode: 'code',
-      createdAt: new Date(), updatedAt: new Date(),
+    it('Digby Edge (68b1aba3): a "<label>:<modelId>" pref stamps the SPEC (not the glm-5.3 default) while it resolves coding-capable', async () => {
+      mockPrisma.crossModelProject.findFirst.mockResolvedValue(CODING_PROJECT);
+      mockPrisma.userPreferences.findUnique.mockResolvedValue({ codingModel: 'mybox:llama-3-70b' });
+      markCodingModelExplicit('mybox:llama-3-70b');
+      mockPrisma.crossModelChat.create.mockResolvedValue({
+        id: 'sess-1', userId: OWNER, projectId: 'proj-1', title: 'Fix bug', mode: 'code',
+        createdAt: new Date(), updatedAt: new Date(),
+      });
+      mockPrisma.chatCodingState.create.mockResolvedValue({
+        id: 'sess-1', projectId: 'proj-1', userId: OWNER, title: 'Fix bug', branch: 'pending',
+        baseBranch: 'main', worktreePath: null, permissionMode: 'ask', model: 'mybox:llama-3-70b',
+        status: 'provisioning', errorMessage: null, createdAt: new Date(), updatedAt: new Date(),
+      });
+      mockResolveRegistryModel.mockResolvedValue({
+        url: 'http://10.0.0.4:11434/v1/chat/completions', apiKey: 'sk-edge',
+        model: 'llama-3-70b', label: 'mybox', supportsVision: false, coding: true,
+      });
+      await platform.startCodingSession({ userId: OWNER, projectId: 'proj-1', title: 'Fix bug' });
+      expect(mockResolveRegistryModel).toHaveBeenCalledWith('mybox:llama-3-70b', OWNER);
+      // THE regression pin: before the fix the built-in-only set re-stamped this
+      // to glm-5.2 — the run then went to api.z.ai keyless and 401'd on Edge.
+      expect(mockPrisma.chatCodingState.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ model: 'mybox:llama-3-70b' }) }),
+      );
     });
-    mockPrisma.chatCodingState.create.mockResolvedValue({
-      id: 'sess-1', projectId: 'proj-1', userId: OWNER, title: 'Fix bug', branch: 'pending',
-      baseBranch: 'main', worktreePath: null, permissionMode: 'ask', model: 'mybox:llama-3-70b',
-      status: 'provisioning', errorMessage: null, createdAt: new Date(), updatedAt: new Date(),
-    });
-    mockResolveRegistryModel.mockResolvedValue({
-      url: 'http://10.0.0.4:11434/v1/chat/completions', apiKey: 'sk-edge',
-      model: 'llama-3-70b', label: 'mybox', supportsVision: false, coding: true,
-    });
-    await platform.startCodingSession({ userId: OWNER, projectId: 'proj-1', title: 'Fix bug' });
-    expect(mockResolveRegistryModel).toHaveBeenCalledWith('mybox:llama-3-70b', OWNER);
-    // THE regression pin: before the fix the built-in-only set re-stamped this
-    // to glm-5.2 — the run then went to api.z.ai keyless and 401'd on Edge.
-    expect(mockPrisma.chatCodingState.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ model: 'mybox:llama-3-70b' }) }),
-    );
-  });
 
-  it('Digby Edge: a "<label>:<modelId>" pref that no longer resolves (endpoint deleted/disabled) falls back to glm-5.3', async () => {
-    mockPrisma.crossModelProject.findFirst.mockResolvedValue(CODING_PROJECT);
-    mockPrisma.userPreferences.findUnique.mockResolvedValue({ codingModel: 'gone:model-x' });
-    markCodingModelExplicit('gone:model-x');
-    mockPrisma.crossModelChat.create.mockResolvedValue({
-      id: 'sess-1', userId: OWNER, projectId: 'proj-1', title: 'Fix bug', mode: 'code',
-      createdAt: new Date(), updatedAt: new Date(),
+    it('Digby Edge: a "<label>:<modelId>" pref that no longer resolves (endpoint deleted/disabled) falls back to primary Digby seat', async () => {
+      mockPrisma.crossModelProject.findFirst.mockResolvedValue(CODING_PROJECT);
+      mockPrisma.userPreferences.findUnique.mockResolvedValue({ codingModel: 'gone:model-x' });
+      markCodingModelExplicit('gone:model-x');
+      mockPrisma.crossModelChat.create.mockResolvedValue({
+        id: 'sess-1', userId: OWNER, projectId: 'proj-1', title: 'Fix bug', mode: 'code',
+        createdAt: new Date(), updatedAt: new Date(),
+      });
+      mockPrisma.chatCodingState.create.mockResolvedValue({
+        id: 'sess-1', projectId: 'proj-1', userId: OWNER, title: 'Fix bug', branch: 'pending',
+        baseBranch: 'main', worktreePath: null, permissionMode: 'ask', model: 'glm-5.2',
+        status: 'provisioning', errorMessage: null, createdAt: new Date(), updatedAt: new Date(),
+      });
+      // mockResolveRegistryModel keeps its beforeEach default: null (no match).
+      // Cohesion Wave 3: unset coding_default inherits primary Digby (chat_orchestrator → kimi-k3).
+      await platform.startCodingSession({ userId: OWNER, projectId: 'proj-1', title: 'Fix bug' });
+      expect(mockResolveRegistryModel).toHaveBeenCalledWith('gone:model-x', OWNER);
+      expect(mockPrisma.chatCodingState.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ model: 'kimi-k3' }) }),
+      );
     });
-    mockPrisma.chatCodingState.create.mockResolvedValue({
-      id: 'sess-1', projectId: 'proj-1', userId: OWNER, title: 'Fix bug', branch: 'pending',
-      baseBranch: 'main', worktreePath: null, permissionMode: 'ask', model: 'glm-5.2',
-      status: 'provisioning', errorMessage: null, createdAt: new Date(), updatedAt: new Date(),
-    });
-    // mockResolveRegistryModel keeps its beforeEach default: null (no match).
-    await platform.startCodingSession({ userId: OWNER, projectId: 'proj-1', title: 'Fix bug' });
-    expect(mockResolveRegistryModel).toHaveBeenCalledWith('gone:model-x', OWNER);
-    expect(mockPrisma.chatCodingState.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ model: 'glm-5.3' }) }),
-    );
-  });
 
-  it('seats govern sessions (2026-09-28): an UNMARKED stored pref is not a pick — the coding_default seat stamps the new session and the audit row records the source', async () => {
-    mockPrisma.crossModelProject.findFirst.mockResolvedValue(CODING_PROJECT);
-    mockPrisma.userPreferences.findUnique.mockResolvedValue({ codingModel: 'mybox:llama-3-70b' }); // no marker
-    mockPrisma.crossModelChat.create.mockResolvedValue({
-      id: 'sess-1', userId: OWNER, projectId: 'proj-1', title: 'Fix bug', mode: 'code',
-      createdAt: new Date(), updatedAt: new Date(),
+    it('seats govern sessions (2026-09-28): an UNMARKED stored pref is not a pick — the coding_default seat stamps the new session and the audit row records the source', async () => {
+      mockPrisma.crossModelProject.findFirst.mockResolvedValue(CODING_PROJECT);
+      mockPrisma.userPreferences.findUnique.mockResolvedValue({ codingModel: 'mybox:llama-3-70b' }); // no marker
+      mockPrisma.crossModelChat.create.mockResolvedValue({
+        id: 'sess-1', userId: OWNER, projectId: 'proj-1', title: 'Fix bug', mode: 'code',
+        createdAt: new Date(), updatedAt: new Date(),
+      });
+      mockPrisma.chatCodingState.create.mockResolvedValue({
+        id: 'sess-1', projectId: 'proj-1', userId: OWNER, title: 'Fix bug', branch: 'pending',
+        baseBranch: 'main', worktreePath: null, permissionMode: 'ask', model: 'kimi-k3',
+        status: 'provisioning', errorMessage: null, createdAt: new Date(), updatedAt: new Date(),
+      });
+      mockResolveRegistryModel.mockResolvedValue({ url: 'http://10.0.0.4:11434/v1/chat/completions', apiKey: 'sk-edge', model: 'llama-3-70b', label: 'mybox', supportsVision: false, coding: true });
+      await platform.startCodingSession({ userId: OWNER, projectId: 'proj-1', title: 'Fix bug' });
+      expect(mockResolveRegistryModel).not.toHaveBeenCalledWith('mybox:llama-3-70b', OWNER);
+      expect(mockPrisma.chatCodingState.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ model: 'kimi-k3' }) }),
+      );
+      expect(mockPrisma.activity.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'code.session_start', metadata: expect.objectContaining({ model: 'kimi-k3', modelSource: null, modelGovernor: 'seat' }) }) }));
     });
-    mockPrisma.chatCodingState.create.mockResolvedValue({
-      id: 'sess-1', projectId: 'proj-1', userId: OWNER, title: 'Fix bug', branch: 'pending',
-      baseBranch: 'main', worktreePath: null, permissionMode: 'ask', model: 'glm-5.3',
-      status: 'provisioning', errorMessage: null, createdAt: new Date(), updatedAt: new Date(),
-    });
-    mockResolveRegistryModel.mockResolvedValue({ url: 'http://10.0.0.4:11434/v1/chat/completions', apiKey: 'sk-edge', model: 'llama-3-70b', label: 'mybox', supportsVision: false, coding: true });
-    await platform.startCodingSession({ userId: OWNER, projectId: 'proj-1', title: 'Fix bug' });
-    expect(mockResolveRegistryModel).not.toHaveBeenCalledWith('mybox:llama-3-70b', OWNER);
-    expect(mockPrisma.chatCodingState.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ model: 'glm-5.3' }) }),
-    );
-    expect(mockPrisma.activity.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: 'code.session_start', metadata: expect.objectContaining({ model: 'glm-5.3', modelSource: null, modelGovernor: 'seat' }) }) }));
-  });
 
-  it('Digby Edge: a registry model WITHOUT the coding flag is never stamped (falls back to glm-5.3)', async () => {
-    mockPrisma.crossModelProject.findFirst.mockResolvedValue(CODING_PROJECT);
-    mockPrisma.userPreferences.findUnique.mockResolvedValue({ codingModel: 'mybox:chat-only' });
-    mockPrisma.crossModelChat.create.mockResolvedValue({
-      id: 'sess-1', userId: OWNER, projectId: 'proj-1', title: 'Fix bug', mode: 'code',
-      createdAt: new Date(), updatedAt: new Date(),
+    it('Digby Edge: a registry model WITHOUT the coding flag is never stamped (falls back to primary Digby seat)', async () => {
+      mockPrisma.crossModelProject.findFirst.mockResolvedValue(CODING_PROJECT);
+      mockPrisma.userPreferences.findUnique.mockResolvedValue({ codingModel: 'mybox:chat-only' });
+      mockPrisma.crossModelChat.create.mockResolvedValue({
+        id: 'sess-1', userId: OWNER, projectId: 'proj-1', title: 'Fix bug', mode: 'code',
+        createdAt: new Date(), updatedAt: new Date(),
+      });
+      mockPrisma.chatCodingState.create.mockResolvedValue({
+        id: 'sess-1', projectId: 'proj-1', userId: OWNER, title: 'Fix bug', branch: 'pending',
+        baseBranch: 'main', worktreePath: null, permissionMode: 'ask', model: 'glm-5.2',
+        status: 'provisioning', errorMessage: null, createdAt: new Date(), updatedAt: new Date(),
+      });
+      mockResolveRegistryModel.mockResolvedValue({
+        url: 'http://10.0.0.4:11434/v1/chat/completions', apiKey: undefined,
+        model: 'chat-only', label: 'mybox', supportsVision: false, coding: false,
+      });
+      await platform.startCodingSession({ userId: OWNER, projectId: 'proj-1', title: 'Fix bug' });
+      expect(mockPrisma.chatCodingState.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ model: 'kimi-k3' }) }),
+      );
     });
-    mockPrisma.chatCodingState.create.mockResolvedValue({
-      id: 'sess-1', projectId: 'proj-1', userId: OWNER, title: 'Fix bug', branch: 'pending',
-      baseBranch: 'main', worktreePath: null, permissionMode: 'ask', model: 'glm-5.2',
-      status: 'provisioning', errorMessage: null, createdAt: new Date(), updatedAt: new Date(),
-    });
-    mockResolveRegistryModel.mockResolvedValue({
-      url: 'http://10.0.0.4:11434/v1/chat/completions', apiKey: undefined,
-      model: 'chat-only', label: 'mybox', supportsVision: false, coding: false,
-    });
-    await platform.startCodingSession({ userId: OWNER, projectId: 'proj-1', title: 'Fix bug' });
-    expect(mockPrisma.chatCodingState.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ model: 'glm-5.3' }) }),
-    );
   });
 
   it("a stranger's project is 404 (owner-only coding project)", async () => {

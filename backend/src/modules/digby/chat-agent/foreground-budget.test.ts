@@ -17,9 +17,9 @@ import {
   CHAT_BUDGET_ANSWER_CUT_LINE, CHAT_BUDGET_QUICK_TAKE_CUT_LINE,
   CHAT_BUDGET_ANSWER_CUT_HELD_LINE, CHAT_BUDGET_QUICK_TAKE_CUT_HELD_LINE, CHAT_BUDGET_ANSWER_CUT_STOPPED_LINE, WHOLE_HANDOFF_STOPPED_LINE,
   CHAT_FOREGROUND_ANSWER_BEAT_GRACE_MS_DEFAULT, CHAT_FOREGROUND_ANSWER_BEAT_GRACE_MS_MAX,
-  CHAT_FOREGROUND_MODEL_BEAT_DISABLED_ENV, chatForegroundModelBeatDisabled, chatBudgetModelBeatLimit,
-  CHAT_FOREGROUND_FIRST_BYTE_FLOOR_MS, CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED_ENV,
-  chatFirstByteClampDisabled, chatBudgetFirstByteDeadline, chatBudgetFirstByteClampMs,
+  chatBudgetModelBeatLimit,
+  CHAT_FOREGROUND_FIRST_BYTE_FLOOR_MS,
+  chatBudgetFirstByteDeadline, chatBudgetFirstByteClampMs,
 } from './foreground-budget';
 import { createAnswerFirstObserver, parseFollowThrough, answerFirstSplitNotice } from './owner-answer-first';
 import {
@@ -357,23 +357,6 @@ describe('FB-1 lever 3 — the mid-loop model beat bound and its kill switch', (
       .toBe(chatBudgetToolWaitLimit({ turnStartedAt: 1_000_000, lookupMs: 30_000 })('web_pipe').cutAt);
   });
 
-  it('CHAT_FOREGROUND_MODEL_BEAT_DISABLED reads 1 / true / on (any case) and nothing else; unset / blank / 0 / false / off leave the bound armed', () => {
-    for (const v of ['1', 'true', 'TRUE', ' on ']) {
-      expect(chatForegroundModelBeatDisabled({ CHAT_FOREGROUND_MODEL_BEAT_DISABLED: v })).toBe(true);
-    }
-    for (const v of [undefined, '', '0', 'false', 'off', 'yes']) {
-      expect(chatForegroundModelBeatDisabled({ CHAT_FOREGROUND_MODEL_BEAT_DISABLED: v })).toBe(false);
-    }
-    expect(chatForegroundModelBeatDisabled({})).toBe(false);
-    expect(CHAT_FOREGROUND_MODEL_BEAT_DISABLED_ENV).toBe('CHAT_FOREGROUND_MODEL_BEAT_DISABLED');
-  });
-
-  it('a switch read that throws reads as DISABLED — fail-open: the bound is simply never handed to the loop (never a new failure mode)', () => {
-    const throwing: Record<string, string> = {};
-    Object.defineProperty(throwing, 'CHAT_FOREGROUND_MODEL_BEAT_DISABLED', { get() { throw new Error('boom'); } });
-    expect(chatForegroundModelBeatDisabled(throwing)).toBe(true);
-  });
-
   it('the metric meta stamps modelBeatCut next to answerBeatCut — and neither when unset', () => {
     const base = { chatId: 'c1', deadlineMs: 45_000, observer: null, ttftMs: null, settleMs: 12_000, followThrough: null, verdict: 'none', handoff: null, armed: false, researchTurn: false, limited: true, mode: 'thinking' };
     const both = foregroundBudgetMetricMeta({ ...base, modelBeatCut: true, answerBeatCut: true });
@@ -587,20 +570,6 @@ describe('the metric row', () => {
     expect(meta).toMatchObject({ lane: 'quick', planLane: 'quick', preModelMs: 5_912, modelMs: 1_800 });
   });
 
-  it('77ab2033 — FOREGROUND_BUDGET_RAN_LANE_DISABLED=1 restores the pre-fix row byte-for-byte', () => {
-    const input: Parameters<typeof foregroundBudgetMetricMeta>[0] = {
-      chatId: 'c1', deadlineMs: 45_000, observer: null, ttftMs: 7_358, settleMs: 53_974, followThrough: null,
-      verdict: 'done', handoff: null, armed: false, researchTurn: false, limited: true, mode: 'single_thinking',
-      lane: 'quick', planLane: 'quick', ranLane: 'standard', preModelMs: 2_905, modelMs: 4_453, leadModel: 'lead-1',
-    };
-    const disabled = foregroundBudgetMetricMeta(input, { FOREGROUND_BUDGET_RAN_LANE_DISABLED: '1' });
-    const preFix = foregroundBudgetMetricMeta({ ...input, planLane: undefined, ranLane: undefined, preModelMs: undefined, modelMs: undefined }, {});
-    expect(disabled).toEqual(preFix);
-    expect(disabled).toMatchObject({ lane: 'quick' });
-    expect(disabled).not.toHaveProperty('planLane');
-    expect(disabled).not.toHaveProperty('preModelMs');
-    expect(disabled).not.toHaveProperty('modelMs');
-  });
 });
 
 // 2026-11-24 — a background pass that runs out of steps: production twice, a card "Finished" over missing lookups.
@@ -741,7 +710,7 @@ describe('FB-1 — chatBudgetVerdict with the answer beat cut', () => {
 // at the clamp, a started stream never touched) is pinned in foreground-budget.8e81002f.replay.test.ts.
 
 describe('8e81002f — the first-byte clamp of a limited turn (pure)', () => {
-  const ENV = { [CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED_ENV]: undefined } as Record<string, string | undefined>;
+  const ENV: Record<string, string | undefined> = {};
   const deadline = chatBudgetFirstByteDeadline({ turnStartedAt: 1_000, limitMs: 120_000 });
 
   it('the deadline is post-context turn start + the FULL limit (the reserve is the wrap-up beat\'s room, not the clamp\'s)', () => {
@@ -772,21 +741,6 @@ describe('8e81002f — the first-byte clamp of a limited turn (pure)', () => {
   it('the frontier 180 s default is tightened only when the budget is actually tighter than it', () => {
     expect(chatBudgetFirstByteClampMs({ deadlineAt: 121_000, now: 11_000, defaultMs: 180_000, env: ENV })).toBe(110_000);
     expect(chatBudgetFirstByteClampMs({ deadlineAt: 121_000, now: 95_000, defaultMs: 180_000, env: ENV })).toBe(26_000);
-  });
-
-  it('kill switch: CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED=1|true|on ⇒ undefined (the provider defaults again); fail-open: a throwing env read reads as disabled', () => {
-    expect(chatFirstByteClampDisabled({ [CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED_ENV]: '1' })).toBe(true);
-    expect(chatFirstByteClampDisabled({ [CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED_ENV]: 'true' })).toBe(true);
-    expect(chatFirstByteClampDisabled({ [CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED_ENV]: 'on' })).toBe(true);
-    expect(chatFirstByteClampDisabled(ENV)).toBe(false);
-    expect(chatBudgetFirstByteClampMs({ deadlineAt: 121_000, now: 101_000, defaultMs: 90_000, env: { [CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED_ENV]: '1' } })).toBeUndefined();
-    // fail-open, exercised (8e81002f review NIT-2: the throw path was asserted by
-    // title only before): an env whose read THROWS reads as disabled — the clamp
-    // is simply absent (pre-lever behaviour), never a new failure mode.
-    const throwing: Record<string, string> = {};
-    Object.defineProperty(throwing, CHAT_FOREGROUND_FIRST_BYTE_CLAMP_DISABLED_ENV, { get() { throw new Error('boom'); } });
-    expect(chatFirstByteClampDisabled(throwing)).toBe(true);
-    expect(chatBudgetFirstByteClampMs({ deadlineAt: 121_000, now: 101_000, defaultMs: 90_000, env: throwing })).toBeUndefined();
   });
 
   it('the operator-level first-byte kill governs: CUSTOM_ENDPOINT_FIRST_BYTE_DISABLED=1 ⇒ no clamp either (the budget never reintroduces EFIRSTBYTE behind the operator\'s back)', () => {

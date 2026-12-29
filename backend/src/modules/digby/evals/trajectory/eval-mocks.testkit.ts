@@ -259,11 +259,6 @@ jest.mock('../../coding/approval-registry', () => {
 // Decision-gate asks inside a trial answer "no decision" (the documented
 // fail-open — every caller then runs its pre-gate path): no Jev / logprob
 // calls, no hidden spend, deterministic replays.
-jest.mock('../../platform/decision-gate', () => {
-  const actual = jest.requireActual('../../platform/decision-gate');
-  const rt = require('./eval-runtime');
-  return { ...actual, decide: async (...a: any[]) => (rt.currentTrial() ? null : actual.decide(...a)) };
-});
 
 // OFFLINE MEANS OFFLINE: inside a REPLAY trial every axios / fetch call is
 // refused (recorded as eval_network_blocked) — a replay can never reach a

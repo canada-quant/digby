@@ -126,8 +126,6 @@ const DOC_SIGN_IN_MSG = 'Document tools need a signed-in account. Ask the user t
 // and its outputs are GeneratedFile rows.
 const DOC_TOOL_NAMES = new Set(['create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video', 'run_python', 'capture_page_pdf']);
 
-const capturePagePdfDisabled = () => /^(1|true|yes)$/i.test(process.env.CAPTURE_PAGE_PDF_DISABLED || '');
-
 function capturePdfFilename(raw: unknown, url: string): string {
   const clean = (s: string): string => s
     .replace(/[\x00-\x1f\x7f]/g, '')
@@ -2760,9 +2758,6 @@ export class ToolCache {
 
         case 'capture_page_pdf': {
           if (!this.userId) return DOC_SIGN_IN_MSG;
-          if (capturePagePdfDisabled()) {
-            return 'capture_page_pdf is disabled on this box (CAPTURE_PAGE_PDF_DISABLED) — the tool is turned off; capture the page with browser_task or ask the user to print it to PDF manually.';
-          }
           const rawUrl = args.url !== undefined && args.url !== null ? String(args.url).trim() : '';
           const rawHtml = args.html !== undefined && args.html !== null ? String(args.html) : '';
           if (args.html !== undefined && args.html !== null && typeof args.html !== 'string') {

@@ -25,7 +25,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
 jest.mock('../platform/supervisor.service', () => ({ __esModule: true, classifySupervisorNote: () => 'supervisor_note' }));
 import * as fs from 'fs';
 import * as path from 'path';
-import { PROGRESS_LINES, escalationPlan } from './compute-policy-wiring';
+import { PROGRESS_LINES, escalationPlan } from './depth-wiring';
 import { isExportTree, readDroppedFile } from '../../../utils/export-mode';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../..');
@@ -72,7 +72,7 @@ describe('research rung — the wording matches the inline run (docs-drift-1)', 
     expect(controller).toContain('mode = escalationPlan(rung, 0).preset;');
     expect(controller).toContain('escalation = { ofMessageId: row.id, rung };');
     const service = read(path.resolve(__dirname, 'chat-agent.service.ts'));
-    expect(service).toContain('plan = escalationPlan(args.escalation.rung, STAKES_WAIT_MS);');
+    expect(service).toContain('escalationPlan(args.escalation.rung, STAKES_WAIT_MS)');
   });
 
   it('engineer comments describe the inline run, not a detached one', () => {
@@ -99,10 +99,8 @@ describe('research rung — the wording matches the inline run (docs-drift-1)', 
       'backend/src/modules/digby/chat-agent/chat-agent.service.ts',
       // SEC-10 (2026-11-20): councilProfile's doc comment (the rung deadline honours the bound) moved here with it.
       'backend/src/modules/digby/chat-agent/chat-doctrine.ts',
-      'backend/src/modules/digby/chat-agent/compute-policy-wiring.ts',
+      'backend/src/modules/digby/chat-agent/depth-wiring.ts',
       'backend/src/modules/digby/chat-agent/late-crosscheck.ts',
-      'backend/src/modules/digby/platform/compute-policy-gate.ts',
-      'backend/src/modules/digby/platform/decision-outcome-labels.ts', // the facts row's backgroundDeadlineHit doc names the bound (telemetry, not an enforcer)
       'backend/src/modules/digby/platform/depth-budget.ts',
       // loop-metric-kinds.ts (not the service): the registry moved to the
       // import-free leaf (6665fff6 A8) and its doc comment still names the bound.

@@ -29,9 +29,7 @@ jest.mock('./council-dispatch', () => ({ runBoundedColleague: jest.fn() }));
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { armLateCouncilAddendum, COUNCIL_ADDENDUM_KIND, COUNCIL_ADDENDUM_GRACE_MS_ENV } from './council-late-addendum';
-import { isHarnessRow } from './compute-policy-label-hooks';
-import { nextRungForMessage } from './compute-policy-wiring';
-import { machineLabelEligible, windowCloserEligible } from '../platform/compute-policy-window-closer';
+import { nextRungForMessage } from './depth-wiring';
 
 const NOW = new Date('2026-09-30T20:00:00Z');
 
@@ -203,27 +201,9 @@ describe('c7d5f885 — non-flush guards (a holder must never invent a row)', () 
   });
 });
 
-describe('c7d5f885 — exemption seams (the addendum row must not perturb the policy passes)', () => {
-  // Mirrors compute-policy-window-closer.test.ts's row() shape so the
-  // controls prove the fixtures are otherwise ELIGIBLE.
-  const answers = { simple_lookup: 0.92, ordinary: 0.05, contestable: 0.02, unclear: 0.01 };
-  const decision = { id: 'd1', answers, mode: 'shadow' };
-  const base = { mode: 'thinking', origin: 'user', depth: { plan: { preset: 'thinking', spawnChecker: true, checkerWaitMs: 0, council: 'none', source: 'gate_shadow' }, decision, facts: { leadToolCalls: 4, webToolCalls: 2, finalChars: 3000, checkerSpawned: true, checkerMerged: false } } };
-
-  it('label hooks: a council_addendum row is a HARNESS row the re-ask window steps over', () => {
-    expect(isHarnessRow({ role: 'assistant', metadata: { kind: COUNCIL_ADDENDUM_KIND } } as any)).toBe(true);
-    expect(isHarnessRow({ role: 'assistant', metadata: { kind: 'some_other_kind' } } as any)).toBe(false);
-  });
-
+describe('c7d5f885 — exemption seams (the addendum row is never escalatable)', () => {
   it('dig-deeper wiring: a council_addendum row is never escalatable (the rung belongs to the ANSWER row)', () => {
     expect(nextRungForMessage({ kind: COUNCIL_ADDENDUM_KIND, mode: 'thinking' })).toBeNull();
-  });
-
-  it('window closer: a council_addendum row is exempt from BOTH passes (controls prove the fixtures are otherwise eligible)', () => {
-    expect(windowCloserEligible({ ...base }, {})).toBe(true); // control
-    expect(windowCloserEligible({ ...base, kind: COUNCIL_ADDENDUM_KIND }, {})).toBe(false);
-    expect(machineLabelEligible({ ...base }, { isSupervisor: true })).toBe(true); // control
-    expect(machineLabelEligible({ ...base, kind: COUNCIL_ADDENDUM_KIND }, { isSupervisor: true })).toBe(false);
   });
 });
 

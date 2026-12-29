@@ -60,15 +60,18 @@ import { filterFactsByRelevance, filterPreferenceClausesByRelevance, isMemoryRec
 import { detectTopicShift } from '../chat-agent/adaptive-context';
 
 // Semantic memory layer (2026-07-10) + 2026 regex-free neural turn-context gate:
-// single-prefill Decision Gate + batched cross-encoder verification (keyword fallback only when offline/keyless).
-import { buildUserFactsEmbedQueryText, selectRelevantFacts, syncUserFactRows, FactSelection } from '../memory/user-facts.service';
-import { embedQueryCoalesced, embeddingsBackendConfigured } from '../rag.service';
+// Batched cross-encoder verification (keyword fallback only when offline/keyless).
 import {
   buildPriorExchangeSnippet,
-  classifyTurnMemorySignals,
+  buildUserFactsEmbedQueryText,
+  classifyTopicShiftViaRerank,
+  selectRelevantFacts,
   splitPreferenceClauses,
+  syncUserFactRows,
+  FactSelection,
   type NeuralContextGateCandidate,
-} from '../memory/neural-memory-gate';
+} from '../memory/user-facts.service';
+import { embedQueryCoalesced, embeddingsBackendConfigured } from '../rag.service';
 import { buildEpisodicBlock } from '../memory/episodic.service';
 // Fact versions (2026-10-20): value history + "(since …)" dates for the flat-facts extractor.
 import { recordFactVersions, getFactMeta, factVersionsEnabled, factSinceSuffix, FACT_RECENCY_RULE, type FactMetaMap } from '../memory/fact-versions';
@@ -77,17 +80,6 @@ import { recordFactVersions, getFactMeta, factVersionsEnabled, factSinceSuffix, 
 // rewrites threadSummary from text alone (no receipts) — the guard strips
 // provably fabricated specifics before persist; the rules harden the prompt.
 import { guardThreadSummaryGrounding, THREAD_SUMMARY_GROUNDING_RULES } from './thread-grounding';
-
-// Decision gate (2026-09-24, purpose 'memory_extract'): typed "is there
-// anything durable to extract?" judgments ahead of the background extraction
-// LLM calls — shadow records agreement, act drops confidently-empty extractors.
-// RETIRED (ticket 28742847, 2026-12-02): the judgment is anti-predictive against
-// its own label (the label — extractor changed the stored doc — depends on the
-// stored doc the gate state never reads), so the purpose is off by default and
-// act-capped (decision-gate-modes PURPOSE_RETIRED); the consult below no-ops at
-// mode 'off' and every extractor runs on the debounce cadence.
-import { decide, decisionMode, decisionThreshold, recordDecisionOutcome } from '../platform/decision-gate';
-import type { DecideResult, DecisionMode, DecisionQuestion } from '../platform/decision-gate';
 
 // ── LLM helper (utility model — background extraction only) ──
 
@@ -1839,8 +1831,8 @@ async function buildContextBlocksNode(state: GetContextState) {
     : null;
   if (speculativeEmbedPromise) speculativeEmbedPromise.catch(() => undefined);
 
-  const classifyPromise = state.userId && !state.deepHistory
-    ? classifyTurnMemorySignals({ currentMessage: state.userMessage, priorExchange }).catch(() => null)
+  const classifyPromise = state.userId && !state.deepHistory && priorExchange
+    ? classifyTopicShiftViaRerank({ currentMessage: state.userMessage, priorExchange }).catch(() => null)
     : Promise.resolve(null);
   const neuralRes = interactive
     ? await raceWithBoundedCeiling(classifyPromise, remainingInteractiveMs(), null)
@@ -2720,156 +2712,6 @@ ${THREAD_SUMMARY_GROUNDING_RULES}`}`;
   }
 }
 
-// ── Memory-extract decision gate (2026-09-24, purpose 'memory_extract') ──────
-
-export type MemoryExtractor = 'thread' | 'user' | 'project';
-const MEMORY_EXTRACTORS: readonly MemoryExtractor[] = ['user', 'project', 'thread'];
-/** Question key per extractor (the vocabulary the telemetry rows carry). */
-export const MEMORY_EXTRACT_QUESTION: Record<MemoryExtractor, string> = {
-  user: 'user_fact',
-  project: 'project_decision',
-  thread: 'thread_change',
-};
-const MEMORY_EXTRACT_INSTRUCTIONS: Record<MemoryExtractor, string> = {
-  user: 'The exchange reveals a NEW durable fact about the user (preference, role, relationship, constraint, biographical detail) worth remembering across conversations.',
-  project: 'The exchange records a decision, requirement, or state change about the project that future work should know.',
-  thread: 'The exchange materially changes what this conversation is about or commits to (new topic, task, or agreement) versus the previous turns.',
-};
-export const MEMORY_EXTRACT_GATE_DEFAULT_THRESHOLD = 0.8;
-export const MEMORY_EXTRACT_GATE_TIMEOUT_MS = 3000;
-
-export interface MemoryExtractGateInput {
-  userMessage: string;
-  synthesis: string;
-  /** The extractors that WOULD run under today's debounce (project implies a projectId). */
-  wanted: Record<MemoryExtractor, boolean>;
-  /** Stamped on the telemetry rows (the chat id). */
-  sessionId?: string;
-}
-
-export interface MemoryExtractGateResult {
-  gate: DecideResult | null;
-  mode: DecisionMode;
-  /** Extractors the gate says to drop — act mode only; always all-false in shadow/off. */
-  skip: Record<MemoryExtractor, boolean>;
-  /**
-   * Act-mode in-band extractors held back from skipping by the 1-in-10 control sample
-   * (present only when at least one in-band extractor is sampled). Those extractors run
-   * normally and stamp `control: true` so `memory_extract` keeps real labelled act-band
-   * outcomes above the 5 % label floor (decision-gate-label-floor.ts).
-   */
-  control?: Record<MemoryExtractor, boolean>;
-}
-
-const noSkips = (): Record<MemoryExtractor, boolean> => ({ thread: false, user: false, project: false });
-
-/**
- * Deterministic 1-in-10 act-mode control sample keyed on the decision id's
- * trailing hex byte (matches coding/self-audit-receipt-rule.ts
- * selfAuditControlSample: 26/256 ≈ 10.2 % of UUID-prefix decision ids).
- * Keeps `memory_extract` act-band label coverage above the 5 % label floor so
- * durable auto-demote grades real precision instead of demoting on
- * `label_floor`. Pure.
- */
-export function memoryExtractControlSample(decisionId: string | null | undefined): boolean {
-  const tail = String(decisionId ?? '').replace(/[^0-9a-f]/gi, '').slice(-2);
-  const n = parseInt(tail, 16);
-  return Number.isFinite(n) && n % 10 === 0;
-}
-
-/**
- * ONE decide() over the wanted extractors' questions (state = the latest user
- * message + assistant answer only — never the transcript). shadow → skip
- * nothing; act → skip an extractor whose noul is confidently false
- * (≤ 1 − threshold, default threshold 0.8 → noul ≤ 0.2), EXCEPT a deterministic
- * 1-in-10 control sample (memoryExtractControlSample) which runs normally with
- * `control: true` so act-band precision stays observable above the 5 % label
- * floor. Never throws: any failure means skip nothing (the gate can only remove
- * work, never add risk).
- */
-export async function consultMemoryExtractGate(input: MemoryExtractGateInput): Promise<MemoryExtractGateResult> {
-  const result: MemoryExtractGateResult = { gate: null, mode: 'off', skip: noSkips() };
-  try {
-    const mode = decisionMode('memory_extract');
-    result.mode = mode;
-    if (mode === 'off') return result;
-    const questions: Record<string, DecisionQuestion> = {};
-    for (const ex of MEMORY_EXTRACTORS) {
-      if (input.wanted[ex]) questions[MEMORY_EXTRACT_QUESTION[ex]] = { type: 'noul', instructions: MEMORY_EXTRACT_INSTRUCTIONS[ex] };
-    }
-    if (!Object.keys(questions).length) return result;
-    result.gate = await decide(
-      { user_message: (input.userMessage || '').slice(0, 2000), assistant_answer: (input.synthesis || '').slice(0, 3000) },
-      questions,
-      { purpose: 'memory_extract', timeoutMs: MEMORY_EXTRACT_GATE_TIMEOUT_MS, ...(input.sessionId ? { sessionId: input.sessionId } : {}) },
-    );
-    // E2 (2026-09-25): the RESULT's mode gates acting — decide() returns
-    // 'shadow' for an act purpose answered by an uncalibrated backend.
-    if (!result.gate || result.gate.mode !== 'act') return result;
-    // + 1e-9: 1 − 0.8 is 0.19999999999999996 in floating point — a noul of
-    // exactly 0.2 must still count as "confidently false" at the 0.8 default.
-    const cutoff = 1 - decisionThreshold('memory_extract', MEMORY_EXTRACT_GATE_DEFAULT_THRESHOLD) + 1e-9;
-    const isControl = memoryExtractControlSample(result.gate.id);
-    for (const ex of MEMORY_EXTRACTORS) {
-      if (!input.wanted[ex]) continue;
-      const a = result.gate.answers[MEMORY_EXTRACT_QUESTION[ex]];
-      if (a && a.type === 'noul' && a.noul <= cutoff) {
-        if (isControl) {
-          if (!result.control) result.control = noSkips();
-          result.control[ex] = true;
-        } else {
-          result.skip[ex] = true;
-        }
-      }
-    }
-  } catch (err: any) {
-    logger.debug(`Memory: decision gate failed open (non-fatal): ${err?.message || err}`);
-    result.skip = noSkips();
-    delete result.control;
-  }
-  return result;
-}
-
-/** The outcomes the extractors that RAN reported (E5); undefined = the legacy constant label. */
-export type MemoryExtractRanOutcomes = Partial<Record<MemoryExtractor, MemoryExtractionOutcome | null>>;
-
-/**
- * The `actual` for one extractor that ran (E5 honest labels): 'changed' ⇒ true
- * (it persisted ≥ 1 content change — the question's positive class), 'noop' ⇒
- * false, and an LLM / parse / empty failure ⇒ null (the extractor evidences
- * nothing about the question). Pure.
- */
-export function memoryExtractActual(outcome: MemoryExtractionOutcome | null | undefined): { actual: boolean | null; note: string } {
-  if (outcome === 'changed') return { actual: true, note: 'ran: changed' };
-  if (outcome === 'noop') return { actual: false, note: 'ran: noop' };
-  if (outcome === 'llm_error' || outcome === 'parse_error' || outcome === 'empty') return { actual: null, note: `ran: ${outcome} — outcome unknown` };
-  return { actual: null, note: 'ran: outcome unknown' };
-}
-
-/**
- * One outcome row per asked question: a skipped extractor is `acted:true`
- * (actual null — the pre-gate path did not run); one that ran is `acted:false`
- * with the HARNESS-MEASURED actual from `ran` (E5, 2026-09-25: changed ⇒ true,
- * noop ⇒ false, failure ⇒ null) — or, when `ran` is not given, the legacy
- * constant actual:true + note 'ran'. An act-mode 1-in-10 control sample stamps
- * `extra: { control: true, controlReason: 'sample' }` so in-band outcomes keep
- * real labels above the 5 % floor. Fire-and-forget.
- */
-export function recordMemoryExtractOutcomes(gated: MemoryExtractGateResult, wanted: Record<MemoryExtractor, boolean>, sessionId?: string, ran?: MemoryExtractRanOutcomes): void {
-  if (!gated.gate) return;
-  const honest = !!ran;
-  for (const ex of MEMORY_EXTRACTORS) {
-    if (!wanted[ex]) continue;
-    const question = MEMORY_EXTRACT_QUESTION[ex];
-    const controlExtra = gated.control?.[ex] ? { extra: { control: true, controlReason: 'sample' } } : {};
-    if (gated.skip[ex]) recordDecisionOutcome(gated.gate, 'memory_extract', { question, actual: null, acted: true, sessionId });
-    else if (honest) {
-      const { actual, note } = memoryExtractActual(ran?.[ex]);
-      recordDecisionOutcome(gated.gate, 'memory_extract', { question, actual, acted: false, sessionId, note, ...controlExtra });
-    } else recordDecisionOutcome(gated.gate, 'memory_extract', { question, actual: true, acted: false, sessionId, note: 'ran', ...controlExtra });
-  }
-}
-
 /**
  * THREAD_STATE_DEBOUNCE_FIX (2026-10-22, fs-durable-memory). The debounce
  * below reads the turn number from the STORED thread messageCount (+2), and
@@ -2879,29 +2721,17 @@ export function recordMemoryExtractOutcomes(gated: MemoryExtractGateResult, want
  * nothing → computed 14 again: the thread summary froze for every chat past
  * its 6th substantive turn (only an explicit-rejection message moved it two
  * steps, after which it froze again), and the full user/project extraction —
- * keyed on the same count (14 % 6 ≠ 0) — froze with it. The stale summary was
- * still injected as "6 exchanges so far".
+ * keyed on the same count (14 % 6 ≠ 0) — froze with it.
  *
  * Fix: a turn that reaches the debounce (not a machine run, not a < 30-char
- * non-rejection message) and does not run a saving thread extraction —
- * skipped by the every-other-turn debounce or by the memory_extract decision
- * gate — persists the advanced count (bookkeeping only: ONE atomic, upward-only
+ * non-rejection message) and does not run a saving thread extraction
+ * persists the advanced count (bookkeeping only: ONE atomic, upward-only
  * update of messageCount — advanceThreadCounter — so summary, facts, topics and
  * lastUpdated are never rewritten, not even from this turn's stale snapshot).
- * The designed cadence returns: thread every 2nd substantive turn past turn 5,
- * full extraction every 3rd (≤ turn 10) / 6th turn — each still through the
- * memory_extract decision gate below (messageCount > 6 is always true here, so
- * every restored extractor reaches the consult; the purpose is RETIRED — ticket 28742847, 2026-12-02 — so the consult no-ops at mode 'off' and nothing is dropped). A thread extraction that FAILED saves nothing, exactly as before, so
- * it is retried on the next turn. Short messages never count: a long/short
- * alternation must not pin the long turns to the skip parity.
- * Kill switch THREAD_STATE_DEBOUNCE_FIX_DISABLED=1 restores the frozen counter.
  */
-export function threadStateDebounceFixDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.THREAD_STATE_DEBOUNCE_FIX_DISABLED === '1';
-}
 /** Does this turn owe a bookkeeping save of the advanced thread count? (`ran` = a saving thread extraction runs this turn.) Pure. */
-export function threadCounterBookkeepingDue(input: { ran: boolean; hasState: boolean }, env: NodeJS.ProcessEnv = process.env): boolean {
-  return !input.ran && input.hasState && !threadStateDebounceFixDisabled(env);
+export function threadCounterBookkeepingDue(input: { ran: boolean; hasState: boolean }): boolean {
+  return !input.ran && input.hasState;
 }
 
 // ── Wave 3 (P1-6): Debounced turn accumulator & broad correction detector ────
@@ -3070,52 +2900,25 @@ async function extractAllParallelNode(state: UpdateContextState) {
   // Review 2026-10-23: a chat BORN a coding session never reads its thread
   // summary (only the chat agent's getEnrichedContext does) — its thread LLM
   // call is skipped, its counter still advances below (see skipThreadState).
-  const skipThread = state.skipThreadState === true && !threadStateDebounceFixDisabled();
+  const skipThread = state.skipThreadState === true;
   const runThreadExtraction = !skipThread && (isExplicitRejection || messageCount <= 10 || (turnNumber % 2 === 0));
 
   // Full extraction: user context + project state — debounced — or on rejection
   const runFullExtraction = isExplicitRejection || (messageCount % fullDebounce === 0) || messageCount <= 6;
 
   const tasks: Promise<any>[] = [];
-
-  // Decision gate (2026-09-24, purpose 'memory_extract'): outside the
-  // bootstrap window (messageCount > 6) and never on a rejection, ONE typed
-  // judgment per extractor that WOULD run under the debounce above. shadow =
-  // ask + record, run everything as before; act = drop an extractor whose
-  // question is confidently false. Fails open — consultMemoryExtractGate
-  // never throws and skips nothing on any failure.
-  const wanted: Record<MemoryExtractor, boolean> = {
-    thread: runThreadExtraction,
-    user: runFullExtraction,
-    project: runFullExtraction && !!state.projectId && !state.skipProjectState,
-  };
-  let gated: MemoryExtractGateResult = { gate: null, mode: 'off', skip: noSkips() };
-  if (!isExplicitRejection && messageCount > 6 && (wanted.thread || wanted.user || wanted.project)) {
-    gated = await consultMemoryExtractGate({ userMessage: lastUserMsg, synthesis: state.synthesis || '', wanted, sessionId: state.chatId ?? undefined });
-    const skipped = MEMORY_EXTRACTORS.filter(ex => gated.skip[ex]);
-    if (skipped.length) {
-      logger.debug(`Memory: decision gate skipped ${skipped.join(' + ')} extraction (turn ${turnNumber}: confidently nothing durable to extract)`);
-    }
-    const controlled = gated.control ? MEMORY_EXTRACTORS.filter(ex => gated.control?.[ex]) : [];
-    if (controlled.length) {
-      logger.debug(`Memory: decision gate 1-in-10 control sample kept ${controlled.join(' + ')} extraction running (turn ${turnNumber})`);
-    }
-  }
-  // E5 (2026-09-25): the outcome rows are written AFTER the extractors settle
-  // so each one carries what its extractor measurably did (changed / noop /
-  // failure) instead of the constant 'ran'.
-  const ranBy: Partial<Record<MemoryExtractor, Promise<ExtractorNodeResult>>> = {};
+  const wantProject = runFullExtraction && !!state.projectId && !state.skipProjectState;
 
   if (runThreadExtraction) {
-    if (!gated.skip.thread) { const p = extractThreadStateNode(state); ranBy.thread = p; tasks.push(p); }
+    tasks.push(extractThreadStateNode(state));
   } else {
     logger.debug(`Memory: skipping thread extraction (turn ${turnNumber})`);
   }
   // THREAD_STATE_DEBOUNCE_FIX (2026-10-22): a turn the thread extractor does
-  // not save still advances the stored counter — see threadStateDebounceFixDisabled.
+  // not save still advances the stored counter.
   // Only the counter is written (atomically, upward) — never the snapshot loaded at the start of
   // the turn, which an overlapping extraction may have superseded meanwhile (review 2026-10-22).
-  if (threadCounterBookkeepingDue({ ran: runThreadExtraction && !gated.skip.thread, hasState: !!state.existingThreadState }) && state.chatId) {
+  if (threadCounterBookkeepingDue({ ran: runThreadExtraction, hasState: !!state.existingThreadState }) && state.chatId) {
     tasks.push(advanceThreadCounter(state.chatId, messageCount));
   } else if (skipThread && !state.existingThreadState && state.chatId) {
     // A born-coding session that never had a thread row: a COUNTER-ONLY row
@@ -3131,8 +2934,8 @@ async function extractAllParallelNode(state: UpdateContextState) {
     const fullState: UpdateContextState = skippedDigest
       ? { ...state, userMessage: `${state.userMessage}\n\n[Prior turns since last memory update]\n${skippedDigest}` }
       : state;
-    if (!gated.skip.user) { const p = extractUserContextNode({ ...fullState, explicitRejection: isExplicitRejection }); ranBy.user = p; tasks.push(p); }
-    if (wanted.project && !gated.skip.project) { const p = extractProjectStateNode(fullState); ranBy.project = p; tasks.push(p); }
+    tasks.push(extractUserContextNode({ ...fullState, explicitRejection: isExplicitRejection }));
+    if (wantProject) tasks.push(extractProjectStateNode(fullState));
   } else {
     if (state.chatId) pushPendingDebouncedTurn(state.chatId, lastUserMsg, state.synthesis || '', state.userId);
     logger.debug(
@@ -3178,16 +2981,6 @@ async function extractAllParallelNode(state: UpdateContextState) {
 
   if (tasks.length > 0) {
     await Promise.allSettled(tasks);
-  }
-  if (gated.gate) {
-    const ran: MemoryExtractRanOutcomes = {};
-    for (const ex of MEMORY_EXTRACTORS) {
-      const p = ranBy[ex];
-      if (!p) continue;
-      // Settled above — a rejected node (they never throw, but stay honest) reads as unknown.
-      ran[ex] = await p.then((r) => r?.memoryExtractOutcome ?? null, () => null);
-    }
-    recordMemoryExtractOutcomes(gated, wanted, state.chatId ?? undefined, ran);
   }
   return {};
 }

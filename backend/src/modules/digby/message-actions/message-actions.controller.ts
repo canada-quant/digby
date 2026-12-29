@@ -17,7 +17,7 @@ import { randomUUID } from 'crypto';
 import { NextFunction, Response } from 'express';
 import { AuthRequest } from '../../../middleware/auth';
 import { normalizePatienceMode, AUTO_MODE } from '../types';
-import { normalizeModeSource } from '../platform/auto-router-gate';
+import { normalizeModeSource } from '../platform/auto-router';
 import {
   registrationIdentity,
   reserveRegistrationSlot,

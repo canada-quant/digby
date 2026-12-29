@@ -474,7 +474,7 @@ const CLAIM_TYPE_TOOLS: Record<ClaimsBlockType, ReadonlySet<string>> = {
   // gmail_send_email as EXECUTED-tier there) — here an email_sent entry can
   // never receipt-verify; misses land unverifiable (see verifyClaimsBlock).
   'email_sent': new Set<string>(),
-  'state_update': new Set(['stop_run', 'dismiss_owner_question', 'cancel_confirmation', 'approve_request', 'set_chat_autonomy', 'set_chat_instructions', 'set_decision_gate_mode',
+  'state_update': new Set(['stop_run', 'dismiss_owner_question', 'cancel_confirmation', 'approve_request', 'set_chat_autonomy', 'set_chat_instructions',
     // audit 94f608c1 (2026-10-16): the supervisor-state mutations now mint
     // receipts (run-receipts SUPERVISOR_STATE_RECEIPT_TOOLS) — an archive, an
     // owner-question flag and a state save are receipt-verifiable claims, not

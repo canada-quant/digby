@@ -16,7 +16,7 @@ import {
   harnessActionLineCount, harnessReceiptsMeta, harnessReceiptsView, isHarnessAppendixBlock, renderHarnessActionLine, stripHarnessNoopLines, stripModelActionsBlock,
   stripModelActionsBlockFromParts, splitTrailingHarnessAppendix, stripTrailingHarnessAppendix, stripTrailingNoopCloseLine, stripTrailingNoopCloseLineFromParts, isHarnessTrailerBlock, supervisorHarnessReceiptsDisabled, wakeNoteRetryCloseClause, type HarnessReceiptsView,
 } from './harness-receipts';
-import { isRealActionTool, realActionToolNames } from './decision-outcome-labels';
+import { isRealActionTool, realActionToolNames } from './platform-tool-names';
 import { UNVERIFIED_FOOTNOTE_HEADER } from './unverified-claims';
 
 const SELF = 'c0e22e36-1c74-4295-8049-9b48335c6c37';

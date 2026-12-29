@@ -7,7 +7,7 @@
  * the user waited 25 s for one sentence. The reconcile still lands into the
  * persisted row, so skipping the WAIT does not skip the check.
  */
-import { isTrivialAnswer, TRIVIAL_ANSWER_MAX_CHARS } from './compute-policy-wiring';
+import { isTrivialAnswer, TRIVIAL_ANSWER_MAX_CHARS } from './depth-wiring';
 
 describe('isTrivialAnswer', () => {
   it('treats a one-sentence answer as trivial', () => {
