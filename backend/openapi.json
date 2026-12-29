@@ -116,6 +116,9 @@
       "name": "notes"
     },
     {
+      "name": "notifications"
+    },
+    {
       "name": "observability"
     },
     {
@@ -24278,6 +24281,127 @@
           }
         },
         "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/notifications/ntfy": {
+      "get": {
+        "summary": "Read caller's self-hosted ntfy push notification configuration (token masked)",
+        "tags": [
+          "notifications"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "put": {
+        "summary": "Configure caller's self-hosted ntfy push notification server and topic",
+        "tags": [
+          "notifications"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/notifications/ntfy/test": {
+      "post": {
+        "summary": "Send a test push notification to the caller's configured ntfy topic",
+        "tags": [
+          "notifications"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/notifications/ntfy/admin/settings": {
+      "get": {
+        "summary": "Admin-only read of instance ntfy private-URL SSRF policy",
+        "tags": [
+          "notifications"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
+      },
+      "put": {
+        "summary": "Admin-only toggle for allowing private/LAN ntfy URLs (IMDS always blocked)",
+        "tags": [
+          "notifications"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).\nAdmin-only (role enforced in the controller)."
       }
     },
     "/api/digby/reports": {
