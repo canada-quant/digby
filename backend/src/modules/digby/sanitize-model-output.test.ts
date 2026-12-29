@@ -7,6 +7,7 @@
 import {
   containsToolCallLeak, stripToolCallMarkup, looksLikeAttemptedToolCall,
   stripAsciiXmlToolCalls, hasAsciiXmlToolCall, countAsciiXmlToolCalls, asciiXmlToolCallSignatures,
+  stripDsmlToolCalls,
 } from './sanitize-model-output';
 
 // ── Ticket 7345b333 (2026-11-02) ─────────────────────────────────────────────
@@ -142,8 +143,78 @@ describe('7345b333 — the inline ASCII-XML tool-call form', () => {
 const PROD_DSML_LEAK =
   '<｜DSML｜tool_calls> <｜DSML｜invoke name="search_engine"> <｜DSML｜parameter name="query" string="true">AI news July 10 2026 OpenAI Google Anthropic</｜DSML｜parameter> </｜DSML｜invoke> <｜DSML｜invoke name="search_engine"> <｜DSML｜parameter name="query" string="true">"July 10, 2026" AI news today</｜DSML｜parameter> </｜DSML｜invoke> </｜DSML｜tool_calls>';
 
-describe('containsToolCallLeak', () => {
-  test('detects the prod DSML leak', () => {
+// ── Ticket 0b69589e (2026-11-17) — the DSML call leaked as PLAIN TEXT ───────
+// A coding run emitted its DSML call every turn as ordinary text. The tag-level
+// rules removed only the TAGS, so the ARGUMENT PAYLOAD survived as bare prose:
+//
+//   <｜DSML｜parameter name="path" string="true">backend/src/modules/digby/coding/input-budget.ts<｜DSML｜/parameter>
+//     old strip → 'backend/src/modules/digby/coding/input-budget.ts'
+//
+// 68 chars ≥ REPEAT_LINE_MIN_CHARS, byte-identical on 6+ turns ⇒ the cross-turn
+// repeated-line index keyed it and the run ended on "a repeated narration line"
+// that was really a decoded tool call. The same shape escaped
+// `looksLikeAttemptedToolCall` (its invoke leg wants `invoke name=` with no bar
+// between `<` and the name), so no leak-retry and no leaked-call break fired.
+const DSML_BAR = '\uFF5C';
+const dsmlToken = (inner: string): string => `<${DSML_BAR}DSML${DSML_BAR}${inner}>`;
+const INCIDENT_LINE_0B69589E =
+  `${dsmlToken('parameter name="path" string="true"')}backend/src/modules/digby/coding/input-budget.ts${dsmlToken('/parameter')}`;
+
+describe('0b69589e — the DSML call must be removed WHOLE, not stranded as prose', () => {
+  test('the verbatim incident line strips to nothing (no bare file-path prose)', () => {
+    const out = stripToolCallMarkup(INCIDENT_LINE_0B69589E);
+    expect(out).toBe('');
+    expect(out).not.toContain('backend/src/modules/digby/coding/input-budget.ts');
+    // The unit that matters downstream: the cross-turn line index keys LONG
+    // lines, so the stranded path is exactly what tripped the 6× break.
+    expect(stripToolCallMarkup(INCIDENT_LINE_0B69589E)).not.toMatch(/input-budget\.ts/);
+  });
+
+  test('a complete single-line call strips whole; surrounding prose survives', () => {
+    const call = `${dsmlToken('tool_calls')} ${dsmlToken('invoke name="read_file"')} ${INCIDENT_LINE_0B69589E} ${dsmlToken('/invoke')} ${dsmlToken('/tool_calls')}`;
+    expect(stripDsmlToolCalls(call)).toBe('');
+    const mixed = `I will read the config.\n${call}\nThen run the tests.`;
+    const out = stripToolCallMarkup(mixed);
+    expect(out).toContain('I will read the config.');
+    expect(out).toContain('Then run the tests.');
+    expect(out).not.toContain('input-budget.ts');
+    expect(out).not.toContain(DSML_BAR);
+  });
+
+  test('a SEVERED stream is cut to end-of-text; an unfenced bare token-mention survives', () => {
+    const severed = `I tried:\n${dsmlToken('invoke name="read_file"')}\n  ${INCIDENT_LINE_0B69589E}\n  ${dsmlToken('parameter name="limit"')}`;
+    expect(stripDsmlToolCalls(severed)).toBe('I tried:\n');
+    // A bare token with NO argument is a mention: the TAG goes (as the
+    // pre-existing rule 3 always removed it) but the sentence around it is prose
+    // and must survive — the 2026-09-25 adversarial-review regression.
+    const mention = `The log said ${dsmlToken('invoke')} twice.`;
+    expect(stripDsmlToolCalls(mention)).toBe('The log said  twice.');
+  });
+
+  test('a fenced illustration is never touched (docs answers keep their example)', () => {
+    const doc = `The leak looked like this:\n\`\`\`\n${INCIDENT_LINE_0B69589E}\n\`\`\`\nThat is what reached the UI.`;
+    const out = stripDsmlToolCalls(doc);
+    expect(out).toContain(INCIDENT_LINE_0B69589E);
+    expect(out).toContain('That is what reached the UI.');
+  });
+
+  test('the shape convicts as an ATTEMPTED CALL so the loop retry/break fire', () => {
+    // Before this fix the invoke leg needed `invoke name=` with no bar between
+    // `<` and the name — every DSML shape returned false here.
+    expect(looksLikeAttemptedToolCall(INCIDENT_LINE_0B69589E)).toBe(true);
+    expect(looksLikeAttemptedToolCall(`${dsmlToken('invoke name="read_file"')}`)).toBe(true);
+    // …while honest prose that merely NAMES the markup is never convicted.
+    expect(looksLikeAttemptedToolCall('This tool can read, write, and run code.')).toBe(false);
+    expect(looksLikeAttemptedToolCall(`The log said ${dsmlToken('invoke')} twice.`)).toBe(false);
+  });
+
+  test('idempotent — a second pass changes nothing', () => {
+    const once = stripDsmlToolCalls(`A.\n${INCIDENT_LINE_0B69589E}\nB.`);
+    expect(stripDsmlToolCalls(once)).toBe(once);
+  });
+});
+
+describe('containsToolCallLeak', () => {  test('detects the prod DSML leak', () => {
     expect(containsToolCallLeak(PROD_DSML_LEAK)).toBe(true);
   });
   test('detects native begin/end token form', () => {
@@ -202,5 +273,71 @@ describe('looksLikeAttemptedToolCall (strict — gates the coding leak-retry)', 
     expect(looksLikeAttemptedToolCall('Use the fullwidth bar ｜ as the delimiter between fields.')).toBe(false);
     expect(looksLikeAttemptedToolCall('All three download figures were updated in the README.')).toBe(false);
     expect(looksLikeAttemptedToolCall('')).toBe(false);
+  });
+});
+
+// ── Namespaced XML <atem:function_calls><atem:invoke name="…"> dialect ───────
+// Observed on open-weight 30B reviewer runs: the model emitted XML tool calls
+// wrapped in `<atem:function_calls><atem:invoke name="run_command.run_command">`
+// as plain text. Previously:
+//   - hasAsciiXmlToolCall / countAsciiXmlToolCalls / asciiXmlToolCallSignatures
+//     all missed it (live-stream latch & leaked_call_loop_break never fired);
+//   - stripToolCallMarkup / containsToolCallLeak missed `<atem:function_calls>`.
+const ATEM_INVOKE_LEAK = [
+  '<atem:function_calls>',
+  '<atem:invoke name="run_command.run_command">',
+  '<atem:parameter name="command">git rev-parse HEAD; git log --oneline -5</atem:parameter>',
+  '</atem:invoke>',
+  '</atem:function_calls>',
+].join('\n');
+
+describe('namespaced XML <function_calls><invoke name="…"> tool-call leak', () => {
+  test('detected by live-stream latch, leak check, and retry gate', () => {
+    expect(hasAsciiXmlToolCall(ATEM_INVOKE_LEAK)).toBe(true);
+    expect(containsToolCallLeak(ATEM_INVOKE_LEAK)).toBe(true);
+    expect(looksLikeAttemptedToolCall(ATEM_INVOKE_LEAK)).toBe(true);
+    expect(containsToolCallLeak('<atem:function_calls>\n')).toBe(true);
+  });
+
+  test('strips wrapper, invoke block, and parameter payload whole while keeping prose', () => {
+    expect(stripToolCallMarkup(ATEM_INVOKE_LEAK)).toBe('');
+    expect(stripAsciiXmlToolCalls(ATEM_INVOKE_LEAK)).toBe('');
+    const mixed = `Checking the branch now.\n\n${ATEM_INVOKE_LEAK}\n\nDone inspecting.`;
+    const out = stripToolCallMarkup(mixed);
+    expect(out).toContain('Checking the branch now.');
+    expect(out).toContain('Done inspecting.');
+    expect(out).not.toContain('function_calls');
+    expect(out).not.toContain('atem:');
+    expect(out).not.toContain('git rev-parse');
+  });
+
+  test('cuts a severed unclosed namespaced invoke stream cleanly without stranding payload', () => {
+    const severed = 'Reviewing.\n<atem:function_calls>\n<atem:invoke name="read_file">\n<atem:parameter name="path">backend/src/app.ts';
+    const out = stripToolCallMarkup(severed);
+    expect(out).toBe('Reviewing.');
+    expect(out).not.toContain('backend/src/app.ts');
+    expect(countAsciiXmlToolCalls(severed)).toBe(1);
+  });
+
+  test('counts calls and extracts digit-collapsed signatures for leaked_call_loop_break', () => {
+    expect(countAsciiXmlToolCalls(ATEM_INVOKE_LEAK)).toBe(1);
+    expect(countAsciiXmlToolCalls(`${ATEM_INVOKE_LEAK}\n${ATEM_INVOKE_LEAK}\n${ATEM_INVOKE_LEAK}`)).toBe(3);
+    const sig1 = asciiXmlToolCallSignatures(ATEM_INVOKE_LEAK);
+    const sig2 = asciiXmlToolCallSignatures(ATEM_INVOKE_LEAK.replace('-5', '-12'));
+    expect(sig1).toEqual(['run_command.run_command:command=git rev-parse HEAD; git log --oneline -#']);
+    expect(sig2).toEqual(sig1);
+  });
+
+  test('fenced illustrations and bare prose mentions are never convicted or truncated', () => {
+    const fenced = `Example leak:\n\`\`\`xml\n${ATEM_INVOKE_LEAK}\n\`\`\`\nObserved in logs.`;
+    expect(hasAsciiXmlToolCall(fenced)).toBe(false);
+    expect(countAsciiXmlToolCalls(fenced)).toBe(0);
+    expect(asciiXmlToolCallSignatures(fenced)).toEqual([]);
+    expect(stripAsciiXmlToolCalls(fenced)).toContain(ATEM_INVOKE_LEAK);
+
+    const mention = 'Prose mentioning <invoke> without a name attribute stays intact afterwards.';
+    expect(hasAsciiXmlToolCall(mention)).toBe(false);
+    expect(countAsciiXmlToolCalls(mention)).toBe(0);
+    expect(stripToolCallMarkup(mention)).toContain('without a name attribute stays intact afterwards.');
   });
 });
