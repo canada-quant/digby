@@ -73,6 +73,7 @@ import { isProviderQuotaRejection } from './provider-quota';
 import { workerSeatFailureReason, helperSeatFallbackDisabled, helperSeatAttributionLine, HelperSeatFallback, HELPER_SEAT_ROLE, leadSeatFallbackDisabled, leadSeatConnectionFailure, leadSeatHttpFailure, pickLeadFallback, LEAD_SEAT_ROLE, LEAD_BUILTIN_FALLBACK_ORDER, orderFallbackCandidates } from './helper-seat';
 import type { ModelRoleKey } from '../model-endpoints/model-roles.service';
 import { noteProviderRejection, providerCooldownUntil, PROVIDER_COOLDOWN_WINDOW_MS, PROVIDER_COOLDOWN_MS } from './provider-cooldown';
+import { seatBreakerConsult, noteSeatBreakerFailure, noteSeatBreakerSuccess, isSeatBreakerHardFailure } from './seat-breaker';
 import { providerToolLimitDetail, learnToolLimit, toolLimitKey, trimToolsToLimit, toolTrimSystemNote } from './provider-limits';
 import { registerRunToolSchemas } from './run-tools-registry';
 // Progressive tool disclosure (2026-09-27, owner: "way smarter than just
@@ -4522,6 +4523,12 @@ async function agentLoopBody(
   //  kill switches; the provider breaker is unconditional (its
   //  PROVIDER_COOLDOWN_DISABLED kill switch was deleted with RSW-1 cluster 29). ──
   let cooldownNoticeUntil = 0;
+  // Per-spec seat-breaker quarantine holds observed during this run (so
+  // revert-and-probe honors both cross-process holds and mid-run trips).
+  const breakerHolds = new Map<string, number>();
+  // Count pre-header first-byte timeouts on the lead seat in THIS run so
+  // repeated FBTIMEOUTs latch sticky instead of burning 90 s per step.
+  let runFirstByteTimeouts = 0;
   // The seat this run is on (2026-09-27): names whose ADMIN CUSTOM FALLBACK the
   // lead lanes consult and the role seat_fallback rows are filed under.
   // The seat key a fallback row names: `AgentRunInput.seatRole` is the seat
@@ -4529,7 +4536,32 @@ async function agentLoopBody(
   // always a real model-roles seat key, typed as one on the fallback row.
   const seatRoleRaw = (input.seatRole && input.seatRole.trim()) || LEAD_SEAT_ROLE;
   const seatRoleKey = seatRoleRaw as ModelRoleKey;
-  if (!input.fastSeat && !leadSeatFallbackDisabled()) {
+  if (!input.fastSeat && !leadSeatFallbackDisabled() && leadFallbackState === 'none') {
+    const breaker = await seatBreakerConsult(seatRoleKey, seatModelSpec).catch(() => null);
+    if (breaker) {
+      const fb = await pickLeadFallback(seatModelSpec, provider.model, input.userId, seatRoleRaw, { spec: seatModelSpec, ...(breaker.lastHttpStatus ? { httpStatus: breaker.lastHttpStatus } : {}) }).catch(() => null);
+      if (fb) {
+        breakerHolds.set(seatModelSpec, breaker.until);
+        const failedLabel = provider.label;
+        const failedSpec = seatModelSpec;
+        const untilIso = new Date(breaker.until).toISOString();
+        const untilClock = untilIso.slice(11, 19) + 'Z';
+        const hardClass = breaker.lastHardReason ?? 'provider hard-down';
+        leadSeatFallback = { role: seatRoleKey, from: failedSpec, fromLabel: failedLabel, to: fb.model, reason: `seat breaker: quarantined after ${breaker.consecutiveHard} consecutive hard failures (${hardClass})`, ...(breaker.lastHttpStatus ? { httpStatus: breaker.lastHttpStatus } : {}), status: 'recovered', ...(fb.custom ? { customFallback: true } : {}) };
+        agentWarn(`coding agent [${agentLabel}]: lead seat ${failedLabel} (${failedSpec}) is quarantined by the seat breaker (${breaker.consecutiveHard} consecutive hard failures, ${hardClass}; until ${untilClock}) — starting this run on ${fb.model}`);
+        emit('progress', { message: `Coding seat ${failedLabel} is quarantined after ${breaker.consecutiveHard} consecutive hard provider failures — starting on ${fb.model}; ${failedLabel} is re-probed after ${untilClock}`, stage: 'seat-fallback' });
+        noteSeatFallback({ role: seatRoleKey, from: failedSpec, to: fb.model, reason: `seat breaker: quarantined after ${breaker.consecutiveHard} consecutive hard failures (${hardClass}) until ${untilClock}`, status: 'retrying', caller: 'lead', ...(breaker.lastHttpStatus ? { httpStatus: breaker.lastHttpStatus } : {}), latchedUntil: untilIso, sessionId: input.sessionId, runId: input.runId, stamp: metricStamp });
+        parts.push(stampPart({ type: 'text', text: `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) is quarantined by the seat breaker (${breaker.consecutiveHard} consecutive hard provider failures — ${hardClass}) — this run starts on ${fb.model}${fb.custom ? " (the admin's custom fallback)" : ''}; ${failedLabel} is re-probed after ${untilClock}, and a healthy answer there returns it to rotation.` }));
+        applyRunProviderExtras(fb.provider);
+        primaryContextBudget = contextBudget; primarySeatSpec = seatModelSpec;
+        provider = fb.provider;
+        seatModelSpec = fb.model;
+        contextBudget = budgetForSeat(fb.provider);
+        leadFallbackState = 'active';
+      }
+    }
+  }
+  if (!input.fastSeat && !leadSeatFallbackDisabled() && leadFallbackState === 'none') {
     const cd = providerCooldownUntil(provider.label);
     if (cd) {
       const fb = await pickLeadFallback(seatModelSpec, provider.model, input.userId, seatRoleRaw).catch(() => null);
@@ -5026,15 +5058,19 @@ async function agentLoopBody(
       // diagnosis survives `re` becoming a per-turn fact.
       ctx.runReemitSpent = severedStreamRecovered;
       if (leadFallbackState === 'revert') {
-        // Provider cooldown (autonomy loop #3): while the primary's provider is
-        // cooling down, stay on the fallback seat — no probe round trip per
-        // step. The first step after the cooldown reverts as before.
+        // Provider cooldown / seat breaker: while the primary's provider is
+        // cooling down OR its spec is quarantined after consecutive hard
+        // failures, stay on the fallback seat — no probe round trip per step.
+        // The first step after the hold lapses reverts as before (half-open re-probe).
         const cd = providerCooldownUntil(primaryProvider.label);
-        if (cd && provider !== primaryProvider) {
+        const breakerUntil = breakerHolds.get(primarySeatSpec ?? '') ?? 0;
+        const breakerHeld = breakerUntil > Date.now();
+        if ((cd || breakerHeld) && provider !== primaryProvider) {
           leadFallbackState = 'active';
-          if (cooldownNoticeUntil !== cd) {
-            cooldownNoticeUntil = cd;
-            emit('progress', { message: `Coding seat ${primaryProvider.label} is still rate-limited — staying on ${seatModelSpec} until ${new Date(cd).toISOString().slice(11, 19)}Z`, stage: 'seat-fallback' });
+          const until = Math.max(cd || 0, breakerHeld ? breakerUntil : 0);
+          if (cooldownNoticeUntil !== until) {
+            cooldownNoticeUntil = until;
+            emit('progress', { message: `Coding seat ${primaryProvider.label} is still held off (${breakerHeld && !cd ? 'quarantined by the seat breaker' : 'rate-limited'}) — staying on ${seatModelSpec} until ${new Date(until).toISOString().slice(11, 19)}Z`, stage: 'seat-fallback' });
           }
         } else {
           provider = primaryProvider;
@@ -5929,7 +5965,12 @@ async function agentLoopBody(
       //    Only if recovery keeps failing do we stop — HONESTLY, never as a
       //    fake success.
       if (turn.finishReason !== 'error' && leadFallbackState === 'active') leadFallbackState = 'revert';
-      if (turn.finishReason !== 'error') leadHttpTriedThisTurn.clear();
+      if (turn.finishReason !== 'error') {
+        leadHttpTriedThisTurn.clear();
+        // A healthy turn on the current spec resets its seat-breaker failure
+        // counter and escalation ladder (half-open re-probe succeeded).
+        void noteSeatBreakerSuccess(seatRoleKey, seatModelSpec).catch(() => false);
+      }
       if (turn.finishReason === 'error') {
         // ── LEAD SEAT REJECTED BY THE PROVIDER (owner 2026-09-17 "why isn't
         //    the fallback working so it just auto uses the fallback and then
@@ -5945,6 +5986,24 @@ async function agentLoopBody(
           ? leadSeatHttpFailure(turn)
           : null;
         if (leadHttp) {
+          // Seat breaker: count hard failures (5xx / unclamped FBTIMEOUT) on
+          // the failing spec so K consecutive failures quarantine it across
+          // runs and steps instead of re-probing a dead/stalled primary.
+          if (isSeatBreakerHardFailure(leadHttp)) {
+            const breakerTrip = await noteSeatBreakerFailure(seatRoleKey, seatModelSpec, leadHttp).catch(() => null);
+            if (breakerTrip?.until && breakerTrip.until > Date.now()) {
+              breakerHolds.set(seatModelSpec, breakerTrip.until);
+            }
+            if (breakerTrip?.tripped && breakerTrip.until) {
+              agentWarn(`coding agent: seat breaker quarantined ${seatRoleKey} spec ${seatModelSpec} after ${breakerTrip.consecutiveHard} consecutive hard failures (${leadHttp}) — runs start on the seat's fallback until ${new Date(breakerTrip.until).toISOString()}`);
+              recordLoopMetric({
+                kind: LOOP_METRIC_KINDS.SEAT_QUARANTINE,
+                sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+                value: breakerTrip.consecutiveHard,
+                meta: { role: seatRoleKey, spec: seatModelSpec, reason: leadHttp, consecutive: breakerTrip.consecutiveHard, trips: breakerTrip.trips, until: new Date(breakerTrip.until).toISOString(), durationS: Math.round((breakerTrip.until - Date.now()) / 1000) },
+              });
+            }
+          }
           // audit 2026-10-06 T1-6: a gateway 502/503/504 tries candidates OFF the
           // failing endpoint first (helper-seat.ts orderFallbackCandidates).
           const triedKey = (spec: string, payg: boolean) => (payg ? `${spec}#payg` : spec);
@@ -5960,11 +6019,15 @@ async function agentLoopBody(
           if (fb) {
             // Provider cooldown (autonomy loop #3): count the rejection; a trip
             // keeps later steps AND later runs off this provider without probing.
+            // Slow-timeout rejections (FBTIMEOUT / 524 / 504 / 408) arrive
+            // ~90-180 s apart so they count over the 10 min slow window.
             if (leadHttp !== 'billing') {
-              const trip = noteProviderRejection(provider.label);
+              const slowClass = leadHttp.startsWith('FBTIMEOUT')
+                || turn.errorStatus === 524 || turn.errorStatus === 504 || turn.errorStatus === 408;
+              const trip = noteProviderRejection(provider.label, Date.now(), { slow: slowClass });
               if (trip.tripped && trip.until) {
                 cooldownNoticeUntil = trip.until;
-                agentWarn(`coding agent: provider ${provider.label} tripped the cooldown breaker (${trip.strikes} rejections in ${Math.round(PROVIDER_COOLDOWN_WINDOW_MS / 1000)} s) — lead seats on it start on their fallback until ${new Date(trip.until).toISOString()}`);
+                agentWarn(`coding agent: provider ${provider.label} tripped the cooldown breaker (${trip.strikes} rejections in ${Math.round((trip.windowMs ?? PROVIDER_COOLDOWN_WINDOW_MS) / 1000)} s${slowClass ? ', slow-timeout class' : ''}) — lead seats on it start on their fallback until ${new Date(trip.until).toISOString()}`);
                 recordLoopMetric({
                   kind: LOOP_METRIC_KINDS.PROVIDER_COOLDOWN,
                   sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
@@ -5974,7 +6037,12 @@ async function agentLoopBody(
               }
             }
             leadHttpFallbackThisStep = true;
-            const sticky = leadHttp === 'billing';
+            if (leadHttp === 'FBTIMEOUT (no first byte)') runFirstByteTimeouts += 1;
+            // After >=2 pre-header FBTIMEOUTs in the same run, hold the healthy
+            // fallback sticky for the rest of THIS run rather than paying 90 s
+            // of dead wait on every remaining step; the next run probes fresh.
+            const stallSticky = leadHttp === 'FBTIMEOUT (no first byte)' && runFirstByteTimeouts >= 2;
+            const sticky = leadHttp === 'billing' || stallSticky;
             const failedLabel = provider.label;
             const failedSpec = seatModelSpec;
             // FO firing 38 (2026-09-28): a billing suspension ABSORBED by a healthy
@@ -5985,7 +6053,7 @@ async function agentLoopBody(
             // 429+failover toll. File the SAME deduped owner-action ticket (title
             // dedup collapses repeats across runs/sessions; occurrences = ongoing)
             // on the FIRST sticky fallback of the run.
-            const firstBillingThisRun = sticky && (!leadSeatFallback || leadSeatFallback.reason !== 'billing');
+            const firstBillingThisRun = leadHttp === 'billing' && (!leadSeatFallback || leadSeatFallback.reason !== 'billing');
             if (firstBillingThisRun) {
               void import('../feedback/feedback.service')
                 .then((m) => m.fileFeedbackTicket({
@@ -6007,9 +6075,11 @@ async function agentLoopBody(
             leadSeatFallback = { role: seatRoleKey, from: failedSpec, fromLabel: failedLabel, to: fb.model, reason: leadHttp, httpStatus: turn.errorStatus, status: 'recovered', ...(fb.custom ? { customFallback: true } : {}) };
             agentWarn(`coding agent [${agentLabel}]: lead seat ${failedLabel} (${failedSpec}) rejected the turn (${leadHttp}) — ${sticky ? 'rest of this run' : 'this turn'} on ${fb.model}`);
             emit('progress', {
-              message: sticky
-                ? `Coding seat ${failedLabel} is suspended for billing — the rest of this run uses ${fb.model}`
-                : `Coding seat ${failedLabel} returned ${leadHttp} — this turn runs on ${fb.model}${fb.sameEndpointDeferred?.length ? ' (a gateway-level failure — other models on the same endpoint are tried last)' : ''}; ${failedLabel} is retried next turn`,
+              message: stallSticky
+                ? `Coding seat ${failedLabel} repeatedly timed out/stalled (${leadHttp}) — the rest of this run uses ${fb.model}`
+                : sticky
+                  ? `Coding seat ${failedLabel} is suspended for billing — the rest of this run uses ${fb.model}`
+                  : `Coding seat ${failedLabel} returned ${leadHttp} — this turn runs on ${fb.model}${fb.sameEndpointDeferred?.length ? ' (a gateway-level failure — other models on the same endpoint are tried last)' : ''}; ${failedLabel} is retried next turn`,
               stage: 'seat-fallback',
             });
             noteSeatFallback({
@@ -6023,9 +6093,11 @@ async function agentLoopBody(
             if (firstThisRun) {
               parts.push(stampPart({
                 type: 'text',
-                text: sticky
-                  ? `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) is suspended for billing (${leadHttp}) — the rest of this run uses ${fb.model}${fb.custom ? ' (the admin\'s custom fallback)' : ''}. The owner must recharge that provider account.`
-                  : `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) returned ${leadHttp} — this turn runs on ${fb.model}${fb.custom ? ' (the admin\'s custom fallback)' : ''}; ${failedLabel} is retried on the next turn.`,
+                text: stallSticky
+                  ? `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) repeatedly stalled or timed out (${leadHttp}) — the rest of this run uses ${fb.model}${fb.custom ? " (the admin's custom fallback)" : ''}.`
+                  : sticky
+                    ? `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) is suspended for billing (${leadHttp}) — the rest of this run uses ${fb.model}${fb.custom ? ' (the admin\'s custom fallback)' : ''}. The owner must recharge that provider account.`
+                    : `⚠︎ SEAT FAILOVER: the model ${failedLabel} (${failedSpec}) returned ${leadHttp} — this turn runs on ${fb.model}${fb.custom ? ' (the admin\'s custom fallback)' : ''}; ${failedLabel} is retried on the next turn.`,
               }));
             }
             applyRunProviderExtras(fb.provider);

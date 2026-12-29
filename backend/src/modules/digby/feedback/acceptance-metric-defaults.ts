@@ -895,6 +895,31 @@ const DESIGNED_OBSERVABILITY_SIGNATURES: ReadonlyArray<{
     test: (p) => /usable results for user(?:id)?=/i.test(p),
     why: 'the suggested-questions low-yield warn is emitted once per generation attempt before arming the per-user backoff the controller reads, so it cannot storm; its rate tracks how many users hit a transient draft-yield miss, and the class is already adjudicated designed (30dfad06) — the 2026-11-07 reopen misread a PER-USER promise against a global rate',
   },
+  {
+    // ── TICKET bba09037 (log-signal family: failed-login 401 warn) ───────────
+    // `Invalid credentials` — a failed LOGIN. AuthService.login throws
+    // `new AppError(401, 'Invalid credentials')` for an unknown/inactive user
+    // and for a password mismatch; errorHandler logs it via
+    // `logger.warn('Client error:', logMeta)` (source `error-handler`) because
+    // the stale-session demotion EXPLICITLY excludes a login 401
+    // (`statusCode === 401 && !isLogin`): the warn is the attack-recall
+    // signal, carries `ip` + an email HASH (never the raw address), and feeds
+    // the `auth_login_failed` loop metric the brute-force detector counts.
+    //
+    // WHY NO BAR: any internet-facing login form receives wrong passwords
+    // continuously (bots, stale saved credentials, typos), so an auto-filer
+    // `app_error_log_count <= 2 / 24 h` volume bar is not fix-governed and
+    // reopens indefinitely on ordinary traffic. Real probing waves belong to
+    // the escalation detector, not a volume bar. NOT a filing-stop: the class
+    // keeps filing untagged so unusual spikes stay visible.
+    //
+    // PRECISION: exact normalized phrase only — messages that merely embed it
+    // (e.g. `OAuth: Invalid credentials` or `Invalid refresh token`) never
+    // match. Pinned by log-signal-family.bba09037.pin.test.ts.
+    id: 'login-failed-401-invalid-credentials',
+    test: (p) => /^invalid credentials$/i.test(p.trim()),
+    why: 'the errorHandler warn for a failed LOGIN (AuthService.login AppError 401 Invalid credentials — unknown/inactive user or password mismatch; the stale-session demotion deliberately keeps the login 401 a warn: ip + email hash + auth_login_failed loop metric feed the brute-force detector); the volume tracks wrong-password traffic on a public endpoint, not whether a fix works, so no volume bar can clear — the class keeps filing (untagged)',
+  },
 ];
 
 /** The unsoundness FAMILY a matched signature belongs to — the verifier's note reads from this. */

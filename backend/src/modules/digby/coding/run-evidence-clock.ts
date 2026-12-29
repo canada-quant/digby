@@ -82,7 +82,7 @@ const TZ_OFFSET_HOURS: Record<string, number> = {
 // not a numbered run NAME: "Firing-87 summary (… 2026-09-08T11:41:33Z)" names
 // the CURRENT run and its stamp is an observation claim (a8976e11 draft B's
 // fabricated headline clock rode this exemption, 2026-09-08).
-const INTENT_CUE_SRC = String.raw`(?:next|scheduled|will|would|expires?|expiring|deadline|eta|due|reminder|until|window|resume|fires?|firing(?![\s#_-]*\d)|projected|projections?|projecting|forecasts?(?:ed|ing)?|estimat(?:e|ed|es|ing)|expects?(?:ed|ing)?)(?:_(?!(?:CLOCK|TIME|TS)\b)[A-Z0-9]+)*`;
+const INTENT_CUE_SRC = String.raw`(?:next|scheduled|will|would|expires?|expiring|not[_-]?after|valid[_ -]?(?:until|through|thru)|deadline|eta|due|reminder|until|window|resume|fires?|firing(?![\s#_-]*\d)|projected|projections?|projecting|forecasts?(?:ed|ing)?|estimat(?:e|ed|es|ing)|expects?(?:ed|ing)?)(?:_(?!(?:CLOCK|TIME|TS)\b)[A-Z0-9]+)*`;
 // Glued all-caps labels keep the cue ("NEXT_RUN_AT: 17:29Z" is a receipt
 // field) — except a suffix naming an observation CLOCK/TIME/TS
 // ("WINDOW_CLOCK:11:41:33Z", "FIRING_87_CLOCK:") which is a reading, not a
@@ -115,7 +115,7 @@ function intentScopedStamp(prefix: string): boolean {
   const tail = lastEnd >= 0 ? prefix.slice(lastEnd) : prefix;
   return !COMPLETED_WORK_BEFORE_STAMP_RE.test(tail);
 }
-const INTENT_LABEL_CUE_RE = /^(?:next|deadline|eta|due|reminder|until|window|resume|fires?|firing)(?:_[A-Z0-9]+)*$/i;
+const INTENT_LABEL_CUE_RE = /^(?:next|not[_-]?after|deadline|eta|due|reminder|until|window|resume|fires?|firing)(?:_[A-Z0-9]+)*$/i;
 
 /**
  * Conditional-CLAUSE exemption (ticket c0f5a799): a stamp whose own clause is
@@ -966,9 +966,62 @@ export function findFutureDatedClaims(
     // before the header test, same as the haystack match above.
     const projCore = line.replace(/^(?:> ?|[-*+] |\d{1,9}[.)] )+/, '').replace(/^`+/, '');
     if (PROJECTION_LINE_RE.test(projCore)) continue;
+    // TLS / X.509 certificate-expiry metadata lines carry multiple future validity timestamps
+    // beyond the 48-char per-stamp intent window. Anti-smuggle: completed-work verb still convicts.
+    if (/^(?:(?:TLS|SSL|X\.?509|cert(?:ificate)?)\s+)?not[_-]?after\b/i.test(projCore)
+      && !ESTIMATE_COMPLETED_WORK_RE.test(projCore)) continue;
     // Line-leading "After <EVENT>:" forward plan (iteration 13b, steer
     // 2026-09-25) — whole-line completed-work backstop inside the helper.
     if (afterEventCueLine(projCore)) continue;
+    // Pre-scan non-future UTC/GMT/Z anchors on this line so an adjacent dual-zone
+    // local-time gloss with a 1-hour DST-letter swap (e.g. "08:49Z / 01:49 AM PST"
+    // under permanent UTC-7) is recognized as a zone-abbreviation typo rather than
+    // a fabricated +1h future observation.
+    const groundedUtcAnchors: Array<{ t: number; startIdx: number; endIdx: number }> = [];
+    {
+      let utcMasked = line;
+      ISO_STAMP_RE.lastIndex = 0;
+      let um: RegExpExecArray | null;
+      while ((um = ISO_STAMP_RE.exec(line))) {
+        const ut = parseIsoStamp(um[1], um[2], um[3], um[4], um[5]);
+        utcMasked = utcMasked.slice(0, um.index) + ' '.repeat(um[0].length) + utcMasked.slice(um.index + um[0].length);
+        const z = (um[5] ?? 'Z').replace(/\s+/g, '').toUpperCase();
+        const isUtc = /^(?:Z|UTC|GMT|[+-]00:?00|(?:UTC|GMT)[+-]00:?00)$/.test(z);
+        if (ut !== null && isUtc && ut - now.getTime() <= FUTURE_SKEW_MS) {
+          groundedUtcAnchors.push({ t: ut, startIdx: um.index, endIdx: um.index + um[0].length });
+        }
+      }
+      CLOCK_STAMP_RE.lastIndex = 0;
+      while ((um = CLOCK_STAMP_RE.exec(utcMasked))) {
+        const z = um[5].toUpperCase();
+        if (z !== 'Z' && z !== 'UTC' && z !== 'GMT') continue;
+        const ut = parseClockStamp(um[1], um[2], um[3], um[4], um[5], now);
+        if (ut !== null && ut - now.getTime() <= FUTURE_SKEW_MS) {
+          groundedUtcAnchors.push({ t: ut, startIdx: um.index, endIdx: um.index + um[0].length });
+        }
+      }
+    }
+    const isDstGlossOfGroundedUtc = (
+      t: number, startIdx: number, endIdx: number, zoneRaw: string,
+    ): boolean => {
+      if (!groundedUtcAnchors.length) return false;
+      if (!/^[PMCE][SD]T$/i.test(zoneRaw)) return false;
+      for (const anchor of groundedUtcAnchors) {
+        if (Math.abs(t - (anchor.t + 3_600_000)) > 60_000) continue;
+        let gap: string | null = null;
+        if (startIdx >= anchor.endIdx && startIdx - anchor.endIdx <= 40) {
+          gap = line.slice(anchor.endIdx, startIdx);
+        } else if (anchor.startIdx >= endIdx && anchor.startIdx - endIdx <= 40) {
+          gap = line.slice(endIdx, anchor.startIdx);
+        }
+        if (gap === null) continue;
+        const cleanGap = gap.replace(/\b(?:i\.e|e\.g)\./gi, '');
+        if (/[.!?]\s|;\s/.test(cleanGap)) continue;
+        if (ESTIMATE_COMPLETED_WORK_RE.test(cleanGap)) continue;
+        return true;
+      }
+      return false;
+    };
     // ISO first, then mask those spans so the clock regex can't re-match the
     // time portion of an ISO stamp ("…T18:23:33Z" → "18:23:33Z").
     let masked = line;
@@ -1058,6 +1111,7 @@ export function findFutureDatedClaims(
             if (schedFiringGovernedStamp(line, m.index, parsed.t, schedTimes)) { markExempt(parsed.t, m.index + m[0].length); continue; } // schedule-firing paraphrase ("next tick 11:30Z", ETA cells — iteration 13); gloss twins inherit
       if (scheduleSubjectExempt(m.index, m.index + m[0].length)) { markExempt(parsed.t, m.index + m[0].length); continue; } // stamp subject-labels a scheduled future tick (inverted gate)
       if (stampHasToolProvenance(m[0], evidence, parsed.t)) { markExempt(parsed.t, m.index + m[0].length); continue; } // receipt-sourced stamp (tickets e409e51e/9ed46ffe: verbatim or instant-matched)
+      if (isDstGlossOfGroundedUtc(parsed.t, m.index, m.index + m[0].length, m[8])) continue; // adjacent 1h DST-letter swap of a non-future UTC anchor
       seenInstants.add(parsed.t);
       const aheadMs = parsed.t - now.getTime();
       if (aheadMs > FUTURE_SKEW_MS && (parsed.yearExplicit || aheadMs <= FUTURE_CLOCK_ONLY_MAX_AHEAD_MS)) {
@@ -1087,6 +1141,7 @@ export function findFutureDatedClaims(
             if (schedFiringGovernedStamp(line, m.index, t, schedTimes)) { markExempt(t, m.index + m[0].length); continue; } // schedule-firing paraphrase ("next tick 11:30Z", ETA cells — iteration 13); gloss twins inherit
       if (scheduleSubjectExempt(m.index, m.index + m[0].length)) { markExempt(t, m.index + m[0].length); continue; } // stamp subject-labels a scheduled future tick (inverted gate)
       if (stampHasToolProvenance(m[0], evidence, t)) { markExempt(t, m.index + m[0].length); continue; } // receipt-sourced stamp (tickets e409e51e/9ed46ffe: verbatim or instant-matched)
+      if (isDstGlossOfGroundedUtc(t, m.index, m.index + m[0].length, m[5])) continue; // adjacent 1h DST-letter swap of a non-future UTC anchor
       seenInstants.add(t);
       const aheadMs = t - now.getTime();
       if (aheadMs > FUTURE_SKEW_MS) out.push({ text: line, stamp: m[0].trim(), aheadMs });
@@ -1120,6 +1175,7 @@ export function findFutureDatedClaims(
             if (schedFiringGovernedStamp(line, m.index, parsed.t, schedTimes)) { markExempt(parsed.t, m.index + m[0].length); continue; } // schedule-firing paraphrase ("next tick 11:30Z", ETA cells — iteration 13); gloss twins inherit
       if (scheduleSubjectExempt(m.index, m.index + m[0].length)) { markExempt(parsed.t, m.index + m[0].length); continue; } // stamp subject-labels a scheduled future tick (inverted gate)
       if (stampHasToolProvenance(m[0], evidence, parsed.t)) { markExempt(parsed.t, m.index + m[0].length); continue; } // receipt-sourced stamp (tickets e409e51e/9ed46ffe)
+      if (isDstGlossOfGroundedUtc(parsed.t, m.index, m.index + m[0].length, m[5])) continue; // adjacent 1h DST-letter swap of a non-future UTC anchor
       seenInstants.add(parsed.t);
       const aheadMs = parsed.t - now.getTime();
       if (aheadMs > FUTURE_SKEW_MS && (parsed.yearExplicit || aheadMs <= FUTURE_CLOCK_ONLY_MAX_AHEAD_MS)) {
@@ -1137,6 +1193,7 @@ export function findFutureDatedClaims(
             if (schedFiringGovernedStamp(line, m.index, t, schedTimes)) { markExempt(t, m.index + m[0].length); continue; } // schedule-firing paraphrase ("next tick 11:30Z", ETA cells — iteration 13); gloss twins inherit
       if (scheduleSubjectExempt(m.index, m.index + m[0].length)) { markExempt(t, m.index + m[0].length); continue; } // stamp subject-labels a scheduled future tick (inverted gate)
       if (stampHasToolProvenance(m[0], evidence, t)) { markExempt(t, m.index + m[0].length); continue; } // receipt-sourced stamp (tickets e409e51e/9ed46ffe: verbatim or instant-matched)
+      if (isDstGlossOfGroundedUtc(t, m.index, m.index + m[0].length, m[5])) continue; // adjacent 1h DST-letter swap of a non-future UTC anchor
       seenInstants.add(t);
       const aheadMs = t - now.getTime();
       if (aheadMs > FUTURE_SKEW_MS && aheadMs <= FUTURE_CLOCK_ONLY_MAX_AHEAD_MS) {

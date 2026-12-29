@@ -8,9 +8,10 @@
 
 export const HANDOVER_POLL_DELAYS_MS = [250, 500, 1000, 1500, 2500, 4000] as const;
 
-/** If a CONNECTING EventSource (readyState === 0) has not opened or delivered
- *  a frame for >35s, treat it as a stalled socket and force a fresh attach. */
-export const ZOMBIE_EVENT_SOURCE_STALE_MS = 35_000;
+/** If an EventSource has delivered zero message OR `event: heartbeat` frames
+ *  for >45s (>2 missed 20s server heartbeats, matching `@digby/api`'s 45s
+ *  read-idle watchdog), treat it as a half-open zombie socket. */
+export const ZOMBIE_EVENT_SOURCE_STALE_MS = 45_000;
 
 /** Grace window protecting an OPEN EventSource that actively received an SSE
  *  data message moments ago from a transient cross-box `running === false`
@@ -95,31 +96,40 @@ export interface ZombieEventSourceInput {
   hasEs: boolean;
   readyState?: number;
   lastEventAtMs: number;
+  /** Timestamp of the most recent named `event: heartbeat` SSE frame.
+   *  Browser `EventSource` never fires `onmessage` on `: hb` comments, so
+   *  named `heartbeat` frames prove socket liveness during silent/parked runs
+   *  (e.g. `ask_user`, long tool calls). */
+  lastHeartbeatAtMs?: number;
   nowMs: number;
   cameOnline: boolean;
   staleThresholdMs?: number;
+  /** Set `false` only for legacy comment-only streams that do not emit
+   *  `event: heartbeat` frames. Defaults to `true`. */
+  heartbeatSupported?: boolean;
 }
 
 /**
  * True when the current EventSource is dead or likely a half-open zombie
- * (missing/CLOSED, network handoff via `online`, or stuck in `CONNECTING` past
- * `staleThresholdMs`) and must be torn down and re-attached when the server
- * reports the run is still active.
+ * (missing/CLOSED, network handoff via `online`, or no message AND no named
+ * `event: heartbeat` past `staleThresholdMs`) and must be torn down and
+ * re-attached when the server reports the run is still active.
  *
- * NOTE: Server keepalives are `: hb` / `: heartbeat` SSE comment frames, which
- * browser EventSource NEVER surfaces to `onmessage`. Therefore an `OPEN`
- * (`readyState === 1`) socket MUST NOT be treated as zombie on a short silence
- * alone — quiet healthy runs (parked `ask_user`, long tool calls) legitimately
- * stay silent for minutes while remaining open and healthy.
+ * A healthy `OPEN` stream on a quiet/parked run receives `event: heartbeat`
+ * every 20s (updating `lastHeartbeatAtMs` / `lastEventAtMs`), so it is NEVER
+ * falsely torn down on focus/resync, while a genuine half-open socket still
+ * reconnects cleanly.
  */
 export function isZombieEventSource(input: ZombieEventSourceInput): boolean {
   if (!input.hasEs || input.readyState === 2) return true;
   if (input.cameOnline) return true;
+  const threshold = input.staleThresholdMs ?? ZOMBIE_EVENT_SOURCE_STALE_MS;
+  const lastActivityAtMs = Math.max(input.lastEventAtMs || 0, input.lastHeartbeatAtMs || 0);
   if (input.readyState === 0) {
-    const threshold = input.staleThresholdMs ?? ZOMBIE_EVENT_SOURCE_STALE_MS;
-    return input.lastEventAtMs > 0 && input.nowMs - input.lastEventAtMs > threshold;
+    return lastActivityAtMs > 0 && input.nowMs - lastActivityAtMs > threshold;
   }
-  return false;
+  if (input.heartbeatSupported === false) return false;
+  return lastActivityAtMs > 0 && input.nowMs - lastActivityAtMs > threshold;
 }
 
 export interface IdleTeardownInput {
