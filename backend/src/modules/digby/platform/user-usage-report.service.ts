@@ -1188,8 +1188,8 @@ async function resolveAllowanceContext(
   let usageExempt = false;
   try {
     if (typeof (prisma as any).user?.findUnique === 'function') {
-      const u = await prisma.user.findUnique({ where: { id: userId }, select: { usageExempt: true } });
-      usageExempt = Boolean(u?.usageExempt);
+      // OSS build: the User model has no usageExempt column (self-host fallback: never exempt).
+      usageExempt = false;
     }
   } catch {
     usageExempt = false;
