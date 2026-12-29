@@ -9,8 +9,13 @@
  *      takes precedence over `AGENTS.md` / `agents.md` so local overrides work
  *      without modifying tracked files; identical content is deduplicated.
  *   2. Fallback: `CLAUDE.md` / `claude.md` in cwd when no `AGENTS.md` chain exists.
- *   3. Fallback: `.cursorrules` + sorted `.cursor/rules/*.mdc` in cwd when neither
- *      `AGENTS.md` nor `CLAUDE.md` exists.
+ *   3. Fallback: `GEMINI.md` / `.gemini/GEMINI.md` (Gemini CLI / Antigravity).
+ *   4. Fallback: `.cursorrules` + sorted `.cursor/rules/*.mdc` in cwd.
+ *   5. Fallback: `.windsurfrules` + sorted `.windsurf/rules/*.md` (Windsurf).
+ *   6. Fallback: `.github/copilot-instructions.md` + `.github/instructions/*.instructions.md` (GitHub Copilot).
+ *   7. Fallback: `.clinerules` + `.clinerules/*.md` + `.roo/rules/*.md` (Cline / Roo Code).
+ *   8. Fallback: `.opencode/instructions.md` + `.opencode/rules/*.md` (OpenCode).
+ *   9. Fallback: `.agents/rules/*.md` (open Agent Skills / cross-harness convention).
  *
  * Security invariants:
  *   - Containment boundary: every candidate's resolved realpath must stay inside
@@ -36,7 +41,16 @@ const CONTEXT_HEAD_RATIO = 0.6;
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_OMITTED_HEADINGS = 15;
 
-export type ContextFileKind = 'agents_md' | 'claude_md' | 'cursorrules';
+export type ContextFileKind =
+  | 'agents_md'
+  | 'claude_md'
+  | 'gemini_md'
+  | 'cursorrules'
+  | 'windsurfrules'
+  | 'copilot_instructions'
+  | 'clinerules'
+  | 'opencode_instructions'
+  | 'agents_rules';
 
 export type ContextFileStatus =
   | 'loaded'
@@ -363,7 +377,33 @@ function collectCandidates(resolvedCwd: string, gitRoot: string | null): RawCand
     }
   }
 
-  // 3. .cursorrules + sorted .cursor/rules/*.mdc in cwd.
+  // 3. GEMINI.md / .gemini/GEMINI.md / .gemini/rules/*.md in cwd (Gemini CLI / Antigravity).
+  const geminiPaths: Array<{ label: string; filePath: string }> = [
+    { label: 'GEMINI.md', filePath: path.join(resolvedCwd, 'GEMINI.md') },
+    { label: '.gemini/GEMINI.md', filePath: path.join(resolvedCwd, '.gemini', 'GEMINI.md') },
+  ];
+  const geminiRulesDir = path.join(resolvedCwd, '.gemini', 'rules');
+  try {
+    const dirLst = fs.lstatSync(geminiRulesDir);
+    if (!dirLst.isSymbolicLink() && dirLst.isDirectory()) {
+      const entries = fs
+        .readdirSync(geminiRulesDir)
+        .filter((f) => f.endsWith('.md') && !f.startsWith('.'))
+        .sort((a, b) => a.localeCompare(b));
+      for (const f of entries) {
+        geminiPaths.push({ label: `.gemini/rules/${f}`, filePath: path.join(geminiRulesDir, f) });
+      }
+    }
+  } catch {
+    // directory absent or unreadable
+  }
+  for (const item of geminiPaths) {
+    const read = readContainedContextFile(item.filePath, cwdContainment);
+    if (read.status === 'missing') continue;
+    out.push({ kind: 'gemini_md', label: item.label, filePath: item.filePath, read });
+  }
+
+  // 4. .cursorrules + sorted .cursor/rules/*.mdc in cwd.
   const cursorPaths: Array<{ label: string; filePath: string }> = [
     { label: '.cursorrules', filePath: path.join(resolvedCwd, '.cursorrules') },
   ];
@@ -386,6 +426,75 @@ function collectCandidates(resolvedCwd: string, gitRoot: string | null): RawCand
     const read = readContainedContextFile(item.filePath, cwdContainment);
     if (read.status === 'missing') continue;
     out.push({ kind: 'cursorrules', label: item.label, filePath: item.filePath, read });
+  }
+
+  // Helper for additional harness rule directories (symlink-refusing, sorted).
+  const collectRuleFiles = (relDir: string, ext: string): Array<{ label: string; filePath: string }> => {
+    const absDir = path.join(resolvedCwd, ...relDir.split('/'));
+    const items: Array<{ label: string; filePath: string }> = [];
+    try {
+      const dirLst = fs.lstatSync(absDir);
+      if (!dirLst.isSymbolicLink() && dirLst.isDirectory()) {
+        const entries = fs
+          .readdirSync(absDir)
+          .filter((f) => f.endsWith(ext) && !f.startsWith('.'))
+          .sort((a, b) => a.localeCompare(b));
+        for (const f of entries) {
+          items.push({ label: `${relDir}/${f}`, filePath: path.join(absDir, f) });
+        }
+      }
+    } catch {
+      // directory absent or unreadable
+    }
+    return items;
+  };
+
+  // 5. Windsurf: .windsurfrules + .windsurf/rules/*.md.
+  for (const item of [
+    { label: '.windsurfrules', filePath: path.join(resolvedCwd, '.windsurfrules') },
+    ...collectRuleFiles('.windsurf/rules', '.md'),
+  ]) {
+    const read = readContainedContextFile(item.filePath, cwdContainment);
+    if (read.status === 'missing') continue;
+    out.push({ kind: 'windsurfrules', label: item.label, filePath: item.filePath, read });
+  }
+
+  // 6. GitHub Copilot: .github/copilot-instructions.md + .github/instructions/*.instructions.md.
+  for (const item of [
+    { label: '.github/copilot-instructions.md', filePath: path.join(resolvedCwd, '.github', 'copilot-instructions.md') },
+    ...collectRuleFiles('.github/instructions', '.instructions.md'),
+  ]) {
+    const read = readContainedContextFile(item.filePath, cwdContainment);
+    if (read.status === 'missing') continue;
+    out.push({ kind: 'copilot_instructions', label: item.label, filePath: item.filePath, read });
+  }
+
+  // 7. Cline / Roo Code: .clinerules (file or dir of *.md) + .roo/rules/*.md.
+  for (const item of [
+    { label: '.clinerules', filePath: path.join(resolvedCwd, '.clinerules') },
+    ...collectRuleFiles('.clinerules', '.md'),
+    ...collectRuleFiles('.roo/rules', '.md'),
+  ]) {
+    const read = readContainedContextFile(item.filePath, cwdContainment);
+    if (read.status === 'missing') continue;
+    out.push({ kind: 'clinerules', label: item.label, filePath: item.filePath, read });
+  }
+
+  // 8. OpenCode: .opencode/instructions.md + .opencode/rules/*.md.
+  for (const item of [
+    { label: '.opencode/instructions.md', filePath: path.join(resolvedCwd, '.opencode', 'instructions.md') },
+    ...collectRuleFiles('.opencode/rules', '.md'),
+  ]) {
+    const read = readContainedContextFile(item.filePath, cwdContainment);
+    if (read.status === 'missing') continue;
+    out.push({ kind: 'opencode_instructions', label: item.label, filePath: item.filePath, read });
+  }
+
+  // 9. Cross-harness open standard: .agents/rules/*.md.
+  for (const item of collectRuleFiles('.agents/rules', '.md')) {
+    const read = readContainedContextFile(item.filePath, cwdContainment);
+    if (read.status === 'missing') continue;
+    out.push({ kind: 'agents_rules', label: item.label, filePath: item.filePath, read });
   }
 
   return out;

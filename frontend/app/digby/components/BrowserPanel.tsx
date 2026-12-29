@@ -133,8 +133,8 @@ function BrowserUrlBar({
 }) {
   const t = useT('chat');
   const tCap = useT('chatCapabilities');
-  const activeUrl = (canNativeSidebar && nativeOpen && nativeUrl) || activity.currentUrl || '';
   const mac = activity.currentDriver === 'computer';
+  const activeUrl = (canNativeSidebar && nativeOpen && nativeUrl) || (mac ? '' : activity.currentUrl || '');
   const [urlDraft, setUrlDraft] = useState(activeUrl);
 
   useEffect(() => {
@@ -796,6 +796,7 @@ export function BrowserActivityView({ activity, live, className, panelMaximized,
   const [cloudViewer, setCloudViewer] = useState<ViewerState>({ phase: 'connecting' });
   const [teachOpen, setTeachOpen] = useState(false);
   const [optionsExpanded, setOptionsExpanded] = useState(false);
+  const [showMirrorPreview, setShowMirrorPreview] = useState(false);
 
   // Detect native macOS Digby.app sidebar capabilities & subscribe to live tab state events.
   useEffect(() => {
@@ -976,6 +977,20 @@ export function BrowserActivityView({ activity, live, className, panelMaximized,
   const hasActivitySurface = inControl || cloudOpen || Boolean(activity.screenshot) || activity.entries.length > 0;
   const showOptionsHub = optionsExpanded || !hasActivitySurface;
   const showNativeTabsCard = canNativeSidebar && canNativeTabs && (nativeState.open || nativeState.tabs.some((tb) => Boolean(tb.url)));
+  // Prevent "browser inception" (recursive Droste mirror): when computer_task
+  // is actively capturing this Mac or the Digby window itself, painting the
+  // full desktop screenshot live inside Digby's Browser tab causes the next
+  // capture to photograph that preview inside itself. Pause live preview until
+  // the run finishes (or the user explicitly opts in).
+  const isLiveComputerMirrorRisk = Boolean(
+    live &&
+    activity.currentDriver === 'computer' &&
+    (canNativeSidebar || (activity.currentApp || '').trim().toLowerCase() === 'digby'),
+  );
+
+  useEffect(() => {
+    if (!isLiveComputerMirrorRisk) setShowMirrorPreview(false);
+  }, [isLiveComputerMirrorRisk]);
 
   // Ticket 6fd8edd6 — the Cloud Browser header: green while frames flow, a
   // pulsing amber dot while connecting, red when the view failed or froze, and
@@ -1101,7 +1116,27 @@ export function BrowserActivityView({ activity, live, className, panelMaximized,
               showChrome
             />
           </div>
-        ) : inControl ? null : activity.screenshot ? (
+        ) : inControl ? null : isLiveComputerMirrorRisk && !showMirrorPreview ? (
+          <div data-computer-mirror-guard="paused" className="mx-2.5 my-2 rounded-xl border border-border bg-muted/30 px-3 py-2.5 space-y-1.5">
+            <div className="flex items-center gap-2">
+              <Monitor className="size-3.5 text-ink-3 shrink-0" aria-hidden="true" />
+              <p className="text-[11.5px] font-medium text-foreground flex-1 min-w-0">
+                {t('browserComputerMirrorPausedTitle')}
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowMirrorPreview(true)}
+                data-computer-mirror-show="true"
+                className="rounded-full border border-line px-2 py-0.5 text-[10.5px] font-medium text-ink-2 hover:border-line-2 hover:bg-hover transition-colors shrink-0"
+              >
+                {t('browserComputerMirrorShowPreview')}
+              </button>
+            </div>
+            <p className="text-[11px] text-muted-foreground leading-snug">
+              {t('browserComputerMirrorPausedDesc')}
+            </p>
+          </div>
+        ) : activity.screenshot ? (
           <div className="p-2 border-b border-border">
             <ExpandableDataImage
               src={activity.screenshot.src}

@@ -1,20 +1,39 @@
 /**
- * Agent Config Importers (`.claude` / `.cursor` / `.codex` / `.openclaw` / `.hermes`) —
- * safe dry-run preview & parser with mandatory secret scrubbing and audit listing.
+ * Agent Config Importers — safe dry-run preview & parser with mandatory secret
+ * scrubbing and audit listing across major AI coding/agent harnesses AND a
+ * future-proof open-standard `generic` fallback:
  *
  * Supported sources:
  *  - `claude-code`: `.claude/CLAUDE.md` (or `CLAUDE.md`), `.claude/skills/<name>/SKILL.md`,
  *                   `.claude/settings.json` / `.mcp.json` (`mcpServers`)
  *  - `cursor`:      `.cursorrules`, `.cursor/rules/*.mdc` (frontmatter + body),
- *                   `.cursor/mcp.json` (`mcpServers`)
- *  - `codex`:       `.codex/AGENTS.md` (or `AGENTS.md`), `.codex/config.toml`
- *                   (`[mcp_servers.<name>]` + `[mcp_servers.<name>.env]`)
+ *                   `.cursor/skills/<name>/SKILL.md`, `.cursor/mcp.json` (`mcpServers`)
+ *  - `codex`:       `.codex/AGENTS.md` (or `AGENTS.md`), `.codex/skills/<name>/SKILL.md`,
+ *                   `.codex/config.toml` (`[mcp_servers.<name>]` + `[mcp_servers.<name>.env]`)
  *  - `openclaw`:    `SOUL.md`, `MEMORY.md`, `USER.md`, `skills/<name>/SKILL.md`
  *                   (under root or `.openclaw/`), optional `openclaw.json`
  *  - `hermes`:      `MEMORY.md`, `USER.md`, `SOUL.md`, `skills/<name>/SKILL.md` &
  *                   `skills/<category>/<name>/SKILL.md`, `config.yaml` / `config.yml`
  *                   (`mcp_servers`, `custom_instructions`), and `cron/jobs.json`
  *                   (under root or `.hermes/`)
+ *  - `gemini`:      Gemini CLI / Antigravity (`GEMINI.md`, `.gemini/GEMINI.md`,
+ *                   `.gemini/config/GEMINI.md`, `skills/<name>/SKILL.md`,
+ *                   `plugins/<plugin>/skills/<name>/SKILL.md`, `rules/*.md`,
+ *                   `plugins/<plugin>/rules/*.md`, `settings.json` / `mcp_config.json`)
+ *  - `windsurf`:    `.windsurfrules`, `.windsurf/rules/*.md`,
+ *                   `.windsurf/skills/<name>/SKILL.md`, `.windsurf/mcp_config.json`
+ *  - `opencode`:    `opencode.json` / `.opencode/opencode.json` (`mcp` / `mcpServers`),
+ *                   `.opencode/instructions.md`, `.opencode/rules/*.md`,
+ *                   `.opencode/skills/<name>/SKILL.md`
+ *  - `copilot`:     `.github/copilot-instructions.md`,
+ *                   `.github/instructions/*.instructions.md`, `.github/skills/<name>/SKILL.md`
+ *  - `cline`:       Cline / Roo Code (`.clinerules`, `.clinerules/*.md`,
+ *                   `.roo/rules/*.md`, `.roo/skills/<name>/SKILL.md`)
+ *  - `aider`:       `.aider.conf.yml`, `CONVENTIONS.md`
+ *  - `generic`:     Future-proof open-standard fallback (`.agents/skills/<name>/SKILL.md`,
+ *                   `.agents/rules/*.md`, `AGENTS.override.md`, `AGENTS.md`,
+ *                   `INSTRUCTIONS.md`, `RULES.md`, `rules/*.{md,mdc}`, `skills/<name>/SKILL.md`,
+ *                   `mcp.json` / `mcp_config.json`)
  *
  * SECURITY INVARIANT: raw secrets / API keys are NEVER silently imported. Every
  * text surface and MCP env/header value passes through `secret-scan.ts` plus
@@ -27,7 +46,19 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { findSecretSpans, redactOutboundSecrets } from '../platform/secret-scan';
 
-export type AgentImportSource = 'claude-code' | 'cursor' | 'codex' | 'openclaw' | 'hermes';
+export type AgentImportSource =
+  | 'claude-code'
+  | 'cursor'
+  | 'codex'
+  | 'openclaw'
+  | 'hermes'
+  | 'gemini'
+  | 'windsurf'
+  | 'opencode'
+  | 'copilot'
+  | 'cline'
+  | 'aider'
+  | 'generic';
 
 export const AGENT_IMPORT_SOURCES: readonly AgentImportSource[] = [
   'claude-code',
@@ -35,7 +66,35 @@ export const AGENT_IMPORT_SOURCES: readonly AgentImportSource[] = [
   'codex',
   'openclaw',
   'hermes',
+  'gemini',
+  'windsurf',
+  'opencode',
+  'copilot',
+  'cline',
+  'aider',
+  'generic',
 ];
+
+const NAMED_AGENT_IMPORT_SOURCES: readonly AgentImportSource[] = AGENT_IMPORT_SOURCES.filter((s) => s !== 'generic');
+
+const AGENT_IMPORT_SOURCE_ALIASES: Record<string, AgentImportSource> = {
+  antigravity: 'gemini',
+  'gemini-cli': 'gemini',
+  claude: 'claude-code',
+  roo: 'cline',
+  'roo-code': 'cline',
+  'github-copilot': 'copilot',
+  agents: 'generic',
+  agentskills: 'generic',
+  'agents-standard': 'generic',
+};
+
+/** Resolve canonical `AgentImportSource` (accepting common aliases like `antigravity` → `gemini`). */
+export function normalizeAgentImportSource(raw: string): AgentImportSource | null {
+  const key = String(raw || '').trim().toLowerCase();
+  if ((AGENT_IMPORT_SOURCES as readonly string[]).includes(key)) return key as AgentImportSource;
+  return AGENT_IMPORT_SOURCE_ALIASES[key] ?? null;
+}
 
 export interface ImportedInstruction {
   sourcePath: string;
@@ -193,15 +252,33 @@ function scrubKeyValueMap(
   return Object.keys(out).length ? out : undefined;
 }
 
-/** Parse YAML-ish frontmatter (`--- ... ---`) used by Cursor `.mdc` rules and `SKILL.md` files. Pure. */
+/** Parse YAML-ish frontmatter (`--- ... ---`) used by Cursor `.mdc` rules and `SKILL.md` files (including multiline folded/block scalars). Pure. */
 function parseFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(raw);
   if (!m) return { meta: {}, body: raw };
   const meta: Record<string, string> = {};
-  for (const line of m[1].split(/\r?\n/)) {
-    const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line.trim());
+  const lines = m[1].split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(lines[i]);
     if (!kv) continue;
-    meta[kv[1].toLowerCase()] = kv[2].trim().replace(/^["']|["']$/g, '');
+    const key = kv[1].toLowerCase();
+    let val = kv[2].trim();
+    if (val === '>' || val === '>-' || val === '|' || val === '|-' || val === '') {
+      const parts: string[] = [];
+      while (i + 1 < lines.length && /^[ \t]+\S/.test(lines[i + 1])) {
+        i++;
+        parts.push(lines[i].trim());
+      }
+      val = parts.join(' ').trim();
+    } else {
+      const parts = [val.replace(/^["']|["']$/g, '')];
+      while (i + 1 < lines.length && /^[ \t]+\S/.test(lines[i + 1])) {
+        i++;
+        parts.push(lines[i].trim());
+      }
+      val = parts.join(' ').trim();
+    }
+    if (val) meta[key] = val;
   }
   return { meta, body: m[2] };
 }
@@ -644,6 +721,8 @@ export function parseAgentImportBundle(
           alwaysApply: meta.alwaysapply === 'true',
         });
       }
+      const sm = /^\.cursor\/skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (sm) addSkill(rel, sm[1], raw);
     }
     for (const candidate of ['.cursor/mcp.json', 'mcp.json']) {
       const raw = files.get(candidate);
@@ -664,6 +743,10 @@ export function parseAgentImportBundle(
           alwaysApply: true,
         });
       }
+    }
+    for (const [rel, raw] of files.entries()) {
+      const sm = /^\.codex\/skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (sm) addSkill(rel, sm[1], raw);
     }
     for (const candidate of ['.codex/config.toml', 'config.toml']) {
       const raw = files.get(candidate);
@@ -772,6 +855,262 @@ export function parseAgentImportBundle(
         });
       }
     }
+  } else if (source === 'gemini') {
+    // Gemini CLI & Antigravity (`~/.gemini/config`, `.gemini`, or project root)
+    const hasGeminiSpecific =
+      files.has('GEMINI.md') ||
+      files.has('.gemini/GEMINI.md') ||
+      files.has('.gemini/config/GEMINI.md') ||
+      files.has('antigravity/mcp_config.json') ||
+      files.has('.gemini/antigravity/mcp_config.json') ||
+      files.has('.gemini/settings.json') ||
+      [...files.keys()].some((rel) =>
+        /^(?:\.gemini\/(?:config\/)?)(?:skills|rules|plugins)\//i.test(rel) ||
+        /^plugins\/[^/]+\/(?:skills|rules)\//i.test(rel),
+      );
+    for (const candidate of ['GEMINI.md', '.gemini/GEMINI.md', '.gemini/config/GEMINI.md']) {
+      const raw = files.get(candidate);
+      if (raw !== undefined) {
+        instructions.push({
+          sourcePath: candidate,
+          title: 'Gemini / Antigravity Global Rules',
+          content: scrubTextContent(raw.trim(), candidate, 'gemini.instructions', detectedSecrets),
+          alwaysApply: true,
+        });
+      }
+    }
+    for (const [rel, raw] of files.entries()) {
+      const ruleMatch = /^(?:\.gemini\/(?:config\/)?)?(?:rules\/(.+)\.md|plugins\/([^/]+)\/rules\/(.+)\.md)$/i.exec(rel);
+      if (ruleMatch && (hasGeminiSpecific || rel.startsWith('.gemini/') || rel.startsWith('plugins/'))) {
+        const title = ruleMatch[1] ? `Rule: ${ruleMatch[1]}` : `Plugin ${ruleMatch[2]}: ${ruleMatch[3]}`;
+        instructions.push({
+          sourcePath: rel,
+          title,
+          content: scrubTextContent(raw.trim(), rel, 'gemini.rule', detectedSecrets),
+          alwaysApply: true,
+        });
+        continue;
+      }
+      const pluginSkill = /^(?:\.gemini\/(?:config\/)?)?plugins\/[^/]+\/skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (pluginSkill) {
+        addSkill(rel, pluginSkill[1], raw);
+        continue;
+      }
+      const geminiSkill = /^(?:\.gemini\/(?:config\/)?)skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (geminiSkill) {
+        addSkill(rel, geminiSkill[1], raw);
+        continue;
+      }
+      if (hasGeminiSpecific) {
+        const rootSkill = /^skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+        if (rootSkill) addSkill(rel, rootSkill[1], raw);
+      }
+    }
+    for (const candidate of [
+      '.gemini/settings.json',
+      '.gemini/mcp_config.json',
+      '.gemini/antigravity/mcp_config.json',
+      'antigravity/mcp_config.json',
+      ...(hasGeminiSpecific ? ['settings.json', 'mcp_config.json'] : []),
+    ]) {
+      const raw = files.get(candidate);
+      if (raw === undefined) continue;
+      const parsed = tryParseJson(candidate, raw);
+      if (parsed && typeof parsed === 'object') {
+        mcpServers.push(...parseMcpServersObject(parsed.mcpServers, candidate, detectedSecrets));
+      }
+    }
+  } else if (source === 'windsurf') {
+    const legacy = files.get('.windsurfrules');
+    if (legacy !== undefined) {
+      instructions.push({
+        sourcePath: '.windsurfrules',
+        title: 'Windsurf Rules',
+        content: scrubTextContent(legacy.trim(), '.windsurfrules', 'windsurf.instructions', detectedSecrets),
+        alwaysApply: true,
+      });
+    }
+    for (const [rel, raw] of files.entries()) {
+      const rm = /^\.windsurf\/rules\/(.+)\.md$/i.exec(rel);
+      if (rm) {
+        const { meta, body } = parseFrontmatter(raw);
+        instructions.push({
+          sourcePath: rel,
+          title: meta.description || rm[1],
+          content: scrubTextContent(body.trim(), rel, 'windsurf.rule', detectedSecrets),
+          alwaysApply: meta.trigger === 'always_on' || meta.alwaysapply === 'true',
+        });
+        continue;
+      }
+      const sm = /^\.windsurf\/skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (sm) addSkill(rel, sm[1], raw);
+    }
+    for (const candidate of ['.windsurf/mcp_config.json']) {
+      const raw = files.get(candidate);
+      if (raw === undefined) continue;
+      const parsed = tryParseJson(candidate, raw);
+      if (parsed && typeof parsed === 'object') {
+        mcpServers.push(...parseMcpServersObject(parsed.mcpServers, candidate, detectedSecrets));
+      }
+    }
+  } else if (source === 'opencode') {
+    for (const candidate of ['.opencode/instructions.md']) {
+      const raw = files.get(candidate);
+      if (raw !== undefined) {
+        instructions.push({
+          sourcePath: candidate,
+          title: 'OpenCode Instructions',
+          content: scrubTextContent(raw.trim(), candidate, 'opencode.instructions', detectedSecrets),
+          alwaysApply: true,
+        });
+      }
+    }
+    for (const [rel, raw] of files.entries()) {
+      const rm = /^\.opencode\/rules\/(.+)\.md$/i.exec(rel);
+      if (rm) {
+        instructions.push({
+          sourcePath: rel,
+          title: `OpenCode Rule: ${rm[1]}`,
+          content: scrubTextContent(raw.trim(), rel, 'opencode.rule', detectedSecrets),
+          alwaysApply: true,
+        });
+        continue;
+      }
+      const sm = /^\.opencode\/skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (sm) addSkill(rel, sm[1], raw);
+    }
+    for (const candidate of ['opencode.json', '.opencode/opencode.json']) {
+      const raw = files.get(candidate);
+      if (raw === undefined) continue;
+      const parsed = tryParseJson(candidate, raw);
+      if (parsed && typeof parsed === 'object') {
+        mcpServers.push(...parseMcpServersObject(parsed.mcp ?? parsed.mcpServers, candidate, detectedSecrets));
+        if (typeof parsed.instructions === 'string' && parsed.instructions.trim()) {
+          instructions.push({
+            sourcePath: candidate,
+            title: 'OpenCode Config Instructions',
+            content: scrubTextContent(parsed.instructions.trim(), candidate, 'opencode.config', detectedSecrets),
+            alwaysApply: true,
+          });
+        }
+      }
+    }
+  } else if (source === 'copilot') {
+    const rootInst = files.get('.github/copilot-instructions.md');
+    if (rootInst !== undefined) {
+      instructions.push({
+        sourcePath: '.github/copilot-instructions.md',
+        title: 'GitHub Copilot Instructions',
+        content: scrubTextContent(rootInst.trim(), '.github/copilot-instructions.md', 'copilot.instructions', detectedSecrets),
+        alwaysApply: true,
+      });
+    }
+    for (const [rel, raw] of files.entries()) {
+      const im = /^\.github\/instructions\/(.+)\.instructions\.md$/i.exec(rel);
+      if (im) {
+        const { meta, body } = parseFrontmatter(raw);
+        const globs = meta.applyto ? meta.applyto.split(',').map((g) => g.trim()).filter(Boolean) : undefined;
+        instructions.push({
+          sourcePath: rel,
+          title: meta.description || im[1],
+          content: scrubTextContent(body.trim(), rel, 'copilot.rule', detectedSecrets),
+          ...(globs?.length ? { globs } : {}),
+          alwaysApply: !globs?.length,
+        });
+        continue;
+      }
+      const sm = /^\.github\/skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (sm) addSkill(rel, sm[1], raw);
+    }
+  } else if (source === 'cline') {
+    const single = files.get('.clinerules');
+    if (single !== undefined) {
+      instructions.push({
+        sourcePath: '.clinerules',
+        title: 'Cline Rules',
+        content: scrubTextContent(single.trim(), '.clinerules', 'cline.instructions', detectedSecrets),
+        alwaysApply: true,
+      });
+    }
+    for (const [rel, raw] of files.entries()) {
+      const cm = /^\.clinerules\/(.+)\.md$/i.exec(rel);
+      if (cm) {
+        instructions.push({
+          sourcePath: rel,
+          title: `Cline Rule: ${cm[1]}`,
+          content: scrubTextContent(raw.trim(), rel, 'cline.rule', detectedSecrets),
+          alwaysApply: true,
+        });
+        continue;
+      }
+      const rm = /^\.roo\/rules\/(.+)\.md$/i.exec(rel);
+      if (rm) {
+        instructions.push({
+          sourcePath: rel,
+          title: `Roo Rule: ${rm[1]}`,
+          content: scrubTextContent(raw.trim(), rel, 'roo.rule', detectedSecrets),
+          alwaysApply: true,
+        });
+        continue;
+      }
+      const sm = /^\.roo\/skills\/([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (sm) addSkill(rel, sm[1], raw);
+    }
+  } else if (source === 'aider') {
+    const conv = files.get('CONVENTIONS.md');
+    if (conv !== undefined) {
+      instructions.push({
+        sourcePath: 'CONVENTIONS.md',
+        title: 'Aider Conventions',
+        content: scrubTextContent(conv.trim(), 'CONVENTIONS.md', 'aider.conventions', detectedSecrets),
+        alwaysApply: true,
+      });
+    }
+    const yml = files.get('.aider.conf.yml');
+    if (yml !== undefined) {
+      instructions.push({
+        sourcePath: '.aider.conf.yml',
+        title: 'Aider Configuration',
+        content: scrubTextContent(yml.trim(), '.aider.conf.yml', 'aider.config', detectedSecrets),
+        alwaysApply: false,
+      });
+    }
+  } else if (source === 'generic') {
+    // Future-proof open-standard conventions (agentskills.io `.agents/`, `INSTRUCTIONS.md`, `RULES.md`, `rules/*.md|mdc`, `skills/**/SKILL.md`, `mcp_config.json`)
+    for (const candidate of ['AGENTS.override.md', 'AGENTS.md', 'INSTRUCTIONS.md', 'RULES.md', '.agents/AGENTS.md']) {
+      const raw = files.get(candidate);
+      if (raw !== undefined) {
+        instructions.push({
+          sourcePath: candidate,
+          title: `Agent Instructions (${candidate})`,
+          content: scrubTextContent(raw.trim(), candidate, 'generic.instructions', detectedSecrets),
+          alwaysApply: true,
+        });
+      }
+    }
+    for (const [rel, raw] of files.entries()) {
+      const rm = /^(?:\.agents\/)?rules\/(.+)\.(?:md|mdc)$/i.exec(rel);
+      if (rm) {
+        const { meta, body } = parseFrontmatter(raw);
+        instructions.push({
+          sourcePath: rel,
+          title: meta.description || rm[1],
+          content: scrubTextContent(body.trim(), rel, 'generic.rule', detectedSecrets),
+          alwaysApply: meta.alwaysapply !== 'false',
+        });
+        continue;
+      }
+      const nestedSkill = /^(?:\.agents\/)?skills\/(?:[^/]+\/)*([^/]+)\/SKILL\.md$/i.exec(rel);
+      if (nestedSkill) addSkill(rel, nestedSkill[1], raw);
+    }
+    for (const candidate of ['.agents/mcp.json', 'mcp_config.json', 'mcp.json']) {
+      const raw = files.get(candidate);
+      if (raw === undefined) continue;
+      const parsed = tryParseJson(candidate, raw);
+      if (parsed && typeof parsed === 'object') {
+        mcpServers.push(...parseMcpServersObject(parsed.mcpServers ?? parsed.mcp_servers, candidate, detectedSecrets));
+      }
+    }
   }
 
   const detected = instructions.length > 0 || memories.length > 0 || skills.length > 0 || mcpServers.length > 0;
@@ -820,10 +1159,37 @@ async function readSkillsDir(rootDir: string, relSkillsDir: string, out: Record<
   } catch { /* absent */ }
 }
 
+async function readRuleFiles(rootDir: string, relDir: string, ext: string, out: Record<string, string>): Promise<void> {
+  const fullDir = path.join(rootDir, relDir);
+  try {
+    const entries = await fs.readdir(fullDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.isFile() && !ent.name.startsWith('.') && ent.name.toLowerCase().endsWith(ext)) {
+        await readIfFile(rootDir, path.posix.join(relDir, ent.name), out);
+      }
+    }
+  } catch { /* absent */ }
+}
+
+async function readPluginDirs(rootDir: string, relPluginsDir: string, out: Record<string, string>): Promise<void> {
+  const fullDir = path.join(rootDir, relPluginsDir);
+  try {
+    const entries = await fs.readdir(fullDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+      const pluginRel = path.posix.join(relPluginsDir, ent.name);
+      await Promise.all([
+        readSkillsDir(rootDir, path.posix.join(pluginRel, 'skills'), out, 1),
+        readRuleFiles(rootDir, path.posix.join(pluginRel, 'rules'), '.md', out),
+      ]);
+    }
+  } catch { /* absent */ }
+}
+
 /**
- * Dry-run preview of an agent configuration directory on disk (`claude-code`,
- * `cursor`, `codex`, or `openclaw`). Read-only: never writes files or imports
- * raw secrets.
+ * Dry-run preview of an agent configuration directory on disk across any
+ * supported harness or open-standard `generic` layout. Read-only: never writes
+ * files or imports raw secrets.
  */
 export async function previewAgentImport(source: AgentImportSource, rootDir: string): Promise<AgentImportPreview> {
   const root = path.resolve(rootDir);
@@ -843,22 +1209,16 @@ export async function previewAgentImport(source: AgentImportSource, rootDir: str
       readIfFile(root, '.cursorrules', files),
       readIfFile(root, '.cursor/mcp.json', files),
       readIfFile(root, 'mcp.json', files),
+      readRuleFiles(root, '.cursor/rules', '.mdc', files),
+      readSkillsDir(root, '.cursor/skills', files),
     ]);
-    try {
-      const rulesDir = path.join(root, '.cursor', 'rules');
-      const entries = await fs.readdir(rulesDir, { withFileTypes: true });
-      for (const ent of entries) {
-        if (ent.isFile() && ent.name.toLowerCase().endsWith('.mdc')) {
-          await readIfFile(root, path.posix.join('.cursor/rules', ent.name), files);
-        }
-      }
-    } catch { /* absent */ }
   } else if (source === 'codex') {
     await Promise.all([
       readIfFile(root, '.codex/AGENTS.md', files),
       readIfFile(root, 'AGENTS.md', files),
       readIfFile(root, '.codex/config.toml', files),
       readIfFile(root, 'config.toml', files),
+      readSkillsDir(root, '.codex/skills', files),
     ]);
   } else if (source === 'openclaw') {
     await Promise.all([
@@ -890,13 +1250,106 @@ export async function previewAgentImport(source: AgentImportSource, rootDir: str
       readSkillsDir(root, 'skills', files, 2),
       readSkillsDir(root, '.hermes/skills', files, 2),
     ]);
+  } else if (source === 'gemini') {
+    await Promise.all([
+      readIfFile(root, 'GEMINI.md', files),
+      readIfFile(root, '.gemini/GEMINI.md', files),
+      readIfFile(root, '.gemini/config/GEMINI.md', files),
+      readIfFile(root, '.gemini/settings.json', files),
+      readIfFile(root, '.gemini/mcp_config.json', files),
+      readIfFile(root, '.gemini/antigravity/mcp_config.json', files),
+      readIfFile(root, 'antigravity/mcp_config.json', files),
+      readIfFile(root, 'settings.json', files),
+      readIfFile(root, 'mcp_config.json', files),
+      readSkillsDir(root, 'skills', files, 1),
+      readSkillsDir(root, '.gemini/skills', files, 1),
+      readSkillsDir(root, '.gemini/config/skills', files, 1),
+      readRuleFiles(root, 'rules', '.md', files),
+      readRuleFiles(root, '.gemini/rules', '.md', files),
+      readRuleFiles(root, '.gemini/config/rules', '.md', files),
+      readPluginDirs(root, 'plugins', files),
+      readPluginDirs(root, '.gemini/plugins', files),
+      readPluginDirs(root, '.gemini/config/plugins', files),
+    ]);
+  } else if (source === 'windsurf') {
+    await Promise.all([
+      readIfFile(root, '.windsurfrules', files),
+      readIfFile(root, '.windsurf/mcp_config.json', files),
+      readRuleFiles(root, '.windsurf/rules', '.md', files),
+      readSkillsDir(root, '.windsurf/skills', files, 1),
+    ]);
+  } else if (source === 'opencode') {
+    await Promise.all([
+      readIfFile(root, 'opencode.json', files),
+      readIfFile(root, '.opencode/opencode.json', files),
+      readIfFile(root, '.opencode/instructions.md', files),
+      readRuleFiles(root, '.opencode/rules', '.md', files),
+      readSkillsDir(root, '.opencode/skills', files, 1),
+    ]);
+  } else if (source === 'copilot') {
+    await Promise.all([
+      readIfFile(root, '.github/copilot-instructions.md', files),
+      readRuleFiles(root, '.github/instructions', '.instructions.md', files),
+      readSkillsDir(root, '.github/skills', files, 1),
+    ]);
+  } else if (source === 'cline') {
+    await Promise.all([
+      readIfFile(root, '.clinerules', files),
+      readRuleFiles(root, '.clinerules', '.md', files),
+      readRuleFiles(root, '.roo/rules', '.md', files),
+      readSkillsDir(root, '.roo/skills', files, 1),
+    ]);
+  } else if (source === 'aider') {
+    await Promise.all([
+      readIfFile(root, 'CONVENTIONS.md', files),
+      readIfFile(root, '.aider.conf.yml', files),
+    ]);
+  } else if (source === 'generic') {
+    await Promise.all([
+      readIfFile(root, 'AGENTS.override.md', files),
+      readIfFile(root, 'AGENTS.md', files),
+      readIfFile(root, 'INSTRUCTIONS.md', files),
+      readIfFile(root, 'RULES.md', files),
+      readIfFile(root, '.agents/AGENTS.md', files),
+      readIfFile(root, '.agents/mcp.json', files),
+      readIfFile(root, 'mcp_config.json', files),
+      readIfFile(root, 'mcp.json', files),
+      readRuleFiles(root, 'rules', '.md', files),
+      readRuleFiles(root, 'rules', '.mdc', files),
+      readRuleFiles(root, '.agents/rules', '.md', files),
+      readRuleFiles(root, '.agents/rules', '.mdc', files),
+      readSkillsDir(root, '.agents/skills', files, 2),
+      readSkillsDir(root, 'skills', files, 2),
+    ]);
   }
 
   return parseAgentImportBundle(source, files);
 }
 
-/** Auto-detect which external agent config ecosystems are present under `rootDir`. */
+/**
+ * Auto-detect which external agent config ecosystems are present under `rootDir`.
+ * Runs every named harness detector first; also emits `generic` when an open
+ * `.agents/` standard directory is present or when no named harness matched.
+ */
 export async function detectAgentConfigs(rootDir: string): Promise<AgentImportPreview[]> {
-  const previews = await Promise.all(AGENT_IMPORT_SOURCES.map((src) => previewAgentImport(src, rootDir)));
-  return previews.filter((p) => p.detected);
+  const named = (await Promise.all(NAMED_AGENT_IMPORT_SOURCES.map((src) => previewAgentImport(src, rootDir)))).filter(
+    (p) => p.detected,
+  );
+  const genericPreview = await previewAgentImport('generic', rootDir);
+  if (genericPreview.detected) {
+    const claimedPaths = new Set<string>();
+    for (const p of named) {
+      for (const i of p.instructions) claimedPaths.add(i.sourcePath);
+      for (const s of p.skills) claimedPaths.add(s.sourcePath);
+      for (const m of p.mcpServers) claimedPaths.add(m.sourcePath);
+    }
+    const hasUnclaimedArtifacts =
+      genericPreview.skills.some((s) => !claimedPaths.has(s.sourcePath)) ||
+      genericPreview.instructions.some((i) => !claimedPaths.has(i.sourcePath)) ||
+      genericPreview.mcpServers.some((m) => !claimedPaths.has(m.sourcePath));
+    if (named.length === 0 || hasUnclaimedArtifacts) {
+      named.push(genericPreview);
+    }
+  }
+  return named;
 }

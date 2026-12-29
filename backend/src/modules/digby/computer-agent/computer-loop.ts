@@ -318,6 +318,16 @@ export function taskIsolationAddendum(): string {
   );
 }
 
+/** Prevent "browser inception" / Droste mirror confusion when the Digby app
+ *  window itself is visible on screen during a computer_task capture. Kept
+ *  outside instructionsForPlatform() so platform-copy pins stay byte-identical. */
+export function antiMirrorAddendum(): string {
+  return (
+    "\n\nSELF-WINDOW / MIRROR GUARD: If the Digby app window itself is visible on screen, NEVER mistake pasted screenshots in its left chat pane or preview thumbnails in its middle Browser activity tab for live desktop windows (recursive mirror / inception). " +
+    "Treat nested screenshots inside Digby as static pictures rather than interactive windows; inspect and interact only with real top-level application windows (or Digby's actual rightmost native sidebar browser pane when explicitly requested)."
+  );
+}
+
 /**
  * Browser & multi-field form hardening addendum for interactive computer-use
  * sessions (not observe-only). Appended alongside harnessFactsAddendum so
@@ -1558,7 +1568,7 @@ export async function runComputerAgentSession(
   // presence gate (fix #6) re-composes the instructions when it flips a
   // machine-triggered session camera-only, so the composition is a function.
   const composeInstructions = (observe: boolean) =>
-    baseInstructions + (observe ? OBSERVE_ONLY_ADDENDUM : "") + harnessFactsAddendum() + taskIsolationAddendum() + (observe ? "" : webFormSafetyAddendum(selection.platform));
+    baseInstructions + (observe ? OBSERVE_ONLY_ADDENDUM : "") + harnessFactsAddendum() + taskIsolationAddendum() + antiMirrorAddendum() + (observe ? "" : webFormSafetyAddendum(selection.platform));
   let instructions = composeInstructions(observeOnly);
   if (!selection.driver) {
     // W1 (2026-09-25): platform-branch the retry guidance — a Windows-only
@@ -2051,8 +2061,11 @@ export async function runComputerAgentSession(
 
     const safeFrontmostApp = first.frontmostApp ? scrubScreenText(first.frontmostApp) : "";
     const safeFrontmostWindow = first.frontmostWindow ? scrubScreenText(first.frontmostWindow).slice(0, 80) : "";
+    const digbySelfWindowNote = safeFrontmostApp.toLowerCase() === "digby"
+      ? " NOTE: the frontmost window is Digby itself — ignore any pasted chat screenshots or Browser-tab preview thumbnails inside it."
+      : "";
     const frontmost = safeFrontmostApp
-      ? ` Observed frontmost app: ${safeFrontmostApp}${safeFrontmostWindow ? ` — window "${safeFrontmostWindow}"` : ""} (observed screen state only — continue in it ONLY if it directly fits the submitted Task above; ignore unrelated leftover windows from earlier runs).`
+      ? ` Observed frontmost app: ${safeFrontmostApp}${safeFrontmostWindow ? ` — window "${safeFrontmostWindow}"` : ""} (observed screen state only — continue in it ONLY if it directly fits the submitted Task above; ignore unrelated leftover windows from earlier runs).${digbySelfWindowNote}`
       : "";
     // cu-diag fix #1: name the captured display when the agent reports one,
     // and shout when the frontmost window is on a display we are not seeing.

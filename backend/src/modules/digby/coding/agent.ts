@@ -1419,20 +1419,24 @@ export const AGENTS_MD_NOTICE_CHARS = 12_000;
 
 export async function buildAgentGuide(worktree: string, opts: { nudge?: boolean } = {}): Promise<string> {
   const blocks: string[] = [];
-  try {
-    const agents = await fs.readFile(path.join(worktree, 'AGENTS.md'), 'utf8');
-    // Truncation HONESTY (P6 — spark B10/G10): the old bare slice silently cut
-    // an 83k guide to its first 8k with no marker, so lanes trusted a guide
-    // they had never seen most of. Mark the cut with byte counts, and above
-    // 12k also name the channel that IS reliably injected (.digby/rules/*.md).
-    const truncMarker = agents.length > AGENTS_MD_INJECT_CHARS
-      ? `\n[GUIDE TRUNCATED: showing ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} of ${agents.length.toLocaleString('en-US')} chars — put must-see doctrine in .digby/rules/]`
-      : '';
-    blocks.push(`=== AGENTS.md (project agent guide — follow it) ===\n${agents.slice(0, AGENTS_MD_INJECT_CHARS)}${truncMarker}`);
-    if (agents.length > AGENTS_MD_NOTICE_CHARS) {
-      blocks.push(`[GUIDE NOTICE] AGENTS.md is ${agents.length.toLocaleString('en-US')} chars but only its first ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} are injected — files in .digby/rules/*.md are the reliable always-injected channel for doctrine every run must see.`);
-    }
-  } catch { /* none */ }
+  for (const candidate of ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.gemini/GEMINI.md', '.github/copilot-instructions.md']) {
+    try {
+      const agents = await fs.readFile(path.join(worktree, candidate), 'utf8');
+      if (!agents.trim()) continue;
+      // Truncation HONESTY (P6 — spark B10/G10): the old bare slice silently cut
+      // an 83k guide to its first 8k with no marker, so lanes trusted a guide
+      // they had never seen most of. Mark the cut with byte counts, and above
+      // 12k also name the channel that IS reliably injected (.digby/rules/*.md).
+      const truncMarker = agents.length > AGENTS_MD_INJECT_CHARS
+        ? `\n[GUIDE TRUNCATED: showing ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} of ${agents.length.toLocaleString('en-US')} chars — put must-see doctrine in .digby/rules/]`
+        : '';
+      blocks.push(`=== ${candidate} (project agent guide — follow it) ===\n${agents.slice(0, AGENTS_MD_INJECT_CHARS)}${truncMarker}`);
+      if (agents.length > AGENTS_MD_NOTICE_CHARS) {
+        blocks.push(`[GUIDE NOTICE] ${candidate} is ${agents.length.toLocaleString('en-US')} chars but only its first ${AGENTS_MD_INJECT_CHARS.toLocaleString('en-US')} are injected — files in .digby/rules/*.md are the reliable always-injected channel for doctrine every run must see.`);
+      }
+      break;
+    } catch { /* absent */ }
+  }
   try {
     const learnings = await fs.readFile(path.join(worktree, '.digby', 'notes', 'learnings.md'), 'utf8');
     // Only inject if the user/agent has actually recorded something (skip the empty stub).
@@ -1502,7 +1506,7 @@ export async function buildClientAgentGuide(
 ): Promise<string> {
   const allowed = guideFiles ? new Set(guideFiles) : null;
   const blocks: string[] = [];
-  for (const candidate of ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md']) {
+  for (const candidate of ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.gemini/GEMINI.md', '.github/copilot-instructions.md']) {
     if (allowed && !allowed.has(candidate)) continue;
     try {
       const read = await reader.readFile(candidate);
