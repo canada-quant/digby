@@ -245,8 +245,9 @@ is gone; the time bound on a deeper council still applies.
 Main Digby decides when to consult configured **Checker models** via
 `consult_checkers` (configured in **Admin → Models & endpoints → Model roles →
 Checker models**), and **Dig deeper** launches all configured Checker models
-alongside Digby in parallel. Server-side kill switches (`CALL_IN_DISABLED`,
-`DEPTH_BUDGET_DISABLED`) are documented in `.env.example`.
+alongside Digby in parallel. Server-side kill switches (`ANSWER_FIRST_DISABLED`,
+`CALL_IN_DISABLED`, `DEPTH_BUDGET_DISABLED`, `DIG_DEEPER_DISABLED`,
+`UX_BEACON_DISABLED`) are documented in `.env.example`.
 (The former frontend build-time switch `NEXT_PUBLIC_DEPTH_UX_DISABLED` is
 retired with the picker — it was never forwarded into the frontend build and
 its picker paths are deleted.)
