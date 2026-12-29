@@ -493,8 +493,15 @@ export function makeLegacyNormalizer(opts: {
         // part so the just-answered bubble shows the reconciled answer without
         // a reload (audit 2026-09-18: the swap only ever reached `content`).
         const swapped = typeof data?.finalText === 'string' && data.finalText.trim().length > 0;
+        // Keep any `task` parts AFTER the final text so a swapped handoff
+        // answer (e.g. quick take + appended background-handoff line) never
+        // shoves its background task indicator ABOVE the answer prose.
         const textParts = swapped
-          ? [...parts.filter(p => p.type !== 'text'), { type: 'text' as const, text: stripForStorage(rawFinal) }]
+          ? [
+              ...parts.filter(p => p.type !== 'text' && p.type !== 'task'),
+              { type: 'text' as const, text: stripForStorage(rawFinal) },
+              ...parts.filter(p => p.type === 'task'),
+            ]
           : parts.map(p => (p.type === 'text' ? { ...p, text: stripForStorage(p.text || '') } : p));
         return {
           type: 'complete',

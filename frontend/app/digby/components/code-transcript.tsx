@@ -1000,7 +1000,12 @@ function MinimalActivityLine({ line }: { line: ActivityLine }) {
  * renders every part individually (raw order expansion). `hideThinking` drops
  * reasoning rows/chips entirely.
  */
-export const AssistantParts = memo(function AssistantParts({ parts: rawParts, sizes, hideThinking: hideThinkingProp, disableGrouping, foldTail, quietLiveTail }: { parts: MessagePart[]; sizes?: TextSizeClasses; hideThinking?: boolean; disableGrouping?: boolean; /** Plain chats (owner 2026-09-15): fold the LIVE tool run at the parts tail too — see lib/tool-activity-grouping. */ foldTail?: boolean; /** Plain live turn (owner 2026-10-07, "a lot going on"): render NOTHING for the tool run at the parts tail — the Thinking block / status line under the parts already names the current step, and the full run shows on the settled row. */ quietLiveTail?: boolean }) {
+/** Active background taskIds hoisted to the bottom of the transcript — omitted inline inside history AssistantParts while running so each task renders ONCE. */
+export const OmitTaskIdsContext = createContext<ReadonlySet<string> | undefined>(undefined);
+
+export const AssistantParts = memo(function AssistantParts({ parts: rawParts, sizes, hideThinking: hideThinkingProp, disableGrouping, foldTail, quietLiveTail, omitTaskIds }: { parts: MessagePart[]; sizes?: TextSizeClasses; hideThinking?: boolean; disableGrouping?: boolean; /** Plain chats (owner 2026-09-15): fold the LIVE tool run at the parts tail too — see lib/tool-activity-grouping. */ foldTail?: boolean; /** Plain live turn (owner 2026-10-07, "a lot going on"): render NOTHING for the tool run at the parts tail — the Thinking block / status line under the parts already names the current step, and the full run shows on the settled row. */ quietLiveTail?: boolean; /** Active background taskIds hoisted to the bottom of the transcript — omitted inline while running so each task renders ONCE. */ omitTaskIds?: ReadonlySet<string> }) {
+  const ctxOmitTaskIds = useContext(OmitTaskIdsContext);
+  const effectiveOmitTaskIds = omitTaskIds ?? ctxOmitTaskIds;
   // When a continuation TaskCard is already present on this message, drop any bare
   // harness handoff/time-limit stub text so the native TaskCard renders cleanly in place.
   const parts = filterRedundantHandoffParts(rawParts);
@@ -1170,7 +1175,8 @@ export const AssistantParts = memo(function AssistantParts({ parts: rawParts, si
     // payload renders nothing.
     if (p.type === 'task') {
       const task = taskOfPart(p);
-      return { node: task ? <TaskCard key={key} task={task} /> : null, consumed: 0 };
+      if (!task || effectiveOmitTaskIds?.has(task.taskId)) return { node: null, consumed: 0 };
+      return { node: <TaskCard key={key} task={task} />, consumed: 0 };
     }
     return { node: null, consumed: 0 };
   };
@@ -1182,6 +1188,7 @@ export const AssistantParts = memo(function AssistantParts({ parts: rawParts, si
       const { node } = renderOne(item.index);
       if (node) rendered.push(node);
     }
+    if (!rendered.length) return null;
     return <PartTimesContext.Provider value={false}><div className="space-y-1.5">{rendered}</div></PartTimesContext.Provider>;
   }
   if (disableGrouping) {
@@ -1190,6 +1197,7 @@ export const AssistantParts = memo(function AssistantParts({ parts: rawParts, si
       if (node) rendered.push(node);
       i += consumed;
     }
+    if (!rendered.length) return null;
     return <div className="space-y-0.5">{rendered}</div>;
   }
   // 295068fa: completed tool-activity runs (≥4 consecutive tool parts) fold
@@ -1236,6 +1244,7 @@ export const AssistantParts = memo(function AssistantParts({ parts: rawParts, si
   // Per-part stamps only where a message has several blocks (a loop): a
   // single-answer message keeps its ONE stamp underneath (see PartTime).
   const multiPart = parts.filter((p) => (p.type === 'text' && (p.text || '').trim() && !(p as any).struck && (p as any).marker !== 'guard') || p.type === 'tool_call').length > 1;
+  if (!rendered.length) return null;
   return <PartTimesContext.Provider value={multiPart}><div className="space-y-0.5">{rendered}</div></PartTimesContext.Provider>;
 });
 
