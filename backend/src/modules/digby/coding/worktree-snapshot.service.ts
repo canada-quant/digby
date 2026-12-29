@@ -39,6 +39,7 @@
 import { execFile } from 'child_process';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { harnessGitConfigEnv, withNoExternalDiff } from './harness-git';
 import logger from '../../../utils/logger';
 import { worktreePath, WORKSPACE_ROOT } from './workspace.service';
 import { isDeniedSecretPath, digbyIgnoredSet } from './secret-path-guard';
@@ -221,7 +222,7 @@ interface GitOut { code: number; stdout: string }
  * simply not set, and git's default discovery (stopping at the filesystem
  * root or $HOME) is unchanged.
  */
-function gitChildEnv(): NodeJS.ProcessEnv {
+function gitChildEnv(cwd: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
@@ -229,9 +230,9 @@ function gitChildEnv(): NodeJS.ProcessEnv {
     GIT_ASKPASS: '/bin/true',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: 'safe.directory',
-    GIT_CONFIG_VALUE_0: '*',
+    // safe.directory=* + harness-git hardening (hooks / fsmonitor /
+    // filter / merge driver / ssh / credential / pager / signing / ext:: off).
+    ...harnessGitConfigEnv([['safe.directory', '*']], cwd),
   };
   // Containment + durability knobs, forwarded only when the host sets them.
   // GIT_CEILING_DIRECTORIES: stop discovery ascending out of a fixture root
@@ -249,10 +250,10 @@ function gitChildEnv(): NodeJS.ProcessEnv {
 function execGit(args: string[], cwd: string, input?: string): Promise<GitOut> {
   return new Promise((resolve, reject) => {
     const child = execFile(
-      'git', args,
+      'git', withNoExternalDiff(args),
       {
         cwd,
-        env: gitChildEnv(),
+        env: gitChildEnv(cwd),
         timeout: 20_000,
         maxBuffer: 32 * 1024 * 1024,
       },

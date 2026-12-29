@@ -50,6 +50,7 @@ const permissionMode = z
 
 // uuid (the zod-v3 shape check), ok / guard: shared across MCP tool modules.
 import { uuid, ok, guard } from './result.js';
+import { registerSelfOperationTools } from './self-operation.js';
 import { registerChatCapabilityTools } from './chat-capabilities.js';
 
 /**
@@ -342,6 +343,9 @@ export function registerDigbyTools(server: McpServer, authorization: string): vo
       return ok(`Cancelled schedule ${scheduleId}.`, data);
     }),
   );
+
+  // ── Self-operation: account, notes, chat transfer, and REST twins (self-operation.ts). ──
+  registerSelfOperationTools(server, authorization);
 
   // ── Chat capabilities: a chat's template, who can reach it, inbox watching,
   // team sharing, background work (chat-capabilities.ts). ────────────────────

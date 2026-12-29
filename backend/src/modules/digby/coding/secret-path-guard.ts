@@ -58,6 +58,7 @@
 import { execFile } from 'child_process';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { harnessGitConfigEnv, withNoExternalDiff } from './harness-git';
 
 /**
  * Template suffixes: `.env.example` / `.env.sample` / `.env.template` /
@@ -210,7 +211,7 @@ export function unattestedSoftCheckMessage(rel: string): string {
 
 /** git subprocess env — mirrors worktree-files' gitEnv hardening: no inherited
  *  provider secrets, no prompts, no user/system config, safe.directory=*. */
-function gitEnv(): NodeJS.ProcessEnv {
+function gitEnv(cwd: string): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
@@ -218,9 +219,9 @@ function gitEnv(): NodeJS.ProcessEnv {
     GIT_ASKPASS: '/bin/true',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: 'safe.directory',
-    GIT_CONFIG_VALUE_0: '*',
+    // safe.directory=* + harness-git hardening (hooks / fsmonitor /
+    // filter / merge driver / ssh / credential / pager / signing / ext:: off).
+    ...harnessGitConfigEnv([['safe.directory', '*']], cwd),
   };
 }
 
@@ -229,8 +230,8 @@ interface GitOut { code: number; stdout: string; stderr: string }
 function execGitCwd(args: string[], cwd: string, input?: string): Promise<GitOut> {
   return new Promise((resolve, reject) => {
     const child = execFile(
-      'git', args,
-      { cwd, env: gitEnv(), timeout: 10_000, maxBuffer: 4 * 1024 * 1024 },
+      'git', withNoExternalDiff(args),
+      { cwd, env: gitEnv(cwd), timeout: 10_000, maxBuffer: 4 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error && (error as any).code === 'ENOENT') return reject(error);
         if (error && ((error as any).killed || (error as any).signal)) return reject(error);

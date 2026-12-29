@@ -44,6 +44,8 @@ export interface SavedLoginDto {
   id: string;
   origin: string;
   username: string;
+  /** The user's explicit allow for machine-triggered (unattended) runs. */
+  allowUnattended: boolean;
   createdAt: Date;
   lastUsedAt: Date | null;
 }
@@ -55,9 +57,10 @@ export interface SavedLoginSecretRecord {
   secretEnc: string;
   /** Optional separate encrypted TOTP secret ciphertext (or carried inside v2 secretEnc envelope). */
   totpSecretEnc?: string | null;
+  allowUnattended?: boolean;
 }
 
-const PUBLIC_FIELDS = { id: true, origin: true, username: true, createdAt: true, lastUsedAt: true } as const;
+const PUBLIC_FIELDS = { id: true, origin: true, username: true, allowUnattended: true, createdAt: true, lastUsedAt: true } as const;
 const SECRET_ENVELOPE_PREFIX = 'digby_saved_login_v2:';
 
 interface SecretEnvelopeV2 {
@@ -129,8 +132,19 @@ export async function deleteSavedLogin(userId: string, id: string): Promise<void
 export async function findSavedLogin(userId: string, origin: string): Promise<SavedLoginSecretRecord | null> {
   return (await db()).savedLogin.findFirst({
     where: { userId, origin },
-    select: { id: true, origin: true, username: true, secretEnc: true },
+    select: { id: true, origin: true, username: true, secretEnc: true, allowUnattended: true },
   });
+}
+
+/**
+ * Turn the explicit "use on unattended runs" allow on or off for one of the
+ * caller's saved logins; 404 when missing or not theirs. Only the owner's own
+ * authenticated request reaches this (Account → Saved logins) — no agent tool
+ * can flip it.
+ */
+export async function setAllowUnattended(userId: string, id: string, allow: boolean): Promise<void> {
+  const r = await (await db()).savedLogin.updateMany({ where: { id, userId }, data: { allowUnattended: allow === true } });
+  if (r.count === 0) throw new AppError(404, 'Saved login not found');
 }
 
 /** Encrypt a validated Base32 / otpauth://totp secret at rest. */
@@ -221,7 +235,7 @@ export async function saveLogin(input: {
   return prisma.savedLogin.upsert({
     where: { userId_origin: { userId: input.userId, origin: input.origin } },
     create: { userId: input.userId, origin: input.origin, username: input.username, secretEnc },
-    update: { username: input.username, secretEnc },
+    update: { username: input.username, secretEnc, allowUnattended: false },
     select: PUBLIC_FIELDS,
   });
 }

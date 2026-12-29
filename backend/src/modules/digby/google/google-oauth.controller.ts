@@ -21,6 +21,7 @@ import { randomBytes } from 'crypto';
 import axios from 'axios';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
+import { stashOAuthReturnTo, takeOAuthReturnTo, withConnectedMarker } from '../integrations/oauth-return';
 import { encrypt, decrypt, EncryptionKeyError } from './crypto';
 import { sendGmailEmail, getGmailDraft, updateGmailDraft, sendGmailDraft } from './google-mcp';
 import { fetchGmailProfileEmail } from './token-manager';
@@ -153,6 +154,7 @@ export class GoogleOAuthController {
 
       const state = randomBytes(32).toString('hex');
       await storeOAuthState(state, userId, label, desktop);
+      await stashOAuthReturnTo('google', state, req.query.returnTo, userId);
 
       // AGT-8 work sync (public 9c3ee34 / PR #137): ?workSync=personal|org asks for its read-only Drive scope
       // (already in the standard list) and ?workSync=directory ALSO the optional Directory group scope an org
@@ -318,7 +320,17 @@ export class GoogleOAuthController {
 
       await invalidateIntegrationStatusCache(userId); // surface the new connection immediately (don't wait for TTL)
       await recordGoogleOAuthSuccess(userId);
+      // Auto-enable account-level ambient mail & calendar watch on connect (honors explicit opt-out).
+      void import('../proactive/account-watch.service')
+        .then((m) => m.ensureAccountWatchAutoEnabled(userId))
+        .catch(() => undefined);
       logger.info(`Google OAuth: connected userId=${userId}, label=${label}, email=${googleEmail || 'unknown'}`);
+      const chatReturn = await takeOAuthReturnTo('google', state);
+      if (chatReturn) {
+        const target = withConnectedMarker(chatReturn, 'google');
+        finishRedirect(target, isDesktopFlow);
+        return;
+      }
       finishRedirect('/account?tab=integrations&google=connected', isDesktopFlow);
     } catch (error: any) {
       logger.error('Google OAuth callback error:', error.message);

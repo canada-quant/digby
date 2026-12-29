@@ -23,6 +23,7 @@ import { isInternalAppLink, linkifySessionRefs } from '@/lib/session-links';
 import { chatIdFromDeepLink, linkifyEntityRefs, parseEntityRefHref } from '@/lib/entity-refs';
 import { ChatOpenContext } from '@/lib/chat-open-context';
 import { rehypeActionsTaken } from '@/lib/rehype-actions-taken';
+import { rehypeSafeUnderline } from '@/lib/rehype-safe-underline';
 import { EntityRefChip } from './entity-ref-chip';
 import { linkifyWorktreePaths, parseWorktreeLinkHref } from '@/lib/worktree-links';
 import { WorktreeOpenContext } from '@/lib/worktree-open-context';
@@ -100,9 +101,9 @@ type PluggableList = NonNullable<ReactMarkdownOptions['rehypePlugins']>;
 // (lib/math-delimiters.ts). KaTeX is fetched lazily via useKatexPlugin.
 const REMARK_PLUGINS: PluggableList = [remarkGfm, [remarkMath, { singleDollarTextMath: false }]];
 // Digby Frontier: the streaming answer wraps each word for the fade-in (math is skipped).
-const REHYPE_STREAM_WORDS: PluggableList = [rehypeActionsTaken, rehypeStreamWords];
+const REHYPE_STREAM_WORDS: PluggableList = [rehypeSafeUnderline, rehypeActionsTaken, rehypeStreamWords];
 // "ACTIONS TAKEN" + its list → one card (lib/rehype-actions-taken.ts).
-const REHYPE_BASE: PluggableList = [rehypeActionsTaken];
+const REHYPE_BASE: PluggableList = [rehypeSafeUnderline, rehypeActionsTaken];
 
 /**
  * Math whose KaTeX chunk has not landed yet (or failed to load) renders as

@@ -74,12 +74,14 @@ describe('Phase 0 — routes must own their scroll (html/body scroll is disabled
 describe('Phase 0 — next.config.ts pins', () => {
   const config = read('../next.config.ts');
 
-  it('Permissions-Policy allows first-party microphone (voice composer) and nothing more', () => {
+  it('Permissions-Policy allows first-party microphone (voice composer) and location, and nothing more', () => {
     expect(config).toContain(
-      "{ key: 'Permissions-Policy', value: 'geolocation=(), microphone=(self), camera=(), payment=()' }",
+      "{ key: 'Permissions-Policy', value: 'geolocation=(self), microphone=(self), camera=(), payment=()' }",
     );
-    // The old hard-block shape must not come back.
+    // The old hard-block shapes must not come back: an EMPTY allowlist makes
+    // the browser refuse the API outright with no prompt and no visible error.
     expect(config).not.toContain('microphone=()');
+    expect(config).not.toContain('geolocation=()');
   });
 
   it('production builds are type-checked (ignoreBuildErrors stays off)', () => {

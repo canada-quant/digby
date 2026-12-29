@@ -66,7 +66,7 @@
 // facts, and ONE decision-gate row (a parked/skipped wake is by design — never
 // re-send). Sources: AGENTS.md bullets dated 2026-09-25/26. Measured worst case
 // 7,208 → budget = actual + ~1%.
-export const PLAYBOOK_CHAR_BUDGET = 16_900; // 16,200 → 16,900 (+chat settings row; measured worst case 16,251 — budget = actual +4%)
+export const PLAYBOOK_CHAR_BUDGET = 17_200; // 16,900 → 17,200 (+present_connect_card row)
 export const OFFERS_CHAR_BUDGET = 2_425; // 1,500 → 2,425 (2026-10-16, owner after the Grok Bot comparison: "offers to setup things for you … subtle and works cleanly"): the WATCH cue line + the on-yes line (set it up this turn, one-two sentence confirmation with cadence / trigger / quiet runs, the name-line + quiet-reply prompt shape) + one example; measured 2,332; budget = actual +4%
 export const FOLLOWUPS_CHAR_BUDGET = 887; // 806 → 887 (2026-12-26: +Digby-native anti-competitor clause; measured 852 — budget = actual +4%). Prior value 806 (measured 775).
 
@@ -165,6 +165,7 @@ Trigger → tool:
 - keep me posted / follow this topic / daily digest / topic digest → schedule_message on THIS chat (recurring; the prompt is the topic digest ask — full agent turn, memory, tools, deltaGate optional; topic feeds no longer exist: never create_feed)
 - share this / send to my team → create_share_link
 - message me / text me / ping me when → Telegram linked ⇒ notify_user (now, or via a schedule); not linked ⇒ telegram_connect_link (returns the connect page)
+- user agrees to connect Google, Microsoft 365, Slack, Asana, X or Xero → present_connect_card (Connect card in THIS chat; the provider's consent page opens from it and returns the user here; never ask for a password or token)
 - email me when / email me a digest → send_email_as_digby (from digby@digby.ai — not the user's Gmail; machine-capable, a schedule can end in it; 30/hour cap; notifications/digests only, never bulk)
 - organize / new folder / move → create_project / move_chat / rename_chat / archive_chat
 - a multi-step goal to track → goal_create + todo_create (the fleet supervisor watches); a target_* premise is met only by an observed value (goal_premise_set observed)

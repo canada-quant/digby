@@ -6,7 +6,7 @@
 > specific user** — list and manage chats, folders, and schedules, send
 > messages, start coding sessions — with that user's permissions.
 
-The server is a **dumb pipe**: 23 tools, each mapping 1:1 to a platform REST
+The server is a **dumb pipe**: 56 tools, each mapping 1:1 to a platform REST
 endpoint (the same endpoints the in-loop agent tools and the web UI use). All
 authorization — agent-token scopes, owner/member scoping, audit — stays in the
 backend (`middleware/agent-auth.ts`, `platform.service.ts`).
@@ -101,6 +101,32 @@ REST JSON.
 | `set_chat_capability` | `POST /chats/:id/capabilities` | `chats:write` (external kinds require owner JWT) |
 | `list_templates` | `GET /templates` | `chats:read` |
 | `start_chat_from_template` | `POST /chats/from-template/:templateId` | `chats:write` |
+
+**Self-operation tools (`src/tools/self-operation.ts`)** — account, notes, chat transfer, schedules, goals, and todos:
+
+| Tool | Endpoint | Required scope |
+|---|---|---|
+| `get_account_overview` | `GET /account` | `account:read` |
+| `get_instance_setup` | `GET /setup` | `account:read` |
+| `list_memory` | `GET /memory` (read-only) | `account:read` |
+| `list_saved_prompts` / `get_saved_prompt` | `GET /prompts`, `GET /prompts/:id` | `account:read` |
+| `create_saved_prompt` / `update_saved_prompt` / `delete_saved_prompt` | `POST /prompts`, `PATCH` / `DELETE /prompts/:id` | `account:write` |
+| `list_skills` / `get_skill` | `GET /skills`, `GET /skills/:id` (read-only in MCP; REST `POST/PATCH /skills` accepts `account:write`, governed by `scanSkill`) | `account:read` |
+| `list_approval_rules` | `GET /approval-rules` | `account:read` |
+| `add_approval_rule` | `POST /approval-rules` (`ask` / `handoff` tighten-only) | `account:write` |
+| `list_connectors` | `GET /connectors` | `account:read` |
+| `list_notes` / `get_note` | `GET /notes`, `GET /notes/:id` | `notes:read` |
+| `create_note` / `update_note` | `POST /notes`, `PATCH /notes/:id` (no delete) | `notes:write` |
+| `export_chat` | `GET /chats/:id/export?format=md\|json` (owner-only) | `chats:read` |
+| `list_chat_people` | `GET /chats/:id/people` | `chats:read` |
+| `get_chat_autonomy` | `GET /chats/:id/autonomy` | `chats:read` |
+| `list_hooks` | `GET /hooks` | `chats:read` |
+| `branch_chat` | `POST /chats/:id/branch` (owner-only) | `chats:write` |
+| `import_chats` | `POST /chats/import` | `chats:write` |
+| `update_schedule` | `PATCH /schedules/:id` | `schedules:write` |
+| `archive_folder` | `PATCH /folders/:id` `{archived}` | `folders:write` |
+| `list_goals` / `get_goal` / `list_todos` / `get_todo` | `GET /goals[/:id]`, `GET /todos[/:id]` | `folders:read` |
+| `create_goal` / `update_goal` / `create_todo` / `update_todo` | `POST /goals`, `PATCH /goals/:id`, `POST /todos`, `PATCH /todos/:id` | `folders:write` |
 
 A user JWT passes every scope check (full access to own resources) — which is
 exactly why the guidance above is to prefer a scoped `dgt_…` token. Agent
