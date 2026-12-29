@@ -38,6 +38,7 @@ vi.mock('@/lib/api/telephony', () => ({
 
 // Lightweight tab panel stand-ins so mounting AccountPage tests navigation & disclosure cleanly.
 vi.mock('./ProfileTab', () => ({ ProfileTab: () => createElement('div', { 'data-testid': 'tab-panel-profile' }, 'profile-panel') }));
+vi.mock('./UsageTab', () => ({ UsageTab: () => createElement('div', { 'data-testid': 'tab-panel-usage' }, 'usage-panel') }));
 vi.mock('./ImportChatsSection', () => ({ ImportChatsSection: () => createElement('div', { 'data-testid': 'tab-panel-import' }, 'import-panel') }));
 vi.mock('./MemoryTab', () => ({ MemoryTab: () => createElement('div', { 'data-testid': 'tab-panel-memory' }, 'memory-panel') }));
 vi.mock('./SkillsTab', () => ({ SkillsTab: () => createElement('div', { 'data-testid': 'tab-panel-skills' }, 'skills-panel') }));
@@ -117,22 +118,22 @@ afterEach(async () => {
 
 describe('account-tabs pure classification helpers', () => {
   const ALL: AccountTabId[] = [
-    'profile', 'appearance', 'import', 'memory', 'prompts', 'routines', 'skills',
+    'profile', 'appearance', 'usage', 'import', 'memory', 'prompts', 'routines', 'skills',
     'integrations', 'logins', 'approvals', 'phone', 'coding', 'developer', 'kids', 'feedback',
   ];
 
-  it('partitions all 15 tabs cleanly into primary vs secondary with zero overlap', () => {
-    expect(PRIMARY_ACCOUNT_TABS.size + SECONDARY_ACCOUNT_TABS.size).toBe(15);
+  it('partitions all 16 tabs cleanly into primary vs secondary with zero overlap', () => {
+    expect(PRIMARY_ACCOUNT_TABS.size + SECONDARY_ACCOUNT_TABS.size).toBe(16);
     for (const id of ALL) {
       expect(isPrimaryAccountTab(id) !== isSecondaryAccountTab(id)).toBe(true);
     }
     expect(countSecondaryAccountTabs(ALL.map((id) => ({ id })))).toBe(8);
   });
 
-  it('returns only primary tabs when collapsed on a primary tab, and all 15 when expanded', () => {
+  it('returns only primary tabs when collapsed on a primary tab, and all 16 when expanded', () => {
     const items = ALL.map((id) => ({ id }));
     expect(filterAccountTabsForDisclosure(items, false, 'profile').map((x) => x.id)).toEqual([
-      'profile', 'appearance', 'memory', 'routines', 'integrations', 'approvals', 'phone',
+      'profile', 'appearance', 'usage', 'memory', 'routines', 'integrations', 'approvals', 'phone',
     ]);
     expect(filterAccountTabsForDisclosure(items, true, 'profile').map((x) => x.id)).toEqual(ALL);
   });
@@ -143,7 +144,7 @@ describe('AccountPage progressive disclosure DOM behavior', () => {
     await mountAt('/account');
 
     // Primary everyday tabs visible in sidebar
-    for (const id of ['profile', 'appearance', 'memory', 'routines', 'integrations', 'approvals', 'phone']) {
+    for (const id of ['profile', 'appearance', 'usage', 'memory', 'routines', 'integrations', 'approvals', 'phone']) {
       expect(host.querySelector(`[data-settings-nav="${id}"]`), `expected primary tab ${id}`).not.toBeNull();
     }
     // Secondary/power-user tabs hidden until expanded

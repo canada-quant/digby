@@ -383,7 +383,32 @@ jest.mock('./plaid/plaid.routes', () => ({ __esModule: true, default: require('e
 jest.mock('./imessage/imessage.routes', () => ({ __esModule: true, default: require('express').Router() }));
 jest.mock('./telegram/telegram.routes', () => ({ __esModule: true, default: require('express').Router() }));
 
+jest.mock('./platform/user-usage-report.service', () => ({
+  __esModule: true,
+  getUserUsageReport: jest.fn().mockResolvedValue({
+    window: '7d',
+    since: '2026-12-22T00:00:00.000Z',
+    until: '2026-12-29T00:00:00.000Z',
+    bucketUnit: 'day',
+    retentionDays: 30,
+    totals: {
+      tokensIn: 0, tokensCached: 0, tokensOut: 0, tokensTotal: 0, cacheHitPct: null,
+      usd: 0, runs: 0, interactiveTokens: 0, automatedTokens: 0, interactiveUsd: 0, automatedUsd: 0,
+      interactivePct: 0, automatedPct: 0, activeSessionsCount: 0, activeSchedulesCount: 0,
+    },
+    series: [],
+    byEntityKind: [],
+    byTrigger: [],
+    byProject: [],
+    byAgent: [],
+    sessions: [],
+    totalSessionsCount: 0,
+    allowance: null,
+  }),
+}));
+
 import publicShareRoutes from './public-share.routes';
+import usageReportRoutes from './usage-report.routes';
 import codingPublicRoutes from './coding/coding-public.routes';
 import generatedFilesPublicRoutes from './generated-files-public.routes';
 import digbyOpenRoutes from './digby-open.routes';
@@ -442,6 +467,7 @@ function buildApp(): Express {
   app.use('/api/digby', chatCapabilityRoutes);
   app.use('/api/digby', modelEndpointsRoutes); // admin model registry (mounted like app.ts — the ghost-endpoint posture pins ride it)
   app.use('/api/digby', memoryStudioRoutes); // G14 Memory, Knowledge Graph & Style Studio — post-guard, per-route rejectChild (mirrors app.ts)
+  app.use('/api/digby', usageReportRoutes); // User-scoped usage reporting (Account → Usage) — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/digby', digbyRoutes);
   app.use('/api/digby', childrenRoutes);
   app.use('/api/digby', projectsRoutes);
@@ -2031,5 +2057,19 @@ describe('client error ingest — posture (ticket d4e643a5)', () => {
     expect(appSource).toContain("store: new RedisRateLimitStore('rl:clienterr:')");
     expect(appSource).toContain("store: new RedisRateLimitStore('rl:clienterrall:')");
     expect(appSource).toContain('mountApi(app, \'\', clientErrorClientRateLimit, clientErrorGlobalRateLimit);');
+  });
+});
+
+describe('usage report route posture — Account → Usage', () => {
+  it('protects GET /usage/report behind authenticate (401) + rejectChild (403) + adult (200)', async () => {
+    const url = `${base}/api/digby/usage/report?window=7d`;
+    expect((await fetch(url)).status).toBe(401);
+    const child = await fetch(url, { headers: { authorization: 'Bearer child-token' } });
+    expect(child.status).toBe(403);
+    expect(await child.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+    const adult = await fetch(url, { headers: { authorization: 'Bearer good-token' } });
+    expect(adult.status).toBe(200);
+    const body = await adult.json();
+    expect(body).toMatchObject({ success: true, data: { window: '7d' } });
   });
 });

@@ -30,6 +30,7 @@ import {
   ChevronDown,
   ChevronUp,
   CalendarClock,
+  BarChart3,
 } from 'lucide-react';
 import { PageBackButton } from '@/components/ui/page-back-button';
 import { ScrollableTabBar } from '@/components/ui/scrollable-tab-bar';
@@ -42,6 +43,7 @@ import {
 import { usePreferences, TEXT_SIZE_MAP, type ChatTextSize, type SidebarDefault } from '@/lib/preferences';
 import { MemoryTab } from './MemoryTab';
 import { ProfileTab } from './ProfileTab';
+import { UsageTab } from './UsageTab';
 import { FeedbackTab } from './FeedbackTab';
 import { IntegrationsTab } from './IntegrationsTab';
 import { KidsTab } from './KidsTab';
@@ -97,6 +99,7 @@ const GROUPS: readonly GroupDef[] = [
 const TAB_GROUP: Record<Tab, GroupId> = {
   profile:      'general',
   appearance:   'general',
+  usage:        'general',
   import:       'general',
   memory:       'assistant',
   prompts:      'assistant',
@@ -116,6 +119,8 @@ const TABS: TabDef[] = [
   // General
   { id: 'profile',      label: 'tabProfile',      icon: User2             },
   { id: 'appearance',   label: 'tabAppearance',   icon: Palette           },
+  // Personal token & usage reporting across chats, coding sessions, schedules, agents & background tasks (?tab=usage).
+  { id: 'usage',        label: 'tabUsage',        icon: BarChart3         },
   // CHAT-5: moved out of the sidebar account menu into Settings → General → Import & data.
   { id: 'import',       label: 'tabImport',       icon: FileUp            },
   // Assistant
@@ -177,6 +182,7 @@ export default function AccountPage() {
       if (tab === 'language') return 'appearance';
       if (tab === 'data') return 'import';
       if (tab === 'schedules' || tab === 'jobs') return 'routines';
+      if (tab === 'tokens' || tab === 'spend') return 'usage';
     }
     return 'profile';
   });
@@ -206,7 +212,7 @@ export default function AccountPage() {
   // SUP-7 (SUP-7): no Phone tab for a child account or on an air-gapped Digby.
   // Phase 2C / G12: Routines are adult-only (rejectChild on /jobs).
   const baseTabs = accountTabs.filter(
-    (t) => (t.id !== 'phone' || (!phoneHidden && !user?.isChild)) && (t.id !== 'routines' || !user?.isChild),
+    (t) => (t.id !== 'phone' || (!phoneHidden && !user?.isChild)) && (t.id !== 'routines' || !user?.isChild) && (t.id !== 'usage' || !user?.isChild),
   );
   const secondaryTabCount = useMemo(() => countSecondaryAccountTabs(baseTabs), [baseTabs]);
   const visibleTabs = useMemo(
@@ -433,6 +439,7 @@ export default function AccountPage() {
             )}
 
             {activeTab === 'profile'      && <ProfileTab isChild={!!user?.isChild} email={user?.email} />}
+            {activeTab === 'usage'        && <UsageTab />}
             {activeTab === 'import'       && <ImportChatsSection />}
             {activeTab === 'memory'       && <MemoryTab />}
             {activeTab === 'skills'       && <SkillsTab />}

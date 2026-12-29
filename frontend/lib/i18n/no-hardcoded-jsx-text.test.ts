@@ -26,6 +26,7 @@ export const CONVERTED_FILES = [
   'app/verify-email/page.tsx',
   'app/digby/account/page.tsx',
   'app/digby/account/ProfileTab.tsx',
+  'app/digby/account/UsageTab.tsx',
   'app/digby/account/BrowserNotificationsSection.tsx',
   'app/digby/account/LanguageSection.tsx',
   'app/digby/components/ChatComposer.tsx',
