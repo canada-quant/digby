@@ -80,8 +80,9 @@ reach a chat, memory writes) owner-session-only.
 | Preferences (defaults for new sessions, language, display name) | `yes` get_preferences, set_preferences | **gap** | **gap** |
 | Saved prompts (/commands) | **NEW** save_prompt (+ overview savedPrompts) | **NEW** GET / POST /prompts, GET / PATCH / DELETE /prompts/:id (account:read / write) | **NEW** list / get / create / update / delete_saved_prompt |
 | Skills — read and use | `yes` load_skill, read_skill_file (+ the skill index) | **NEW** GET /skills, GET /skills/:id (account:read) | **NEW** list_skills, get_skill |
-| Skills — create / edit user skills | `yes` propose_skill (attended) | `yes` POST / PATCH /skills (account:write; scanSkill-governed, 50-skill cap, no delete) | **no** (§ instructions — MCP keeps skills read-only) |
-| Skill library hide, registry install, registry admin | **no** (§ instructions) | **no** (§ instructions) | **no** (§ instructions) |
+| Skills — create / edit user skills (`account:write`) | `yes` propose_skill (attended) | `yes` POST / PATCH /skills (`account:write`; `scanSkill` blocks `secret` & bidi/tag hidden Unicode with `422` and warns on other categories, 50-skill cap, best-effort revision ledger, no delete) | **no** (§ instructions — MCP keeps skills read-only) |
+| Skills — CLI surface (`code:run`) | `n/a` | `yes` `GET/POST/PATCH /code/skills`, `POST /code/skills/import`, `POST /code/skills/import-url` (server-side URL fetch), `GET /code/skills/suggestions`, `POST /code/skills/suggestions/:id/accept\|reject` (`code:run`, `code-cli.routes.ts`) | **no** (Digby CLI only) |
+| Skill library hide, registry install, registry admin (`account:*` / MCP) | **no** (§ instructions) | **no** on `account:*` tokens (§ instructions) | **no** (§ instructions) |
 | Approval rules — read | **NEW** get_account_overview approvalRules | **NEW** GET /approval-rules (account:read) | **NEW** list_approval_rules |
 | Approval rules — add (tighten only: ask / hand off) | **NEW** add_approval_rule | **NEW** POST /approval-rules (account:write) | **NEW** add_approval_rule |
 | Approval rules — loosen / delete | **no** (§ guardrails) | **no** (§ guardrails) | **no** (§ guardrails) |
@@ -187,11 +188,16 @@ chat; chat webhooks in-loop), `n/a` 2.
 - **§ persistence** — memory writes ride every future turn of every chat; the
   in-loop tools need a live user turn, and a token is never one.
 - **§ instructions** — skills are instructions loaded into every run. On the
-  REST API, `POST /skills` and `PATCH /skills/:id` accept `account:write` but
-  remain governed by `scanSkill` secret/injection blocking, ownership, the
-  revision ledger, and the 50-skill cap (no delete here). `digby-mcp` keeps
-  skills read-only (`list_skills` / `get_skill`), and library hide, registry
-  install, and registry admin stay off every agent surface.
+  REST API, `POST /skills` and `PATCH /skills/:id` accept `account:write` and
+  run `scanSkill` (which blocks `secret` findings and bidi/tag hidden Unicode
+  with `422`, and surfaces other categories such as `prompt_injection`,
+  `safety_bypass`, `exfiltration`, `remote_code`, and `obfuscation` as
+  warnings), alongside ownership checks, a best-effort revision ledger, and the
+  50-skill cap (no delete here). The separate `code:run` CLI surface
+  (`code-cli.routes.ts`) also exposes `/code/skills/*` import and suggestion
+  accept/reject endpoints for the Digby CLI. `digby-mcp` keeps skills read-only
+  (`list_skills` / `get_skill`), and library hide, registry install, and
+  registry admin stay off `account:*` and MCP surfaces.
 - **§ reversible** — note delete removes the note and its history; archive is
   the reversible path and is exposed.
 - **§ owner answers** — owner answers can carry pasted secrets (the vault

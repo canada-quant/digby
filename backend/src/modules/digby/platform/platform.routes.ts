@@ -10,9 +10,9 @@
  * Caller types (middleware/agent-auth.ts):
  *   1. User JWT      → full access to own resources.
  *   2. Agent token   → `dgt_…` Bearer token, scoped (chats:read/write,
- *                      folders:read/write, schedules:write, code:run); scope
- *                      enforced by requireScope BEFORE the service's
- *                      owner/member scoping.
+ *                      folders:read/write, schedules:write, code:run,
+ *                      account:read/write, notes:read/write); scope enforced by
+ *                      requireScope BEFORE the service's owner/member scoping.
  *
  * Token management (/tokens) is JWT-ONLY — an agent token must never mint,
  * list, or revoke tokens (rejectAgentToken). Child accounts are rejected from

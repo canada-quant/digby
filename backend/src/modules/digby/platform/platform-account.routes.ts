@@ -25,9 +25,10 @@
  * user turn, and an agent principal is never one), approval-rule update /
  * delete (an agent must never loosen its own guardrails — same rationale as
  * PUT /chats/:id/autonomy being JWT-only), skill delete / registry install /
- * library hide (POST/PATCH /skills are allowed under account:write but remain
- * governed by scanSkill secret/injection blocking, ownership, revision ledger,
- * and the 50-skill cap), note delete (archive is the reversible path),
+ * library hide (POST/PATCH /skills are allowed under account:write and run
+ * scanSkill — blocking secret findings and hidden bidi/tag Unicode with 422
+ * while surfacing other categories as warnings — plus ownership, a best-effort
+ * revision ledger, and the 50-skill cap), note delete (archive is the reversible path),
  * shared-chat invites / role changes (an access change for ANOTHER person — the
  * consequential + never-autonomous class), regenerate / edit (they re-run a
  * HUMAN turn; a dgt_ token is always agent origin), every credential / push key
@@ -212,7 +213,7 @@ router.get('/skills/:id', rejectChild, requireScope('account:read'), validate(pl
   res.json(await getUserSkill(uid(req), req.params.id));
 }));
 
-// POST /skills — Create a user skill (governed by createUserSkill: scanSkill secret/injection blocking + 50-skill cap)
+// POST /skills — Create a user skill (scanSkill blocks secret/hidden-Unicode findings with 422, warns on other categories; 50-skill cap; best-effort revision ledger)
 router.post('/skills', rejectChild, requireScope('account:write'), validate(platformCreateSkillSchema), handle(async (req, res) => {
   const { skillsDisabled } = await import('../skills/skill-tool-names');
   if (skillsDisabled()) throw new AppError(503, 'Skills are turned off on this Digby right now.');
@@ -223,7 +224,7 @@ router.post('/skills', rejectChild, requireScope('account:write'), validate(plat
   res.status(201).json(created);
 }));
 
-// PATCH /skills/:id — Update an existing user skill (governed by updateUserSkill: scanSkill + ownership + revision ledger)
+// PATCH /skills/:id — Update an existing user skill (scanSkill blocks secret/hidden-Unicode findings with 422, warns on other categories; ownership + best-effort revision ledger)
 router.patch('/skills/:id', rejectChild, requireScope('account:write'), validate(platformPatchSkillSchema), handle(async (req, res) => {
   const { skillsDisabled } = await import('../skills/skill-tool-names');
   if (skillsDisabled()) throw new AppError(503, 'Skills are turned off on this Digby right now.');
