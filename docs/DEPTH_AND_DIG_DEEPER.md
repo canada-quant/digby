@@ -192,8 +192,8 @@ Instead of **Dig deeper** you will see **Sign in for a deeper look**.
 
 There is no depth setting. Digby picks the shape per message (the compute
 policy above), and **Dig deeper** under any answer takes it further —
-that is the only depth control. The old depth picker was removed outright on
-2026-10-06.
+that is the only depth control. The old depth picker was retired, and its
+settings tab was removed outright on 27 October 2026.
 
 The API still accepts every mode alias (stored rows, mobile, REST, schedules),
 and an administrator can set a Digby to route every message on Auto
