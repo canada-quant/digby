@@ -6,7 +6,7 @@
 > specific user** — list and manage chats, folders, and schedules, send
 > messages, start coding sessions — with that user's permissions.
 
-The server is a **dumb pipe**: 21 tools, each mapping 1:1 to a platform REST
+The server is a **dumb pipe**: 23 tools, each mapping 1:1 to a platform REST
 endpoint (the same endpoints the in-loop agent tools and the web UI use). All
 authorization — agent-token scopes, owner/member scoping, audit — stays in the
 backend (`middleware/agent-auth.ts`, `platform.service.ts`).
