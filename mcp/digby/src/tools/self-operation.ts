@@ -220,29 +220,7 @@ export function registerSelfOperationTools(server: McpServer, authorization: str
     }),
   );
 
-  // ── Chats: transcript, receipts, export, people, branch, import ───────────
-
-  server.tool(
-    'get_chat_messages',
-    "Read a chat's transcript, newest page first (messages within a page are chronological); pass the previous page's nextBefore as before to page back. Scope: chats:read.",
-    {
-      chatId: uuid('chat'),
-      limit: z.number().int().positive().max(200).optional(),
-      before: uuid('message').optional().describe('Cursor: the nextBefore of the previous page.'),
-    },
-    guard(async ({ chatId, limit, before }) => ok(`Transcript page of chat ${chatId}.`, await get(path`/chats/${chatId}/messages`, { limit, before }))),
-  );
-
-  server.tool(
-    'get_run_receipts',
-    "The tool receipts (evidence rows) of a chat's latest runs — what a run REALLY did (a pushed commit, an opened PR, a sent message). No receipt = not done. Scope: chats:read.",
-    {
-      chatId: uuid('chat'),
-      runId: z.string().max(60).optional().describe('One run id (uuid) or chat-turn id (chat-<uuid>).'),
-      limit: z.number().int().positive().max(50).optional(),
-    },
-    guard(async ({ chatId, runId, limit }) => ok(`Receipts of chat ${chatId}.`, await get(path`/chats/${chatId}/receipts`, { runId, limit }))),
-  );
+  // ── Chats: export, people, branch, import (get_chat_messages & get_run_receipts live in digby.ts) ──
 
   server.tool(
     'export_chat',
@@ -433,7 +411,7 @@ export const SELF_OPERATION_TOOL_NAMES = [
   'list_skills', 'get_skill', 'list_approval_rules', 'list_connectors',
   'create_saved_prompt', 'update_saved_prompt', 'delete_saved_prompt', 'add_approval_rule',
   'list_notes', 'get_note', 'create_note', 'update_note',
-  'get_chat_messages', 'get_run_receipts', 'export_chat', 'list_chat_people', 'branch_chat', 'import_chats',
+  'export_chat', 'list_chat_people', 'branch_chat', 'import_chats',
   'get_chat_autonomy', 'list_hooks', 'update_schedule', 'archive_folder',
   'list_goals', 'get_goal', 'create_goal', 'update_goal', 'list_todos', 'get_todo', 'create_todo', 'update_todo',
 ] as const;

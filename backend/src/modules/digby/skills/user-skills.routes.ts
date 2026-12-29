@@ -23,6 +23,7 @@ import {
   exportSkillBlueprintHandler,
   getSkill,
   getSkillCurator,
+  getSkillHub,
   getSkillHygieneHandler,
   getSkillRoi,
   importSkill,
@@ -33,6 +34,10 @@ import {
   listSkillRevisionsHandler,
   listSkills,
   postSkillCuratorAction,
+  postSkillCuratorDismissOverlap,
+  postSkillCuratorMerge,
+  postSkillHubPreview,
+  postSkillPin,
   previewSkillBlueprintHandler,
   recordSkillRoiOutcome,
   rollbackSkillRevisionHandler,
@@ -170,6 +175,38 @@ export const curatorActionSchema = z.object({
   }),
 });
 
+export const skillHubSearchSchema = z.object({
+  query: z.object({
+    q: z.string().max(200).optional(),
+    category: z.string().max(80).optional(),
+    live: z.enum(['0', '1', 'true', 'false']).optional(),
+    limit: z.preprocess(
+      (v) => (v === undefined || v === '' ? undefined : Number(v)),
+      z.number().int().min(1).max(50).optional(),
+    ),
+  }),
+});
+
+export const skillHubPreviewSchema = z.object({
+  body: z.object({
+    url: z.string().trim().min(1, 'Provide a SKILL.md URL').max(1024, 'URL is too long').refine(NO_NUL, 'URL contains an invalid character'),
+  }),
+});
+
+export const curatorOverlapSchema = z.object({
+  body: z.object({
+    primaryId: uuidString('Invalid primary skill ID'),
+    secondaryId: uuidString('Invalid secondary skill ID'),
+  }),
+});
+
+export const skillPinSchema = z.object({
+  params: idParams,
+  body: z.object({
+    pinned: z.boolean(),
+  }),
+});
+
 const revisionLimitQuery = z.preprocess(
   (v) => (v === undefined || v === '' ? undefined : Number(v)),
   z.number().int().min(1).max(SKILL_LEDGER_LIMITS.maxRevisionsPerUser).optional(),
@@ -230,6 +267,12 @@ router.post('/skills/blueprint/preview', rejectChild, validate(previewBlueprintS
 // GET /skills/hygiene — Deterministic duplicate, trigger-overlap, oversized, and stale skill library hygiene report
 router.get('/skills/hygiene', rejectChild, getSkillHygieneHandler);
 
+// GET /skills/hub — Search the curated offline SKILL.md catalog (+ optional live GitHub search)
+router.get('/skills/hub', rejectChild, validate(skillHubSearchSchema), getSkillHub);
+
+// POST /skills/hub/preview — Fetch, parse, and security-scan a remote SKILL.md URL without installing
+router.post('/skills/hub/preview', rejectChild, validate(skillHubPreviewSchema), postSkillHubPreview);
+
 // POST /skills/import-url — Fetch, verify, scan, and save a SKILL.md from an allowlisted HTTPS URL (agentskills.io, GitHub)
 router.post('/skills/import-url', rejectChild, validate(importSkillFromUrlSchema), importSkillFromUrl);
 
@@ -244,6 +287,12 @@ router.get('/skills/curator', rejectChild, getSkillCurator);
 
 // POST /skills/curator/action — 1-click Keep or Archive decision for a curated skill
 router.post('/skills/curator/action', rejectChild, validate(curatorActionSchema), postSkillCuratorAction);
+
+// POST /skills/curator/merge — Fail-closed merge of two overlapping user skills (backs up both skills in SHA-256 revision ledger)
+router.post('/skills/curator/merge', rejectChild, validate(curatorOverlapSchema), postSkillCuratorMerge);
+
+// POST /skills/curator/dismiss-overlap — Dismiss an overlapping-skills merge proposal until either skill changes
+router.post('/skills/curator/dismiss-overlap', rejectChild, validate(curatorOverlapSchema), postSkillCuratorDismissOverlap);
 
 // POST /skills/learn — Quick-capture a reusable workflow learning from chat (/learn) with secret scrubbing and initialized ROI baseline
 router.post('/skills/learn', rejectChild, validate(learnFromChatSchema), learnSkillFromChat);
@@ -262,6 +311,9 @@ router.get('/skills/:id/references', rejectChild, validate(skillIdSchema), listR
 
 // GET /skills/:id/blueprint — Export one owned skill as a portable SKILL.md blueprint
 router.get('/skills/:id/blueprint', rejectChild, validate(skillIdSchema), exportSkillBlueprintHandler);
+
+// POST /skills/:id/pin — Pin or unpin an owned skill to protect it from curator merge/retire proposals
+router.post('/skills/:id/pin', rejectChild, validate(skillPinSchema), postSkillPin);
 
 // GET /skills/:id — Get one of the caller's skills, with its instructions
 router.get('/skills/:id', rejectChild, validate(skillIdSchema), getSkill);

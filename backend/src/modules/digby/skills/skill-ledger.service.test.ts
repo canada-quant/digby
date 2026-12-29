@@ -66,6 +66,23 @@ const mockPrisma: any = {
         return true;
       }) ?? null;
     }),
+    count: jest.fn(async ({ where }: any) => {
+      return userSkillRows.filter((r) => (!where?.userId || r.userId === where.userId)).length;
+    }),
+    create: jest.fn(async ({ data }: any) => {
+      const now = new Date();
+      const row: UserSkillRow = {
+        id: `sk-restored-${userSkillRows.length + 1}`,
+        userId: data.userId,
+        name: data.name,
+        description: data.description,
+        body: data.body,
+        createdAt: now,
+        updatedAt: now,
+      };
+      userSkillRows.push(row);
+      return { ...row };
+    }),
     update: jest.fn(async ({ where, data }: any) => {
       const row = userSkillRows.find((r) => r.id === where.id && r.userId === where.userId);
       if (!row) throw Object.assign(new Error('not found'), { code: 'P2025' });
@@ -297,5 +314,30 @@ describe('skill-ledger.service — SHA-256 revisions & atomic rollback', () => {
     expect(restoreRes.mode).toBe('restore');
     const afterRestore = await listUserSkillReferences(ALICE, 'sk-1');
     expect(afterRestore.map((r) => [r.path, r.content])).toEqual([['references/pitfalls.md', 'New v2 pitfalls']]);
+  });
+
+  it('re-creates a deleted skill (e.g. merged-away secondary skill) and restores its saved references from its backup revision', async () => {
+    const { listUserSkillReferences } = await import('./skill-references.service');
+    const rev = await recordSkillRevision({
+      userId: ALICE,
+      skillName: 'merged-secondary',
+      skillId: 'sk-old-secondary',
+      previousDescription: 'Secondary skill description.',
+      nextDescription: 'Secondary skill description.',
+      previousBody: '# Secondary\n\nKeep these detailed checks.',
+      nextBody: '# Secondary\n\nKeep these detailed checks.',
+      references: { 'references/checklist.md': '1. Check backups.' },
+      previousReferences: { 'references/checklist.md': '1. Check backups.' },
+      reason: 'Safety backup before merging into primary',
+      source: 'pre_rollback',
+    });
+
+    // Secondary skill row was deleted by merge — rollback must restore it cleanly
+    expect(userSkillRows.find((r) => r.name === 'merged-secondary')).toBeUndefined();
+    const restored = await rollbackSkillRevision(ALICE, rev.revId, { mode: 'restore' });
+    expect(restored.skill.name).toBe('merged-secondary');
+    expect(restored.skill.body).toBe('# Secondary\n\nKeep these detailed checks.');
+    const restoredRefs = await listUserSkillReferences(ALICE, restored.skill.id);
+    expect(restoredRefs.map((r) => [r.path, r.content])).toEqual([['references/checklist.md', '1. Check backups.']]);
   });
 });

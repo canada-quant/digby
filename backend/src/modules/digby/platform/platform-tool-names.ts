@@ -75,7 +75,7 @@ export const PLATFORM_READ_TOOLS = [
   // knowledge documents), never gated. Handlers: platform/account-tools.ts.
   // (Topic feeds were retired 2026-10-20, ticket 43c24152 — digests are
   // schedule_message on a real chat now.)
-  'get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents',
+  'get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents', 'list_agents',
   // telegram_connect_link is READ-ONLY (2026-09-08 review): it mints NO token —
   // it returns the in-app Integrations page where the user's own browser mints
   // the one-time link. No side effect ⇒ nothing to confirm (a gate here was pure
@@ -220,6 +220,8 @@ export const PLATFORM_MUTATING_TOOLS = [
   'local_write_file',
   // chat capabilities (platform/chat-capability-tools.ts): conditionally card-gated setting change.
   'set_chat_capability',
+  // dedicated Named Agents (platform/named-agent-tools.ts): live-user-turn management; stop/archive card-gated.
+  'manage_agent',
   // email AS Digby (ticket 54f237bf): sends from the instance's OWN identity
   // (digby@digby.ai) via SMTP — machine-capable (a scheduled digest must be
   // able to send one), NON-consequential like notify_user but outbound to ANY

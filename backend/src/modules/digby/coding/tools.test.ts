@@ -346,6 +346,7 @@ describe('MUTATING_TOOLS', () => {
         'set_chat_capability',
         // In-chat integration Connect card (platform/connect-card.ts): stages a link card; mints nothing
         'present_connect_card',
+        'manage_agent',
       ].sort()
     );
     // Read/search + planning + read-only monitor tools are never gated.

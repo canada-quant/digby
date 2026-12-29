@@ -655,12 +655,12 @@ export async function applySkillCuratorAction(
   const namespace = skillRoiNamespace(input.userId);
   const existing = await storeGet<SkillRoiRecord>(namespace, skillKey);
 
-  let ownedSkill: { id: string; name: string; createdAt: Date; updatedAt: Date } | null = null;
+  let ownedSkill: { id: string; name: string; description?: string; body?: string; createdAt: Date; updatedAt: Date } | null = null;
   if (typeof prisma?.userSkill?.findFirst === 'function') {
     ownedSkill = await prisma.userSkill
       .findFirst({
         where: { userId: input.userId, name: skillKey },
-        select: { id: true, name: true, createdAt: true, updatedAt: true },
+        select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
       })
       .catch(() => null);
   }
@@ -734,6 +734,36 @@ export async function applySkillCuratorAction(
     await setProceduralLearningStatus('user', input.userId, resolvedLearningId, 'rejected').catch(() => undefined);
   }
   if (resolvedSkillId) {
+    // Fail-closed SHA-256 safety backup (including attached references) BEFORE removing an owned skill.
+    const toBackup = ownedSkill?.body !== undefined
+      ? ownedSkill
+      : (typeof prisma?.userSkill?.findFirst === 'function'
+          ? await prisma.userSkill.findFirst({
+              where: { id: resolvedSkillId, userId: input.userId },
+              select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
+            }).catch(() => null)
+          : null);
+    if (toBackup && typeof toBackup.body === 'string') {
+      const [{ recordSkillRevision }, { listUserSkillReferences, toReferenceMap }] = await Promise.all([
+        import('./skill-ledger.service'),
+        import('./skill-references.service'),
+      ]);
+      const refRows = await listUserSkillReferences(input.userId, toBackup.id).catch(() => []);
+      const refMap = refRows.length > 0 ? toReferenceMap(refRows) : null;
+      await recordSkillRevision({
+        userId: input.userId,
+        skillName: toBackup.name,
+        skillId: toBackup.id,
+        previousDescription: toBackup.description ?? '',
+        nextDescription: toBackup.description ?? '',
+        previousBody: toBackup.body,
+        nextBody: toBackup.body,
+        references: refMap,
+        previousReferences: refMap,
+        reason: 'Safety backup before archiving via Skill Curator',
+        source: 'pre_rollback',
+      });
+    }
     try {
       await deleteUserSkill(input.userId, resolvedSkillId);
       deletedSkillId = resolvedSkillId;

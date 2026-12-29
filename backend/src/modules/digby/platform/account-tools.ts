@@ -107,6 +107,7 @@ import { normalizeRemoteAccess, remoteAccessReadyFor, remoteAccessVerdict } from
 // two lane-facing surfaces disagreeing about readiness is the bug class.
 import { withBrokeredSessionWindow } from '../imessage/brokered-session.store';
 import { CHAT_CAPABILITY_TOOL_SCHEMA, executeChatCapabilityTool, stageChatCapabilityCard } from './chat-capability-tools';
+import { NAMED_AGENT_TOOL_SCHEMA, executeNamedAgentTool, stageNamedAgentCard } from './named-agent-tools';
 
 // ── Names ─────────────────────────────────────────────────────────────────────
 
@@ -128,6 +129,7 @@ const ACCOUNT_TOOL_NAMES = [
   'create_share_link',
   // chat capabilities (chat-capability-tools.ts): read + conditionally gated setting change
   'get_chat_capabilities', 'set_chat_capability',
+  'list_agents', 'manage_agent',
 ] as const;
 
 const ACCOUNT_TOOL_SET = new Set<string>(ACCOUNT_TOOL_NAMES);
@@ -425,6 +427,8 @@ export const ACCOUNT_TOOL_SCHEMA = [
   },
   // Chat capabilities: get_chat_capabilities / set_chat_capability.
   ...CHAT_CAPABILITY_TOOL_SCHEMA,
+  // Dedicated Named Agents: list_agents / manage_agent.
+  ...NAMED_AGENT_TOOL_SCHEMA,
 ];
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -609,6 +613,8 @@ export async function stageAccountTool(ctx: ToolContext, name: string, args: any
       }
       case 'set_chat_capability':
         return stageChatCapabilityCard(ctx, args);
+      case 'manage_agent':
+        return stageNamedAgentCard(ctx, args);
       default:
         return { ok: true, args, summary: baseSummary };
     }
@@ -1578,6 +1584,10 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
     case 'get_chat_capabilities':
     case 'set_chat_capability':
       return executeChatCapabilityTool(ctx, name, args);
+
+    case 'list_agents':
+    case 'manage_agent':
+      return executeNamedAgentTool(ctx, name, args);
 
     default:
       return `Unknown account tool: ${name}`;

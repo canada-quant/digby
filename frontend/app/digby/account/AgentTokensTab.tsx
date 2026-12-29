@@ -23,6 +23,7 @@ import { LoadErrorState } from '@/components/ui/load-error-state';
 import { relativeTime, absoluteDate } from '@/lib/relative-time';
 import { KeyRound, Loader2, Plus, Trash2, Copy, Check, AlertTriangle } from 'lucide-react';
 import { DigbyCliCard } from './DigbyCliCard';
+import { RemoteMcpCard } from './RemoteMcpCard';
 import { LocalFoldersSection } from './LocalFoldersSection';
 
 const SCOPES: { id: AgentTokenScope; blurb: string }[] = [
@@ -56,6 +57,13 @@ export function AgentTokensTab() {
   const prefillCliToken = () => {
     setName('Digby CLI');
     setScopes(new Set<AgentTokenScope>(['code:run']));
+    nameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    nameRef.current?.focus();
+  };
+
+  const prefillMcpBotToken = () => {
+    setName('Remote MCP Bot');
+    setScopes(new Set<AgentTokenScope>(['chats:read', 'chats:write']));
     nameRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     nameRef.current?.focus();
   };
@@ -137,6 +145,7 @@ export function AgentTokensTab() {
   return (
     <div className="space-y-8 max-w-2xl">
       <DigbyCliCard onCreateToken={prefillCliToken} />
+      <RemoteMcpCard onCreateBotToken={prefillMcpBotToken} />
 
       {/* ── Mint form ── */}
       <div>

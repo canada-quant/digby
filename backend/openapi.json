@@ -5955,7 +5955,7 @@
         "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `account:read`."
       },
       "post": {
-        "summary": "Create a user skill (governed by createUserSkill: scanSkill secret/injection blocking + 50-skill cap)",
+        "summary": "Create a user skill (scanSkill blocks secret/hidden-Unicode findings with 422, warns on other categories; 50-skill cap; best-effort revision ledger)",
         "tags": [
           "platform"
         ],
@@ -6019,7 +6019,7 @@
         ]
       },
       "patch": {
-        "summary": "Update an existing user skill (governed by updateUserSkill: scanSkill + ownership + revision ledger)",
+        "summary": "Update an existing user skill (scanSkill blocks secret/hidden-Unicode findings with 422, warns on other categories; ownership + best-effort revision ledger)",
         "tags": [
           "platform"
         ],
@@ -14496,6 +14496,56 @@
         "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/digby/skills/hub": {
+      "get": {
+        "summary": "Search the curated offline SKILL.md catalog (+ optional live GitHub search)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/skills/hub/preview": {
+      "post": {
+        "summary": "Fetch, parse, and security-scan a remote SKILL.md URL without installing",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/digby/skills/import-url": {
       "post": {
         "summary": "Fetch, verify, scan, and save a SKILL.md from an allowlisted HTTPS URL (agentskills.io, GitHub)",
@@ -14599,6 +14649,56 @@
     "/api/digby/skills/curator/action": {
       "post": {
         "summary": "1-click Keep or Archive decision for a curated skill",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/skills/curator/merge": {
+      "post": {
+        "summary": "Fail-closed merge of two overlapping user skills (backs up both skills in SHA-256 revision ledger)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/skills/curator/dismiss-overlap": {
+      "post": {
+        "summary": "Dismiss an overlapping-skills merge proposal until either skill changes",
         "tags": [
           "skills"
         ],
@@ -14779,6 +14879,41 @@
     "/api/digby/skills/{id}/blueprint": {
       "get": {
         "summary": "Export one owned skill as a portable SKILL.md blueprint",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/skills/{id}/pin": {
+      "post": {
+        "summary": "Pin or unpin an owned skill to protect it from curator merge/retire proposals",
         "tags": [
           "skills"
         ],

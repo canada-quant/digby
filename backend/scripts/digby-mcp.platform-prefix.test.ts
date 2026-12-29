@@ -18,6 +18,8 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const CORE_PLATFORM_TOOLS = [
   'list_chats',
   'get_chat_status',
+  'get_chat_messages',
+  'get_run_receipts',
   'create_chat',
   'send_chat_message',
   'start_coding_session',
@@ -53,8 +55,6 @@ const SELF_OPERATION_TOOLS = [
   'get_note',
   'create_note',
   'update_note',
-  'get_chat_messages',
-  'get_run_receipts',
   'export_chat',
   'list_chat_people',
   'branch_chat',

@@ -89,7 +89,7 @@ export const EXTERNAL_EFFECT_TOOLS: ReadonlySet<string> = new Set([
   'create_share_link', 'share_canvas', 'share_project', 'add_project_member', 'remove_project_member', 'create_chat_webhook',
   'stop_run', 'answer_chat_question', 'approve_request',
   'local_write_file',
-  'set_chat_capability',
+  'set_chat_capability', 'manage_agent',
 ]);
 
 /**

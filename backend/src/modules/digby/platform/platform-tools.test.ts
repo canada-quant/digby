@@ -371,6 +371,7 @@ const EXPECTED_TOOLS = [
   'get_chat_capabilities', 'set_chat_capability',
   // In-chat integration Connect card (platform/connect-card.ts)
   'present_connect_card',
+  'list_agents', 'manage_agent',
 ];
 
 function makeCtx(overrides: Partial<ToolContext> = {}, approvals: Array<'allow' | 'always' | 'deny'> = []) {

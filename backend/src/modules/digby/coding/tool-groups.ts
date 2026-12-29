@@ -221,6 +221,7 @@ export const ACCOUNT_GROUP_TOOLS: readonly string[] = [
   'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas', 'revoke_share_link', 'notify_user',
   'set_chat_instructions', 'send_email_as_digby', 'create_share_link',
   'get_chat_capabilities', 'set_chat_capability',
+  'list_agents', 'manage_agent',
 ];
 
 const CORE = new Set(CORE_TOOL_NAMES);
@@ -289,7 +290,7 @@ const HINT_RULES: ReadonlyArray<[ToolGroupId, RegExp]> = [
   ['connector_discord', /\bdiscord\b|\bguilds?\b|\bDMs?\b/i],
   ['connector_microsoft', /\boutlook\b|\bmicrosoft 365\b|\boffice 365\b|\bm365\b|\b(?:ms|microsoft) teams\b|\bteams (?:chats?|channels?|messages?)\b|\bonedrive\b|\bsharepoint\b/i],
   ['connector_mcp', /\bmcp\b|\bmcp servers?\b/i],
-  ['account', /\bremember\b|\bmemor(?:y|ies)\b|\bfeeds?\b|\bcanvas\b|\bknowledge base\b|\btelegram\b|\bnotify me\b|\bshare link\b|\bemail me\b/i],
+  ['account', /\bremember\b|\bmemor(?:y|ies)\b|\bfeeds?\b|\bcanvas\b|\bknowledge base\b|\btelegram\b|\bnotify me\b|\bshare link\b|\bemail me\b|\b(?:build|create|make|set ?up|new|my|dedicated|standalone|autonomous|named|pause|resume|stop|list|hand ?off) (?:me )?(?:an? |the |my )?agents?\b|\bdedicated (?:session|assistant|bot)\b/i],
   ['local_files', /\blocal (?:files?|folders?|directory|directories)\b|\ballowed (?:local )?folders?\b|\bmy (?:desktop|documents|downloads) folder\b/i],
   ['triage', /\[TICKET (?:BATCH )?DISPATCH|\bfeedback tickets?\b|\btriage_ticket\b|\blist_feedback\b|\bupdate_feedback\b/i],
   ['supervisor', /\bsupervisor\b|\binfra.?blocker/i],

@@ -93,6 +93,35 @@ export function registerDigbyTools(server: McpServer, authorization: string): vo
   );
 
   server.tool(
+    'get_chat_messages',
+    'Read recent messages from a chat transcript (paginated, newest page by default). Use after send_chat_message + get_chat_status to read back what Digby replied. Scope: chats:read.',
+    {
+      chatId: uuid('chat'),
+      limit: z.number().int().positive().max(100).optional().describe('Maximum messages to return (default 30, max 100).'),
+      before: z.string().optional().describe('Cursor message id to paginate backwards.'),
+    },
+    guard(async ({ chatId, limit, before }) => {
+      const data = await platform.getChatMessages(authorization, chatId, { limit, before });
+      const count = Array.isArray(data?.messages) ? data.messages.length : 0;
+      return ok(`${count} message(s) from chat ${chatId}.`, data);
+    }),
+  );
+
+  server.tool(
+    'get_run_receipts',
+    'Read structured tool-execution receipts for a chat\'s recent runs (evidence of what tools ran and succeeded). Scope: chats:read.',
+    {
+      chatId: uuid('chat'),
+      runId: uuid('run').optional().describe('Optional run id to filter receipts.'),
+      limit: z.number().int().positive().max(100).optional().describe('Maximum receipts to return.'),
+    },
+    guard(async ({ chatId, runId, limit }) => {
+      const data = await platform.getRunReceipts(authorization, chatId, { runId, limit });
+      return ok(`Run receipts for chat ${chatId}.`, data);
+    }),
+  );
+
+  server.tool(
     'create_chat',
     'Create a new chat, optionally inside a folder. Scope: chats:write.',
     {

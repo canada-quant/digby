@@ -80,6 +80,8 @@ REST JSON.
 |---|---|---|
 | `list_chats` | `GET /chats` | `chats:read` |
 | `get_chat_status` | `GET /chats/:id/status` | `chats:read` |
+| `get_chat_messages` | `GET /chats/:id/messages` | `chats:read` |
+| `get_run_receipts` | `GET /chats/:id/receipts` | `chats:read` |
 | `create_chat` | `POST /chats` | `chats:write` |
 | `send_chat_message` | `POST /chats/:id/messages` | `chats:write` |
 | `start_coding_session` | `POST /chats/:id/code` | `code:run` |
@@ -115,8 +117,6 @@ REST JSON.
 | `list_connectors` | `GET /connectors` | `account:read` |
 | `list_notes` / `get_note` | `GET /notes`, `GET /notes/:id` | `notes:read` |
 | `create_note` / `update_note` | `POST /notes`, `PATCH /notes/:id` (no delete) | `notes:write` |
-| `get_chat_messages` | `GET /chats/:id/messages` | `chats:read` |
-| `get_run_receipts` | `GET /chats/:id/receipts` | `chats:read` |
 | `export_chat` | `GET /chats/:id/export?format=md\|json` (owner-only) | `chats:read` |
 | `list_chat_people` | `GET /chats/:id/people` | `chats:read` |
 | `get_chat_autonomy` | `GET /chats/:id/autonomy` | `chats:read` |
@@ -302,6 +302,25 @@ curl -X POST http://localhost:8206/mcp \
   -H 'accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
 ```
+
+### Remote MCP over HTTPS (`/mcp` behind TLS reverse proxy)
+
+To connect cloud MCP clients (such as Grok Bot, Claude, or Cursor) to your
+Digby instance without exposing port `8206` directly:
+
+1. Keep `digby-mcp` bound to `127.0.0.1:8206:8000` in Compose (`--profile mcp-platform`).
+2. Reverse-proxy `POST /mcp` (and `OPTIONS /mcp` CORS preflight) over HTTPS in
+   your TLS front door (Caddy or Nginx) to `http://127.0.0.1:8206/mcp` (or
+   `digby-mcp:8000` on the Compose network). `digby-mcp` enables Express
+   `trust proxy` (`loopback, linklocal, uniquelocal` by default; configurable
+   via `MCP_TRUST_PROXY`) so per-IP peer rate limiting keys on the real client
+   IP behind your reverse proxy, answers `204` to `OPTIONS /mcp`, `405` to
+   `GET`/`DELETE /mcp`, and includes `WWW-Authenticate: Bearer realm="digby-mcp"`
+   on `401`.
+3. Mint a scoped `dgt_…` agent token in **Account → Developer** with
+   `chats:read` + `chats:write` (add `code:run` only if the remote bot should
+   start coding sessions), and paste your instance's `https://<your-domain>/mcp`
+   URL and `Authorization: Bearer dgt_…` header into your remote MCP client.
 
 ## MCP client config (example)
 
