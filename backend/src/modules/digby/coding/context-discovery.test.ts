@@ -158,4 +158,50 @@ describe('context-discovery — symlink containment, injection blocking & head+t
     expect(manifest[0].estimatedTokens).toBeGreaterThan(0);
     expect(manifest[0].omittedHeadings).toContain('## Deployment Playbook');
   });
+
+  it('falls back across future-proof harness guides (GEMINI.md, Windsurf, Copilot, Cline/Roo, OpenCode, .agents/rules)', () => {
+    // Gemini / Antigravity
+    fs.mkdirSync(path.join(tmpRoot, 'gem-repo', '.git'), { recursive: true });
+    writeFile('gem-repo/GEMINI.md', '# Gemini Rules\nKeep deploys sovereign.');
+    writeFile('gem-repo/.gemini/rules/01-ci.md', 'Run scoped tests.');
+    const gem = loadRepoContext({ cwd: path.join(tmpRoot, 'gem-repo') });
+    expect(gem.winningKind).toBe('gemini_md');
+    expect(gem.prompt).toContain('Keep deploys sovereign.');
+    expect(gem.prompt).toContain('Run scoped tests.');
+
+    // Windsurf
+    fs.mkdirSync(path.join(tmpRoot, 'ws-repo', '.git'), { recursive: true });
+    writeFile('ws-repo/.windsurfrules', 'Prefer strict TypeScript.');
+    const ws = loadRepoContext({ cwd: path.join(tmpRoot, 'ws-repo') });
+    expect(ws.winningKind).toBe('windsurfrules');
+    expect(ws.prompt).toContain('Prefer strict TypeScript.');
+
+    // GitHub Copilot
+    fs.mkdirSync(path.join(tmpRoot, 'cop-repo', '.git'), { recursive: true });
+    writeFile('cop-repo/.github/copilot-instructions.md', 'Always run npm test.');
+    const cop = loadRepoContext({ cwd: path.join(tmpRoot, 'cop-repo') });
+    expect(cop.winningKind).toBe('copilot_instructions');
+    expect(cop.prompt).toContain('Always run npm test.');
+
+    // Cline / Roo
+    fs.mkdirSync(path.join(tmpRoot, 'cline-repo', '.git'), { recursive: true });
+    writeFile('cline-repo/.roo/rules/style.md', 'Use 2-space indentation.');
+    const cl = loadRepoContext({ cwd: path.join(tmpRoot, 'cline-repo') });
+    expect(cl.winningKind).toBe('clinerules');
+    expect(cl.prompt).toContain('Use 2-space indentation.');
+
+    // OpenCode
+    fs.mkdirSync(path.join(tmpRoot, 'oc-repo', '.git'), { recursive: true });
+    writeFile('oc-repo/.opencode/instructions.md', 'Never disable strictNullChecks.');
+    const oc = loadRepoContext({ cwd: path.join(tmpRoot, 'oc-repo') });
+    expect(oc.winningKind).toBe('opencode_instructions');
+    expect(oc.prompt).toContain('Never disable strictNullChecks.');
+
+    // Cross-harness open standard .agents/rules
+    fs.mkdirSync(path.join(tmpRoot, 'std-repo', '.git'), { recursive: true });
+    writeFile('std-repo/.agents/rules/00-core.md', 'Follow open Agent Skills spec.');
+    const std = loadRepoContext({ cwd: path.join(tmpRoot, 'std-repo') });
+    expect(std.winningKind).toBe('agents_rules');
+    expect(std.prompt).toContain('Follow open Agent Skills spec.');
+  });
 });

@@ -20,11 +20,24 @@ const GUIDE_FILE_CANDIDATES: readonly { rel: string; kind: 'file' | 'dir' }[] = 
   { rel: 'AGENTS.override.md', kind: 'file' },
   { rel: 'AGENTS.md', kind: 'file' },
   { rel: 'CLAUDE.md', kind: 'file' },
+  { rel: 'GEMINI.md', kind: 'file' },
+  { rel: '.gemini/GEMINI.md', kind: 'file' },
+  { rel: '.github/copilot-instructions.md', kind: 'file' },
   { rel: '.digby/notes/learnings.md', kind: 'file' },
   { rel: '.digby/rules', kind: 'dir' },
 ];
 
-const SKILL_ROOT_CANDIDATES: readonly string[] = ['.digby/skills', '.claude/skills'];
+const SKILL_ROOT_CANDIDATES: readonly string[] = [
+  '.digby/skills',
+  '.claude/skills',
+  '.agents/skills',
+  '.gemini/skills',
+  '.cursor/skills',
+  '.codex/skills',
+  '.opencode/skills',
+  '.windsurf/skills',
+  '.github/skills',
+];
 
 function isRealEntry(root: string, rel: string, expected: 'file' | 'dir'): boolean {
   let cur = root;
