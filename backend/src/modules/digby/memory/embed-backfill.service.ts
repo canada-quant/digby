@@ -63,7 +63,8 @@ export function backfillMaxAgeDays(envSource: NodeJS.ProcessEnv = process.env): 
   return Number.isFinite(n) && n > 0 ? n : BACKFILL_MAX_AGE_DAYS_DEFAULT;
 }
 
-/** Per-row embed timeout.
+/** Per-row embed timeout — now the SINGLE-ROW FLOOR of the batch-aware group
+ *  budget below.
  *
  *  BOUNDED BATCH (2026-11-01): a single-row embed answers in ~0.3–1.5 s, so the
  *  old 15 s was ~10× the real cost and it made the batch unbounded in practice —
@@ -73,6 +74,40 @@ export function backfillMaxAgeDays(envSource: NodeJS.ProcessEnv = process.env): 
  *  50 rows worst case = 400 s < the tick deadline, so a full batch always lands
  *  inside its own tick. Matches EMBED_ROW_RETRY_TIMEOUT_MS (unified-memory). */
 export const BACKFILL_EMBED_TIMEOUT_MS = 8_000;
+/** Per-row allowance in the batch-aware group budget (2026-12-30, G4). Measured
+ *  sovereign-gate batch latency is ~1.7–1.8 s; 3 s leaves headroom for a gate
+ *  WAIT_SLOT_S wait without ever making the call unbounded. */
+export const BACKFILL_EMBED_BATCH_ALLOWANCE_MS = 3_000;
+/** Hard ceiling for ONE backfill group call (10-row sub-batch). With
+ *  BACKFILL_SUB_BATCH_SIZE = 10 a 50-row tick is at most 5 groups = 150 s worst
+ *  case, safely inside BACKFILL_TICK_DEADLINE_MS (8 min). */
+export const BACKFILL_EMBED_CALL_BUDGET_CAP_MS = 30_000;
+/** Bounded batch-aware call budget for a backfill group of `rowCount` rows.
+ *
+ *  2026-12-30 (G4, separate from the default-budget fix): the flat 8 s
+ *  BACKFILL_EMBED_TIMEOUT_MS was sized for a SINGLE-ROW call, but since Phase 3
+ *  a sub-batch of up to BACKFILL_SUB_BATCH_SIZE (10) rows goes to
+ *  embedTextsForSpec in ONE call, where splitEmbedBatches (≤ 3 rows AND ≤ 6 500
+ *  chars) fans it into up to one outbound HTTP request per row — batchCount
+ *  8–10 for a ~31–35 KB group. At ~1.8 s per batch that group needs ~16–18 s,
+ *  so the flat 8 s budget aborted it at batch 3–4 (rag_embed_call 03:10:51–
+ *  03:12:47Z and 03:30:03Z: op embedTextsForSpec, lane pinned, batchCount 8–10,
+ *  caller_timeout at 6 886–8 003 ms) and the aborted call threw away every batch
+ *  already computed and fell into per-row isolation (10 more calls).
+ *
+ *  The budget scales with the group size — an upper bound on the outbound batch
+ *  count, because splitEmbedBatches never emits more batches than inputs — from
+ *  the 8 s single-row floor to the 30 s hard cap. It is the TOTAL call budget
+ *  only: the per-ATTEMPT ceiling (EMBED_ATTEMPT_TIMEOUT_MS = 12 s in
+ *  rag.service.ts) is untouched, and per-row isolation on a non-429 group
+ *  failure is unchanged. */
+export function backfillEmbedGroupBudgetMs(rowCount: number): number {
+  const rows = Number.isFinite(rowCount) ? Math.max(1, Math.floor(rowCount)) : 1;
+  return Math.min(
+    BACKFILL_EMBED_CALL_BUDGET_CAP_MS,
+    Math.max(BACKFILL_EMBED_TIMEOUT_MS, rows * BACKFILL_EMBED_BATCH_ALLOWANCE_MS),
+  );
+}
 /** The tick's own deadline (round-1 F2, adversarial review 2bae74f9): the cron
  *  lease is CRON_LEASE_MS = 10 min, and worst case (env cap 200 rows × 15 s
  *  embed timeout) is 50 min — a tick that outlives its lease hands the job to
@@ -183,7 +218,7 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
     const text = r.title ? `${r.title}\n${r.content}` : r.content;
     try {
       if (targetSpec === null) targetSpec = await authoritativeEmbedTargetSpec();
-      const [vec] = await embedTextsForSpec(targetSpec, [text], { timeoutMs: BACKFILL_EMBED_TIMEOUT_MS, bucket: 'backfill' });
+      const [vec] = await embedTextsForSpec(targetSpec, [text], { timeoutMs: backfillEmbedGroupBudgetMs(1), bucket: 'backfill' });
       if (!Array.isArray(vec) || !vec.length) throw new Error('provider returned no vector');
       await prisma.$executeRawUnsafe(
         `UPDATE digby_memory SET embedding = $2::vector WHERE id = $1 AND embedding IS NULL`,
@@ -226,7 +261,7 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
     const texts = group.map((r) => (r.title ? `${r.title}\n${r.content}` : r.content));
     try {
       if (targetSpec === null) targetSpec = await authoritativeEmbedTargetSpec();
-      const vecs = await embedTextsForSpec(targetSpec, texts, { timeoutMs: BACKFILL_EMBED_TIMEOUT_MS, bucket: 'backfill' });
+      const vecs = await embedTextsForSpec(targetSpec, texts, { timeoutMs: backfillEmbedGroupBudgetMs(texts.length), bucket: 'backfill' });
       if (!Array.isArray(vecs) || vecs.length !== group.length || vecs.some((v) => !Array.isArray(v) || !v.length)) {
         throw new Error(`provider returned ${Array.isArray(vecs) ? vecs.length : 0}/${group.length} vectors`);
       }
@@ -346,7 +381,7 @@ export async function runSecondaryEmbedBackfillOnce(opts?: {
       const group = chunkRows.slice(i, i + BACKFILL_SUB_BATCH_SIZE);
       if (targetSpec === null) targetSpec = await authoritativeEmbedTargetSpec();
       const vecs = await embedTextsForSpec(targetSpec, group.map((r) => r.content), {
-        timeoutMs: BACKFILL_EMBED_TIMEOUT_MS,
+        timeoutMs: backfillEmbedGroupBudgetMs(group.length),
         bucket: 'backfill',
       });
       if (!Array.isArray(vecs) || vecs.length !== group.length) break;
@@ -376,7 +411,7 @@ export async function runSecondaryEmbedBackfillOnce(opts?: {
       const group = factRows.slice(i, i + BACKFILL_SUB_BATCH_SIZE);
       if (targetSpec === null) targetSpec = await authoritativeEmbedTargetSpec();
       const vecs = await embedTextsForSpec(targetSpec, group.map((r) => r.content), {
-        timeoutMs: BACKFILL_EMBED_TIMEOUT_MS,
+        timeoutMs: backfillEmbedGroupBudgetMs(group.length),
         bucket: 'backfill',
       });
       if (!Array.isArray(vecs) || vecs.length !== group.length) break;

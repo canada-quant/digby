@@ -919,10 +919,12 @@ export const LOOP_METRIC_KINDS = {
    *  can tell whether a migration's retrieval leg is healthy yet. */
   PROJECT_CHUNK_REEMBED: 'project_chunk_reembed',
   /** ONE row per rerank ladder attempt (2026-11-01 RAG transport incident): value = ms;
-   *  meta {target, ok, ms, errorKind, status, op}. The COUNTER that makes a failure RATE
-   *  measurable — the incident ran 689 timeouts/24 h with no denominator because the emit
-   *  was a once-per-process warn. ok:true rows are the call volume; ok:false carry
-   *  errorKind (timeout | auth | http_4xx | http_5xx | network | empty). */
+   *  meta {target, ok, ms, docs, chars, errorKind, status, op}. The COUNTER that makes a
+   *  failure RATE measurable — the incident ran 689 timeouts/24 h with no denominator
+   *  because the emit was a once-per-process warn. ok:true rows are the call volume;
+   *  ok:false carry errorKind (timeout | auth | http_4xx | http_5xx | network | empty |
+   *  latched | backpressure). `docs`/`chars` are the bounded outbound payload (2026-12-29
+   *  rerank gateway 429/503 incident) so payload shape is answerable per row. */
   RAG_RERANK_CALL: 'rag_rerank_call',
   /** ONE row per attempt at the embeddings lane (2026-11-01 RAG transport incident): value = ms;
    *  meta {target, ok, ms, chars, unit:'attempt', batch, errorKind, status, op}. The call-level

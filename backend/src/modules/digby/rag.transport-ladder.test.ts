@@ -633,3 +633,311 @@ describe('embed batch shape — option (a): <= 3 rows AND <= 6,500 chars per out
     expect(out).toHaveLength(20);
   });
 });
+
+describe('rerank payload shape + caller-side backpressure — the 2026-12-29 rerank gateway 429/503 outage', () => {
+  // Live evidence 2026-12-29T16:12Z: rag_rerank_call 4h 780 rows / 19 ok (2.4%),
+  // 114 provider_error (429 rows cluster at ~4.04 s = the sovereign gate's
+  // WAIT_SLOT_S = 4.0 s; 503 rows at 5.5-14.7 s = its upstream timeout), 66
+  // caller_timeout, and 600 zero-ms `latched` rows (sole rung dark 10 min at a
+  // time). The caller sent the WHOLE candidate pool as one unbounded
+  // `documents` array (RAG merged pools reach ~60 chunks x up to 2,400 chars),
+  // had no 429/503 backpressure at all, and re-probed with the same oversized
+  // request at every latch expiry.
+  const RERANK_DOC_CAP = 1_200;
+  const RERANK_DOCS_CAP = 12;
+  const RERANK_CHARS_CAP = 6_000;
+
+  beforeEach(() => {
+    // OSS ladder: the built-in DashScope rung is rung 1 whenever DASHSCOPE_API_KEY
+    // is set (the key is captured at module load). Arm SOVEREIGN_STRICT_MODE for
+    // this block so `activeDashscopeKey()` reads absent and the rerank role
+    // override is the SOLE rung — the shape these invariants pin.
+    process.env.SOVEREIGN_STRICT_MODE = '1';
+    rag.__resetRerankBackpressureForTests();
+    rag.__setRerankBackpressureTestHooks(null);
+  });
+  afterEach(() => {
+    delete process.env.SOVEREIGN_STRICT_MODE;
+    rag.__setRerankBackpressureTestHooks(null);
+    rag.__resetRerankBackpressureForTests();
+  });
+
+  const httpErr = (status: number, headers: Record<string, string> = {}) =>
+    Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, headers, data: { message: 'err' } } });
+
+  test('an oversized candidate pool is bounded before it leaves the process: <= 12 docs, <= 6,000 chars, <= 1,200 chars/doc, head order kept', async () => {
+    mockedOverrides.mockImplementation(async () => ({ rerank: 'llm-exampleorg:Qwen3-Reranker-4B' }));
+    mockedResolve.mockImplementation(async () => HUNG_TARGET);
+    const bodies: any[] = [];
+    mockedAxios.post.mockImplementation(async (_u: string, body: any) => {
+      bodies.push(body);
+      return { data: { results: body.documents.map((_d: string, index: number) => ({ index, relevance_score: 1 - index / 100 })) } };
+    });
+    const texts = Array.from({ length: 40 }, (_, i) => `doc-${String(i).padStart(2, '0')}-` + 'x'.repeat(1_500));
+
+    const out = await rag.rerankTexts('q', texts, 40);
+
+    expect(bodies).toHaveLength(1);
+    const sent: string[] = bodies[0].documents;
+    expect(sent.length).toBeLessThanOrEqual(RERANK_DOCS_CAP);
+    for (const d of sent) expect(d.length).toBeLessThanOrEqual(RERANK_DOC_CAP);
+    expect(sent.reduce((s, d) => s + d.length, 0)).toBeLessThanOrEqual(RERANK_CHARS_CAP);
+    expect(sent[0].startsWith('doc-00-')).toBe(true);   // head slice, original order
+    expect(sent[1].startsWith('doc-01-')).toBe(true);
+    // Provider indexes are the ORIGINAL indexes (prefix slice, identity map).
+    expect(out[0]).toEqual({ index: 0, score: 1 });
+    expect(out.every((r: any) => r.index < sent.length)).toBe(true);
+
+    await new Promise(r => setTimeout(r, 0));
+    const row = mockedMetric.mock.calls.map(c => c[0]).find(r => r.kind === 'rag_rerank_call');
+    expect(row.meta).toMatchObject({ ok: true, docs: sent.length, chars: sent.reduce((s: number, d: string) => s + d.length, 0) });
+  });
+
+  test('a 429 sets a process-wide backpressure cooldown: the next call short-circuits at 0 ms instead of queueing into the saturated gate again', async () => {
+    mockedOverrides.mockImplementation(async () => ({ rerank: 'llm-exampleorg:Qwen3-Reranker-4B' }));
+    mockedResolve.mockImplementation(async () => HUNG_TARGET);
+    rag.__setRerankBackpressureTestHooks({ random: () => 0, sleep: async () => {} });
+    let calls = 0;
+    mockedAxios.post.mockImplementation(async () => { calls += 1; throw httpErr(429, { 'retry-after': '2' }); });
+
+    const first = await rag.rerankTexts('q', ['a', 'b'], 2);
+    expect(first).toBeNull();
+    expect(calls).toBe(2); // the first attempt + one bounded retry after Retry-After
+    expect(rag.rerankBackpressureRemainingMs()).toBeGreaterThan(0);
+
+    mockedAxios.post.mockClear();
+    const second = await rag.rerankTexts('q', ['a', 'b'], 2);
+    expect(second).toBeNull();
+    expect(mockedAxios.post).not.toHaveBeenCalled(); // 0 ms, no slot-wait queueing
+
+    await new Promise(r => setTimeout(r, 0));
+    const rows = mockedMetric.mock.calls.map(c => c[0]).filter(r => r.kind === 'rag_rerank_call');
+    const bp = rows.filter(r => r.meta.errorKind === 'backpressure');
+    expect(bp).toHaveLength(1);
+    expect(bp[0]).toMatchObject({ value: 0, meta: { ok: false } });
+  });
+
+  test('a 429 is retried ONCE after Retry-After + jitter (jitter only adds), and a successful retry serves the ranking', async () => {
+    mockedOverrides.mockImplementation(async () => ({ rerank: 'llm-exampleorg:Qwen3-Reranker-4B' }));
+    mockedResolve.mockImplementation(async () => HUNG_TARGET);
+    const sleeps: number[] = [];
+    rag.__setRerankBackpressureTestHooks({ random: () => 0.5, sleep: async (ms: number) => { sleeps.push(ms); } });
+    let n = 0;
+    mockedAxios.post.mockImplementation(async () => {
+      n += 1;
+      if (n === 1) throw httpErr(429, { 'retry-after': '2' });
+      return { data: { results: [{ index: 1, relevance_score: 0.9 }, { index: 0, relevance_score: 0.1 }] } };
+    });
+
+    const out = await rag.rerankTexts('q', ['a', 'b'], 2);
+
+    expect(out).toEqual([{ index: 1, score: 0.9 }, { index: 0, score: 0.1 }]);
+    expect(n).toBe(2);
+    expect(sleeps).toEqual([2_000 + 200]); // Retry-After 2 s + 0.5 x 400 ms jitter, never undercut
+
+    await new Promise(r => setTimeout(r, 0));
+    const rows = mockedMetric.mock.calls.map(c => c[0]).filter(r => r.kind === 'rag_rerank_call');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].meta).toMatchObject({ ok: false, status: 429, errorKind: 'http_4xx' });
+    expect(rows[1].meta).toMatchObject({ ok: true });
+  });
+
+  test('the 429 retry is bounded to one, and skipped when the caller budget cannot afford the Retry-After wait', async () => {
+    mockedOverrides.mockImplementation(async () => ({ rerank: 'llm-exampleorg:Qwen3-Reranker-4B' }));
+    mockedResolve.mockImplementation(async () => HUNG_TARGET);
+    rag.__setRerankBackpressureTestHooks({ random: () => 0, sleep: async () => {} });
+
+    let n = 0;
+    mockedAxios.post.mockImplementation(async () => { n += 1; throw httpErr(429, { 'retry-after': '2' }); });
+    expect(await rag.rerankTexts('q', ['a'], 1, { timeoutMs: 15_000 })).toBeNull();
+    expect(n).toBe(2); // exactly one retry — never a ladder
+
+    rag.__resetRungHealthForTests();
+    rag.__resetRerankBackpressureForTests();
+    mockedAxios.post.mockClear();
+    n = 0;
+    // 3 s caller budget < 2 s Retry-After + 1.5 s minimum attempt window → no retry.
+    expect(await rag.rerankTexts('q', ['a'], 1, { timeoutMs: 3_000 })).toBeNull();
+    expect(n).toBe(1);
+  });
+
+  test('a 503 sets a shorter backpressure cooldown and is NOT retried (the gate already spent its failover budget)', async () => {
+    mockedOverrides.mockImplementation(async () => ({ rerank: 'llm-exampleorg:Qwen3-Reranker-4B' }));
+    mockedResolve.mockImplementation(async () => HUNG_TARGET);
+    rag.__setRerankBackpressureTestHooks({ random: () => 0, sleep: async () => {} });
+    let n = 0;
+    mockedAxios.post.mockImplementation(async () => { n += 1; throw httpErr(503); });
+
+    expect(await rag.rerankTexts('q', ['a'], 1)).toBeNull();
+    expect(n).toBe(1);
+    const remaining = rag.rerankBackpressureRemainingMs();
+    expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThanOrEqual(rag.RERANK_BACKPRESSURE_503_MS + rag.RERANK_BACKPRESSURE_JITTER_MS);
+  });
+});
+
+describe('rerank rung health — HALF-OPEN recovery probe for transient failures (Cycle #3, 2026-12-29)', () => {
+  // Supervisor Cycle #3: the 600 s blackout after a transient 429/503/timeout
+  // kept the SOLE custom rerank rung (llm-exampleorg:Qwen3-Reranker-4B) dark 10 minutes
+  // at a time while the gate recovered in seconds. Transient failures now get
+  // a 15–30 s cooldown that ends in a HALF-OPEN single-flight probe; only HARD
+  // failures (401/403/404/misconfig) keep the long latch.
+  const SPEC = 'llm-exampleorg:Qwen3-Reranker-4B';
+  const timeoutErr = () => Object.assign(new Error('timeout of 15000ms exceeded'), { code: 'ECONNABORTED' });
+  const statusErr = (status: number) =>
+    Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, headers: {}, data: { message: 'err' } } });
+
+  beforeEach(() => {
+    // OSS ladder: arm SOVEREIGN_STRICT_MODE so the built-in DashScope rung reads
+    // absent and the rerank role override is the SOLE rung — the shape this
+    // block pins (single-custom-rung instance).
+    process.env.SOVEREIGN_STRICT_MODE = '1';
+    mockedOverrides.mockImplementation(async () => ({ rerank: SPEC }));
+    mockedResolve.mockImplementation(async () => HUNG_TARGET);
+    rag.__resetRerankBackpressureForTests();
+    rag.__setRerankBackpressureTestHooks({ random: () => 0, sleep: async () => {} });
+  });
+  afterEach(() => {
+    delete process.env.SOVEREIGN_STRICT_MODE;
+    rag.__setRerankBackpressureTestHooks(null);
+    rag.__resetRerankBackpressureForTests();
+  });
+
+  const latchWithTimeouts = async () => {
+    for (let i = 0; i < rag.RERANK_RUNG_FAIL_THRESHOLD; i++) await rag.rerankTexts('q', ['a'], 1);
+  };
+
+  test('classification: 429/503/timeout/network are transient; 401/403/404 + contract misconfig are hard', () => {
+    expect(rag.isHardRerankFailure(statusErr(429))).toBe(false);
+    expect(rag.isHardRerankFailure(statusErr(503))).toBe(false);
+    expect(rag.isHardRerankFailure(statusErr(500))).toBe(false);
+    expect(rag.isHardRerankFailure(timeoutErr())).toBe(false);
+    expect(rag.isHardRerankFailure(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }))).toBe(false);
+    expect(rag.isHardRerankFailure(statusErr(401))).toBe(true);
+    expect(rag.isHardRerankFailure(statusErr(403))).toBe(true);
+    expect(rag.isHardRerankFailure(statusErr(404))).toBe(true);
+    expect(rag.isHardRerankFailure(Object.assign(new Error('empty rerank results'), { response: { status: 200 } }))).toBe(true);
+  });
+
+  test('a brief upstream hiccup does NOT latch the rung, and a success resets the consecutive-failure streak', async () => {
+    let n = 0;
+    mockedAxios.post.mockImplementation(async () => {
+      n += 1;
+      if (n <= 2) throw timeoutErr();
+      return { data: { results: [{ index: 0, relevance_score: 0.8 }] } };
+    });
+
+    expect(await rag.rerankTexts('q', ['a'], 1)).toBeNull();
+    expect(await rag.rerankTexts('q', ['a'], 1)).toBeNull();
+    expect(rag.rungLatched(SPEC)).toBe(false);          // 2 < threshold 3
+
+    expect(await rag.rerankTexts('q', ['a'], 1)).toEqual([{ index: 0, score: 0.8 }]);
+    expect(rag.rungLatched(SPEC)).toBe(false);
+
+    // The streak restarted at 0: two MORE failures still do not latch.
+    mockedAxios.post.mockImplementation(async () => { throw timeoutErr(); });
+    expect(await rag.rerankTexts('q', ['a'], 1)).toBeNull();
+    expect(await rag.rerankTexts('q', ['a'], 1)).toBeNull();
+    expect(rag.rungLatched(SPEC)).toBe(false);
+  });
+
+  test('a transient latch is SHORT: dark inside the 15–30 s window, then ONE half-open probe heals it', async () => {
+    mockedAxios.post.mockImplementation(async () => { throw timeoutErr(); });
+    await latchWithTimeouts();
+    expect(rag.rungLatched(SPEC)).toBe(true);
+
+    // Inside the short window: 0 ms short-circuit, no HTTP (still latched).
+    const t0 = Date.now();
+    const spyInside = jest.spyOn(Date, 'now').mockReturnValue(t0 + rag.RERANK_RUNG_TRANSIENT_COOLDOWN_MS - 1_000);
+    try {
+      mockedAxios.post.mockClear();
+      expect(await rag.rerankTexts('q', ['a'], 1)).toBeNull();
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+      expect(rag.rungLatched(SPEC)).toBe(true);
+    } finally { spyInside.mockRestore(); }
+
+    // After the window the next call is the HALF-OPEN probe: it hits the wire
+    // again and a success heals the rung immediately.
+    const spyAfter = jest.spyOn(Date, 'now').mockReturnValue(t0 + rag.RERANK_RUNG_TRANSIENT_COOLDOWN_MS + 1_000);
+    try {
+      mockedAxios.post.mockClear();
+      mockedAxios.post.mockResolvedValueOnce({ data: { results: [{ index: 0, relevance_score: 0.9 }] } });
+      expect(await rag.rerankTexts('q', ['a'], 1)).toEqual([{ index: 0, score: 0.9 }]);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      expect(rag.rungLatched(SPEC)).toBe(false);
+    } finally { spyAfter.mockRestore(); }
+  });
+
+  test('a FAILED half-open probe re-latches on that single failure and stays short (no fresh 3-failure run)', async () => {
+    mockedAxios.post.mockImplementation(async () => { throw timeoutErr(); });
+    await latchWithTimeouts();
+    const t0 = Date.now();
+
+    const spy = jest.spyOn(Date, 'now').mockReturnValue(t0 + rag.RERANK_RUNG_TRANSIENT_COOLDOWN_MS + 1_000);
+    try {
+      mockedAxios.post.mockClear();
+      expect(await rag.rerankTexts('q', ['a'], 1)).toBeNull();
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);   // the probe went out
+      expect(rag.rungLatched(SPEC)).toBe(true);            // re-latched on ONE failure
+
+      mockedAxios.post.mockClear();
+      expect(await rag.rerankTexts('q', ['a'], 1)).toBeNull();
+      expect(mockedAxios.post).not.toHaveBeenCalled();     // dark again (short window)
+    } finally { spy.mockRestore(); }
+
+    // …and the next window re-opens: still a SHORT cooldown, not the 10-min latch.
+    const spy2 = jest.spyOn(Date, 'now').mockReturnValue(t0 + 2 * rag.RERANK_RUNG_TRANSIENT_COOLDOWN_MS + 2_000);
+    try {
+      expect(rag.rungLatched(SPEC)).toBe(false);
+    } finally { spy2.mockRestore(); }
+  });
+
+  test('HARD failures (401/403/404) keep the LONG latch: no half-open probe after the short window', async () => {
+    mockedAxios.post.mockImplementation(async () => { throw statusErr(401); });
+    for (let i = 0; i < rag.RERANK_RUNG_FAIL_THRESHOLD; i++) await rag.rerankTexts('q', ['a'], 1);
+    expect(rag.rungLatched(SPEC)).toBe(true);
+
+    const t0 = Date.now();
+    const spyShort = jest.spyOn(Date, 'now').mockReturnValue(t0 + rag.RERANK_RUNG_TRANSIENT_COOLDOWN_MS + 1_000);
+    try {
+      expect(rag.rungLatched(SPEC)).toBe(true);            // NOT half-open yet
+      mockedAxios.post.mockClear();
+      expect(await rag.rerankTexts('q', ['a'], 1)).toBeNull();
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+    } finally { spyShort.mockRestore(); }
+
+    const spyLong = jest.spyOn(Date, 'now').mockReturnValue(t0 + rag.RERANK_RUNG_COOLDOWN_MS - 1_000);
+    try { expect(rag.rungLatched(SPEC)).toBe(true); } finally { spyLong.mockRestore(); }
+    const spyExpired = jest.spyOn(Date, 'now').mockReturnValue(t0 + rag.RERANK_RUNG_COOLDOWN_MS + 1_000);
+    try { expect(rag.rungLatched(SPEC)).toBe(false); } finally { spyExpired.mockRestore(); }
+  });
+
+  test('half-open probe is SINGLE-FLIGHT: concurrent callers after the window send ONE probe; the rest short-circuit at 0 ms', async () => {
+    mockedAxios.post.mockImplementation(async () => { throw timeoutErr(); });
+    await latchWithTimeouts();
+
+    const t0 = Date.now();
+    const spy = jest.spyOn(Date, 'now').mockReturnValue(t0 + rag.RERANK_RUNG_TRANSIENT_COOLDOWN_MS + 1_000);
+    try {
+      let probeCalls = 0;
+      let releaseProbe!: (v: any) => void;
+      const probeGate = new Promise<any>(res => { releaseProbe = res; });
+      mockedAxios.post.mockClear();
+      mockedAxios.post.mockImplementation(async () => { probeCalls += 1; return probeGate; });
+
+      const a = rag.rerankTexts('q', ['a'], 1);
+      const b = rag.rerankTexts('q', ['b'], 1);
+      const c = rag.rerankTexts('q', ['c'], 1);
+      // Drain microtasks so all three reach the claim decision.
+      await new Promise(r => setTimeout(r, 0));
+      expect(probeCalls).toBe(1);                          // exactly ONE probe hit the wire
+
+      releaseProbe({ data: { results: [{ index: 0, relevance_score: 0.9 }] } });
+      const [ra, rb, rc] = await Promise.all([a, b, c]);
+      const served = [ra, rb, rc].filter(x => x !== null);
+      expect(served).toHaveLength(1);                      // one probe served; the rest kept own order
+      expect(served[0]).toEqual([{ index: 0, score: 0.9 }]);
+      expect(rag.rungLatched(SPEC)).toBe(false);           // healed by the probe
+    } finally { spy.mockRestore(); }
+  });
+});
