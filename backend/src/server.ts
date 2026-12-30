@@ -181,16 +181,6 @@ const startServer = async () => {
       logger.warn('cloud-link: tunnel boot failed:', err);
     });
 
-    // Decision-gate caches primed BEFORE traffic (audit 2026-09-26 gate-runtime-1):
-    // the first Auto-routed send of every fresh web process used to run the
-    // heuristic (store 'act' read as the env default 'shadow'). Bounded 1.5 s,
-    // fail-open to the env chain.
-    {
-      const { primeDecisionModesOnce } = await import('./modules/digby/platform/decision-gate');
-      const { refreshDecisionBackends } = await import('./modules/digby/platform/decision-gate-backends');
-      await Promise.allSettled([primeDecisionModesOnce(), Promise.race([refreshDecisionBackends(), new Promise(res => setTimeout(res, 1500).unref())])]);
-    }
-
     // Digby Lite (roadmap SEC-5): ONE process runs the web tier AND the durable
     // cron tier (worker.ts with 0 coding slots — Lite has no coding sandbox), so
     // the in-process Redis store (REDIS_URL=memory://) is shared by both. The

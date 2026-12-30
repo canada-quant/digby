@@ -313,17 +313,8 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
-      # The documented single-model-box escape hatch (selfhost.env.example):
-      # let the Double Checker run when it resolves to the lead's own model.
-      # Documented since 2026-10 but never forwarded, so it did nothing here.
-      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
-      # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
-      # instance's decision seat was never servable (the TB bench made 0 decision calls).
-      - TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}
-      - TYPESAFE_MODEL=${TYPESAFE_MODEL:-}
-      - TYPESAFE_BASE_URL=${TYPESAFE_BASE_URL:-}
       # Image generation timeouts (bd51693b, 04c8ffd1 follow-up): a self-hosted
       # instance is the EXACT home of slow local image backends (Qwen-Image
       # behind LiteLLM, 5-10 min/generation) — forwarding these was missing, so
@@ -771,7 +762,6 @@ services:
       # Hosted model providers — used only with MODEL_PROFILE=hosted.
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - SESSION_CONTAINER_REAP_DISABLED=${SESSION_CONTAINER_REAP_DISABLED:-}
-      - DEV_CONTAINER_REAP_DISABLED=${DEV_CONTAINER_REAP_DISABLED:-}
       - XAI_GROK_API_KEY=${XAI_GROK_API_KEY:-}
       - GOOGLE_GEMINI_API_KEY=${GOOGLE_GEMINI_API_KEY:-}
       - MOONSHOT_API_KEY=${MOONSHOT_API_KEY:-}
@@ -780,17 +770,8 @@ services:
       - ZAI_API_KEY=${ZAI_API_KEY:-}
       - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY:-}
       - DASHSCOPE_UTILITY_MODEL=${DASHSCOPE_UTILITY_MODEL:-}
-      # The documented single-model-box escape hatch (selfhost.env.example):
-      # let the Double Checker run when it resolves to the lead's own model.
-      # Documented since 2026-10 but never forwarded, so it did nothing here.
-      - CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - HF_API_KEY=${HF_API_KEY:-}
-      # Decision gate (Jev / TypeSafe) — 2026-09-29: not forwarded before, so a self-hosted
-      # instance's decision seat was never servable (the TB bench made 0 decision calls).
-      - TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-}
-      - TYPESAFE_MODEL=${TYPESAFE_MODEL:-}
-      - TYPESAFE_BASE_URL=${TYPESAFE_BASE_URL:-}
       # Image generation timeouts (bd51693b): same three vars as the backend
       # service above — the worker runs coding-session image legs too.
       - IMAGE_CUSTOM_TIMEOUT_MS=${IMAGE_CUSTOM_TIMEOUT_MS:-}
