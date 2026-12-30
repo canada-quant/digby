@@ -51,7 +51,7 @@ import {
   runMemoryArchiveRetention as reexportedRetention,
 } from './unified-memory.service';
 import {
-  archiveEvictionSql, archiveRefsEvictionSql, runMemoryArchiveRetention, ARCHIVE_MOVED_COLUMNS, ARCHIVE_PURGE_REFS_EXCEPT_SQL, ARCHIVE_SESSION_RETENTION_DAYS, ARCHIVE_RETENTION_DAYS,
+  archiveEvictionSql, archiveRefsEvictionSql, runDeadEntityMemoryHygieneOnce, runMemoryArchiveRetention, ARCHIVE_MOVED_COLUMNS, ARCHIVE_PURGE_REFS_EXCEPT_SQL, ARCHIVE_SESSION_RETENTION_DAYS, ARCHIVE_RETENTION_DAYS,
   ARCHIVE_RETENTION_BATCH_DEFAULT, ARCHIVE_RETENTION_MAX_BATCHES_DEFAULT, ARCHIVE_DDL,
 } from './memory-archive';
 
@@ -356,6 +356,23 @@ describe('runMemoryArchiveRetention', () => {
 
   it('is re-exported from unified-memory.service', () => {
     expect(reexportedRetention).toBe(runMemoryArchiveRetention);
+  });
+
+  it('runDeadEntityMemoryHygieneOnce purges deleted-user/project/chat orphans and reconciles drifted project_chunks.projectId', async () => {
+    mockExec.mockImplementation(async (sql: string) => {
+      const s = String(sql);
+      if (s.includes('FROM user_memory_facts')) return 4;
+      if (s.includes('FROM crossmodel_projects p')) return 12;
+      if (s.includes('UPDATE project_chunks c')) return 7;
+      return 0;
+    });
+    const out = await runDeadEntityMemoryHygieneOnce({ now: NOW, batch: 500 });
+    expect(out).toEqual({ deadEntityPurged: 4 + 12 + 12, chunkProjectIdsSynced: 7 });
+    const sqls = calls().map((c) => c.sql);
+    expect(sqls.some((s) => s.includes('UPDATE project_chunks c') && s.includes('IS DISTINCT FROM d."projectId"'))).toBe(true);
+    expect(sqls.some((s) => s.includes('DELETE FROM user_memory_facts'))).toBe(true);
+    expect(sqls.some((s) => s.includes("scope_type = 'project'") && s.includes('crossmodel_projects'))).toBe(true);
+    expect(sqls.some((s) => s.includes("scope_type = 'chat'") && s.includes('crossmodel_chats'))).toBe(true);
   });
 });
 

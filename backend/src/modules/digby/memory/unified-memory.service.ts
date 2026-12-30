@@ -140,7 +140,11 @@ import { authorizedProjectScopeIds, ownedProjectIds, ownsAllProjects } from './m
 // which leg spikes. A tiny query-embedding cache removes the repeated embeds
 // one context build issues for the SAME retrieval message (learnings +
 // episodic + coding retrieval).
-export const RERANK_MIN_REMAINING_MS = 1500;
+// Cycle #5 (2026-12-30): aligned with rag.service.ts RERANK_CALLER_BUDGET_SKIP_MS
+// (2,500 ms) — the gate queues up to WAIT_SLOT_S = 4.0 s, so a rerank call with
+// less than 2,500 ms of caller budget can never get an answer; skip it up front
+// (fused RRF order is returned) instead of spending the budget on a doomed trip.
+export const RERANK_MIN_REMAINING_MS = 2500;
 // ── Vector-leg shape (2026-09-23, hardening-loop iteration 2) ────────────────
 // The FIRST time-box telemetry overturned the DashScope diagnosis: the slow leg
 // was the VECTOR QUERY (p90 14 s, worst 33 s for project_learnings). Two causes,
@@ -950,7 +954,7 @@ export async function memStore(
       // for instant Postgres GIN FTS without burning doomed embed calls or warning logs.
       embeddings = rows.map(() => null);
     } else {
-      const embedded = await embedRowsWithRetry(texts, (batch) => embedTexts(batch, 'dashscope', batch.length === texts.length ? { bucket: 'store' } : { timeoutMs: EMBED_ROW_RETRY_TIMEOUT_MS, bucket: 'store' }));
+      const embedded = await embedRowsWithRetry(texts, (batch, resume) => embedTexts(batch, 'dashscope', { ...(batch.length === texts.length ? {} : { timeoutMs: EMBED_ROW_RETRY_TIMEOUT_MS }), bucket: 'store', ...(resume ? { resume } : {}) }));
       embeddings = embedded.embeddings;
       if (embedded.cause) reportEmbedFailure(embedded, { rows: rows.length, maxChars: Math.max(0, ...texts.map(t => t.length)), source, scopeType: scope.type, bucket: 'store' });
     }
@@ -1339,7 +1343,7 @@ export async function memSearch(
     } else if (shouldRerank) {
       const pool = rows.slice(0, Math.max(k * 2, 12));
       const tR = Date.now();
-      const rerankTimeout = timebox === undefined ? undefined : Math.max(EMBED_MIN_TIMEOUT_MS, Math.floor(remaining() - 100));
+      const rerankTimeout = timebox === undefined ? undefined : Math.max(RERANK_MIN_REMAINING_MS, Math.floor(remaining() - 100));
       const ranked = await rerankTexts(embedQuery, pool.map(r => `${r.title ? r.title + '\n' : ''}${r.content}`), Math.min(k, pool.length), rerankTimeout === undefined ? undefined : { timeoutMs: rerankTimeout });
       timing.rerankMs = Date.now() - tR;
       if (ranked && ranked.length) {

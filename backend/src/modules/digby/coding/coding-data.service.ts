@@ -225,6 +225,7 @@ export async function deleteCodingProjectData(
     // (thread summary, supervisor cold archive) go in the same transaction.
     await storeDeleteChatScoped(states.map(s => s.id), tx as unknown as StoreDeleteClient);
     await tx.crossModelChat.deleteMany({ where: { id: { in: states.map(s => s.id) } } });
+    await (tx as any).projectChunk?.updateMany?.({ where: { projectId }, data: { projectId: null } });
     await tx.crossModelProject.delete({ where: { id: projectId } });
   });
   // Second pass after the commit (fs-durable-memory re-review): the in-tx

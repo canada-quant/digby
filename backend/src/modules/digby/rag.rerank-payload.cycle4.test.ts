@@ -23,9 +23,9 @@ import {
 } from './rag.service';
 
 describe('prepareRerankDocuments — Cycle #4 payload bound (POST stays < 4.5 KB)', () => {
-  it('caps the outbound documents at 8 docs and 3,200 chars (was 12 / 6,000)', () => {
-    expect(RERANK_BATCH_MAX_DOCS).toBe(8);
-    expect(RERANK_BATCH_MAX_CHARS).toBe(3_200);
+  it('caps the outbound documents at 6 docs and 2,400 chars (Cycle #5 audit; was 12 / 6,000, then 8 / 3,200)', () => {
+    expect(RERANK_BATCH_MAX_DOCS).toBe(6);
+    expect(RERANK_BATCH_MAX_CHARS).toBe(2_400);
     const docs = Array.from({ length: 20 }, (_, i) => `doc-${i} ` + 'x'.repeat(2_000));
     const out = prepareRerankDocuments(docs);
     expect(out.length).toBeLessThanOrEqual(RERANK_BATCH_MAX_DOCS);
@@ -39,11 +39,12 @@ describe('prepareRerankDocuments — Cycle #4 payload bound (POST stays < 4.5 KB
 
   it('a payload inside the budget is kept whole; an over-budget one never exceeds the caps', () => {
     const fits = prepareRerankDocuments(Array.from({ length: 8 }, () => 'y'.repeat(400)));
-    expect(fits.length).toBeGreaterThanOrEqual(7);
-    expect(fits.reduce((n, d) => n + d.length, 0)).toBeLessThanOrEqual(3_200);
+    expect(fits.length).toBe(6); // 6 × 400 = 2,400 = the Cycle #5 cap
+    expect(fits.reduce((n, d) => n + d.length, 0)).toBeLessThanOrEqual(2_400);
     const over = prepareRerankDocuments(Array.from({ length: 8 }, () => 'y'.repeat(500)));
-    expect(over.length).toBeLessThanOrEqual(8);
-    expect(over.reduce((n, d) => n + d.length, 0)).toBeLessThanOrEqual(3_200);
+    expect(over.length).toBeLessThanOrEqual(6);
+    expect(over.length).toBe(4); // 4 × 500 = 2,000; a 5th would exceed 2,400
+    expect(over.reduce((n, d) => n + d.length, 0)).toBeLessThanOrEqual(2_400);
     expect(prepareRerankDocuments([])).toEqual([]);
   });
 });

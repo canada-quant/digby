@@ -3127,12 +3127,10 @@ export async function deleteProject(opts: { userId: string; projectId: string; r
   // Best-effort — never blocks the delete.
   try {
     const { memClear } = await import('../memory/unified-memory.service');
-    const { storePut, storeDelete, storeDeleteNamespaces } = await import('../memory/context-store');
+    const { storeDeleteNamespaces } = await import('../memory/context-store');
     await memClear({ type: 'project', id: projectId }).catch(() => {});
-    await storePut([projectId, 'code-index'], 'state', { files: {} } as any).catch(() => {});
-    // + the small freshness record search_code_semantic reads (walk v2).
-    await storeDelete([projectId, 'code-index'], 'meta').catch(() => {});
     await storeDeleteNamespaces([
+      [projectId, 'code-index'],
       [projectId, 'context'],
       [projectId, 'settings'],
       ['procedural-learnings', 'project', projectId],
@@ -3149,7 +3147,11 @@ export async function deleteProject(opts: { userId: string; projectId: string; r
   // left to fire on (every former child already points at its real parent).
   const childCount = await prisma.$transaction(async (tx) => {
     const n = await relocateFolderChildren(tx, { folder: { id: projectId, path: projectPath }, reparent });
-    // Cascade deletes members, documents, chunks via FK constraints.
+    // ProjectDocument.projectId uses ON DELETE SET NULL (docs survive in global Files),
+    // while ProjectChunk.projectId is denormalized without a FK to crossmodel_projects —
+    // clear chunk projectIds in the same transaction so they never point at a deleted folder.
+    await (tx as any).projectChunk?.updateMany?.({ where: { projectId }, data: { projectId: null } });
+    // Cascade deletes members; documents detach to global Files via ON DELETE SET NULL.
     await tx.crossModelProject.delete({ where: { id: projectId } });
     return n;
   });

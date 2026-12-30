@@ -29,6 +29,7 @@ const mockPrisma: any = {
   chatCodingState: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn(), update: jest.fn(), delete: jest.fn(), deleteMany: jest.fn(), count: jest.fn() },
   agentRun: { findMany: jest.fn(), findFirst: jest.fn() },
   projectMember: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+  projectChunk: { updateMany: jest.fn(async () => ({ count: 0 })) },
   userPreferences: { findUnique: jest.fn() },
   // Kid guards (User Space §4c): sendChatMessage's satellite branch + router
   // gate and convertChatToCoding read the sender's isChild here.
@@ -108,6 +109,7 @@ jest.mock('../coding/spend-cap.service', () => ({
 
 // plan.service / memory.graph chains (Store + env).
 const mockStoreDeleteChatScoped: jest.Mock = jest.fn(async (..._a: any[]) => 0);
+const mockStoreDeleteNamespaces: jest.Mock = jest.fn(async (..._a: any[]) => 0);
 jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
@@ -115,6 +117,7 @@ jest.mock('../memory/context-store', () => ({
   storeDelete: jest.fn(async () => {}),
   storeGetMany: jest.fn(async () => new Map()),
   storeDeleteChatScoped: (...a: any[]) => mockStoreDeleteChatScoped(...a),
+  storeDeleteNamespaces: (...a: any[]) => mockStoreDeleteNamespaces(...a),
 }));
 jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
@@ -3088,6 +3091,10 @@ describe('deleteProject', () => {
     // P5-B: coding chats are deleted by SATELLITE id (mode='code' is gone).
     expect(mockPrisma.crossModelChat.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['code-1'] } } });
     expect(mockPrisma.crossModelProject.delete).toHaveBeenCalledWith({ where: { id: PROJECT.id } });
+    expect(mockPrisma.projectChunk.updateMany).toHaveBeenCalledWith({ where: { projectId: PROJECT.id }, data: { projectId: null } });
+    expect(mockStoreDeleteNamespaces).toHaveBeenCalledWith(expect.arrayContaining([[PROJECT.id, 'code-index'], [PROJECT.id, 'context'], [PROJECT.id, 'settings']]));
+    const ctxStoreMock = jest.requireMock('../memory/context-store');
+    expect(ctxStoreMock.storePut).not.toHaveBeenCalledWith([PROJECT.id, 'code-index'], 'state', expect.anything());
     expect(mockPrisma.activity.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ action: 'project.delete' }) }),
     );
