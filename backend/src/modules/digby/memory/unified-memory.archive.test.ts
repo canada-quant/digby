@@ -51,7 +51,7 @@ import {
   runMemoryArchiveRetention as reexportedRetention,
 } from './unified-memory.service';
 import {
-  archiveEvictionSql, archiveRefsEvictionSql, runMemoryArchiveRetention, ARCHIVE_MOVED_COLUMNS, ARCHIVE_PURGE_REFS_EXCEPT_SQL, ARCHIVE_SESSION_RETENTION_DAYS, ARCHIVE_RETENTION_DAYS,
+  archiveEvictionSql, archiveRefsEvictionSql, runDeadEntityMemoryHygieneOnce, runMemoryArchiveRetention, ARCHIVE_MOVED_COLUMNS, ARCHIVE_PURGE_REFS_EXCEPT_SQL, ARCHIVE_SESSION_RETENTION_DAYS, ARCHIVE_RETENTION_DAYS,
   ARCHIVE_RETENTION_BATCH_DEFAULT, ARCHIVE_RETENTION_MAX_BATCHES_DEFAULT, ARCHIVE_DDL,
 } from './memory-archive';
 
@@ -356,6 +356,46 @@ describe('runMemoryArchiveRetention', () => {
 
   it('is re-exported from unified-memory.service', () => {
     expect(reexportedRetention).toBe(runMemoryArchiveRetention);
+  });
+
+  it('runDeadEntityMemoryHygieneOnce purges deleted-user/project/chat orphans and reconciles drifted project_chunks.projectId', async () => {
+    mockExec.mockImplementation(async (sql: string) => {
+      const s = String(sql);
+      if (s.includes('FROM user_memory_facts')) return 4;
+      if (s.includes('FROM crossmodel_projects p')) return 12;
+      if (s.includes('UPDATE project_chunks c')) return 7;
+      return 0;
+    });
+    const out = await runDeadEntityMemoryHygieneOnce({ now: NOW, batch: 500 });
+    expect(out).toEqual({ deadEntityPurged: 4 + 12 + 12, chunkProjectIdsSynced: 7 });
+    const sqls = calls().map((c) => c.sql);
+    expect(sqls.some((s) => s.includes('UPDATE project_chunks c') && s.includes('IS DISTINCT FROM d."projectId"'))).toBe(true);
+    expect(sqls.some((s) => s.includes('DELETE FROM user_memory_facts'))).toBe(true);
+    expect(sqls.some((s) => s.includes("scope_type = 'project'") && s.includes('crossmodel_projects'))).toBe(true);
+    expect(sqls.some((s) => s.includes("scope_type = 'chat'") && s.includes('crossmodel_chats'))).toBe(true);
+  });
+
+  it('runDeadEntityMemoryHygieneOnce excludes anonymous / anon-* sentinel identities from the dead-user purge', async () => {
+    await runDeadEntityMemoryHygieneOnce({ now: NOW, batch: 500 });
+    const sqls = calls().map((c) => c.sql);
+    // digby_memory dead-user purge
+    const memUserPurge = sqls.find((s) => s.startsWith('DELETE FROM digby_memory m WHERE m.id IN') && s.includes('NOT EXISTS (SELECT 1 FROM users u WHERE u.id = digby_memory.user_id)'));
+    expect(memUserPurge).toBeDefined();
+    expect(memUserPurge).toContain("user_id NOT IN ('anonymous')");
+    expect(memUserPurge).toContain("user_id NOT LIKE 'anon-%'");
+    // digby_memory_archive dead-user purge
+    const archiveUserPurge = sqls.find((s) => s.startsWith('DELETE FROM digby_memory_archive m WHERE m.id IN') && s.includes('NOT EXISTS (SELECT 1 FROM users u WHERE u.id = digby_memory_archive.user_id)'));
+    expect(archiveUserPurge).toBeDefined();
+    expect(archiveUserPurge).toContain("user_id NOT IN ('anonymous')");
+    expect(archiveUserPurge).toContain("user_id NOT LIKE 'anon-%'");
+    // user_memory_facts dead-user purge
+    const factsUserPurge = sqls.find((s) => s.startsWith('DELETE FROM user_memory_facts f WHERE f.id IN'));
+    expect(factsUserPurge).toBeDefined();
+    expect(factsUserPurge).toContain(`user_memory_facts."userId" NOT IN ('anonymous')`);
+    expect(factsUserPurge).toContain(`user_memory_facts."userId" NOT LIKE 'anon-%'`);
+    // the project/chat purges are unchanged by the sentinel exclusion
+    expect(sqls.some((s) => s.includes("scope_type = 'project'") && s.includes("anon-"))).toBe(false);
+    expect(sqls.some((s) => s.includes("scope_type = 'chat'") && s.includes("anon-"))).toBe(false);
   });
 });
 

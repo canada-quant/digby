@@ -34,10 +34,13 @@ jest.mock('../rag.service', () => ({
 
 import {
   VECTOR_REEMBED_DIMS,
+  VECTOR_REEMBED_PRIORITY_TABLES,
   VECTOR_STORE_NAMES,
   checkpointKeyFor,
   rowEmbedText,
+  runVectorStoreReembedContinuationOnce,
   runVectorStoreReembedPass,
+  seedVectorReembedCheckpoint,
   validateVector,
   type VectorBatchEmbedder,
   type VectorReembedCheckpointStore,
@@ -587,5 +590,72 @@ describe('Wave B95 — Throttled checkpointed batch re-embedder across all 4 vec
     expect(badBatch.ok).toBe(false);
     const badMode = parseReembedCliArgs(['--mode=wipe']);
     expect(badMode.ok).toBe(false);
+  });
+
+  it('seedVectorReembedCheckpoint is idempotent by default, respects force, and runVectorStoreReembedContinuationOnce drains in priority order', async () => {
+    const env = makeFakeEnv({
+      digby_memory: [{ id: 'dm-1', title: 't', content: 'hello memory', embedding: '[0,0,0,0]' }],
+      project_chunks: [{ id: 'pc-1', content: 'kb chunk', embedding: '[0,0,0,0]' }],
+      user_memory_facts: [{ id: 'uf-1', content: 'role: architect', embedding: '[0,0,0,0]' }],
+      work_sync_chunks: [{ id: 'ws-1', content: 'work doc', embedding: '[0,0,0,0]' }],
+    });
+    const tableOrder: string[] = [];
+    const embedder: VectorBatchEmbedder = async (_spec, texts) => {
+      for (const t of texts) tableOrder.push(t);
+      return texts.map((_, i) => makeVec(i + 1, 4));
+    };
+
+    // No checkpoint yet -> continuation is a 0-call no-op
+    const noop = await runVectorStoreReembedContinuationOnce({
+      targetSpec: 'sovereign:bge-m3',
+      db: env.db,
+      checkpointStore: env.checkpointStore,
+      embedder,
+    });
+    expect(noop.active).toBe(false);
+    expect(noop.updated).toBe(0);
+    expect(tableOrder).toHaveLength(0);
+
+    // Seed once -> idempotent second seed does not overwrite
+    const s1 = await seedVectorReembedCheckpoint('sovereign:bge-m3', { checkpointStore: env.checkpointStore });
+    expect(s1.seeded).toBe(true);
+    expect(s1.checkpoint.status).toBe('in_progress');
+    const s2 = await seedVectorReembedCheckpoint('sovereign:bge-m3', { checkpointStore: env.checkpointStore });
+    expect(s2.seeded).toBe(false);
+
+    // Continuation drains in VECTOR_REEMBED_PRIORITY_TABLES order and marks completed
+    expect(VECTOR_REEMBED_PRIORITY_TABLES).toEqual(['user_memory_facts', 'work_sync_chunks', 'project_chunks', 'digby_memory']);
+    const cont = await runVectorStoreReembedContinuationOnce({
+      targetSpec: 'sovereign:bge-m3',
+      batchSize: 10,
+      throttleMs: 0,
+      maxRowsPerPass: 50,
+      expectedDims: 4,
+      db: env.db,
+      checkpointStore: env.checkpointStore,
+      embedder,
+      sleep: async () => undefined,
+    });
+    expect(cont.active).toBe(true);
+    expect(cont.completed).toBe(true);
+    expect(cont.updated).toBe(4);
+    expect(tableOrder).toEqual(['role: architect', 'work doc', 'kb chunk', 't\nhello memory']);
+
+    // Completed checkpoint -> next continuation tick is a no-op
+    tableOrder.length = 0;
+    const afterDone = await runVectorStoreReembedContinuationOnce({
+      targetSpec: 'sovereign:bge-m3',
+      db: env.db,
+      checkpointStore: env.checkpointStore,
+      embedder,
+    });
+    expect(afterDone.active).toBe(false);
+    expect(afterDone.completed).toBe(true);
+    expect(tableOrder).toHaveLength(0);
+
+    // force=true re-arms a completed checkpoint (e.g. switching A -> B -> A)
+    const s3 = await seedVectorReembedCheckpoint('sovereign:bge-m3', { force: true, checkpointStore: env.checkpointStore });
+    expect(s3.seeded).toBe(true);
+    expect(s3.checkpoint.status).toBe('in_progress');
   });
 });

@@ -174,20 +174,22 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
   let rows: BackfillRow[] = [];
   try {
     // Wave-9 F5: exclude cooled poison IDs in SQL so 50 permanently-rejected
-    // rows can never starve the oldest-first LIMIT scan for 120 days. Keep the
-    // exact 3-param SQL when no IDs are cooled.
+    // rows can never starve the scan for 120 days. Prioritize durable human
+    // scopes (user -> chat -> project) ahead of high-volume ephemeral session
+    // rows so personal memories repair on the very next tick instead of waiting
+    // behind thousands of coding-session web_pipe/orchestrator rows.
     rows = cooledIds.length
       ? await prisma.$queryRawUnsafe<BackfillRow[]>(
           `SELECT id, title, content, created_at AS "createdAt" FROM digby_memory
             WHERE embedding IS NULL AND created_at >= $1 AND created_at <= $2
               AND NOT (id = ANY($4::text[]))
-            ORDER BY created_at ASC LIMIT $3`,
+            ORDER BY CASE scope_type WHEN 'user' THEN 0 WHEN 'chat' THEN 1 WHEN 'project' THEN 2 ELSE 3 END, created_at ASC LIMIT $3`,
           maxAgeCutoff, minAgeCutoff, limit, cooledIds,
         )
       : await prisma.$queryRawUnsafe<BackfillRow[]>(
           `SELECT id, title, content, created_at AS "createdAt" FROM digby_memory
             WHERE embedding IS NULL AND created_at >= $1 AND created_at <= $2
-            ORDER BY created_at ASC LIMIT $3`,
+            ORDER BY CASE scope_type WHEN 'user' THEN 0 WHEN 'chat' THEN 1 WHEN 'project' THEN 2 ELSE 3 END, created_at ASC LIMIT $3`,
           maxAgeCutoff, minAgeCutoff, limit,
         );
   } catch (err: any) {
@@ -373,7 +375,7 @@ export async function runSecondaryEmbedBackfillOnce(opts?: {
        FROM project_chunks pc
        JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
        WHERE pc.embedding IS NULL AND pc.content IS NOT NULL AND length(pc.content) > 0
-       ORDER BY pc."createdAt" ASC
+       ORDER BY pd."createdAt" ASC, pc."chunkIndex" ASC
        LIMIT $1`,
       maxChunks,
     );

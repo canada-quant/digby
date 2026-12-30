@@ -43,7 +43,12 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { storeGet, storePut } from '../memory/context-store';
-import { describeEmbedFailure, embedFailureRateLimited } from '../memory/embed-failure';
+import {
+  describeEmbedFailure,
+  embed429CooldownRemainingMs,
+  embedFailureRateLimited,
+  type EmbedResumePoint,
+} from '../memory/embed-failure';
 import {
   authoritativeEmbedTargetSpec,
   embedTextsForSpec,
@@ -161,6 +166,8 @@ export type VectorBatchEmbedder = (
   targetSpec: string,
   texts: string[],
   timeoutMs: number,
+  /** Resume point from an earlier failed attempt (429 retry) — see EmbedResumePoint. */
+  resume?: EmbedResumePoint,
 ) => Promise<number[][]>;
 
 export interface VectorReembedOptions {
@@ -258,8 +265,8 @@ const defaultCheckpointStore: VectorReembedCheckpointStore = {
   put: (ns: string[], key: string, value: any) => storePut(ns, key, value),
 };
 
-const defaultEmbedder: VectorBatchEmbedder = (spec, texts, timeoutMs) =>
-  embedTextsForSpec(spec, texts, { timeoutMs, bucket: 'backfill' });
+const defaultEmbedder: VectorBatchEmbedder = (spec, texts, timeoutMs, resume) =>
+  embedTextsForSpec(spec, texts, { timeoutMs, bucket: 'backfill', ...(resume ? { resume } : {}) });
 
 /** Deterministic checkpoint key bound to `(targetSpec, mode)`. */
 export function checkpointKeyFor(targetSpec: string, mode: VectorReembedMode): string {
@@ -399,6 +406,121 @@ export async function getVectorReembedCheckpoint(
   const raw = await checkpointStore.get([...VECTOR_REEMBED_CHECKPOINT_NS], checkpointKeyFor(targetSpec, mode));
   if (!raw || typeof raw !== 'object') return null;
   return coerceCheckpoint(raw, targetSpec, mode, new Date().toISOString());
+}
+
+/** Priority table order for automated background rotation: small, high-value
+ *  user facts, synced work docs, and KB chunks finish before the large unified
+ *  memory store so users recover full semantic recall immediately after a seat
+ *  rotation. */
+export const VECTOR_REEMBED_PRIORITY_TABLES: readonly VectorStoreName[] = [
+  'user_memory_facts',
+  'work_sync_chunks',
+  'project_chunks',
+  'digby_memory',
+];
+
+/**
+ * Seed an `in_progress` rotation checkpoint for `targetSpec` when switching the
+ * instance's Embeddings seat so the background worker automatically drains all
+ * 4 vector stores without manual SSH intervention. Idempotent by default (leaves
+ * an existing checkpoint for the same spec untouched unless `opts.force` is true).
+ */
+export async function seedVectorReembedCheckpoint(
+  targetSpec: string,
+  opts?: {
+    mode?: VectorReembedMode;
+    force?: boolean;
+    checkpointStore?: VectorReembedCheckpointStore;
+    now?: () => number;
+  },
+): Promise<{ seeded: boolean; checkpoint: VectorReembedCheckpoint }> {
+  const spec = targetSpec.trim();
+  const mode: VectorReembedMode = opts?.mode === 'null-only' ? 'null-only' : 'rotate';
+  const cpStore = opts?.checkpointStore ?? defaultCheckpointStore;
+  const isoNow = new Date((opts?.now ?? Date.now)()).toISOString();
+  const cpKey = checkpointKeyFor(spec, mode);
+  if (!opts?.force) {
+    const existing = await getVectorReembedCheckpoint(spec, mode, cpStore).catch(() => null);
+    if (existing) return { seeded: false, checkpoint: existing };
+  }
+  const fresh = coerceCheckpoint(null, spec, mode, isoNow);
+  fresh.status = 'in_progress';
+  await cpStore.put([...VECTOR_REEMBED_CHECKPOINT_NS], cpKey, fresh);
+  logger.info(`${VECTOR_REEMBED_SOURCE}: seeded in_progress ${mode} checkpoint for "${spec}"`);
+  return { seeded: true, checkpoint: fresh };
+}
+
+export interface VectorReembedContinuationResult {
+  active: boolean;
+  updated: number;
+  failed: number;
+  completed: boolean;
+  pausedReason: VectorReembedPassResult['pausedReason'] | 'cooldown';
+}
+
+/**
+ * Bounded background worker continuation: when an `in_progress` rotation
+ * checkpoint exists for the authoritative Embeddings seat, advance one gentle
+ * slice (default <= 150 rows / 90 s, yielding immediately when an embed 429
+ * cooldown is active). When no rotation is in progress, performs a single
+ * context-store lookup and zero embed calls. Never throws.
+ */
+export async function runVectorStoreReembedContinuationOnce(opts?: {
+  targetSpec?: string;
+  batchSize?: number;
+  throttleMs?: number;
+  maxRowsPerPass?: number;
+  deadlineMs?: number;
+  expectedDims?: number;
+  db?: VectorReembedDb;
+  checkpointStore?: VectorReembedCheckpointStore;
+  embedder?: VectorBatchEmbedder;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}): Promise<VectorReembedContinuationResult> {
+  try {
+    if (!opts?.embedder && !(await embeddingsBackendConfigured())) {
+      return { active: false, updated: 0, failed: 0, completed: false, pausedReason: 'unconfigured' };
+    }
+    const targetSpec = (opts?.targetSpec && opts.targetSpec.trim())
+      ? opts.targetSpec.trim()
+      : await authoritativeEmbedTargetSpec();
+    const cpStore = opts?.checkpointStore ?? defaultCheckpointStore;
+    const cp = await getVectorReembedCheckpoint(targetSpec, 'rotate', cpStore);
+    if (!cp || cp.status === 'completed') {
+      return { active: false, updated: 0, failed: 0, completed: cp?.status === 'completed', pausedReason: 'none' };
+    }
+    if (!opts?.embedder && embed429CooldownRemainingMs() > 0) {
+      return { active: true, updated: 0, failed: 0, completed: false, pausedReason: 'cooldown' };
+    }
+    const res = await runVectorStoreReembedPass({
+      targetSpec,
+      mode: 'rotate',
+      tables: [...VECTOR_REEMBED_PRIORITY_TABLES],
+      preflight: false,
+      batchSize: opts?.batchSize ?? 10,
+      throttleMs: opts?.throttleMs ?? 250,
+      maxRowsPerPass: opts?.maxRowsPerPass ?? 150,
+      deadlineMs: opts?.deadlineMs ?? 90_000,
+      expectedDims: opts?.expectedDims,
+      maxRateLimitRetries: 1,
+      db: opts?.db,
+      checkpointStore: cpStore,
+      embedder: opts?.embedder,
+      sleep: opts?.sleep,
+      now: opts?.now,
+    });
+    return {
+      active: true,
+      updated: res.passUpdated,
+      failed: res.passFailed,
+      completed: res.completed,
+      pausedReason: res.pausedReason,
+    };
+  } catch (err: any) {
+    logger.warn(`${VECTOR_REEMBED_SOURCE}: background continuation tick failed (non-fatal): ${String(err?.message ?? err).slice(0, 200)}`);
+    return { active: false, updated: 0, failed: 0, completed: false, pausedReason: 'none' };
+  }
 }
 
 /** Fetch the next keyset-paginated batch for a single vector table. */
@@ -577,12 +699,18 @@ export async function runVectorStoreReembedPass(
   const embedWithRateLimitRetry = async (
     texts: string[],
   ): Promise<{ ok: true; vectors: number[][] } | { ok: false; rateLimited: boolean; error: any }> => {
+    let resume: EmbedResumePoint | undefined;
     for (let attempt = 0; attempt <= maxRateLimitRetries; attempt += 1) {
       try {
-        const vectors = await embedder(targetSpec, texts, embedTimeoutMs);
+        const vectors = await embedder(targetSpec, texts, embedTimeoutMs, resume);
         return { ok: true, vectors };
       } catch (err: any) {
         const cause = describeEmbedFailure(err);
+        // RESUME (2026-12-30 G4 gate-saturation fix): a transient retry
+        // continues from the failed batch when the error carries a resume
+        // point — completed batches are never re-sent to the gate.
+        const partial = err?.embedResume as EmbedResumePoint | undefined;
+        if (partial && Number.isFinite(partial.batchesDone) && partial.batchesDone > 0 && Array.isArray(partial.vectors)) resume = partial;
         const is429 = embedFailureRateLimited(cause);
         const isTransient = !is429 && isTransientEmbedError(err);
         if (is429 || isTransient) {

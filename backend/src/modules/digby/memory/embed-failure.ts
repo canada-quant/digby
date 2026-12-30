@@ -611,11 +611,27 @@ export interface EmbedRowsResult {
 }
 
 /**
+ * RESUME POINT a mid-call embed failure may carry (`err.embedResume`,
+ * 2026-12-30 G4 gate-saturation fix) — structural mirror of rag.service's
+ * `EmbedResume`; this leaf stays import-free. A 429 retry passes it back to
+ * the embed callback so the retry resumes from the failed batch instead of
+ * re-sending every already-embedded batch into the saturated gate queue.
+ */
+export interface EmbedResumePoint {
+  /** Leading outbound batches already embedded (their vectors are `vectors`). */
+  batchesDone: number;
+  /** Vectors for batches 0..batchesDone-1, flattened in input order. */
+  vectors: number[][];
+}
+
+/**
  * Embed `texts` as one batch. Three failure classes, three policies:
- *  - 429 / provider asked-to-wait (ticket d7bf73c2): retry the WHOLE batch
- *    after a backoff (Retry-After honoured, else 0.75 s → 1.5 s, cap 2 s) —
- *    a throttle is transient for every row, and one retry recovers the whole
- *    store instead of dropping it keyword-only.
+ *  - 429 / provider asked-to-wait (ticket d7bf73c2): retry after a backoff
+ *    (Retry-After honoured, else 0.75 s → 1.5 s, cap 2 s) — RESUME from the
+ *    failed batch when the error carries an embedResume point (batches already
+ *    embedded are not re-sent), else the whole batch — a throttle is transient
+ *    for every row, and one retry recovers the whole store instead of dropping
+ *    it keyword-only.
  *  - 400 / 413 / 422 (provider REJECTED the batch — often one bad input):
  *    re-embed row by row (up to `retryMax` rows) so one bad input does not
  *    de-embed the whole store.
@@ -625,7 +641,7 @@ export interface EmbedRowsResult {
  */
 export async function embedRowsWithRetry(
   texts: string[],
-  embed: (batch: string[]) => Promise<(number[] | null)[]>,
+  embed: (batch: string[], resume?: EmbedResumePoint) => Promise<(number[] | null)[]>,
   opts?: { retryMax?: number; rateLimitRetries?: number },
 ): Promise<EmbedRowsResult> {
   const retryMax = opts?.retryMax ?? embedRowRetryMax();
@@ -650,9 +666,10 @@ export async function embedRowsWithRetry(
   if (coolMs > 0) await sleep(coolMs);
   let rateLimitAttempts = 0;
   let waitedTotalMs = 0;
+  let resume: EmbedResumePoint | undefined;
   for (;;) {
     try {
-      const batch = await embed(texts);
+      const batch = await embed(texts, resume);
       out.embeddings = texts.map((_, i) => (Array.isArray(batch?.[i]) && batch[i]!.length ? batch[i] : null));
       // Success — even after throttled attempts. A recovered throttle is NOT a
       // failure: cause is cleared (no false "keyword-only" report to memStore)
@@ -665,6 +682,12 @@ export async function embedRowsWithRetry(
       return out;
     } catch (err) {
       out.cause = describeEmbedFailure(err);
+      // RESUME (2026-12-30 G4 gate-saturation fix): a mid-call failure carries
+      // the batches that already completed (`err.embedResume`); the 429 retry
+      // resumes from the failed batch instead of re-sending completed batches
+      // into the saturated gate queue.
+      const partial = (err as any)?.embedResume as EmbedResumePoint | undefined;
+      if (partial && Number.isFinite(partial.batchesDone) && partial.batchesDone > 0 && Array.isArray(partial.vectors)) resume = partial;
     }
     if (!embedFailureRateLimited(out.cause)) break;
     // A half-open probe that failed has re-latched the lane — retrying inside

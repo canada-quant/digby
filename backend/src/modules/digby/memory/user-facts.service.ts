@@ -197,9 +197,14 @@ export const USER_FACTS_RERANK_MIN_SCORE = 0.42;
 const USER_FACTS_RERANK_LATERAL_FLOOR = 0.65;
 const USER_FACTS_RERANK_LATERAL_RATIO = 0.45;
 // Live prod calibration (2026-12-03, 2,369 calls): DashScope qwen3-rerank p50=776ms,
-// p95=1,461ms — 2000ms eliminates spurious timeouts while staying well within
-// SEMANTIC_TIMEOUT_MS (3500ms) and USER_TURN_CONTEXT_TIMEOUT_MS (5000ms).
-export const USER_FACTS_RERANK_TIMEOUT_MS = 2000;
+// p95=1,461ms — 2000ms was sized before the sovereign gate's slot-wait budget.
+// Cycle #5 audit (2026-12-30): the gate queues up to WAIT_SLOT_S = 4.0 s and
+// measured cross-encoder reranks take 3.17–3.91 s, so a 2,000ms interactive
+// budget could never outwait the slot queue (rerankTexts clean-skips below
+// RERANK_CALLER_BUDGET_SKIP_MS = 2,500ms). Raised to the measured 3,500ms
+// interactive floor — within SEMANTIC_TIMEOUT_MS (3500ms) and
+// USER_TURN_CONTEXT_TIMEOUT_MS (5000ms).
+export const USER_FACTS_RERANK_TIMEOUT_MS = 3500;
 // The semantic path must never blow the 5s context-load budget; beyond this we
 // fall back to the deterministic keyword gate for the current query.
 const SEMANTIC_TIMEOUT_MS = 3500;
