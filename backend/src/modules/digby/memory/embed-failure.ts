@@ -14,7 +14,7 @@
  * default 20; 0 = no per-row retry — a failed batch stays keyword-only).
  */
 
-export type EmbedFailureKind = 'http_4xx' | 'http_5xx' | 'timeout' | 'aborted' | 'network' | 'unknown';
+export type EmbedFailureKind = 'http_4xx' | 'http_5xx' | 'timeout' | 'aborted' | 'network' | 'latched' | 'unknown';
 
 /**
  * WHICH EMBED FLOW attempted the call — the `bucket` dimension (goal 4e432dff,
@@ -57,7 +57,7 @@ export function isKnownEmbedBucket(v: unknown): v is EmbedBucket {
  * bucket + abort, and counting it as "unattributed because there is no leg"
  * would make the zero-unattributed bar unreachable by construction.
  */
-export type EmbedAbort = 'caller_timeout' | 'provider_error' | 'parse_failure' | 'network' | 'unknown';
+export type EmbedAbort = 'caller_timeout' | 'provider_error' | 'parse_failure' | 'network' | 'latched' | 'unknown';
 
 /**
  * WHICH TRANSPORT carried the attempt — the positive "is there a gateway in
@@ -263,6 +263,10 @@ export function embedAttributionComplete(meta: Record<string, unknown> | null | 
   if (leg) return true;
   const abort = typeof meta.abort === 'string' ? meta.abort : null;
   if (abort === 'caller_timeout') return true;
+  // A LATCHED call (gate-saturation skip, 2026-12-29) issued NO request at all,
+  // so no response — hence no leg — can exist at any layer: attributable by
+  // bucket + the typed `latched` abort, exactly like our own abort above.
+  if (abort === 'latched') return true;
   // A network fault can also resolve no response (ECONNRESET before headers) —
   // it is attributable by its typed reason the same way a caller abort is.
   if (abort === 'network') return true;
@@ -294,7 +298,7 @@ export function embedAttributionComplete(meta: Record<string, unknown> | null | 
 /** A typed end reason — a real answer to "which side ended it", as opposed to
  *  the `unknown` sentinel or a missing key. */
 export function isTypedEmbedAbort(v: unknown): v is Exclude<EmbedAbort, 'unknown'> {
-  return v === 'caller_timeout' || v === 'provider_error' || v === 'parse_failure' || v === 'network';
+  return v === 'caller_timeout' || v === 'provider_error' || v === 'parse_failure' || v === 'network' || v === 'latched';
 }
 
 const MESSAGE_CAP = 200;
@@ -476,6 +480,100 @@ export function embed429RetryDisabled(envSource: NodeJS.ProcessEnv = process.env
   return envSource.UNIFIED_MEMORY_EMBED_429_RETRY_DISABLED === '1';
 }
 
+/** ── Gate-saturation latch (2026-12-29 incident) ─────────────────────────────
+ * The sovereign embed gate answers 429 with a FIXED `Retry-After: 2` after its
+ * 4.0 s slot-wait (WAIT_SLOT_S) expires, and its FIFO queue is only that deep.
+ * Under saturation (rag_embed_call 23Z to 23:13Z: 297 attempts / 26 ok = 8.75 %,
+ * 429 p50 4,022 ms) every attempt burns 4 s in the queue and still ends 429 —
+ * and this lane's two in-call 429 retries turned ONE store op into three
+ * doomed 4 s-wait attempts (observed failure rows: rateLimitRetries 2,
+ * rateLimitWaitedMs 4,455, recovered 0). That is a self-sustaining congestion
+ * loop: our own retries keep the queue full, so no caller ever gets a slot.
+ *
+ * Mirror of the rerank rung's transient half-open cooldown: after
+ * EMBED_GATE_LATCH_THRESHOLD consecutive transient gate failures in THIS
+ * process the lane latches for EMBED_GATE_LATCH_MS. While latched a call
+ * short-circuits at 0 ms — the rows land keyword-only, the documented fallback
+ * the memory-embed-backfill cron repairs — and after the window ONE caller
+ * probes (single-flight); a success heals the lane at once and a failed probe
+ * re-latches on that failure.
+ */
+export const EMBED_GATE_LATCH_THRESHOLD = 3;
+export const EMBED_GATE_LATCH_MS = 20_000;
+export const EMBED_GATE_PROBE_STALE_MS = 30_000;
+
+let embedGateStreak = 0;
+let embedGateLatchUntil = 0;
+let embedGateProbing = false;
+let embedGateProbeStartedAt = 0;
+
+/** 'live' = the lane is open · 'probe' = half-open, THIS call claimed the one
+ *  probe · 'latched' = short-circuit, issue NO request. */
+export type EmbedGateClaim = 'live' | 'probe' | 'latched';
+
+export function embedGateLatchRemainingMs(now: number = Date.now()): number {
+  return Math.max(0, embedGateLatchUntil - now);
+}
+
+export function claimEmbedGateCall(now: number = Date.now()): EmbedGateClaim {
+  if (embedGateLatchUntil === 0) return 'live';
+  if (embedGateLatchUntil > now) return 'latched';
+  // Half-open: one probe at a time; a probe whose outcome never landed (killed
+  // request) goes stale after EMBED_GATE_PROBE_STALE_MS and frees the claim.
+  if (embedGateProbing && now - embedGateProbeStartedAt < EMBED_GATE_PROBE_STALE_MS) return 'latched';
+  embedGateProbing = true;
+  embedGateProbeStartedAt = now;
+  return 'probe';
+}
+
+/** A failure class that means GATE PRESSURE (worth the transient latch): the
+ *  gate's 429 (slot-wait expiry), a 5xx (upstream failover timeout) or a
+ *  timeout/network fault. A 400/401 is a caller/config defect — latching the
+ *  lane for it would hide a real, always-reproducible error. */
+export function embedFailureGatePressure(cause: EmbedFailureCause | null | undefined): boolean {
+  if (!cause) return false;
+  return embedFailureRateLimited(cause) || cause.kind === 'http_5xx' || cause.kind === 'timeout' || cause.kind === 'network';
+}
+
+/** Record the outcome of a call that was allowed through (`'live'` or `'probe'`):
+ *  success heals the lane; a gate-pressure failure grows the streak and latches
+ *  at the threshold; a failed PROBE re-latches on that failure (no fresh
+ *  3-failure run). Non-pressure failures leave the latch untouched. */
+export function noteEmbedGateOutcome(claim: EmbedGateClaim, ok: boolean, gatePressure: boolean = false, now: number = Date.now()): void {
+  if (claim === 'probe') { embedGateProbing = false; embedGateProbeStartedAt = 0; }
+  if (ok) { embedGateStreak = 0; embedGateLatchUntil = 0; return; }
+  if (!gatePressure) return;
+  embedGateStreak += 1;
+  if (claim === 'probe' || embedGateStreak >= EMBED_GATE_LATCH_THRESHOLD) {
+    embedGateStreak = 0;
+    embedGateLatchUntil = now + EMBED_GATE_LATCH_MS;
+  }
+}
+
+/** The cause a LATCHED call reports: no request was issued, so there is no leg
+ *  and no provider status — attributable by bucket + the typed `latched` abort. */
+export function embedGateLatchedCause(now: number = Date.now()): EmbedFailureCause {
+  const waitS = Math.max(1, Math.ceil(embedGateLatchRemainingMs(now) / 1000));
+  return {
+    kind: 'latched',
+    status: null,
+    code: 'gate_latched',
+    providerMessage: null,
+    message: `embed gate latched (${waitS}s left) — attempt skipped; rows land keyword-only and the backfill cron repairs them`,
+    retryAfterSec: null,
+    leg: null,
+    abort: 'latched',
+    lane: 'unknown',
+  };
+}
+
+export function resetEmbedGateLatchForTests(): void {
+  embedGateStreak = 0;
+  embedGateLatchUntil = 0;
+  embedGateProbing = false;
+  embedGateProbeStartedAt = 0;
+}
+
 /** The backoff before a rate-limit retry attempt (0-based): the provider's
  * `Retry-After` when it fits the in-call budget, else the exponential default.
  * -1 = the window outlives the budget — do not retry in-call at all. */
@@ -497,7 +595,7 @@ export function embed429RetryAttempts(envSource: NodeJS.ProcessEnv = process.env
 
 /** Tests inject a sub-millisecond sleeper so the exponential ladder is
  *  observable without wall-clock waits. */
-export const embedTestHooks: { sleep?: (ms: number) => Promise<void>; random?: () => number } = {};
+export const embedTestHooks: { sleep?: (ms: number) => Promise<void>; random?: () => number; now?: () => number } = {};
 
 export interface EmbedRowsResult {
   embeddings: (number[] | null)[];
@@ -535,6 +633,16 @@ export async function embedRowsWithRetry(
   const out: EmbedRowsResult = { embeddings: texts.map(() => null), cause: null, retried: { attempted: 0, recovered: 0 }, rowCauses: [], rateLimitRetries: { attempted: 0, recovered: 0, waitedMs: 0 } };
   if (!texts.length) return out;
   const sleep = embedTestHooks.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+  const gateNow = () => (embedTestHooks.now ? embedTestHooks.now() : Date.now());
+  // GATE-SATURATION LATCH (2026-12-29 incident): while the lane is latched do
+  // NOT queue into the gate — the rows land keyword-only (the backfill cron
+  // repairs them) and one half-open probe re-opens the lane. A failed probe
+  // re-latches on that failure, so a probe never rides the retry loop below.
+  const gateClaim = claimEmbedGateCall(gateNow());
+  if (gateClaim === 'latched') {
+    out.cause = embedGateLatchedCause(gateNow());
+    return out;
+  }
   // Caller-side backpressure: if another embed call just took a 429, wait its
   // cooldown out before issuing ours (the gateway's queue is shared, so piling
   // into it only multiplies the 429s). Bounded by what was actually announced.
@@ -553,11 +661,15 @@ export async function embedRowsWithRetry(
       // with the failure branch, which also reports 0).
       out.cause = null;
       out.rateLimitRetries = { attempted: rateLimitAttempts, recovered: rateLimitAttempts > 0 ? out.embeddings.filter(e => !!e).length : 0, waitedMs: waitedTotalMs };
+      noteEmbedGateOutcome(gateClaim, true, false, gateNow());
       return out;
     } catch (err) {
       out.cause = describeEmbedFailure(err);
     }
     if (!embedFailureRateLimited(out.cause)) break;
+    // A half-open probe that failed has re-latched the lane — retrying inside
+    // the probe would just re-enter the queue the latch exists to keep empty.
+    if (gateClaim === 'probe') break;
     if (rateLimitAttempts >= rateLimitRetriesMax) break;
     const backoffMs = embed429BackoffMs(out.cause, rateLimitAttempts);
     if (backoffMs < 0) break; // Retry-After outlives the remaining in-call budget — the backfill cron owns these rows
@@ -573,6 +685,7 @@ export async function embedRowsWithRetry(
     await sleep(waitMs);
   }
   out.rateLimitRetries = { attempted: rateLimitAttempts, recovered: 0, waitedMs: waitedTotalMs };
+  noteEmbedGateOutcome(gateClaim, false, embedFailureGatePressure(out.cause), gateNow());
   if (texts.length < 2 || retryMax <= 0 || !embedFailureRetryable(out.cause)) return out;
   const limit = Math.min(texts.length, retryMax);
   for (let i = 0; i < limit; i++) {

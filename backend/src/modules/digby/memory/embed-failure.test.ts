@@ -10,6 +10,7 @@ import {
   embed429RetryAttempts, embed429RetryAttempts as _embed429RetryAttempts, EMBED_429_BACKOFF_BASE_MS,
   EMBED_429_BACKOFF_MAX_MS, EMBED_429_RETRY_AFTER_HONOUR_MAX_MS, embedTestHooks,
   EMBED_429_BACKOFF_JITTER_MS, embed429CooldownRemainingMs, resetEmbed429CooldownForTests,
+  EMBED_GATE_LATCH_THRESHOLD, EMBED_GATE_LATCH_MS, embedGateLatchRemainingMs, resetEmbedGateLatchForTests,
 } from './embed-failure';
 
 const http = (status: number, data: unknown, message = `Request failed with status code ${status}`, headers?: Record<string, string>) =>
@@ -170,7 +171,7 @@ describe('embedRowsWithRetry — the 429 class (ticket d7bf73c2)', () => {
   let sleeps: number[] = [];
   beforeAll(() => { embedTestHooks.sleep = async (ms) => { sleeps.push(ms); }; embedTestHooks.random = () => 0; });
   afterAll(() => { delete embedTestHooks.sleep; delete embedTestHooks.random; });
-  beforeEach(() => { sleeps = []; resetEmbed429CooldownForTests(); embedTestHooks.random = () => 0; });
+  beforeEach(() => { sleeps = []; resetEmbed429CooldownForTests(); resetEmbedGateLatchForTests(); embedTestHooks.random = () => 0; });
 
   it('a throttled batch retries the WHOLE batch after a backoff and recovers every row — no keyword-only store', async () => {
     let calls = 0;
@@ -286,5 +287,84 @@ describe('embedRowsWithRetry — the 429 class (ticket d7bf73c2)', () => {
     expect(sleeps.length).toBe(1); // waited out the cooldown before calling
     expect(embed2).toHaveBeenCalledTimes(1);
     expect(r.embeddings).toEqual([vec(0)]);
+  });
+});
+
+describe('embedRowsWithRetry — gate-saturation latch (2026-12-29 incident)', () => {
+  const vec = (n: number) => [n, n, n];
+  const throttled = () => http(429, { code: 'rate_limit_error', message: 'Embed/rerank nodes busy or draining — retry shortly' }, 'Request failed with status code 429', { 'retry-after': '2' });
+  let now = 1_000_000;
+  beforeEach(() => {
+    resetEmbed429CooldownForTests(); resetEmbedGateLatchForTests();
+    embedTestHooks.sleep = async () => {}; embedTestHooks.random = () => 0; embedTestHooks.now = () => now;
+    now = 1_000_000;
+  });
+  afterEach(() => { delete embedTestHooks.sleep; delete embedTestHooks.random; delete embedTestHooks.now; });
+
+  it('three consecutive 429ed batches latch the lane: the next call short-circuits at 0 ms with NO request', async () => {
+    const embed = jest.fn(async () => { throw throttled(); });
+    for (let i = 0; i < EMBED_GATE_LATCH_THRESHOLD; i++) {
+      const r = await embedRowsWithRetry(['a'], embed, { retryMax: 0, rateLimitRetries: 0 });
+      expect(r.cause).toMatchObject({ status: 429 });
+    }
+    const calls = embed.mock.calls.length;
+    const r = await embedRowsWithRetry(['a', 'b'], embed, { retryMax: 0, rateLimitRetries: 0 });
+    expect(embed).toHaveBeenCalledTimes(calls); // no request issued while latched
+    expect(r.cause).toMatchObject({ kind: 'latched', abort: 'latched', code: 'gate_latched' });
+    expect(r.embeddings).toEqual([null, null]);
+    expect(r.rateLimitRetries).toEqual({ attempted: 0, recovered: 0, waitedMs: 0 });
+    expect(embedGateLatchRemainingMs(now)).toBe(EMBED_GATE_LATCH_MS);
+  });
+
+  it('after the window exactly ONE half-open probe goes out (single-flight); its success heals the lane', async () => {
+    const failing = jest.fn(async () => { throw throttled(); });
+    for (let i = 0; i < EMBED_GATE_LATCH_THRESHOLD; i++) await embedRowsWithRetry(['a'], failing, { retryMax: 0, rateLimitRetries: 0 });
+    now += EMBED_GATE_LATCH_MS + 1;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const probe = jest.fn(async (b: string[]) => { await gate; return b.map((_, i) => vec(i)); });
+    const p1 = embedRowsWithRetry(['a'], probe, { retryMax: 0, rateLimitRetries: 0 });
+    const r2 = await embedRowsWithRetry(['b'], probe, { retryMax: 0, rateLimitRetries: 0 }); // concurrent: denied
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(r2.cause).toMatchObject({ kind: 'latched' });
+    release();
+    const r1 = await p1;
+    expect(r1.cause).toBeNull();
+    expect(r1.embeddings).toEqual([vec(0)]);
+    const r3 = await embedRowsWithRetry(['c'], probe, { retryMax: 0, rateLimitRetries: 0 });
+    expect(r3.cause).toBeNull(); // healed — live again
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('a failed probe re-latches on THAT failure (no fresh 3-failure run, no in-probe 429 retry)', async () => {
+    const failing = jest.fn(async () => { throw throttled(); });
+    for (let i = 0; i < EMBED_GATE_LATCH_THRESHOLD; i++) await embedRowsWithRetry(['a'], failing, { retryMax: 0, rateLimitRetries: 0 });
+    now += EMBED_GATE_LATCH_MS + 1;
+    failing.mockClear();
+    const r = await embedRowsWithRetry(['a'], failing, { retryMax: 0, rateLimitRetries: 2 });
+    expect(failing).toHaveBeenCalledTimes(1); // the probe only — no 429 retry inside the probe
+    expect(r.cause).toMatchObject({ status: 429 });
+    expect(embedGateLatchRemainingMs(now)).toBe(EMBED_GATE_LATCH_MS);
+    const r2 = await embedRowsWithRetry(['a'], failing, { retryMax: 0, rateLimitRetries: 0 });
+    expect(r2.cause).toMatchObject({ kind: 'latched' });
+    expect(failing).toHaveBeenCalledTimes(1);
+  });
+
+  it('a success resets the failure streak — two 429s, one success, one 429 does not latch', async () => {
+    let mode: 'fail' | 'ok' = 'fail';
+    const embed = jest.fn(async (b: string[]) => { if (mode === 'fail') throw throttled(); return b.map((_, i) => vec(i)); });
+    await embedRowsWithRetry(['a'], embed, { retryMax: 0, rateLimitRetries: 0 });
+    await embedRowsWithRetry(['a'], embed, { retryMax: 0, rateLimitRetries: 0 });
+    mode = 'ok';
+    await embedRowsWithRetry(['a'], embed, { retryMax: 0, rateLimitRetries: 0 });
+    mode = 'fail';
+    await embedRowsWithRetry(['a'], embed, { retryMax: 0, rateLimitRetries: 0 });
+    expect(embedGateLatchRemainingMs(now)).toBe(0); // still live
+  });
+
+  it('a non-pressure failure (400) does not advance the latch', async () => {
+    const embed = jest.fn(async () => { throw http(400, { code: 'invalid_parameter_error', message: 'bad input' }); });
+    for (let i = 0; i < EMBED_GATE_LATCH_THRESHOLD + 1; i++) await embedRowsWithRetry(['a'], embed, { retryMax: 0, rateLimitRetries: 0 });
+    expect(embedGateLatchRemainingMs(now)).toBe(0);
   });
 });
