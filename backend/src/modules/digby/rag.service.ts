@@ -445,7 +445,13 @@ export async function embedTexts(
     bucket?: EmbedBucket;
   },
 ): Promise<number[][]> {
-  const timeoutMs = Math.max(500, Math.floor(opts?.timeoutMs ?? EMBED_HTTP_TIMEOUT_MS));
+  // BOUNDED BATCH-AWARE DEFAULT (see defaultEmbedCallBudgetMs): a multi-batch
+  // call with NO explicit budget gets one that scales with its batch count; an
+  // explicit timeoutMs is the caller's own budget and is never rewritten.
+  const callBatches = splitEmbedBatches(texts);
+  const timeoutMs = typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs)
+    ? Math.max(500, Math.floor(opts.timeoutMs))
+    : defaultEmbedCallBudgetMs(callBatches.length);
   const attemptTimeoutMs = typeof opts?.attemptTimeoutMs === 'number' && Number.isFinite(opts.attemptTimeoutMs)
     ? Math.max(RAG_MIN_ATTEMPT_MS, Math.min(30_000, Math.floor(opts.attemptTimeoutMs)))
     : EMBED_ATTEMPT_TIMEOUT_MS;
@@ -465,9 +471,10 @@ export async function embedTexts(
     };
   // `batchChars` on the CALL row (ticket d59499f4): the payload the call sent,
   // so a chunk/batch-sizing change is attributable against the payload mix.
-  // `batchChars` on the CALL row (ticket d59499f4): the payload the call sent,
-  // so a chunk/batch-sizing change is attributable against the payload mix.
-  const callChars = { batchChars: totalChars(texts), batchCount: splitEmbedBatches(texts).length };
+  const callChars = {
+    batchChars: totalChars(texts),
+    batchCount: callBatches.length,
+  };
   const rollUp = (sink: RagAttempt[]) => ({ batchAttempts: sink.length, batchFailures: sink.filter(a => !a.ok).length, ...callChars });
   if (custom) {
     const customAttempts: RagAttempt[] = [];
@@ -502,7 +509,7 @@ export async function embedTexts(
     recordRagTransport('rag_embed_call', { spec, ok: a.ok, ms: a.ms, errorKind: a.errorKind, status: a.status, leg: a.leg, callId: a.callId, callIdEcho: a.callIdEcho, abort: a.abort },
       { op: 'embedTexts', lane: 'dashscope', batch: a.batch, unit: 'attempt', ...(a.chars !== undefined ? { chars: a.chars } : {}), ...(a.retried ? { retried: true } : {}), bucket, ...(a.gwless !== undefined ? { gwless: a.gwless } : {}) });
   };
-  const dsRoll = { batchChars: totalChars(texts), batchCount: splitEmbedBatches(texts).length };
+  const dsRoll = { batchChars: totalChars(texts), batchCount: callBatches.length };
   try {
     const vecs = await embedTextsDashscope(texts, timeoutMs, onAttempt, attemptTimeoutMs);
     recordRagTransport('rag_embed_call', { spec, ok: true, ms: Date.now() - t0 }, { op: 'embedTexts', lane: 'dashscope', batchAttempts: dsAttempts.length, batchFailures: dsAttempts.filter(a => !a.ok).length, ...dsRoll });
@@ -628,6 +635,45 @@ const EMBED_HTTP_TIMEOUT_MS = 30000;
 export const EMBED_ATTEMPT_TIMEOUT_MS = 12_000;
 
 /**
+ * BATCH-AWARE DEFAULT CALL BUDGET (2026-12-30, G4 corrective steer).
+ *
+ * `EMBED_HTTP_TIMEOUT_MS` (30 s) is the default TOTAL budget of one embed
+ * CALL, but a call is `ceil(rows / 3)` SERIAL outbound batches
+ * (`splitEmbedBatches`). Measured gate batch latency is ~2.6 s p50 / ~5.5 s
+ * p95, and the sovereign gate's own slot-wait is WAIT_SLOT_S = 4.0 s (HTTP
+ * 429). A flat 30 s budget therefore CANNOT cover a 9–24 batch store call
+ * (27–40 rows at <=3 per request): the deadline fires mid-loop and the throw
+ * discards every batch that already succeeded (the throw is call-level).
+ *
+ * Measured after the 2026-12-30 deploy:
+ *   rag_embed_call 02:13:34.134Z 30,002 ms batchCount 10 batchAttempts 10
+ *     batchFailures 1 — batch 9 attempt aborted caller_timeout at 3,168 ms left
+ *   rag_embed_call 02:14:09.056Z 30,000 ms batchCount 24 batchAttempts 9
+ *     batchFailures 1 — batch 8 attempt aborted caller_timeout at 1,955 ms left
+ *   unified_memory_embed_failed 02:14:09.057Z value=28 rows, 02:13:34.135Z
+ *     value=11 rows (both caller_timeout, rows stored keyword-only).
+ *
+ * So the DEFAULT call budget now scales with the batch count: 6 s per
+ * outbound batch (covers WAIT_SLOT_S 4.0 s with margin, stays under the 12 s
+ * attempt ceiling), floor 30 s for the ordinary 1-batch path, hard cap 90 s
+ * (the same ceiling ingestion.service.ts already puts on its own batch-aware
+ * group budget) so a call can NEVER become unbounded. An EXPLICIT `timeoutMs`
+ * is never rewritten — tight query budgets (500–1,500 ms), ingestion's own
+ * group budget and the OpenAI-compatible route's 25 s stay exactly what the
+ * caller asked for. The per-ATTEMPT ceiling (EMBED_ATTEMPT_TIMEOUT_MS) is
+ * untouched: it still caps ONE hung request.
+ */
+export const EMBED_CALL_BATCH_ALLOWANCE_MS = 6_000;
+export const EMBED_CALL_BUDGET_CAP_MS = 90_000;
+
+/** Default TOTAL budget for an embed call carrying `batchCount` outbound
+ *  batches — see EMBED_CALL_BATCH_ALLOWANCE_MS. Bounded in [30 s, 90 s]. */
+export function defaultEmbedCallBudgetMs(batchCount: number): number {
+  const n = Number.isFinite(batchCount) ? Math.max(1, Math.floor(batchCount)) : 1;
+  return Math.min(EMBED_CALL_BUDGET_CAP_MS, Math.max(EMBED_HTTP_TIMEOUT_MS, n * EMBED_CALL_BATCH_ALLOWANCE_MS));
+}
+
+/**
  * Bounded retry for a timed-out attempt — attempts only, never an unbounded
  * ladder. One retry is worth it because the failures are bimodal (a request
  * either answers in <6 s or hangs to the cap), so a second draw on the same
@@ -716,9 +762,14 @@ export async function embedTextsForSpec(
     bucket?: EmbedBucket;
   },
 ): Promise<number[][]> {
-  const timeoutMs = Math.max(500, Math.floor(opts?.timeoutMs ?? EMBED_HTTP_TIMEOUT_MS));
   const bucket: EmbedBucket = opts?.bucket ?? 'unknown';
   if (!texts.length) return [];
+  // Same bounded batch-aware default as embedTexts — an explicit timeoutMs
+  // (the reembed/backfill paths pass their own) is never rewritten.
+  const pinnedCallBatches = splitEmbedBatches(texts);
+  const timeoutMs = typeof opts?.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs)
+    ? Math.max(500, Math.floor(opts.timeoutMs))
+    : defaultEmbedCallBudgetMs(pinnedCallBatches.length);
   if (spec === `dashscope:${DASHSCOPE_EMBEDDING_MODEL}`) {
     const { resolveRegistryModel } = await import('./model-endpoints/model-endpoints.service');
     void resolveRegistryModel;
@@ -730,7 +781,7 @@ export async function embedTextsForSpec(
           { op: 'embedTextsForSpec', lane: 'pinned', batch: a.batch, unit: 'attempt', ...(a.chars !== undefined ? { chars: a.chars } : {}), ...(a.retried ? { retried: true } : {}), bucket });
       };
       // Payload sizes (ticket d59499f4) — same contract as the seat lanes.
-      const pinnedRoll = { batchChars: totalChars(texts), batchCount: splitEmbedBatches(texts).length };
+      const pinnedRoll = { batchChars: totalChars(texts), batchCount: pinnedCallBatches.length };
       const t0 = Date.now();
       try {
         const vecs = await embedTextsDashscope(texts, timeoutMs, rolled);
@@ -761,7 +812,7 @@ export async function embedTextsForSpec(
     recordRagTransport('rag_embed_call', { spec, ok: a.ok, ms: a.ms, errorKind: a.errorKind, status: a.status, leg: a.leg, callId: a.callId, callIdEcho: a.callIdEcho, abort: a.abort },
       { op: 'embedTextsForSpec', lane: 'pinned', batch: a.batch, unit: 'attempt', ...(a.chars !== undefined ? { chars: a.chars } : {}), ...(a.retried ? { retried: true } : {}), bucket });
   };
-  const customRoll = { batchChars: totalChars(texts), batchCount: splitEmbedBatches(texts).length };
+  const customRoll = { batchChars: totalChars(texts), batchCount: pinnedCallBatches.length };
   const t0 = Date.now();
   try {
     const vecs = await embedTextsCustom(target, texts, timeoutMs, rollCustom);
@@ -2044,8 +2095,13 @@ export interface RagAttempt extends RagAttemptLeg {
   spec: string;
   ok: boolean;
   ms: number;
-  errorKind?: 'timeout' | 'auth' | 'http_4xx' | 'http_5xx' | 'network' | 'empty' | 'dims' | 'latched';
+  errorKind?: 'timeout' | 'auth' | 'http_4xx' | 'http_5xx' | 'network' | 'empty' | 'dims' | 'latched' | 'backpressure';
   status?: number;
+  /** Present on rerank attempts: the bounded outbound payload actually sent
+   *  (2026-12-29 rerank gateway 429/503 incident) — `docCount` = the
+   *  documents in the request, `docChars` = their cumulative length. */
+  docCount?: number;
+  docChars?: number;
   /** Typed end reason (ticket b5f4d5e2). Present on failures; success leaves it out. */
   abort?: RagAbortReason;
   /**
@@ -2303,6 +2359,8 @@ function recordRagTransport(kind: 'rag_rerank_call' | 'rag_embed_call', attempt:
         ok: attempt.ok,
         ...(sampledEmbedSuccess ? { sampledEvery: ragEmbedMetricSampleEvery } : {}),
         ms: attempt.ms,
+        ...(attempt.docCount !== undefined ? { docs: attempt.docCount } : {}),
+        ...(attempt.docChars !== undefined ? { chars: attempt.docChars } : {}),
         ...(chars !== undefined ? { chars } : {}),
         ...(batchChars !== undefined ? { batchChars } : {}),
         ...(batchCount !== undefined ? { batchCount } : {}),
@@ -2327,6 +2385,19 @@ function recordRagTransport(kind: 'rag_rerank_call' | 'rag_embed_call', attempt:
 
 /** Minimum time worth spending on a single rung (below this, fail fast). */
 const RAG_MIN_ATTEMPT_MS = 1_500;
+
+/** A CALLER DEADLINE this tight cannot outwait the sovereign gate's 4.0 s
+ *  slot-wait (WAIT_SLOT_S) — an abort at it says NOTHING about the rung's
+ *  health. Cycle #4 gate evidence (2026-12-29): 1,200/2,000 ms interactive
+ *  caller deadlines were being counted as rungHealth strikes and latched a
+ *  healthy rung. At or below this budget a caller_timeout is a caller-budget
+ *  SKIP (no noteRungOutcome strike, no latch). */
+export const RERANK_CALLER_BUDGET_SKIP_MS = 2_500;
+
+export function rerankAbortIsCallerBudgetSkip(budgetMs: number, err: any): boolean {
+  if (!Number.isFinite(budgetMs) || budgetMs <= 0 || budgetMs > RERANK_CALLER_BUDGET_SKIP_MS) return false;
+  return classifyAbortReason(err) === 'caller_timeout';
+}
 /**
  * Split a caller's budget across the ladder so the rungs SHARE it rather than
  * each consuming the whole thing (two rungs × 15 s would triple a 15 s budget).
@@ -2365,32 +2436,112 @@ async function rerankAvailable(): Promise<boolean> {
   return !!(await roleEndpointTarget('rerank', '/rerank'));
 }
 
-/** A rung that failed this many times IN A ROW is skipped for the cooldown. */
+/** A rung that failed this many times IN A ROW is latched out. */
 export const RERANK_RUNG_FAIL_THRESHOLD = 3;
-/** How long a latched rung stays out before it is probed again. Kept well
- *  above one caller's budget so the probe is a small fraction of the calls. */
+/** LONG latch — HARD failures ONLY (401/403/404 or an unusable 2xx body). The
+ *  seat cannot heal by retrying: an operator has to fix the seat/auth first.
+ *  Kept well above one caller's budget so the probe is a small fraction of calls. */
 export const RERANK_RUNG_COOLDOWN_MS = 10 * 60 * 1000;
+/**
+ * SHORT latch for TRANSIENT failures (429 / 5xx / timeout / network) — the
+ * 2026-12-29 rerank gateway outage: a 10-minute blackout after three
+ * gate slot-wait 429s kept the SOLE custom rerank rung dark for 600 s at a time
+ * while the upstream recovered within seconds. After this window the rung is
+ * HALF-OPEN: ONE caller probes it (single-flight), the rest keep short-
+ * circuiting at 0 ms, and a probe success heals the rung immediately.
+ */
+export const RERANK_RUNG_TRANSIENT_COOLDOWN_MS = 20 * 1000;
+/** A half-open probe claim whose outcome never landed (aborted request, killed
+ *  process section) is stale after this and another caller may take it over. */
+export const RERANK_RUNG_PROBE_STALE_MS = 30 * 1000;
 
-/** spec → { consecutive failures, latched-until }. Process-local on purpose:
- *  it is a cost guard, not shared state — a restart simply re-probes. */
-const rungHealth = new Map<string, { fails: number; cooldownUntil: number }>();
+interface RungHealth {
+  /** consecutive failures since the last success */
+  fails: number;
+  /** latched-until timestamp (0 = not latched; failures still accumulating) */
+  cooldownUntil: number;
+  /** true when the current cooldown is the LONG latch (hard failure) */
+  hard?: boolean;
+  /** half-open probe claim: one caller is currently probing this rung */
+  probing?: boolean;
+  probeStartedAt?: number;
+}
 
-/** Is this rung currently latched out of the ladder? */
+/** spec → rung health. Process-local on purpose: it is a cost guard, not
+ *  shared state — a restart simply re-probes. */
+const rungHealth = new Map<string, RungHealth>();
+
+function rungProbeStale(h: RungHealth, now: number): boolean {
+  return h.probeStartedAt !== undefined && now - h.probeStartedAt >= RERANK_RUNG_PROBE_STALE_MS;
+}
+
+/** Is this rung currently latched out of the ladder (cooling down or being probed)? */
 export function rungLatched(spec: string, now: number = Date.now()): boolean {
   const h = rungHealth.get(spec);
-  return !!h && h.cooldownUntil > now;
+  if (!h) return false;
+  if (h.cooldownUntil > now) return true;
+  return !!h.probing && !rungProbeStale(h, now);
+}
+
+/**
+ * HARD failures never heal by retrying — the seat is unreachable by auth/config
+ * (401/403/404, other non-429 4xx shape rejections) or answered a 2xx with an
+ * unusable body (empty results / wrong dims). ONLY these keep the long latch;
+ * everything transient (429, 5xx, timeout, network) gets the short half-open
+ * cooldown instead.
+ */
+export function isHardRerankFailure(err: any): boolean {
+  const kind = classifyRagError(err);
+  if (kind.errorKind === 'timeout' || kind.errorKind === 'network') return false;
+  if (kind.errorKind === 'auth') return true;
+  if (kind.errorKind === 'http_4xx') return kind.status !== 429; // 429 = slot-wait, transient
+  if (kind.errorKind === 'http_5xx') return false;
+  return true; // 'empty' | 'dims' → contract / misconfig
+}
+
+/**
+ * May THIS call use the rung? Claims the HALF-OPEN probe slot when a short
+ * cooldown has just elapsed. Synchronous read-modify-write with NO await in
+ * between, so two concurrent callers can never both claim the probe (single-
+ * flight — recovery cannot stampede the gate).
+ */
+export function claimRungForCall(spec: string, now: number = Date.now()): boolean {
+  const h = rungHealth.get(spec);
+  if (!h) return true;                              // healthy: no failure state
+  if (h.probing) {
+    if (!rungProbeStale(h, now)) return false;      // another caller is probing
+    h.probeStartedAt = now;                         // take over a stale claim
+    rungHealth.set(spec, h);
+    return true;
+  }
+  if (h.cooldownUntil === 0) return true;           // under threshold — still live
+  if (h.cooldownUntil > now) return false;          // still cooling down
+  // HALF-OPEN: the short cooldown just elapsed — THIS caller is the single probe.
+  h.probing = true;
+  h.probeStartedAt = now;
+  rungHealth.set(spec, h);
+  return true;
 }
 
 /** Record how a rung performed; consecutive failures latch it out. */
-function noteRungOutcome(spec: string, ok: boolean, soleRung = false): void {
+function noteRungOutcome(spec: string, ok: boolean, soleRung = false, err?: any): void {
   if (ok) {
     rungHealth.delete(spec);
     return;
   }
-  const h = rungHealth.get(spec) ?? { fails: 0, cooldownUntil: 0 };
+  const now = Date.now();
+  const h: RungHealth = rungHealth.get(spec) ?? { fails: 0, cooldownUntil: 0 };
+  const wasProbe = !!h.probing;
+  h.probing = false;
+  h.probeStartedAt = undefined;
   h.fails += 1;
-  if (h.fails >= RERANK_RUNG_FAIL_THRESHOLD) {
-    h.cooldownUntil = Date.now() + RERANK_RUNG_COOLDOWN_MS;
+  const hard = isHardRerankFailure(err);
+  // A failed HALF-OPEN probe re-latches on THIS failure (no fresh 3-failure
+  // run); otherwise the consecutive-failure threshold governs as before.
+  if (wasProbe || h.fails >= RERANK_RUNG_FAIL_THRESHOLD) {
+    const cooldownMs = hard ? RERANK_RUNG_COOLDOWN_MS : RERANK_RUNG_TRANSIENT_COOLDOWN_MS;
+    h.cooldownUntil = now + cooldownMs;
+    h.hard = hard;
     h.fails = 0;
     // INFO, not warn (verify 2026-11-01): the failure that caused the latch is
     // ALREADY emitted as a warn by the pinned logClass:'external' catch in
@@ -2401,7 +2552,10 @@ function noteRungOutcome(spec: string, ok: boolean, soleRung = false): void {
     const tail = soleRung
       ? 'caller keeps its own order until cooldown expires'
       : 'rung 1 serves until then';
-    logger.info(`rag: rerank rung "${spec}" latched out for ${Math.round(RERANK_RUNG_COOLDOWN_MS / 1000)}s after ${RERANK_RUNG_FAIL_THRESHOLD} consecutive failures — ${tail}`);
+    const what = hard
+      ? `latched out for ${Math.round(RERANK_RUNG_COOLDOWN_MS / 1000)}s (hard failure)`
+      : `half-open after ${Math.round(RERANK_RUNG_TRANSIENT_COOLDOWN_MS / 1000)}s (transient failure)`;
+    logger.info(`rag: rerank rung "${spec}" ${what} — ${tail}`);
   }
   rungHealth.set(spec, h);
 }
@@ -2410,6 +2564,119 @@ function noteRungOutcome(spec: string, ok: boolean, soleRung = false): void {
 export function __resetRungHealthForTests(): void {
   rungHealth.clear();
 }
+
+/**
+ * Rerank request-shape caps — the 2026-12-29 rerank gateway 429/503
+ * incident.
+ *
+ * MEASURED (2026-12-29T16:12Z): rag_rerank_call 4 h = 780
+ * rows / 19 ok (2.4 %); 114 provider_error — 429 rows cluster at 4,035–4,089 ms
+ * (the sovereign gate's WAIT_SLOT_S = 4.0 s slot-wait expiry, Retry-After: 2)
+ * and 503 rows at 5.5–14.7 s (its upstream timeout after failover) — 66
+ * caller_timeout, and 600 zero-ms `latched` rows (the sole rung dark 10 min at
+ * a time). 24 h outcomes: 100 % ok through 01:00Z, then 0–15 %/h from 02:00Z.
+ *
+ * WHY THE CALLER IS THE LEVER: postRerank sent the WHOLE candidate pool as one
+ * `documents` array — rag's merged pool reaches ~60 chunks x up to 2,400 chars
+ * (~144 KB) and unified-memory sends 12–24 full rows. A rerank is a
+ * cross-encoder pass, so its cost grows with documents × tokens; a request that
+ * big outlives the gate's upstream timeout (503) while holding one of its two
+ * slots, and every concurrent caller behind it burns the 4 s slot wait (429).
+ * Bounding what leaves the process to a fused-order HEAD slice — <= 12
+ * documents, <= 6,000 cumulative chars, <= 1,200 chars/doc — makes each request
+ * fit the gate budget, and because the slice is a prefix the provider's indexes
+ * still map 1:1 onto the caller's array (no re-mapping, no dropped middle).
+ */
+export const RERANK_DOC_MAX_CHARS = 1_200;
+/** Cycle #4 gate evidence (2026-12-29 23:21–23:27Z): outbound /v1/rerank POSTs of
+ *  7,715–8,177 bytes timed out on BOTH provider nodes. The POST
+ *  must stay < 4.5 KB: <= 8 documents and <= 3,200 chars of documents (the query
+ *  rides on top of that budget). */
+export const RERANK_BATCH_MAX_DOCS = 8;
+export const RERANK_BATCH_MAX_CHARS = 3_200;
+
+/**
+ * Shape the outbound rerank `documents` array. Keeps the FUSED-ORDER HEAD (the
+ * callers pass candidates in RRF/cosine order, so the head is the best prefix),
+ * truncates each document to RERANK_DOC_MAX_CHARS, and stops at the document /
+ * cumulative-char cap. The first document always travels (truncated), so a
+ * single oversized document is never dropped to an empty payload.
+ */
+export function prepareRerankDocuments(
+  texts: string[],
+  maxDocs: number = RERANK_BATCH_MAX_DOCS,
+  maxChars: number = RERANK_BATCH_MAX_CHARS,
+  docMaxChars: number = RERANK_DOC_MAX_CHARS,
+): string[] {
+  const out: string[] = [];
+  let chars = 0;
+  for (const t of texts) {
+    if (out.length >= maxDocs) break;
+    const raw = typeof t === 'string' ? t : String(t ?? '');
+    const doc = raw.length > docMaxChars ? raw.slice(0, docMaxChars) : raw;
+    if (out.length > 0 && chars + doc.length > maxChars) break;
+    out.push(doc);
+    chars += doc.length;
+  }
+  return out;
+}
+
+/** 429 retry policy for the rerank gate — ONE bounded retry, never a ladder. */
+export const RERANK_429_RETRY_MAX = 1;
+/** Cooldown after a 503 (the gate already spent its upstream-failover budget). */
+export const RERANK_BACKPRESSURE_503_MS = 1_500;
+/** Ceiling on an honoured Retry-After header. */
+export const RERANK_BACKPRESSURE_RETRY_AFTER_MAX_MS = 10_000;
+/** Full-range jitter added to a 429/503 wait (only ADDS time, never undercuts
+ *  Retry-After) so concurrent callers stop re-entering the gate in lockstep —
+ *  the embed lane's 2026-12-29 lesson (EMBED_429_BACKOFF_JITTER_MS). */
+export const RERANK_BACKPRESSURE_JITTER_MS = 400;
+const RERANK_BACKPRESSURE_DEFAULT_429_MS = 2_000;
+
+/** Process-wide rerank backpressure (caller-side): after a 429/503 the gate's
+ *  queue is saturated, so the next rerank call in this process short-circuits
+ *  (0 ms, `errorKind:'backpressure'`) instead of piling into the same 4 s
+ *  slot-wait queue. Seconds, not the 10-minute rung latch — a cost guard. */
+let rerankBackpressureUntil = 0;
+let rerankSleepHook: ((ms: number) => Promise<void>) | null = null;
+let rerankRandomHook: (() => number) | null = null;
+
+export function noteRerankBackpressure(waitMs: number, now: number = Date.now()): void {
+  rerankBackpressureUntil = Math.max(rerankBackpressureUntil, now + Math.max(0, waitMs));
+}
+export function rerankBackpressureRemainingMs(now: number = Date.now()): number {
+  return Math.max(0, rerankBackpressureUntil - now);
+}
+/** Test seams. */
+export function __resetRerankBackpressureForTests(): void {
+  rerankBackpressureUntil = 0;
+}
+export function __setRerankBackpressureTestHooks(hooks: { sleep?: (ms: number) => Promise<void>; random?: () => number } | null): void {
+  rerankSleepHook = hooks?.sleep ?? null;
+  rerankRandomHook = hooks?.random ?? null;
+}
+function rerankSleep(ms: number): Promise<void> {
+  return (rerankSleepHook ?? ((w: number) => new Promise<void>(r => setTimeout(r, w))))(ms);
+}
+function rerankRetryAfterMs(headers: any): number {
+  const raw = readHeader(headers, 'retry-after');
+  if (!raw) return 0;
+  const sec = Number(raw);
+  if (Number.isFinite(sec) && sec >= 0) return Math.min(sec * 1000, RERANK_BACKPRESSURE_RETRY_AFTER_MAX_MS);
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? Math.min(Math.max(0, at - Date.now()), RERANK_BACKPRESSURE_RETRY_AFTER_MAX_MS) : 0;
+}
+/** How long callers should stay off the rerank gate after THIS failure (0 = none). */
+export function rerankBackpressureWaitMs(err: any): number {
+  const status = err?.response?.status;
+  if (status !== 429 && status !== 503) return 0;
+  const base = status === 429
+    ? (rerankRetryAfterMs(err?.response?.headers) || RERANK_BACKPRESSURE_DEFAULT_429_MS)
+    : RERANK_BACKPRESSURE_503_MS;
+  const rand = Math.max(0, Math.min(1, (rerankRandomHook ?? Math.random)()));
+  return base + Math.floor(rand * RERANK_BACKPRESSURE_JITTER_MS);
+}
+
 
 /**
  * The rerank ladder, IN MEASURED COST ORDER — built-in DashScope FIRST, the
@@ -2436,7 +2703,7 @@ export function __resetRungHealthForTests(): void {
  * Rerank is ORDER-ONLY — a different reranker changes ranking, never stored
  * data — so rotating it is always safe (unlike embeddings, see embedTexts).
  */
-async function rerankLadderWithState(): Promise<{ targets: RagTarget[]; soleLatchedSpec?: string; totalConfigured: number }> {
+async function rerankLadderWithState(): Promise<{ targets: RagTarget[]; soleLatchedSpec?: string; totalConfigured: number; forcedFallback?: boolean }> {
   const ladder: RagTarget[] = [];
   const ds = dashscopeRerankTarget();
   if (ds) ladder.push(ds);
@@ -2457,11 +2724,11 @@ async function rerankLadderWithState(): Promise<{ targets: RagTarget[]; soleLatc
   // Single-rung cooldown (self-hosted / single-provider instances): when the
   // SOLE configured reranker is actively latched inside its cooldown window
   // after consecutive failures, short-circuit immediately (0ms) so every
-  // memory search does not stall for the full 15s timeout. Once cooldownUntil
-  // expires, rungLatched() flips back to false and automatically half-open
-  // re-probes the rung. Multi-rung ladders keep probing rung 1.
+  // memory search does not stall for the full 15s timeout. Once the cooldown
+  // expires rungLatched() flips back to false and the next call becomes the
+  // single HALF-OPEN probe. Multi-rung ladders keep probing rung 1.
   if (ladder.length === 1) return { targets: [], soleLatchedSpec: ladder[0].spec, totalConfigured: 1 };
-  return { targets: ladder.slice(0, 1), totalConfigured: ladder.length };
+  return { targets: ladder.slice(0, 1), totalConfigured: ladder.length, forcedFallback: true };
 }
 
 /**
@@ -2496,33 +2763,91 @@ async function postRerank(
   query: string, documents: string[], topN: number, budgetMs: number = RERANK_HTTP_TIMEOUT_MS,
   attempts?: RagAttempt[],
 ): Promise<any[] | null> {
-  const { targets: ladder, soleLatchedSpec, totalConfigured } = await rerankLadderWithState();
+  const { targets: ladder, soleLatchedSpec, totalConfigured, forcedFallback } = await rerankLadderWithState();
   if (soleLatchedSpec) {
     attempts?.push({ spec: soleLatchedSpec, ok: false, ms: 0, errorKind: 'latched' });
     return null;
   }
   if (!ladder.length) throw new Error('no reranker configured (DASHSCOPE_API_KEY unset, no rerank role override)');
+  // Caller-side backpressure (2026-12-29 rerankTexts 429/503 incident): a recent
+  // 429/503 means the shared sovereign gate's queue is saturated — answer "no
+  // rerank" at 0 ms (the caller keeps its own order) instead of piling another
+  // request into the same 4 s slot-wait queue. Short-lived (seconds), unlike
+  // the 10-minute rung latch above.
+  if (rerankBackpressureRemainingMs() > 0) {
+    attempts?.push({ spec: ladder[0].spec, ok: false, ms: 0, errorKind: 'backpressure' });
+    return null;
+  }
+  // Shape the payload ONCE for the whole ladder (see prepareRerankDocuments):
+  // prefix slice, so provider indexes still map 1:1 onto the caller's array.
+  const payload = prepareRerankDocuments(documents);
+  const docCount = payload.length;
+  const docChars = payload.reduce((n, d) => n + d.length, 0);
+  const effectiveTopN = Math.min(topN, payload.length);
   const budgets = ladderRungBudgets(budgetMs, ladder.length);
   let lastErr: any;
+  let attempted = 0;
   for (let i = 0; i < ladder.length; i++) {
     const target = ladder[i];
-    // Per-RUNG call id (ticket b5f4d5e2): same join key as the embed lane, so a
-    // rung we aborted is still recoverable from the gateway's own log.
-    const callId = randomUUID();
-    const t0 = Date.now();
-    try {
-      const { results, headers } = await postRerankTo(target, query, documents, topN, budgets[i], callId);
-      noteRungOutcome(target.spec, true, totalConfigured === 1);
-      attempts?.push({ spec: target.spec, ok: true, ms: Date.now() - t0, ...attemptLeg(headers, callId) });
-      return results;
-    } catch (err: any) {
-      lastErr = err;
-      noteRungOutcome(target.spec, false, totalConfigured === 1);
-      const kind = classifyRagError(err);
-      // `leg` comes from the error's OWN response headers when the rung answered
-      // (a 5xx/empty body still names its deployment); absent on a caller abort.
-      attempts?.push({ spec: target.spec, ok: false, ms: Date.now() - t0, ...kind, ...attemptLeg(err?.response?.headers, callId), abort: classifyAbortReason(err) });
+    // HALF-OPEN single-flight (2026-12-29): a rung whose SHORT transient
+    // cooldown just elapsed is usable by ONE caller — the probe. Concurrent
+    // callers skip it (they still see it latched via rungLatched) instead of
+    // stampeding the recovering gate; the legacy multi-rung last-resort rung 1
+    // is exempt because it is only reached when every rung is latched.
+    if (!(forcedFallback && i === 0) && !claimRungForCall(target.spec)) continue;
+    attempted += 1;
+    const rungStart = Date.now();
+    const rungBudget = budgets[i];
+    let rateLimitAttempts = 0;
+    for (;;) {
+      // Per-RUNG call id (ticket b5f4d5e2): same join key as the embed lane, so a
+      // rung we aborted is still recoverable from the gateway's own log.
+      const callId = randomUUID();
+      const t0 = Date.now();
+      const remainingMs = Math.max(1, rungBudget - (t0 - rungStart));
+      try {
+        const { results, headers } = await postRerankTo(target, query, payload, effectiveTopN, remainingMs, callId);
+        noteRungOutcome(target.spec, true, totalConfigured === 1);
+        attempts?.push({ spec: target.spec, ok: true, ms: Date.now() - t0, docCount, docChars, ...attemptLeg(headers, callId) });
+        return results;
+      } catch (err: any) {
+        lastErr = err;
+        // CALLER-BUDGET SKIP (Cycle #4, 2026-12-29): a caller whose deadline is
+        // <= RERANK_CALLER_BUDGET_SKIP_MS aborts before the gate's 4.0 s
+        // slot-wait can answer — record the attempt but do NOT strike the rung
+        // (a tight interactive reader must never latch a healthy rung).
+        const callerBudgetSkip = rerankAbortIsCallerBudgetSkip(budgetMs, err);
+        if (!callerBudgetSkip) noteRungOutcome(target.spec, false, totalConfigured === 1, err);
+        const kind = classifyRagError(err);
+        // `leg` comes from the error's OWN response headers when the rung answered
+        // (a 5xx/empty body still names its deployment); absent on a caller abort.
+        attempts?.push({ spec: target.spec, ok: false, ms: Date.now() - t0, docCount, docChars, ...kind, ...attemptLeg(err?.response?.headers, callId), abort: classifyAbortReason(err) });
+        // 429/503 backpressure: remember how long the gate asked us to stay away
+        // (Retry-After honoured within the ceiling, + jitter) so every other
+        // rerank call in this process short-circuits instead of queueing.
+        const waitMs = rerankBackpressureWaitMs(err);
+        if (waitMs > 0) noteRerankBackpressure(waitMs);
+        // A 429 is a transient slot-wait expiry: ONE bounded retry after the
+        // announced wait, only when this rung's slice can still afford the wait
+        // AND a real attempt. Timeouts / 503 are not retried (a 503 already burnt
+        // the gate's own upstream failover budget; a timeout is the dead-rung
+        // case the ladder and the latch are built around).
+        if (kind.status === 429 && waitMs > 0 && rateLimitAttempts < RERANK_429_RETRY_MAX) {
+          if ((Date.now() - rungStart) + waitMs + RAG_MIN_ATTEMPT_MS <= rungBudget) {
+            rateLimitAttempts++;
+            await rerankSleep(waitMs);
+            continue;
+          }
+        }
+        break;
+      }
     }
+  }
+  if (attempted === 0) {
+    // Every eligible rung was already claimed by a concurrent half-open probe —
+    // answer at 0 ms (the caller keeps its own order) instead of stampeding.
+    attempts?.push({ spec: ladder[0].spec, ok: false, ms: 0, errorKind: 'latched' });
+    return null;
   }
   throw lastErr;
 }

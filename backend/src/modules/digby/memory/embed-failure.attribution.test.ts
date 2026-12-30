@@ -40,6 +40,7 @@ import {
   embedAttributionComplete,
   embedGatewaylessMeta,
   isGatewaylessEmbedLane,
+  isTypedEmbedAbort,
   isKnownEmbedBucket,
   legFromAttributionHeaders,
   markEmbedLane,
@@ -96,6 +97,13 @@ describe('the cause names the SIDE and the LEG on every failure (limb 2)', () =>
     // The bar is still reachable: bucket + a typed caller-side abort IS an
     // attribution. Requiring a leg here would be a gate no honest build can pass.
     expect(embedAttributionComplete({ bucket: 'query', abort: 'caller_timeout', leg: null })).toBe(true);
+  });
+
+  test('a LATCHED call (gate-saturation skip) issued no request — attributable with no leg', () => {
+    // 2026-12-29: while the embed lane is latched the caller short-circuits at
+    // 0 ms and issues NO request, so no response — hence no leg — can exist.
+    expect(embedAttributionComplete({ bucket: 'store', abort: 'latched', leg: null })).toBe(true);
+    expect(isTypedEmbedAbort('latched')).toBe(true);
   });
 
   test('a provider 504 is provider_error, NOT our bound — the ordering that matters', () => {
