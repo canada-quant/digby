@@ -374,6 +374,29 @@ describe('runMemoryArchiveRetention', () => {
     expect(sqls.some((s) => s.includes("scope_type = 'project'") && s.includes('crossmodel_projects'))).toBe(true);
     expect(sqls.some((s) => s.includes("scope_type = 'chat'") && s.includes('crossmodel_chats'))).toBe(true);
   });
+
+  it('runDeadEntityMemoryHygieneOnce excludes anonymous / anon-* sentinel identities from the dead-user purge', async () => {
+    await runDeadEntityMemoryHygieneOnce({ now: NOW, batch: 500 });
+    const sqls = calls().map((c) => c.sql);
+    // digby_memory dead-user purge
+    const memUserPurge = sqls.find((s) => s.startsWith('DELETE FROM digby_memory m WHERE m.id IN') && s.includes('NOT EXISTS (SELECT 1 FROM users u WHERE u.id = digby_memory.user_id)'));
+    expect(memUserPurge).toBeDefined();
+    expect(memUserPurge).toContain("user_id NOT IN ('anonymous')");
+    expect(memUserPurge).toContain("user_id NOT LIKE 'anon-%'");
+    // digby_memory_archive dead-user purge
+    const archiveUserPurge = sqls.find((s) => s.startsWith('DELETE FROM digby_memory_archive m WHERE m.id IN') && s.includes('NOT EXISTS (SELECT 1 FROM users u WHERE u.id = digby_memory_archive.user_id)'));
+    expect(archiveUserPurge).toBeDefined();
+    expect(archiveUserPurge).toContain("user_id NOT IN ('anonymous')");
+    expect(archiveUserPurge).toContain("user_id NOT LIKE 'anon-%'");
+    // user_memory_facts dead-user purge
+    const factsUserPurge = sqls.find((s) => s.startsWith('DELETE FROM user_memory_facts f WHERE f.id IN'));
+    expect(factsUserPurge).toBeDefined();
+    expect(factsUserPurge).toContain(`user_memory_facts."userId" NOT IN ('anonymous')`);
+    expect(factsUserPurge).toContain(`user_memory_facts."userId" NOT LIKE 'anon-%'`);
+    // the project/chat purges are unchanged by the sentinel exclusion
+    expect(sqls.some((s) => s.includes("scope_type = 'project'") && s.includes("anon-"))).toBe(false);
+    expect(sqls.some((s) => s.includes("scope_type = 'chat'") && s.includes("anon-"))).toBe(false);
+  });
 });
 
 describe('memSearchArchive (cold read)', () => {

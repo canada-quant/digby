@@ -314,11 +314,15 @@ export async function runDeadEntityMemoryHygieneOnce(opts?: {
     }
   };
 
-  // 1. Deleted-user rows in digby_memory, digby_memory_archive, and user_memory_facts
+  // 1. Deleted-user rows in digby_memory, digby_memory_archive, and user_memory_facts.
+  //    Sentinel identities ('anonymous', 'anon-<session>') never have a users row —
+  //    anonymous/guest runs stamp them into user_id — so they are NOT dead users
+  //    and must never be targets of this hard delete.
   deadEntityPurged += await execSafe(
     `DELETE FROM digby_memory m WHERE m.id IN (
        SELECT id FROM digby_memory
        WHERE user_id IS NOT NULL AND user_id <> ''
+         AND user_id NOT IN ('anonymous') AND user_id NOT LIKE 'anon-%'
          AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = digby_memory.user_id)
        LIMIT ${limit}
      )`,
@@ -327,6 +331,7 @@ export async function runDeadEntityMemoryHygieneOnce(opts?: {
     `DELETE FROM digby_memory_archive m WHERE m.id IN (
        SELECT id FROM digby_memory_archive
        WHERE user_id IS NOT NULL AND user_id <> ''
+         AND user_id NOT IN ('anonymous') AND user_id NOT LIKE 'anon-%'
          AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = digby_memory_archive.user_id)
        LIMIT ${limit}
      )`,
@@ -334,7 +339,8 @@ export async function runDeadEntityMemoryHygieneOnce(opts?: {
   deadEntityPurged += await execSafe(
     `DELETE FROM user_memory_facts f WHERE f.id IN (
        SELECT id FROM user_memory_facts
-       WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = user_memory_facts."userId")
+       WHERE user_memory_facts."userId" NOT IN ('anonymous') AND user_memory_facts."userId" NOT LIKE 'anon-%'
+         AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = user_memory_facts."userId")
        LIMIT ${limit}
      )`,
   );
