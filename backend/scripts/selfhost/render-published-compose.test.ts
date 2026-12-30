@@ -163,15 +163,13 @@ describe('published compose is a faithful render of the source compose', () => {
 });
 
 describe('self-host boot fixes (2026-11-10)', () => {
-  it('forwards CHECKER_SAME_MODEL_GUARD_DISABLED to backend AND worker — documented, previously unreachable', () => {
+  it('omits retired decision-gate and pruned switch env vars from backend AND worker', () => {
     for (const text of [read(SOURCE), read(TARGET)]) {
       for (const svc of ['backend', 'worker']) {
-        expect({
-          svc,
-          forwarded: serviceBlock(text, svc).includes(
-            'CHECKER_SAME_MODEL_GUARD_DISABLED=${CHECKER_SAME_MODEL_GUARD_DISABLED:-}',
-          ),
-        }).toEqual({ svc, forwarded: true });
+        const block = serviceBlock(text, svc);
+        expect(block).not.toContain('TYPESAFE_API_KEY=');
+        expect(block).not.toContain('CHECKER_SAME_MODEL_GUARD_DISABLED=');
+        expect(block).not.toContain('DEV_CONTAINER_REAP_DISABLED=');
       }
     }
   });
