@@ -419,6 +419,26 @@ async function roleEndpointTarget(
 }
 
 /**
+ * RESUME POINT for a retried embed call (2026-12-30 G4 gate-saturation fix).
+ *
+ * A multi-batch embed call is a serial loop of outbound requests; when batch b
+ * fails with the sovereign gate's 429 (its 4.0 s slot-wait expiry) the
+ * completed batches 0..b-1 are ALREADY embedded — the call-level throw used to
+ * discard them and the retry re-sent every one of them into the same saturated
+ * gate queue (2 retries = up to 3× duplicate slot tickets per store call).
+ * The thrown error now carries this resume point (`err.embedResume`) and the
+ * 429 retry passes it back in `opts.resume`: the loop starts again at batch b
+ * with the completed vectors preserved, so a retry never re-embeds a batch
+ * that already succeeded.
+ */
+export interface EmbedResume {
+  /** Leading outbound batches already embedded (their vectors are `vectors`). */
+  batchesDone: number;
+  /** Vectors for batches 0..batchesDone-1, flattened in input order. */
+  vectors: number[][];
+}
+
+/**
  * Embed an array of texts. Returns a 1536-dimensional vector for each input.
  * The instance's `embeddings` role override (custom OpenAI-compatible
  * /embeddings endpoint) wins when set; otherwise DashScope text-embedding-v4
@@ -443,6 +463,9 @@ export async function embedTexts(
      *  Defaults to `unknown` — deliberately a visible sentinel rather than an
      *  omission, because an unattributed row is exactly what the KPI counts. */
     bucket?: EmbedBucket;
+    /** Resume point from a previous attempt that failed mid-call (429 retry) —
+     *  see EmbedResume: completed batches are kept, never re-embedded. */
+    resume?: EmbedResume;
   },
 ): Promise<number[][]> {
   // BOUNDED BATCH-AWARE DEFAULT (see defaultEmbedCallBudgetMs): a multi-batch
@@ -480,7 +503,7 @@ export async function embedTexts(
     const customAttempts: RagAttempt[] = [];
     const t0 = Date.now();
     try {
-      const vecs = await embedTextsCustom(custom, texts, timeoutMs, rollFor(custom.spec, 'custom', 'embedTexts', customAttempts), attemptTimeoutMs);
+      const vecs = await embedTextsCustom(custom, texts, timeoutMs, rollFor(custom.spec, 'custom', 'embedTexts', customAttempts), attemptTimeoutMs, opts?.resume);
       recordRagTransport('rag_embed_call', { spec: custom.spec, ok: true, ms: Date.now() - t0 }, { op: 'embedTexts', lane: 'custom', ...rollUp(customAttempts) });
       return vecs;
     } catch (err: any) {
@@ -511,7 +534,7 @@ export async function embedTexts(
   };
   const dsRoll = { batchChars: totalChars(texts), batchCount: callBatches.length };
   try {
-    const vecs = await embedTextsDashscope(texts, timeoutMs, onAttempt, attemptTimeoutMs);
+    const vecs = await embedTextsDashscope(texts, timeoutMs, onAttempt, attemptTimeoutMs, opts?.resume);
     recordRagTransport('rag_embed_call', { spec, ok: true, ms: Date.now() - t0 }, { op: 'embedTexts', lane: 'dashscope', batchAttempts: dsAttempts.length, batchFailures: dsAttempts.filter(a => !a.ok).length, ...dsRoll });
     return vecs;
   } catch (err: any) {
@@ -760,6 +783,8 @@ export async function embedTextsForSpec(
     timeoutMs?: number;
     /** WHICH flow is embedding (goal 4e432dff) — stamped on every attempt row. */
     bucket?: EmbedBucket;
+    /** Resume point from an earlier failed attempt — see EmbedResume. */
+    resume?: EmbedResume;
   },
 ): Promise<number[][]> {
   const bucket: EmbedBucket = opts?.bucket ?? 'unknown';
@@ -784,7 +809,7 @@ export async function embedTextsForSpec(
       const pinnedRoll = { batchChars: totalChars(texts), batchCount: pinnedCallBatches.length };
       const t0 = Date.now();
       try {
-        const vecs = await embedTextsDashscope(texts, timeoutMs, rolled);
+        const vecs = await embedTextsDashscope(texts, timeoutMs, rolled, undefined, opts?.resume);
         recordRagTransport('rag_embed_call', { spec, ok: true, ms: Date.now() - t0 }, { op: 'embedTextsForSpec', lane: 'pinned', batchAttempts: pinnedAttempts.length, batchFailures: pinnedAttempts.filter(a => !a.ok).length, ...pinnedRoll });
         return vecs;
       } catch (err: any) {
@@ -799,7 +824,7 @@ export async function embedTextsForSpec(
     // resolves to instead; the space stays the one its own queries use, which
     // is what parity means on an instance without a DashScope key.
     const seat = await roleEndpointTarget('embeddings', '/embeddings');
-    if (seat) return embedTextsCustom(seat, texts, timeoutMs);
+    if (seat) return embedTextsCustom(seat, texts, timeoutMs, undefined, undefined, opts?.resume);
     throw new Error(`pinned embeddings spec "${spec}" needs DASHSCOPE_API_KEY (unset), and no embeddings seat resolves to serve this instance — configure one (Account → Admin → Endpoints → Model roles) or set RAG_EMBED_AUTHORITATIVE_SPEC to a spec that resolves`);
   }
   const { resolveRegistryModel } = await import('./model-endpoints/model-endpoints.service');
@@ -815,7 +840,7 @@ export async function embedTextsForSpec(
   const customRoll = { batchChars: totalChars(texts), batchCount: pinnedCallBatches.length };
   const t0 = Date.now();
   try {
-    const vecs = await embedTextsCustom(target, texts, timeoutMs, rollCustom);
+    const vecs = await embedTextsCustom(target, texts, timeoutMs, rollCustom, undefined, opts?.resume);
     recordRagTransport('rag_embed_call', { spec, ok: true, ms: Date.now() - t0 }, { op: 'embedTextsForSpec', lane: 'pinned', batchAttempts: pinnedCustom.length, batchFailures: pinnedCustom.filter(a => !a.ok).length, ...customRoll });
     return vecs;
   } catch (err: any) {
@@ -837,6 +862,8 @@ async function embedTextsCustom(
   /** Emitted once per BATCH attempt — the per-attempt denominator (2026-11-01). */
   onAttempt?: (a: EmbedAttemptNote) => void,
   attemptTimeoutMs: number = EMBED_ATTEMPT_TIMEOUT_MS,
+  /** Resume point from an earlier failed attempt — see EmbedResume. */
+  resume?: EmbedResume,
 ): Promise<number[][]> {
   const headers = providerAuthHeaders(target.apiKey, target.url, { 'Content-Type': 'application/json' });
   // Some servers reject the OpenAI `dimensions` param — retry once without it
@@ -845,11 +872,19 @@ async function embedTextsCustom(
   // at different fixes (owner 2026-09-08).
   let sendDims = true;
   let dimsRejected = false;
-  const allEmbeddings: number[][] = [];
   const deadline = Date.now() + Math.max(1, timeoutMs);
   const chunked = splitEmbedBatches(texts);
   const batches = chunked.length;
-  for (let b = 0; b < batches; b++) {
+  // RESUME (2026-12-30 G4 gate-saturation fix): a 429 retry continues from the
+  // first batch that did not complete — the vectors already embedded by an
+  // earlier attempt are kept and those batches are NOT re-sent to the gate.
+  const allEmbeddings: number[][] = resume ? resume.vectors.slice() : [];
+  const startBatch = resume ? Math.max(0, Math.min(batches, Math.floor(resume.batchesDone))) : 0;
+  const withResume = (e: any, atBatch: number): any => {
+    if (atBatch > 0) e.embedResume = { batchesDone: atBatch, vectors: allEmbeddings.slice() } as EmbedResume;
+    return e;
+  };
+  for (let b = startBatch; b < batches; b++) {
     const batch = chunked[b];
     // Payload size of THIS attempt (ticket d59499f4) — the chunk/batch-sizing
     // lever is blind without it.
@@ -870,7 +905,7 @@ async function embedTextsCustom(
       // is still an attempt that WE aborted, so it is typed as one rather than
       // left indistinguishable from a provider fault (ticket b5f4d5e2).
       onAttempt?.({ ok: false, ms: 0, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout' });
-      throw err;
+      throw withResume(err, b);
     }
     const post = (withDims: boolean, budgetMs: number, callId: string) => {
       assertSovereignUrlAllowed(target.url, 'rag.embedTextsCustom');
@@ -928,9 +963,9 @@ async function embedTextsCustom(
         // callers, classifyRagError and the log sweep match on.
         const e: any = new Error(`embed attempt timeout after ${attemptTimeoutMs}ms (batch ${b + 1}/${batches}, ${retriesMax + 1} attempt(s))`);
         e.code = 'ECONNABORTED';
-        throw markEmbedLane(e, 'custom');
+        throw markEmbedLane(withResume(e, b), 'custom');
       }
-      throw markEmbedLane(attemptErr ?? new Error(`embed attempt failed for batch ${b + 1}/${batches}`), 'custom');
+      throw markEmbedLane(withResume(attemptErr ?? new Error(`embed attempt failed for batch ${b + 1}/${batches}`), b), 'custom');
     }
     const rawItems = response.data?.data;
     if (!Array.isArray(rawItems) || rawItems.length !== batch.length) {
@@ -978,15 +1013,23 @@ async function embedTextsDashscope(
   /** Emitted once per BATCH attempt — the per-attempt denominator (2026-11-01). */
   onAttempt?: (a: EmbedAttemptNote) => void,
   attemptTimeoutMs: number = EMBED_ATTEMPT_TIMEOUT_MS,
+  /** Resume point from an earlier failed attempt — see EmbedResume. */
+  resume?: EmbedResume,
 ): Promise<number[][]> {
-  const allEmbeddings: number[][] = [];
   const deadline = Date.now() + Math.max(1, timeoutMs);
   // SAME bounded batch shape as the custom lane — one splitter, one bound
   // (<= EMBED_BATCH_SIZE rows AND <= EMBED_BATCH_MAX_CHARS chars per request).
   const chunked = splitEmbedBatches(texts);
   const batches = chunked.length;
+  // RESUME (2026-12-30 G4 gate-saturation fix) — same contract as the custom lane.
+  const allEmbeddings: number[][] = resume ? resume.vectors.slice() : [];
+  const startBatch = resume ? Math.max(0, Math.min(batches, Math.floor(resume.batchesDone))) : 0;
+  const withResume = (e: any, atBatch: number): any => {
+    if (atBatch > 0) e.embedResume = { batchesDone: atBatch, vectors: allEmbeddings.slice() } as EmbedResume;
+    return e;
+  };
 
-  for (let b = 0; b < batches; b++) {
+  for (let b = startBatch; b < batches; b++) {
     const batch = chunked[b];
     // Payload size of THIS attempt (ticket d59499f4) — the chunk/batch-sizing
     // lever is blind without it.
@@ -998,7 +1041,7 @@ async function embedTextsDashscope(
       const err: any = new Error(`dashscope embed call exceeded its ${timeoutMs}ms budget before batch ${b + 1}/${batches}`);
       err.code = 'ECONNABORTED';
       onAttempt?.({ ok: false, ms: 0, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout', gwless: EMBED_GWLESS_DIRECT });
-      throw markEmbedLane(err, 'dashscope');
+      throw markEmbedLane(withResume(err, b), 'dashscope');
     }
     let response: any;
     let attemptErr: any;
@@ -1061,9 +1104,9 @@ async function embedTextsDashscope(
         // failure. Stamping the lane HERE — where the URL is chosen — is what
         // lets the attribution rule distinguish this from a gatewayed lane
         // whose gateway omitted its headers.
-        throw markEmbedLane(e, 'dashscope');
+        throw markEmbedLane(withResume(e, b), 'dashscope');
       }
-      throw markEmbedLane(attemptErr ?? new Error(`dashscope embed attempt failed for batch ${b + 1}/${batches}`), 'dashscope');
+      throw markEmbedLane(withResume(attemptErr ?? new Error(`dashscope embed attempt failed for batch ${b + 1}/${batches}`), b), 'dashscope');
     }
 
     const rawItems = response.data?.data;
@@ -2095,7 +2138,7 @@ export interface RagAttempt extends RagAttemptLeg {
   spec: string;
   ok: boolean;
   ms: number;
-  errorKind?: 'timeout' | 'auth' | 'http_4xx' | 'http_5xx' | 'network' | 'empty' | 'dims' | 'latched' | 'backpressure';
+  errorKind?: 'timeout' | 'auth' | 'http_4xx' | 'http_5xx' | 'network' | 'empty' | 'dims' | 'latched' | 'backpressure' | 'caller_budget_skip';
   status?: number;
   /** Present on rerank attempts: the bounded outbound payload actually sent
    *  (2026-12-29 rerank gateway 429/503 incident) — `docCount` = the
@@ -2586,21 +2629,70 @@ export function __resetRungHealthForTests(): void {
  * documents, <= 6,000 cumulative chars, <= 1,200 chars/doc — makes each request
  * fit the gate budget, and because the slice is a prefix the provider's indexes
  * still map 1:1 onto the caller's array (no re-mapping, no dropped middle).
+ *
+ * CYCLE #5 (2026-12-30): the query was NEVER bounded. A long query (a pasted
+ * document / workspace prompt, 1–4 KB) rode ON TOP of the document budget and
+ * pushed an otherwise "bounded" POST back over 4 KB — the cross-encoder cost is
+ * documents × tokens INCLUDING the query. Bound the query too, and size the
+ * COMPLETE serialized JSON POST under 3.2 KB: query <= 600 bytes, documents <= 6
+ * docs and <= 2,400 bytes (JSON-escaped UTF-8 — multibyte text counts its real
+ * wire bytes, not JS chars).
  */
 export const RERANK_DOC_MAX_CHARS = 1_200;
 /** Cycle #4 gate evidence (2026-12-29 23:21–23:27Z): outbound /v1/rerank POSTs of
- *  7,715–8,177 bytes timed out on BOTH provider nodes. The POST
- *  must stay < 4.5 KB: <= 8 documents and <= 3,200 chars of documents (the query
- *  rides on top of that budget). */
-export const RERANK_BATCH_MAX_DOCS = 8;
-export const RERANK_BATCH_MAX_CHARS = 3_200;
+ *  7,715–8,177 bytes timed out on BOTH provider nodes. Cycle #5
+ *  audit (2026-12-30): the query cost was missing from that budget — see above.
+ *  <= 6 documents and <= 2,400 JSON-escaped bytes of documents, with the query
+ *  bounded separately, so the complete POST stays under RERANK_POST_MAX_BYTES. */
+export const RERANK_QUERY_MAX_CHARS = 600;
+export const RERANK_BATCH_MAX_DOCS = 6;
+export const RERANK_BATCH_MAX_CHARS = 2_400;
+/** Hard ceiling for the COMPLETE serialized /v1/rerank POST body (model + query
+ *  + documents + envelope), in UTF-8 bytes — measured 3-conc 2×3,200-doc
+ *  reranks took 3.17–3.91 s and >= 7.7 KB bodies timed out on both gate nodes. */
+export const RERANK_POST_MAX_BYTES = 3_200;
+
+/** UTF-8 byte length of `s` as it appears INSIDE a JSON string literal (the
+ *  surrounding quotes excluded; escapes and multibyte code points counted as the
+ *  wire sees them). Byte-accurate payload accounting, not JS `.length`. */
+export function rerankJsonStringBytes(s: string): number {
+  return Buffer.byteLength(JSON.stringify(typeof s === 'string' ? s : String(s ?? '')), 'utf8') - 2;
+}
+
+/** Truncate `s` so its JSON-escaped UTF-8 bytes fit `maxBytes` (code-point safe:
+ *  never splits a surrogate pair). */
+export function sliceRerankStringToBytes(s: string, maxBytes: number): string {
+  const raw = typeof s === 'string' ? s : String(s ?? '');
+  if (rerankJsonStringBytes(raw) <= maxBytes) return raw;
+  let out = '';
+  let used = 0;
+  for (const cp of raw) {
+    const b = rerankJsonStringBytes(cp);
+    if (used + b > maxBytes) break;
+    out += cp;
+    used += b;
+  }
+  return out;
+}
+
+/** Bound the rerank QUERY: <= RERANK_QUERY_MAX_CHARS code points AND <= the same
+ *  budget in JSON-escaped UTF-8 bytes. A short query passes through untouched. */
+export function prepareRerankQuery(query: string): string {
+  const raw = typeof query === 'string' ? query : String(query ?? '');
+  let capped = raw;
+  if (Array.from(raw).length > RERANK_QUERY_MAX_CHARS) {
+    capped = Array.from(raw).slice(0, RERANK_QUERY_MAX_CHARS).join('');
+  }
+  return sliceRerankStringToBytes(capped, RERANK_QUERY_MAX_CHARS);
+}
 
 /**
  * Shape the outbound rerank `documents` array. Keeps the FUSED-ORDER HEAD (the
  * callers pass candidates in RRF/cosine order, so the head is the best prefix),
- * truncates each document to RERANK_DOC_MAX_CHARS, and stops at the document /
- * cumulative-char cap. The first document always travels (truncated), so a
- * single oversized document is never dropped to an empty payload.
+ * truncates each document to RERANK_DOC_MAX_CHARS (chars AND JSON-escaped
+ * bytes), and stops at the document / cumulative cap (chars AND JSON-escaped
+ * bytes). The first document always travels (truncated), so a single oversized
+ * document is never dropped to an empty payload.
  */
 export function prepareRerankDocuments(
   texts: string[],
@@ -2610,15 +2702,39 @@ export function prepareRerankDocuments(
 ): string[] {
   const out: string[] = [];
   let chars = 0;
+  let bytes = 0;
   for (const t of texts) {
     if (out.length >= maxDocs) break;
     const raw = typeof t === 'string' ? t : String(t ?? '');
-    const doc = raw.length > docMaxChars ? raw.slice(0, docMaxChars) : raw;
-    if (out.length > 0 && chars + doc.length > maxChars) break;
+    const capped = raw.length > docMaxChars ? raw.slice(0, docMaxChars) : raw;
+    const doc = sliceRerankStringToBytes(capped, docMaxChars);
+    const docBytes = rerankJsonStringBytes(doc);
+    if (out.length > 0 && (chars + doc.length > maxChars || bytes + docBytes > maxChars)) break;
     out.push(doc);
     chars += doc.length;
+    bytes += docBytes;
   }
   return out;
+}
+
+/** Byte length of the COMPLETE serialized /v1/rerank POST body for one target. */
+export function rerankPostBodyBytes(model: string, query: string, documents: string[], topN: number): number {
+  return Buffer.byteLength(
+    JSON.stringify({ model, query, documents, top_n: topN, return_documents: false }),
+    'utf8',
+  );
+}
+
+/** Drop TRAILING documents until the complete POST body fits
+ *  RERANK_POST_MAX_BYTES for THIS target's model name; the first document always
+ *  stays, and the slice stays a prefix so provider indexes still map 1:1. */
+export function boundRerankPayloadForTarget(model: string, query: string, documents: string[], topN: number): string[] {
+  if (documents.length <= 1) return documents;
+  let docs = documents;
+  while (docs.length > 1 && rerankPostBodyBytes(model, query, docs, Math.min(topN, docs.length)) > RERANK_POST_MAX_BYTES) {
+    docs = docs.slice(0, docs.length - 1);
+  }
+  return docs;
 }
 
 /** 429 retry policy for the rerank gate — ONE bounded retry, never a ladder. */
@@ -2778,12 +2894,12 @@ async function postRerank(
     attempts?.push({ spec: ladder[0].spec, ok: false, ms: 0, errorKind: 'backpressure' });
     return null;
   }
-  // Shape the payload ONCE for the whole ladder (see prepareRerankDocuments):
-  // prefix slice, so provider indexes still map 1:1 onto the caller's array.
-  const payload = prepareRerankDocuments(documents);
-  const docCount = payload.length;
-  const docChars = payload.reduce((n, d) => n + d.length, 0);
-  const effectiveTopN = Math.min(topN, payload.length);
+  // Shape the payload ONCE for the whole ladder (see prepareRerankDocuments /
+  // prepareRerankQuery): BOTH the query and the documents are bounded, and the
+  // slice stays a prefix so provider indexes still map 1:1 onto the caller's
+  // array. The per-target byte bound below accounts for the model name too.
+  const preparedQuery = prepareRerankQuery(query);
+  const basePayload = prepareRerankDocuments(documents);
   const budgets = ladderRungBudgets(budgetMs, ladder.length);
   let lastErr: any;
   let attempted = 0;
@@ -2798,6 +2914,12 @@ async function postRerank(
     attempted += 1;
     const rungStart = Date.now();
     const rungBudget = budgets[i];
+    // Per-rung byte-accurate bound: the COMPLETE JSON POST (query + documents +
+    // this target's model + envelope) stays under RERANK_POST_MAX_BYTES.
+    const payload = boundRerankPayloadForTarget(target.model, preparedQuery, basePayload, Math.min(topN, basePayload.length));
+    const docCount = payload.length;
+    const docChars = payload.reduce((n, d) => n + d.length, 0);
+    const effectiveTopN = Math.min(topN, payload.length);
     let rateLimitAttempts = 0;
     for (;;) {
       // Per-RUNG call id (ticket b5f4d5e2): same join key as the embed lane, so a
@@ -2806,7 +2928,7 @@ async function postRerank(
       const t0 = Date.now();
       const remainingMs = Math.max(1, rungBudget - (t0 - rungStart));
       try {
-        const { results, headers } = await postRerankTo(target, query, payload, effectiveTopN, remainingMs, callId);
+        const { results, headers } = await postRerankTo(target, preparedQuery, payload, effectiveTopN, remainingMs, callId);
         noteRungOutcome(target.spec, true, totalConfigured === 1);
         attempts?.push({ spec: target.spec, ok: true, ms: Date.now() - t0, docCount, docChars, ...attemptLeg(headers, callId) });
         return results;
@@ -2869,6 +2991,22 @@ export async function rerankTexts(
   opts?: { timeoutMs?: number },
 ): Promise<Array<{ index: number; score: number }> | null> {
   if (!texts.length || !(await rerankAvailable())) return null;
+  // CALLER-BUDGET CLEAN SKIP (Cycle #5, 2026-12-30): the gate queues a request
+  // for up to WAIT_SLOT_S = 4.0 s before it can call the cross-encoder, and
+  // measured reranks take 3.17–3.91 s — a budget below
+  // RERANK_CALLER_BUDGET_SKIP_MS (2.5 s) can NEVER get an answer; it only burns
+  // the caller's own latency budget and (before the skip rule) risked a timeout
+  // that was not the rung's fault. Return null cleanly so the caller keeps its
+  // own order, and record the skip as a 0 ms attempt.
+  const budgetOpt = opts?.timeoutMs;
+  if (typeof budgetOpt === 'number' && Number.isFinite(budgetOpt) && budgetOpt < RERANK_CALLER_BUDGET_SKIP_MS) {
+    recordRagTransport(
+      'rag_rerank_call',
+      { spec: 'caller-budget', ok: false, ms: 0, errorKind: 'caller_budget_skip' },
+      { op: 'rerankTexts' },
+    );
+    return null;
+  }
   const attempts: RagAttempt[] = [];
   try {
     const results = await postRerank(

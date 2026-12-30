@@ -544,14 +544,28 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       return 'capacity probes recorded'; // ≤200-char lastStatus (FO firing 15 pattern)
     },
     'memory-embed-backfill': async () => {
-      // Repair NULL-embedding digby_memory rows + secondary project_chunks /
-      // user_memory_facts rows. Never throws; returns the <=200-char pass summary.
+      // Ticket d7bf73c2 + Phase 3: repair NULL-embedding digby_memory rows
+      // (batched 10/call), NULL project_chunks / user_memory_facts rows, and
+      // advance any in_progress vector-store rotation checkpoint automatically.
       const { runMemoryEmbedBackfillOnce, runSecondaryEmbedBackfillOnce } = await import('./modules/digby/memory/embed-backfill.service');
       const primary = await runMemoryEmbedBackfillOnce();
-      const sec = await runSecondaryEmbedBackfillOnce().catch(() => ({ chunksEmbedded: 0, factsEmbedded: 0 }));
-      return (sec.chunksEmbedded > 0 || sec.factsEmbedded > 0)
-        ? `${primary}; secondary: ${sec.chunksEmbedded} chunks, ${sec.factsEmbedded} facts`.slice(0, 200)
-        : primary;
+      if (!primary.startsWith('disabled') && !primary.startsWith('idle') && !primary.includes('stopped ')) {
+        const sec = await runSecondaryEmbedBackfillOnce().catch(() => ({ chunksEmbedded: 0, factsEmbedded: 0 }));
+        const { runVectorStoreReembedContinuationOnce } = await import('./modules/digby/migration/vector-store-reembed.service');
+        const rot = await runVectorStoreReembedContinuationOnce().catch(() => ({
+          active: false, updated: 0, failed: 0, completed: false, pausedReason: 'none' as const,
+        }));
+        const extras: string[] = [];
+        if (sec.chunksEmbedded > 0) extras.push(`chunks +${sec.chunksEmbedded}`);
+        if (sec.factsEmbedded > 0) extras.push(`facts +${sec.factsEmbedded}`);
+        if (rot.active && (rot.updated > 0 || rot.completed)) {
+          extras.push(rot.completed ? `rot +${rot.updated} (done)` : `rot +${rot.updated}`);
+        }
+        if (extras.length > 0) {
+          return `${primary} · ${extras.join(' ')}`.slice(0, 200);
+        }
+      }
+      return primary;
     },
     'session-history-sync': async () => {
       if (process.env.SESSION_HISTORY_SYNC_DISABLED === '1') return; // kill-switch (MEMORY_DREAM_DISABLED pattern)

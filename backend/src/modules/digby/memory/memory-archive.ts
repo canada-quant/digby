@@ -285,6 +285,115 @@ function clampInt(v: unknown, lo: number, hi: number, dflt: number): number {
  * per call (kind memory_scope_evicted, meta.reason 'archive_retention',
  * meta.scopeType 'archive').
  */
+/**
+ * Daily dead-entity memory hygiene pass (bounded, grace-guarded, fail-open):
+ * purges orphan memory/fact rows left behind by deleted users, deleted projects,
+ * or deleted chats (>24h old), and reconciles any drifted denormalized
+ * `project_chunks."projectId"` rows with their parent `project_documents."projectId"`.
+ * Never throws; returns exact counts for telemetry.
+ */
+export async function runDeadEntityMemoryHygieneOnce(opts?: {
+  now?: Date | number;
+  batch?: number;
+}): Promise<{ deadEntityPurged: number; chunkProjectIdsSynced: number }> {
+  if (typeof (prisma as any)?.$executeRawUnsafe !== 'function') {
+    return { deadEntityPurged: 0, chunkProjectIdsSynced: 0 };
+  }
+  const nowMs = opts?.now instanceof Date ? opts.now.getTime() : typeof opts?.now === 'number' ? opts.now : Date.now();
+  const limit = clampInt(opts?.batch, 1, 10_000, HOT_SESSION_SWEEP_BATCH_DEFAULT);
+  const graceCutoff = new Date(nowMs - HOT_ORPHAN_SESSION_GRACE_HOURS * 3_600_000).toISOString();
+  let deadEntityPurged = 0;
+  let chunkProjectIdsSynced = 0;
+
+  const execSafe = async (sql: string, ...params: unknown[]): Promise<number> => {
+    try {
+      const n = await prisma.$executeRawUnsafe(sql, ...params);
+      return typeof n === 'number' && n > 0 ? n : 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  // 1. Deleted-user rows in digby_memory, digby_memory_archive, and user_memory_facts.
+  //    Sentinel identities ('anonymous', 'anon-<session>') never have a users row —
+  //    anonymous/guest runs stamp them into user_id — so they are NOT dead users
+  //    and must never be targets of this hard delete.
+  deadEntityPurged += await execSafe(
+    `DELETE FROM digby_memory m WHERE m.id IN (
+       SELECT id FROM digby_memory
+       WHERE user_id IS NOT NULL AND user_id <> ''
+         AND user_id NOT IN ('anonymous') AND user_id NOT LIKE 'anon-%'
+         AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = digby_memory.user_id)
+       LIMIT ${limit}
+     )`,
+  );
+  deadEntityPurged += await execSafe(
+    `DELETE FROM digby_memory_archive m WHERE m.id IN (
+       SELECT id FROM digby_memory_archive
+       WHERE user_id IS NOT NULL AND user_id <> ''
+         AND user_id NOT IN ('anonymous') AND user_id NOT LIKE 'anon-%'
+         AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = digby_memory_archive.user_id)
+       LIMIT ${limit}
+     )`,
+  );
+  deadEntityPurged += await execSafe(
+    `DELETE FROM user_memory_facts f WHERE f.id IN (
+       SELECT id FROM user_memory_facts
+       WHERE user_memory_facts."userId" NOT IN ('anonymous') AND user_memory_facts."userId" NOT LIKE 'anon-%'
+         AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = user_memory_facts."userId")
+       LIMIT ${limit}
+     )`,
+  );
+
+  // 2. Deleted-project rows in digby_memory & digby_memory_archive (24h creation grace)
+  deadEntityPurged += await execSafe(
+    `DELETE FROM digby_memory m WHERE m.id IN (
+       SELECT id FROM digby_memory
+       WHERE scope_type = 'project' AND created_at < $1::timestamptz
+         AND NOT EXISTS (SELECT 1 FROM crossmodel_projects p WHERE p.id = digby_memory.scope_id)
+       LIMIT ${limit}
+     )`,
+    graceCutoff,
+  );
+  deadEntityPurged += await execSafe(
+    `DELETE FROM digby_memory_archive m WHERE m.id IN (
+       SELECT id FROM digby_memory_archive
+       WHERE scope_type = 'project' AND created_at < $1::timestamptz
+         AND NOT EXISTS (SELECT 1 FROM crossmodel_projects p WHERE p.id = digby_memory_archive.scope_id)
+       LIMIT ${limit}
+     )`,
+    graceCutoff,
+  );
+
+  // 3. Deleted-chat rows in digby_memory (scope_type = 'chat', 24h creation grace)
+  deadEntityPurged += await execSafe(
+    `DELETE FROM digby_memory m WHERE m.id IN (
+       SELECT id FROM digby_memory
+       WHERE scope_type = 'chat' AND created_at < $1::timestamptz
+         AND NOT EXISTS (SELECT 1 FROM crossmodel_chats c WHERE c.id = digby_memory.scope_id)
+       LIMIT ${limit}
+     )`,
+    graceCutoff,
+  );
+
+  // 4. Reconcile any drifted denormalized project_chunks."projectId" rows to match parent project_documents
+  chunkProjectIdsSynced = await execSafe(
+    `UPDATE project_chunks c
+        SET "projectId" = d."projectId"
+       FROM project_documents d
+      WHERE c."documentId" = d.id
+        AND c."projectId" IS DISTINCT FROM d."projectId"`,
+  );
+
+  if (deadEntityPurged > 0 || chunkProjectIdsSynced > 0) {
+    logger.info(
+      `memory-archive: dead-entity hygiene purged ${deadEntityPurged} orphan row(s)` +
+      `${chunkProjectIdsSynced > 0 ? ` and reconciled ${chunkProjectIdsSynced} project_chunk projectId(s)` : ''}`,
+    );
+  }
+  return { deadEntityPurged, chunkProjectIdsSynced };
+}
+
 export async function runMemoryArchiveRetention(opts?: {
   now?: Date | number;
   batch?: number;
@@ -295,7 +404,15 @@ export async function runMemoryArchiveRetention(opts?: {
   hotMaxMs?: number;
   /** When true (hourly incremental drain), skip the daily cold-tier retention delete loop and run only the bounded hot-tier session sweep. */
   hotOnly?: boolean;
-}): Promise<{ deleted: number; hotOrphanDeleted?: number; hotArchivedMoved?: number; hotEphemeralMoved?: number; retiredGlobalVecIdx?: boolean }> {
+}): Promise<{
+  deleted: number;
+  hotOrphanDeleted?: number;
+  hotArchivedMoved?: number;
+  hotEphemeralMoved?: number;
+  deadEntityPurged?: number;
+  chunkProjectIdsSynced?: number;
+  retiredGlobalVecIdx?: boolean;
+}> {
   if (typeof (prisma as any)?.$queryRawUnsafe !== 'function' || typeof (prisma as any)?.$executeRawUnsafe !== 'function') {
     return { deleted: 0 };
   }
@@ -407,12 +524,17 @@ export async function runMemoryArchiveRetention(opts?: {
   }
 
   let retiredGlobalVecIdx = false;
+  let deadEntityPurged = 0;
+  let chunkProjectIdsSynced = 0;
   if (!hotOnly) {
+    const hygiene = await runDeadEntityMemoryHygieneOnce({ now: nowMs, batch: hotBatch });
+    deadEntityPurged = hygiene.deadEntityPurged;
+    chunkProjectIdsSynced = hygiene.chunkProjectIdsSynced;
     retiredGlobalVecIdx = await dropObsoleteGlobalVecIndexIfReplaced();
   }
 
   const deleted = deletedBy.session + deletedBy.other;
-  if (!hotOnly || hotOrphanDeleted > 0 || hotArchivedMoved > 0 || hotEphemeralMoved > 0 || hotError || error) {
+  if (!hotOnly || hotOrphanDeleted > 0 || hotArchivedMoved > 0 || hotEphemeralMoved > 0 || deadEntityPurged > 0 || chunkProjectIdsSynced > 0 || hotError || error) {
     try {
       const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
       recordLoopMetric({
@@ -428,6 +550,8 @@ export async function runMemoryArchiveRetention(opts?: {
           ...(hotOrphanDeleted ? { hotOrphanDeleted } : {}),
           ...(hotArchivedMoved ? { hotArchivedMoved, hotArchivedToCold: archiveHotArchived } : {}),
           ...(hotEphemeralMoved ? { hotEphemeralMoved, hotEphemeralToCold: archiveHotArchived } : {}),
+          ...(deadEntityPurged ? { deadEntityPurged } : {}),
+          ...(chunkProjectIdsSynced ? { chunkProjectIdsSynced } : {}),
           ...(retiredGlobalVecIdx ? { retiredGlobalVecIdx: true } : {}),
           ...(hotBatches ? { hotBatches } : {}),
           ...(hotCapped ? { hotCapped: true } : {}),
@@ -450,6 +574,8 @@ export async function runMemoryArchiveRetention(opts?: {
     ...(hotOrphanDeleted > 0 ? { hotOrphanDeleted } : {}),
     ...(hotArchivedMoved > 0 ? { hotArchivedMoved } : {}),
     ...(hotEphemeralMoved > 0 ? { hotEphemeralMoved } : {}),
+    ...(deadEntityPurged > 0 ? { deadEntityPurged } : {}),
+    ...(chunkProjectIdsSynced > 0 ? { chunkProjectIdsSynced } : {}),
     ...(retiredGlobalVecIdx ? { retiredGlobalVecIdx: true } : {}),
   };
 }

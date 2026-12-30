@@ -33,7 +33,7 @@ jest.mock('../../../utils/logger', () => ({
 import prisma from '../../../config/database';
 import { embedTextsForSpec } from '../rag.service';
 import {
-  runMemoryEmbedBackfillOnce, backfillBatchSize, backfillMaxAgeDays,
+  runMemoryEmbedBackfillOnce, runSecondaryEmbedBackfillOnce, backfillBatchSize, backfillMaxAgeDays,
   BACKFILL_BATCH_SIZE_DEFAULT, BACKFILL_MAX_AGE_DAYS_DEFAULT, __resetBackfillCooldownForTests,
   BACKFILL_REJECT_COOLDOWN_MS_DEFAULT, SOURCE,
 } from './embed-backfill.service';
@@ -74,12 +74,12 @@ describe('runMemoryEmbedBackfillOnce — the repair cron (ticket d7bf73c2)', () 
     }
   });
 
-  it('the scan window: ≥10 min old (never races an in-call 429 backoff), ≤ max-age, ascending', async () => {
+  it('the scan window: ≥10 min old (never races an in-call 429 backoff), ≤ max-age, prioritizing durable scopes then oldest first', async () => {
     mockQuery.mockResolvedValue([]);
     await runMemoryEmbedBackfillOnce({ now: NOW });
     const [sql, maxAgeCutoff, minAgeCutoff, limit] = mockQuery.mock.calls[0];
     expect(sql).toContain('WHERE embedding IS NULL');
-    expect(sql).toContain('ORDER BY created_at ASC LIMIT $3');
+    expect(sql).toContain("CASE scope_type WHEN 'user' THEN 0 WHEN 'chat' THEN 1 WHEN 'project' THEN 2 ELSE 3 END, created_at ASC LIMIT $3");
     expect(limit).toBe(BACKFILL_BATCH_SIZE_DEFAULT);
     expect(maxAgeCutoff).toEqual(new Date(NOW.getTime() - BACKFILL_MAX_AGE_DAYS_DEFAULT * 86_400_000));
     expect(minAgeCutoff).toEqual(new Date(NOW.getTime() - 10 * 60_000));
@@ -239,6 +239,21 @@ describe('throttle-stop and tick deadline (adversarial review 2bae74f9, round-1 
     const summary = await runMemoryEmbedBackfillOnce({ now: NOW, tickDeadlineMs: 100 });
     expect(mockEmbed).toHaveBeenCalledTimes(1); // first 10-row sub-batch finished; remaining 2 rows deadline-stopped
     expect(summary).toContain('stopped 2');
+  });
+
+  it('runSecondaryEmbedBackfillOnce repairs NULL project_chunks (ordered by pd."createdAt", not nonexistent pc."createdAt") and user_memory_facts in batches', async () => {
+    mockQuery
+      .mockResolvedValueOnce([{ id: 'pc1', content: 'chunk one' }, { id: 'pc2', content: 'chunk two' }])
+      .mockResolvedValueOnce([{ id: 'uf1', content: 'role: Architect' }]);
+    const res = await runSecondaryEmbedBackfillOnce({ maxChunks: 20, maxFacts: 20 });
+    expect(res).toEqual({ chunksEmbedded: 2, factsEmbedded: 1 });
+    const chunkSelectSql = String(mockQuery.mock.calls[0][0]);
+    expect(chunkSelectSql).toContain('ORDER BY pd."createdAt" ASC, pc."chunkIndex" ASC');
+    expect(chunkSelectSql).not.toContain('pc."createdAt"');
+    expect(mockEmbed).toHaveBeenCalledTimes(2); // 1 batched call for chunks, 1 for facts
+    const sqls = mockExec.mock.calls.map((c) => String(c[0]));
+    expect(sqls.filter((s) => s.includes('UPDATE project_chunks SET embedding'))).toHaveLength(2);
+    expect(sqls.filter((s) => s.includes('UPDATE user_memory_facts SET "embedding"'))).toHaveLength(1);
   });
 });
 

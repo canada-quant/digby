@@ -1533,6 +1533,7 @@ export async function updateModelRoles(
   try {
     existing = normalizeStoredRoleConfig(await storeGet<StoredRoleConfig>(STORE_NS, STORE_KEY));
   } catch { existing = { overrides: {}, fallbacks: {} }; }
+  const prevEmbeddingsOverride = existing.overrides.embeddings ?? '';
   for (const [k, val] of roleEntries) {
     if (val) existing.overrides[k] = val;
     else delete existing.overrides[k];
@@ -1553,6 +1554,24 @@ export async function updateModelRoles(
   }
   await storePut(STORE_NS, STORE_KEY, { roles: existing.overrides, fallbacks: existing.fallbacks });
   clearModelRoleCache();
+  // When the Embeddings seat changes to a different vector space, seed an
+  // in_progress rotation checkpoint (force=true so switching A -> B -> A also
+  // re-rotates) so the worker cron automatically re-embeds all 4 stores.
+  const nextEmbeddingsOverride = existing.overrides.embeddings ?? '';
+  if (roleEntries.some(([k]) => k === 'embeddings') && nextEmbeddingsOverride !== prevEmbeddingsOverride) {
+    try {
+      const [{ authoritativeEmbedTargetSpec }, { seedVectorReembedCheckpoint }] = await Promise.all([
+        import('../rag.service'),
+        import('../migration/vector-store-reembed.service'),
+      ]);
+      const nextTarget = nextEmbeddingsOverride || (await authoritativeEmbedTargetSpec());
+      if (nextTarget) {
+        await seedVectorReembedCheckpoint(nextTarget, { force: true });
+      }
+    } catch (err: any) {
+      logger.warn(`model-roles: failed to seed vector re-embed checkpoint after embeddings seat change (non-fatal): ${err?.message ?? err}`);
+    }
+  }
   logger.info(`model-roles: updated ${[
     ...roleEntries.map(([k, v]) => `${k}=${v || '(default)'}`),
     ...fallbackEntries.map(([k, v]) => `${k}.fallback=${v || '(built-in)'}`),
