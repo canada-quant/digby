@@ -3,7 +3,7 @@
  * separate from the default-budget fix in rag.service.ts).
  *
  * Production evidence (rag_embed_call, 2026-12-30): a BACKFILL_SUB_BATCH_SIZE
- * (10) group on digby-van-a/blue@e3ad2655 split into batchCount 8–10 outbound
+ * (10) group split into batchCount 8–10 outbound
  * batches and the flat BACKFILL_EMBED_TIMEOUT_MS = 8 000 ms budget aborted it
  * at batch 3–4 (03:10:51–03:12:47Z and 03:30:03Z; elapsed 6 886–8 003 ms,
  * caller_timeout) — discarding every batch already computed and falling into

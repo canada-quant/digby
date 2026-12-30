@@ -1,13 +1,12 @@
 /**
  * G4 batch-deadline repair (2026-12-30) — the batch-aware DEFAULT call budget.
  *
- * Measured on 6ea2c864 after the 2026-12-30 deploy (get_fleet_telemetry view
- * 'metrics', kind rag_embed_call, read 02:17:16Z):
- *   - 02:13:34.134Z digby-van-c/blue@6ea2c864: ok:false timeout ms=30002,
+ * Measured after the 2026-12-30 deploy (rag_embed_call metrics read):
+ *   - 02:13:34.134Z: ok:false timeout ms=30002,
  *     batchCount 10, batchAttempts 10, batchFailures 1 — the last (batch-9)
  *     attempt aborted caller_timeout with 3,168 ms left in the flat 30 s call
  *     budget.
- *   - 02:14:09.056Z digby-van-a@6ea2c864: ok:false timeout ms=30000,
+ *   - 02:14:09.056Z: ok:false timeout ms=30000,
  *     batchCount 24, batchAttempts 9, batchFailures 1 — the batch-8 attempt
  *     aborted caller_timeout at 1,955 ms left.
  *   - unified_memory_embed_failed 02:14:09.057Z value=28 rows and
@@ -69,7 +68,7 @@ const mockedMetric = recordLoopMetric as unknown as jest.Mock;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const CUSTOM_TARGET = {
-  baseUrl: 'https://llm.cql.ca/v1',
+  baseUrl: 'https://llm.example.test/v1',
   model: 'Qwen3-Embedding-8B',
   apiKey: 'gateway-key',
   matryoshka: false,
@@ -85,7 +84,7 @@ afterAll(() => { delete process.env.DASHSCOPE_API_KEY; });
 beforeEach(() => {
   jest.clearAllMocks();
   mockedAxios.post.mockReset();
-  mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-cql:Qwen3-Embedding-8B' }));
+  mockedOverrides.mockImplementation(async () => ({ embeddings: 'llm-exampleorg:Qwen3-Embedding-8B' }));
   mockedResolve.mockImplementation(async () => ({ ...CUSTOM_TARGET }));
   rag.__resetRungHealthForTests();
   rag.__setRagEmbedMetricSampleEveryForTest(1);

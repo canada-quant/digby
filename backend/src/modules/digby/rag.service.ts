@@ -645,7 +645,7 @@ export const EMBED_ATTEMPT_TIMEOUT_MS = 12_000;
  * (27–40 rows at <=3 per request): the deadline fires mid-loop and the throw
  * discards every batch that already succeeded (the throw is call-level).
  *
- * Measured on 6ea2c864 after the 2026-12-30 deploy:
+ * Measured after the 2026-12-30 deploy:
  *   rag_embed_call 02:13:34.134Z 30,002 ms batchCount 10 batchAttempts 10
  *     batchFailures 1 — batch 9 attempt aborted caller_timeout at 3,168 ms left
  *   rag_embed_call 02:14:09.056Z 30,000 ms batchCount 24 batchAttempts 9
