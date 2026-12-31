@@ -234,6 +234,7 @@ export interface TaskArtifact {
 export interface TaskUpdateEntry {
   at: string;
   text: string;
+  summary?: string;
 }
 
 export interface TaskEventPayload {
@@ -242,11 +243,13 @@ export interface TaskEventPayload {
   title: string;
   status: 'running' | 'done' | 'failed' | 'waiting_user' | 'pending' | 'queued' | 'in_progress' | 'working' | 'completed' | 'cancelled' | string;
   summary?: string;
+  note?: string;
   stage?: string;
   etaText?: string;
   startedAt?: string;
   completedAt?: string;
   chatId?: string;
+  childChatId?: string;
   sessionId?: string;
   resultMessageId?: string;
   updates?: TaskUpdateEntry[];

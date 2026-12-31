@@ -1039,6 +1039,7 @@ export const AssistantParts = memo(function AssistantParts({ parts: rawParts, si
       // run's ordinary prose (owner transcript, session a8976e11 firing-87).
       if (p.marker === 'guard') return { node: <GuardMarkerBlock key={key} text={p.text || ''} ts={p.ts} />, consumed: 0 };
       if (p.struck) return { node: <StruckDraftBlock key={key} text={p.text || ''} ts={p.ts} sizes={sizes} />, consumed: 0 };
+      if ((p as any).superseded) return { node: null, consumed: 0 };
       if ((p.text || '').trim()) {
         const partText = p.text || '';
         // 295068fa: a steer note ("↳ steering: …") is MACHINE chrome, not
@@ -1726,7 +1727,10 @@ export function extractEmailFromParts<P extends { type: string; text?: string }>
   parts: P[],
   content?: string,
 ): { parts: P[]; emailDraft: EmailDraft | null } {
-  const joined = parts.filter(p => p.type === 'text').map(p => p.text || '').join('');
+  // Superseded partial text (a mid-loop cut re-answered on the final turn) is
+  // dropped at render — it never participates in the email-card join or cut.
+  const live = parts.filter(p => (p as any).superseded !== true);
+  const joined = live.filter(p => p.type === 'text').map(p => p.text || '').join('');
   const card = cardBlock(joined);
   let emailDraft: EmailDraft | null = null;
   if (card) {
@@ -1738,7 +1742,7 @@ export function extractEmailFromParts<P extends { type: string; text?: string }>
   } else if (content) {
     emailDraft = parseEmailDraft(content).emailDraft;
   }
-  const partMarker = parts.some(p => p.type === 'text' && /\[\/?send_email/i.test(p.text || ''));
+  const partMarker = live.some(p => p.type === 'text' && /\[\/?send_email/i.test(p.text || ''));
   if (!partMarker) return { parts, emailDraft };
   const cuts = emailDisplayCuts(joined, card);
   if (emailDraft && !card) {
@@ -1771,7 +1775,7 @@ export function extractEmailFromParts<P extends { type: string; text?: string }>
     if (fragStart >= 0) cuts.push([fragStart, joined.length]);
     cuts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   }
-  return { parts: exciseSpans(parts, cuts), emailDraft };
+  return { parts: exciseSpans(live, cuts), emailDraft };
 }
 
 /** Rewrite a model-suggested follow-up question into an imperative the user

@@ -8,6 +8,8 @@ import {
   reconcileTranscriptRows,
   shouldEnableMaintainVisibleContentPosition,
   shouldFollowContentGrowth,
+  upsertTaskInRows,
+  withoutInFlightAssistantRow,
   type ReconcilableTranscriptRow,
 } from './transcript-stability';
 import { decideTranscriptPin, initialTranscriptPinState } from './transcript-pin';
@@ -168,5 +170,71 @@ describe('transcript-stability (iOS chat jumping elimination)', () => {
     assert.ok(!ws.includes('(row) => void handleRegenerate(row)'));
     assert.ok(!ws.includes('(row, nextText) => void handleEditUserMessage(row, nextText)'));
     assert.ok(!ws.includes('(row) => void handleBranch(row)'));
+  });
+
+  it('Pass 2b never steals a settled non-empty local assistant key onto an unrelated trailing continuation row', () => {
+    const prev: ReconcilableTranscriptRow[] = [
+      { key: 'u-1', messageId: 'm1', role: 'user', text: 'Check my inbox' },
+      { key: 'live-1', role: 'assistant', text: 'First answer already settled.', streaming: false },
+    ];
+    const next: ReconcilableTranscriptRow[] = [
+      { key: 'm1', messageId: 'm1', role: 'user', text: 'Check my inbox' },
+      { key: 'm2', messageId: 'm2', role: 'assistant', text: 'First answer already settled.' },
+      { key: 'm3', messageId: 'm3', role: 'assistant', text: 'Unrelated background continuation result.' },
+    ];
+    const out = reconcileTranscriptRows(prev, next);
+    assert.equal(out[1].key, 'live-1');
+    assert.equal(out[1].messageId, 'm2');
+    assert.equal(out[2].key, 'm3');
+    assert.equal(out[2].messageId, 'm3');
+
+    // Even if m2 was not yet present, settled live-1 must not morph into disjoint m3
+    const disjointOut = reconcileTranscriptRows(prev, [
+      { key: 'm1', messageId: 'm1', role: 'user', text: 'Check my inbox' },
+      { key: 'm3', messageId: 'm3', role: 'assistant', text: 'Completely unrelated message from background task.' },
+    ]);
+    assert.equal(disjointOut[1].key, 'm3');
+  });
+
+  it('withoutInFlightAssistantRow drops persisted partial assistant row created during active run and preserves earlier history', () => {
+    const runStart = Date.parse('2026-12-31T10:00:00Z');
+    const rows: ReconcilableTranscriptRow[] = [
+      { key: 'm1', messageId: 'm1', role: 'user', text: 'Older', timestamp: '2026-12-31T09:50:00Z' },
+      { key: 'm2', messageId: 'm2', role: 'assistant', text: 'Earlier answer', timestamp: '2026-12-31T09:51:00Z' },
+      { key: 'm3', messageId: 'm3', role: 'user', text: 'Current', timestamp: '2026-12-31T09:59:59Z' },
+      { key: 'm4', messageId: 'm4', role: 'assistant', text: 'Stale partial', timestamp: '2026-12-31T10:00:05Z' },
+      { key: 'live-1', role: 'assistant', text: 'Live replay', streaming: true, timestamp: '2026-12-31T10:00:06Z' },
+    ];
+    const filtered = withoutInFlightAssistantRow(rows, { liveRunning: true, runStartedAt: runStart });
+    assert.deepEqual(filtered.map((r) => r.key), ['m1', 'm2', 'm3', 'live-1']);
+    assert.strictEqual(withoutInFlightAssistantRow(rows, { liveRunning: false, runStartedAt: runStart }), rows);
+  });
+
+  it('upsertTaskInRows updates an earlier owning row in place without duplicating onto the current live turn', () => {
+    const rows: ReconcilableTranscriptRow[] = [
+      {
+        key: 'm2',
+        messageId: 'm2',
+        role: 'assistant',
+        text: 'Initial reply',
+        parts: [
+          { type: 'text', text: 'Initial reply' },
+          { type: 'task', taskId: 'task-1', task: { taskId: 'task-1', title: 'Finishing your task', status: 'running' } },
+        ],
+      },
+      { key: 'live-2', role: 'assistant', text: 'Next turn reply', streaming: true },
+    ];
+    const res = upsertTaskInRows(
+      rows,
+      { taskId: 'task-1', status: 'done', note: 'Finished' },
+      { skipKey: 'live-2' }
+    );
+    assert.equal(res.updated, true);
+    assert.equal((res.rows[0].parts?.[1] as any)?.task?.status, 'done');
+    assert.equal((res.rows[0].parts?.[1] as any)?.task?.note, 'Finished');
+    assert.strictEqual(res.rows[1], rows[1]);
+
+    const unmatched = upsertTaskInRows(rows, { taskId: 'task-new', status: 'running' }, { skipKey: 'live-2' });
+    assert.equal(unmatched.updated, false);
   });
 });

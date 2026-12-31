@@ -421,6 +421,19 @@ export class ChatAgentSSEAdapter {
       // Tool-driven canvas creates / updates / patches (update_canvas,
       // patch_canvas, create_canvas): push straight to the live sidebar panel.
       case 'canvas': this.send('canvas', data); return;
+      // Superseded turn: a mid-loop cut routes the turn to the tools-off FINAL
+      // turn — drop the buffered (or live) partial before the clean final
+      // answer streams so clients never show or swap wrong text.
+      case 'turn_superseded': {
+        const reason = String(data?.reason || 'turn_superseded');
+        if (this.streaming) {
+          this.supersedeInterim(reason);
+        } else {
+          this.segment = '';
+          this.held = '';
+        }
+        return;
+      }
       case 'context': return;                 // sidebar meter — no legacy equivalent
       case 'error': this.send('error', { message: String(data?.message ?? 'Agent error') }); return;
       default: return;                        // unknown/coding-only events are dropped
@@ -663,7 +676,11 @@ export class ChatAgentSSEAdapter {
     this.deliveredOpener = false;
     this.hadToolActivity = false;
     this.send('interim-supersede', { reason: String(reason || 'quick_escalated') });
-    this.progress('Looking closer…', 'agent');
+    const progressLine =
+      reason === 'model_beat_cut' || reason === 'coding_deadline_cut'
+        ? 'Wrapping up answer…'
+        : 'Looking closer…';
+    this.progress(progressLine, 'agent');
   }
 
   /**

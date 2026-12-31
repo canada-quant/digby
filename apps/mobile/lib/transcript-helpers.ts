@@ -105,7 +105,7 @@ export function extractTextAndStepsFromParts(
   for (const part of parts) {
     if (!part || typeof part !== 'object') continue;
     const type = typeof part.type === 'string' ? part.type : '';
-    if (type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+    if (type === 'text' && part.superseded !== true && typeof part.text === 'string' && part.text.trim()) {
       textChunks.push(part.text);
     } else if (type === 'tool_call' || type === 'tool_use') {
       const label = formatToolProgressLabel(
@@ -268,15 +268,21 @@ export function findActiveBackgroundTask(
     const meta = msg?.metadata;
     if (meta && typeof meta === 'object') {
       const rawTasks = (meta.tasks ?? meta.taskCards) as unknown;
-      if (Array.isArray(rawTasks) && rawTasks.length > 0) {
-        for (let j = rawTasks.length - 1; j >= 0; j--) {
-          const t = rawTasks[j] as Record<string, unknown> | null;
+      const singularTask =
+        meta.task && typeof meta.task === 'object' && !Array.isArray(meta.task)
+          ? [meta.task]
+          : null;
+      const taskList = Array.isArray(rawTasks) && rawTasks.length > 0 ? rawTasks : singularTask;
+      if (taskList && taskList.length > 0) {
+        for (let j = taskList.length - 1; j >= 0; j--) {
+          const t = taskList[j] as Record<string, unknown> | null;
           if (!t || typeof t !== 'object') continue;
           const status = typeof t.status === 'string' ? t.status.toLowerCase() : '';
           if (ACTIVE_TASK_STATUSES.has(status)) {
             const title =
               (typeof t.title === 'string' && t.title.trim()) ||
               (typeof t.summary === 'string' && t.summary.trim()) ||
+              (typeof t.note === 'string' && t.note.trim()) ||
               'Working in the background…';
             return {
               taskId: typeof t.taskId === 'string' ? t.taskId : typeof t.id === 'string' ? t.id : undefined,

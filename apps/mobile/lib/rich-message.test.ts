@@ -141,8 +141,20 @@ describe('rich-message helpers (full mobile chat parity)', () => {
   });
 
   it('parses task cards, owner inbox notes, browser cards, source redirects, followups, and secrets', () => {
-    const task = parseTaskEvent({ taskId: 't1', title: 'Deep audit', status: 'running', updates: [{ at: 'now', text: 'Step 1' }] });
+    const task = parseTaskEvent({
+      taskId: 't1',
+      title: 'Deep audit',
+      status: 'running',
+      note: 'Checking inbox',
+      chatId: 'parent-chat',
+      childChatId: 'child-chat',
+      updates: [{ at: 'now', summary: 'Step 1 summary' }],
+    });
     assert.equal(task?.title, 'Deep audit');
+    assert.equal(task?.note, 'Checking inbox');
+    assert.equal(task?.summary, 'Checking inbox');
+    assert.equal(task?.childChatId, 'child-chat');
+    assert.equal(task?.updates?.[0]?.text, 'Step 1 summary');
 
     const inbox = parseOwnerInboxNote('[Owner inbox]\nQuestion: Ship now?\nAnswer: Yes');
     assert.equal(inbox?.answer, 'Yes');

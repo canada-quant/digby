@@ -447,7 +447,7 @@ export const RichMarkdownView = React.memo(function RichMarkdownView({
       textColor={colors.text}
       fontSize={textScale.body}
       lineHeight={textScale.bodyLine}
-      resetKey={`${dark ? 'd' : 'l'}:${resetKey}:${prepared.length}`}
+      resetKey={`${dark ? 'd' : 'l'}:${resetKey}`}
     >
       <EnrichedMarkdownText
         key={dark ? 'md-dark' : 'md-light'}
@@ -502,100 +502,116 @@ const NativePythonRunCard = React.memo(function NativePythonRunCard({
     setTimeout(() => setCopied(false), 1600);
   };
 
+  const hasBody =
+    (parsed?.status === 'refused' && !!parsed.headline) ||
+    codeOpen ||
+    stdoutOpen ||
+    stderrOpen ||
+    nonInlineFiles.length > 0;
+
   return (
-    <View style={[styles.structCard, { backgroundColor: colors.raised, borderColor: colors.border }]}>
-      <View style={styles.structHeader}>
+    <View
+      style={[
+        styles.inlineTrace,
+        failed && { borderLeftWidth: 2, borderLeftColor: colors.warning, paddingLeft: 10 },
+      ]}
+    >
+      <View style={styles.traceHeader}>
         {running ? (
-          <DigbySpinner size={16} />
+          <DigbySpinner size={14} />
         ) : failed ? (
-          <XCircle size={15} color={colors.warning} strokeWidth={1.85} />
+          <XCircle size={13.5} color={colors.warning} strokeWidth={1.85} />
         ) : (
-          <Terminal size={14.5} color={colors.textMuted} strokeWidth={1.85} />
+          <Terminal size={13.5} color={colors.textFaint} strokeWidth={1.85} />
         )}
-        <Text style={[styles.structTitle, { color: colors.text }]} numberOfLines={1}>
+        <Text style={[styles.traceTitle, { color: failed ? colors.text : colors.textMuted }]} numberOfLines={1}>
           {label}
         </Text>
         {parsed?.elapsed ? (
-          <Text style={[styles.structMeta, { color: colors.textFaint }]}>{parsed.elapsed}</Text>
+          <Text style={[styles.structMeta, { color: colors.textFaint }]}>· {parsed.elapsed}</Text>
+        ) : null}
+        {code.trim() ? (
+          <Pressable
+            onPress={() => setCodeOpen((v) => !v)}
+            style={styles.traceToggleBtn}
+            accessibilityRole="button"
+            hitSlop={6}
+          >
+            <Text style={[styles.traceToggleLabel, { color: colors.textFaint }]}>{t('pythonCode')}</Text>
+            {codeOpen ? (
+              <ChevronDown size={12} color={colors.textFaint} strokeWidth={2} />
+            ) : (
+              <ChevronRight size={12} color={colors.textFaint} strokeWidth={2} />
+            )}
+          </Pressable>
+        ) : null}
+        {parsed?.stdout && parsed.stdout.text.trim() ? (
+          <Pressable
+            onPress={() => setStdoutOpen((v) => !v)}
+            style={styles.traceToggleBtn}
+            accessibilityRole="button"
+            hitSlop={6}
+          >
+            <Text style={[styles.traceToggleLabel, { color: colors.textFaint }]}>{t('pythonOutput')}</Text>
+            {stdoutOpen ? (
+              <ChevronDown size={12} color={colors.textFaint} strokeWidth={2} />
+            ) : (
+              <ChevronRight size={12} color={colors.textFaint} strokeWidth={2} />
+            )}
+          </Pressable>
+        ) : null}
+        {parsed?.stderr && parsed.stderr.text.trim() ? (
+          <Pressable
+            onPress={() => setStderrOpen((v) => !v)}
+            style={styles.traceToggleBtn}
+            accessibilityRole="button"
+            hitSlop={6}
+          >
+            <Text style={[styles.traceToggleLabel, { color: colors.warning }]}>{t('pythonErrors')}</Text>
+            {stderrOpen ? (
+              <ChevronDown size={12} color={colors.warning} strokeWidth={2} />
+            ) : (
+              <ChevronRight size={12} color={colors.warning} strokeWidth={2} />
+            )}
+          </Pressable>
         ) : null}
       </View>
 
-      {parsed && parsed.status === 'refused' && parsed.headline ? (
-        <Text style={[styles.mutedBody, { color: colors.textMuted }]}>{parsed.headline}</Text>
-      ) : null}
-
-      {code.trim() ? (
-        <View style={[styles.disclosureWrap, { borderTopColor: colors.border }]}>
-          <View style={styles.disclosureRow}>
-            <Pressable
-              onPress={() => setCodeOpen((v) => !v)}
-              style={styles.disclosurePress}
-              accessibilityRole="button"
-            >
-              {codeOpen ? (
-                <ChevronDown size={13} color={colors.textFaint} strokeWidth={2} />
-              ) : (
-                <ChevronRight size={13} color={colors.textFaint} strokeWidth={2} />
-              )}
-              <Text style={[styles.disclosureLabel, { color: colors.textMuted }]}>{t('pythonCode')}</Text>
-            </Pressable>
-            <Pressable onPress={() => void copyCode()} hitSlop={8} style={styles.copyMiniBtn}>
-              {copied ? (
-                <Check size={12.5} color={colors.success} strokeWidth={2} />
-              ) : (
-                <Copy size={12.5} color={colors.textFaint} strokeWidth={1.75} />
-              )}
-            </Pressable>
-          </View>
-          {codeOpen ? (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <Text style={[styles.monoBlock, { backgroundColor: colors.bg2, color: colors.text }]} selectable>
-                {code}
-              </Text>
-            </ScrollView>
+      {hasBody ? (
+        <View style={[styles.traceRail, { borderLeftColor: colors.border }]}>
+          {parsed && parsed.status === 'refused' && parsed.headline ? (
+            <Text style={[styles.mutedBody, { color: colors.textMuted }]}>{parsed.headline}</Text>
           ) : null}
-        </View>
-      ) : null}
 
-      {parsed?.stdout && parsed.stdout.text.trim() ? (
-        <View style={[styles.disclosureWrap, { borderTopColor: colors.border }]}>
-          <Pressable
-            onPress={() => setStdoutOpen((v) => !v)}
-            style={styles.disclosurePress}
-            accessibilityRole="button"
-          >
-            {stdoutOpen ? (
-              <ChevronDown size={13} color={colors.textFaint} strokeWidth={2} />
-            ) : (
-              <ChevronRight size={13} color={colors.textFaint} strokeWidth={2} />
-            )}
-            <Text style={[styles.disclosureLabel, { color: colors.textMuted }]}>{t('pythonOutput')}</Text>
-          </Pressable>
-          {stdoutOpen ? (
+          {codeOpen && code.trim() ? (
+            <View style={styles.traceCodeWrap}>
+              <View style={styles.disclosureRow}>
+                <Text style={[styles.disclosureLabel, { color: colors.textFaint }]}>{t('pythonCode')}</Text>
+                <Pressable onPress={() => void copyCode()} hitSlop={8} style={styles.copyMiniBtn}>
+                  {copied ? (
+                    <Check size={12.5} color={colors.success} strokeWidth={2} />
+                  ) : (
+                    <Copy size={12.5} color={colors.textFaint} strokeWidth={1.75} />
+                  )}
+                </Pressable>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <Text style={[styles.monoBlock, { backgroundColor: colors.bg2, color: colors.text }]} selectable>
+                  {code}
+                </Text>
+              </ScrollView>
+            </View>
+          ) : null}
+
+          {stdoutOpen && parsed?.stdout && parsed.stdout.text.trim() ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <Text style={[styles.monoBlock, { backgroundColor: colors.bg2, color: colors.text }]} selectable>
                 {parsed.stdout.text}
               </Text>
             </ScrollView>
           ) : null}
-        </View>
-      ) : null}
 
-      {parsed?.stderr && parsed.stderr.text.trim() ? (
-        <View style={[styles.disclosureWrap, { borderTopColor: colors.border }]}>
-          <Pressable
-            onPress={() => setStderrOpen((v) => !v)}
-            style={styles.disclosurePress}
-            accessibilityRole="button"
-          >
-            {stderrOpen ? (
-              <ChevronDown size={13} color={colors.warning} strokeWidth={2} />
-            ) : (
-              <ChevronRight size={13} color={colors.warning} strokeWidth={2} />
-            )}
-            <Text style={[styles.disclosureLabel, { color: colors.warning }]}>{t('pythonErrors')}</Text>
-          </Pressable>
-          {stderrOpen ? (
+          {stderrOpen && parsed?.stderr && parsed.stderr.text.trim() ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <Text
                 style={[
@@ -611,20 +627,20 @@ const NativePythonRunCard = React.memo(function NativePythonRunCard({
               </Text>
             </ScrollView>
           ) : null}
-        </View>
-      ) : null}
 
-      {nonInlineFiles.length > 0 ? (
-        <View style={styles.pythonFiles}>
-          {nonInlineFiles.map((f) => (
-            <FileLinkCard
-              key={f.fileId}
-              href={f.href}
-              filename={f.filename}
-              subtitle={`${f.format.toUpperCase()} · ${f.sizeLabel}`}
-              cacheKey={f.fileId}
-            />
-          ))}
+          {nonInlineFiles.length > 0 ? (
+            <View style={styles.pythonFiles}>
+              {nonInlineFiles.map((f) => (
+                <FileLinkCard
+                  key={f.fileId}
+                  href={f.href}
+                  filename={f.filename}
+                  subtitle={`${f.format.toUpperCase()} · ${f.sizeLabel}`}
+                  cacheKey={f.fileId}
+                />
+              ))}
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -771,17 +787,17 @@ const NativePlanCard = React.memo(function NativePlanCard({
   const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'completed').length;
 
   return (
-    <View style={[styles.structCard, { backgroundColor: colors.raised, borderColor: colors.border }]}>
-      <View style={styles.structHeader}>
-        <ListChecks size={15} color={colors.textMuted} strokeWidth={1.85} />
-        <Text style={[styles.structTitle, { color: colors.text }]} numberOfLines={2}>
+    <View style={styles.inlineTrace}>
+      <View style={styles.traceHeader}>
+        <ListChecks size={13.5} color={colors.textFaint} strokeWidth={1.85} />
+        <Text style={[styles.traceTitle, { color: colors.textMuted }]} numberOfLines={2}>
           {goal || t('planTitle')}
         </Text>
         <Text style={[styles.structMeta, { color: colors.textFaint }]}>
-          {doneCount}/{steps.length}
+          · {doneCount}/{steps.length}
         </Text>
       </View>
-      <View style={styles.planList}>
+      <View style={[styles.traceRail, styles.planList, { borderLeftColor: colors.border }]}>
         {steps.map((step, i) => {
           const st = (step.status || '').toLowerCase();
           const isDone = st === 'done' || st === 'completed';
@@ -790,13 +806,13 @@ const NativePlanCard = React.memo(function NativePlanCard({
           return (
             <View key={i} style={styles.planRow}>
               {isDone ? (
-                <CheckCircle2 size={14} color={colors.success} strokeWidth={2} />
+                <CheckCircle2 size={13.5} color={colors.success} strokeWidth={2} />
               ) : isActive ? (
-                <Clock size={14} color={colors.accent} strokeWidth={2} />
+                <Clock size={13.5} color={colors.accent} strokeWidth={2} />
               ) : isBlocked ? (
-                <AlertCircle size={14} color={colors.warning} strokeWidth={2} />
+                <AlertCircle size={13.5} color={colors.warning} strokeWidth={2} />
               ) : (
-                <Circle size={14} color={colors.textFaint} strokeWidth={1.75} />
+                <Circle size={13.5} color={colors.textFaint} strokeWidth={1.75} />
               )}
               <Text
                 style={[
@@ -819,15 +835,17 @@ const NativePlanCard = React.memo(function NativePlanCard({
 
 export const NativeTaskCard = React.memo(function NativeTaskCard({
   task,
+  currentChatId,
   onOpenChat,
   onOpenCanvasById,
 }: {
   task: TaskEventPayload;
+  currentChatId?: string | null;
   onOpenChat?: (chatId: string) => void;
   onOpenCanvasById?: (canvasId: string) => void;
 }) {
   const { api, serverUrl } = useAuth();
-  const { colors, dark } = useTheme();
+  const { colors } = useTheme();
   const t = useT('chat');
   const tc = useT('common');
   const [updatesOpen, setUpdatesOpen] = useState(false);
@@ -840,7 +858,7 @@ export const NativeTaskCard = React.memo(function NativeTaskCard({
         ? colors.danger
         : normStatus === 'waiting_user'
           ? colors.warning
-          : colors.accent;
+          : colors.textFaint;
 
   const statusLabel =
     normStatus === 'done'
@@ -872,109 +890,132 @@ export const NativeTaskCard = React.memo(function NativeTaskCard({
     }
   };
 
-  const targetChatId = task.chatId || task.sessionId;
+  // Web parity (TaskCard.tsx): only expose "Open session" for a real spawned
+  // child session (`childChatId`), NEVER self-linking to the current chat.
+  const childChatId =
+    typeof task.childChatId === 'string' && task.childChatId.trim() && task.childChatId !== currentChatId
+      ? task.childChatId.trim()
+      : null;
+
+  const latestUpdate = task.updates?.length ? task.updates[task.updates.length - 1] : null;
+  const noteOrSummary =
+    task.note && task.note !== task.title
+      ? task.note
+      : task.summary && task.summary !== task.title
+        ? task.summary
+        : null;
+  const hideSettledContinuationSummary =
+    normStatus === 'done' && task.kind === 'continuation' && !!task.resultMessageId;
+  const showSummary = !hideSettledContinuationSummary && !!noteOrSummary;
+  const showLiveDigest = normStatus === 'running' && !!latestUpdate && latestUpdate.text !== noteOrSummary;
+  const showUpdatesToggle = normStatus !== 'running' && !!task.updates && task.updates.length > 0;
+  const showArtifacts = !!task.artifacts && task.artifacts.length > 0;
+  const hasBody = showSummary || showLiveDigest || !!task.error || showUpdatesToggle || showArtifacts;
 
   return (
     <View
       style={[
-        styles.structCard,
-        {
-          backgroundColor: colors.raised,
-          borderColor: normStatus === 'waiting_user' ? colors.warning : colors.border,
+        styles.inlineTrace,
+        normStatus === 'waiting_user' && {
+          borderLeftWidth: 2,
+          borderLeftColor: colors.warning,
+          paddingLeft: 10,
+        },
+        normStatus === 'failed' && {
+          borderLeftWidth: 2,
+          borderLeftColor: colors.danger,
+          paddingLeft: 10,
         },
       ]}
     >
-      <View style={styles.structHeader}>
+      <View style={styles.traceHeader}>
         {normStatus === 'running' ? (
-          <DigbySpinner size={16} />
+          <DigbySpinner size={14} />
         ) : normStatus === 'done' ? (
-          <CheckCircle2 size={15} color={colors.success} strokeWidth={2} />
+          <Check size={13.5} color={colors.success} strokeWidth={2.2} />
         ) : normStatus === 'failed' ? (
-          <XCircle size={15} color={colors.danger} strokeWidth={2} />
+          <XCircle size={13.5} color={colors.danger} strokeWidth={2} />
         ) : (
-          <AlertCircle size={15} color={colors.warning} strokeWidth={2} />
+          <AlertCircle size={13.5} color={colors.warning} strokeWidth={2} />
         )}
-        <Text style={[styles.structTitle, { color: colors.text }]} numberOfLines={2}>
+        <Text style={[styles.traceTitle, { color: colors.textMuted }]} numberOfLines={2}>
           {task.title}
         </Text>
-        <View
-          style={[
-            styles.statusPill,
-            { backgroundColor: dark ? 'rgba(255,255,255,0.08)' : colors.bg2 },
-          ]}
-        >
-          <Text style={[styles.statusPillText, { color: statusColor }]}>{statusLabel}</Text>
-        </View>
+        <Text style={[styles.traceDot, { color: colors.textFaint }]}>·</Text>
+        <Text style={[styles.traceStatusText, { color: statusColor }]}>{statusLabel}</Text>
+        {childChatId && onOpenChat ? (
+          <Pressable
+            onPress={() => onOpenChat(childChatId)}
+            style={({ pressed }) => [styles.traceGhostLink, pressed && { opacity: 0.65 }]}
+            accessibilityRole="button"
+            hitSlop={6}
+          >
+            <Text style={[styles.traceGhostLinkText, { color: colors.textFaint }]}>{t('openSession')}</Text>
+            <ArrowUpRight size={12} color={colors.textFaint} strokeWidth={1.85} />
+          </Pressable>
+        ) : null}
       </View>
 
-      {task.summary && task.summary !== task.title ? (
-        <Text style={[styles.mutedBody, { color: colors.textMuted }]}>{task.summary}</Text>
-      ) : null}
+      {hasBody ? (
+        <View style={[styles.traceRail, { borderLeftColor: colors.border }]}>
+          {showLiveDigest && latestUpdate ? (
+            <Text style={[styles.mutedBody, { color: colors.textMuted }]}>{latestUpdate.text}</Text>
+          ) : null}
 
-      {task.error ? (
-        <Text style={[styles.mutedBody, { color: colors.danger }]}>{task.error}</Text>
-      ) : null}
+          {showSummary && noteOrSummary ? (
+            <Text style={[styles.mutedBody, { color: colors.textMuted }]}>{noteOrSummary}</Text>
+          ) : null}
 
-      {task.updates && task.updates.length > 0 ? (
-        <View style={[styles.disclosureWrap, { borderTopColor: colors.border }]}>
-          <Pressable
-            onPress={() => setUpdatesOpen((v) => !v)}
-            style={styles.disclosurePress}
-            accessibilityRole="button"
-          >
-            {updatesOpen ? (
-              <ChevronDown size={13} color={colors.textFaint} strokeWidth={2} />
-            ) : (
-              <ChevronRight size={13} color={colors.textFaint} strokeWidth={2} />
-            )}
-            <Text style={[styles.disclosureLabel, { color: colors.textMuted }]}>
-              {t('taskUpdates', { count: task.updates.length })}
-            </Text>
-          </Pressable>
-          {updatesOpen ? (
-            <View style={styles.updatesList}>
-              {task.updates.slice(-8).map((u, i) => (
-                <Text key={i} style={[styles.updateLine, { color: colors.textMuted }]}>
-                  • {u.text}
+          {task.error ? (
+            <Text style={[styles.mutedBody, { color: colors.danger }]}>{task.error}</Text>
+          ) : null}
+
+          {showUpdatesToggle && task.updates ? (
+            <View style={styles.traceUpdatesWrap}>
+              <Pressable
+                onPress={() => setUpdatesOpen((v) => !v)}
+                style={styles.disclosurePress}
+                accessibilityRole="button"
+                hitSlop={6}
+              >
+                {updatesOpen ? (
+                  <ChevronDown size={12.5} color={colors.textFaint} strokeWidth={2} />
+                ) : (
+                  <ChevronRight size={12.5} color={colors.textFaint} strokeWidth={2} />
+                )}
+                <Text style={[styles.disclosureLabel, { color: colors.textFaint }]}>
+                  {t('taskUpdates', { count: task.updates.length })}
                 </Text>
+              </Pressable>
+              {updatesOpen ? (
+                <View style={styles.updatesList}>
+                  {task.updates.slice(-8).map((u, i) => (
+                    <Text key={i} style={[styles.updateLine, { color: colors.textMuted }]}>
+                      • {u.text}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
+          {showArtifacts && task.artifacts ? (
+            <View style={styles.artifactsWrap}>
+              {task.artifacts.map((art, i) => (
+                <Pressable
+                  key={`${i}-${art.label}`}
+                  onPress={() => openArtifact(art)}
+                  style={({ pressed }) => [styles.traceGhostLink, pressed && { opacity: 0.65 }]}
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.traceArtifactText, { color: colors.text }]} numberOfLines={1}>
+                    {art.label}
+                  </Text>
+                  <ArrowUpRight size={12} color={colors.textFaint} strokeWidth={1.85} />
+                </Pressable>
               ))}
             </View>
           ) : null}
-        </View>
-      ) : null}
-
-      {task.artifacts && task.artifacts.length > 0 ? (
-        <View style={styles.artifactsWrap}>
-          {task.artifacts.map((art, i) => (
-            <Pressable
-              key={`${i}-${art.label}`}
-              onPress={() => openArtifact(art)}
-              style={({ pressed }) => [
-                styles.chipBtn,
-                { borderColor: colors.borderStrong, backgroundColor: pressed ? colors.hover : colors.bg },
-              ]}
-            >
-              <Text style={[styles.chipBtnText, { color: colors.text }]} numberOfLines={1}>
-                {art.label}
-              </Text>
-              <ArrowUpRight size={13} color={colors.textFaint} strokeWidth={1.85} />
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-
-      {targetChatId && onOpenChat ? (
-        <View style={styles.inlineBtnRow}>
-          <Pressable
-            onPress={() => onOpenChat(targetChatId)}
-            style={({ pressed }) => [
-              styles.chipBtn,
-              { borderColor: colors.borderStrong, backgroundColor: pressed ? colors.hover : 'transparent' },
-            ]}
-          >
-            <Text style={[styles.chipBtnText, { color: colors.text }]}>{t('openSession')}</Text>
-            <ArrowUpRight size={13} color={colors.textMuted} strokeWidth={1.85} />
-          </Pressable>
         </View>
       ) : null}
     </View>
@@ -1147,6 +1188,7 @@ export const VerificationFooter = React.memo(function VerificationFooter({
 export interface NativeAssistantPartsProps {
   parts: ReadonlyArray<Record<string, unknown>>;
   rowKey: string;
+  currentChatId?: string | null;
   streaming?: boolean;
   disabledActions?: boolean;
   onOpenLightbox?: (item: LightboxImageItem) => void;
@@ -1159,6 +1201,7 @@ export interface NativeAssistantPartsProps {
 export const NativeAssistantParts = React.memo(function NativeAssistantParts({
   parts,
   rowKey,
+  currentChatId,
   streaming = false,
   disabledActions = false,
   onOpenLightbox,
@@ -1184,6 +1227,7 @@ export const NativeAssistantParts = React.memo(function NativeAssistantParts({
     const type = typeof p.type === 'string' ? p.type : '';
 
     if (type === 'text') {
+      if (p.superseded === true) continue;
       const txt = typeof p.text === 'string' ? p.text : '';
       if (!txt.trim()) continue;
       if (p.marker === 'guard') {
@@ -1209,22 +1253,25 @@ export const NativeAssistantParts = React.memo(function NativeAssistantParts({
       if (p.struck === true) {
         const isOpen = !!expandedStruck[i];
         nodes.push(
-          <View key={`struck-${i}`} style={[styles.structCard, { backgroundColor: colors.bg2, borderColor: colors.border }]}>
+          <View key={`struck-${i}`} style={styles.inlineTrace}>
             <Pressable
               onPress={() => setExpandedStruck((prev) => ({ ...prev, [i]: !prev[i] }))}
-              style={styles.structHeader}
+              style={styles.traceHeader}
+              accessibilityRole="button"
             >
               {isOpen ? (
-                <ChevronDown size={13} color={colors.textFaint} strokeWidth={2} />
+                <ChevronDown size={12.5} color={colors.textFaint} strokeWidth={2} />
               ) : (
-                <ChevronRight size={13} color={colors.textFaint} strokeWidth={2} />
+                <ChevronRight size={12.5} color={colors.textFaint} strokeWidth={2} />
               )}
               <Text style={[styles.structMeta, { color: colors.textFaint }]}>{t('rejectedDraft')}</Text>
             </Pressable>
             {isOpen ? (
-              <Text style={[styles.mutedBody, { color: colors.textMuted }]} selectable>
-                {txt.trim()}
-              </Text>
+              <View style={[styles.traceRail, { borderLeftColor: colors.border }]}>
+                <Text style={[styles.mutedBody, { color: colors.textMuted }]} selectable>
+                  {txt.trim()}
+                </Text>
+              </View>
             ) : null}
           </View>
         );
@@ -1342,6 +1389,7 @@ export const NativeAssistantParts = React.memo(function NativeAssistantParts({
           <NativeTaskCard
             key={`task-${parsedTask.taskId}-${i}`}
             task={parsedTask}
+            currentChatId={currentChatId}
             onOpenChat={onOpenChat}
             onOpenCanvasById={onOpenCanvasById}
           />
@@ -1431,14 +1479,16 @@ export const NativeAssistantParts = React.memo(function NativeAssistantParts({
       const summary = typeof p.summary === 'string' ? p.summary : typeof p.text === 'string' ? p.text : '';
       if (summary.trim()) {
         nodes.push(
-          <View key={`sub-${i}`} style={[styles.structCard, { backgroundColor: colors.bg2, borderColor: colors.border }]}>
-            <View style={styles.structHeader}>
-              <Bot size={14} color={colors.textMuted} strokeWidth={1.85} />
-              <Text style={[styles.structTitle, { color: colors.text }]}>{role}</Text>
+          <View key={`sub-${i}`} style={styles.inlineTrace}>
+            <View style={styles.traceHeader}>
+              <Bot size={13.5} color={colors.textFaint} strokeWidth={1.85} />
+              <Text style={[styles.traceTitle, { color: colors.textMuted }]}>{role}</Text>
             </View>
-            <Text style={[styles.mutedBody, { color: colors.textMuted }]} numberOfLines={4}>
-              {summary.trim()}
-            </Text>
+            <View style={[styles.traceRail, { borderLeftColor: colors.border }]}>
+              <Text style={[styles.mutedBody, { color: colors.textMuted }]} numberOfLines={4}>
+                {summary.trim()}
+              </Text>
+            </View>
           </View>
         );
       }
@@ -1455,6 +1505,67 @@ const styles = StyleSheet.create({
   },
   partsWrap: {
     gap: 6,
+  },
+  inlineTrace: {
+    marginVertical: 3,
+    paddingVertical: 2,
+    gap: 5,
+  },
+  traceHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  traceTitle: {
+    fontSize: 13,
+    fontWeight: '500',
+    flexShrink: 1,
+  },
+  traceDot: {
+    fontSize: 11.5,
+  },
+  traceStatusText: {
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  traceRail: {
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    marginLeft: 6,
+    paddingLeft: 11,
+    paddingVertical: 2,
+    gap: 6,
+  },
+  traceToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  traceToggleLabel: {
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  traceCodeWrap: {
+    gap: 4,
+  },
+  traceUpdatesWrap: {
+    gap: 4,
+  },
+  traceGhostLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingVertical: 2,
+  },
+  traceGhostLinkText: {
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  traceArtifactText: {
+    fontSize: 12.5,
+    textDecorationLine: 'underline',
   },
   structCard: {
     marginVertical: 4,

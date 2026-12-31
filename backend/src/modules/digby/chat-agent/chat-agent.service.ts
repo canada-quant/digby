@@ -7792,7 +7792,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         // MODEL-degraded markdown, never harness text.
         parts: (result.parts?.length
           ? result.parts
-              .filter(p => p.type !== 'reasoning')
+              .filter(p => p.type !== 'reasoning' && (p as any).superseded !== true)
               .map(p => (p.type === 'text'
                 // Ticket 4d161561: the SAME scaffolding gate the content took, so a reloaded chat
                 // (which renders PARTS, ignoring content) can never show a shape the content strip
