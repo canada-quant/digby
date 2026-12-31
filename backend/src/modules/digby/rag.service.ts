@@ -595,7 +595,7 @@ export function totalChars(texts: string[]): number {
  *  Aligning the caller caps to the gateway's pass-through thresholds makes
  *  ONE outbound request == ONE gateway chunk == ONE slot ticket (and a small
  *  body <= 4,096 bytes can use the gateway's fast lane at all). */
-const EMBED_BATCH_SIZE = 3;
+export const EMBED_BATCH_SIZE = 3;
 
 /**
  * Maximum cumulative characters per outbound HTTP embedding request
