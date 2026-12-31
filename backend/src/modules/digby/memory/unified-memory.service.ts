@@ -495,8 +495,28 @@ export interface MemBlendedHit extends MemHit {
 /** Owned-project blend: at most this many of the caller's other projects join a query. */
 export const BLEND_OWNED_PROJECT_CAP = 50;
 
-const CHUNK_CHARS = 3500;
-const MAX_ITEM_CHARS = 40_000;
+/**
+ * Characters per stored memory chunk (unified_memory_embed_failed lever,
+ * 2026-12-31 G4 — todo eb82ca61).
+ *
+ * Was 3,500, which is MORE than half of `EMBED_BATCH_MAX_CHARS` (6,500 in
+ * rag.service.ts). splitEmbedBatches puts a row in the current batch only when
+ * `curChars + len <= maxChars`, so 2 × 3,500 = 7,000 > 6,500 -> EVERY store
+ * chunk was a SOLO outbound embed batch (rag_embed_call attempt chars p50
+ * 3,496). An 18-chunk memStore call was therefore 18 serial HTTP requests
+ * against the sovereign gate's 2 slots (EMBED_OUTBOUND_CONCURRENCY 2,
+ * WAIT_SLOT_S 4.0 s) under a 6 s/batch call budget (cap 90 s): one store burst
+ * (15:25Z web_pipe 18 + cross_checker 12 + orchestrator 5 rows; 16:01Z
+ * web_pipe bursts) exhausted the budget mid-loop -> abort caller_timeout
+ * (ms 0, retried 0) -> the whole store landed keyword-only.
+ *
+ * 3,200 (<= half of 6,500) lets TWO store chunks share ONE outbound batch
+ * (2 × 3,200 = 6,400 <= 6,500), halving the serial batch count (18 -> 9) while
+ * still staying inside the gate's MICRO_BATCH_MAX_CHARS 6,500 pass-through
+ * threshold (no gate micro-split) and the 3-row EMBED_BATCH_SIZE cap.
+ */
+export const CHUNK_CHARS = 3200;
+export const MAX_ITEM_CHARS = 40_000;
 const MAX_CHUNKS_PER_STORE = 40;
 const SCOPE_CAP = 800;               // newest N rows kept per scope (project: per source)
 const DECAY_HALF_LIFE_DAYS = 14;
@@ -856,11 +876,14 @@ async function purgeArchive(sql: string, ...params: any[]): Promise<void> {
   try { await prisma.$executeRawUnsafe(sql, ...params); } catch { /* nothing archived to clear */ }
 }
 
-function chunk(content: string): string[] {
+export function chunkMemoryContent(content: string): string[] {
   const c = content.slice(0, MAX_ITEM_CHARS);
   const out: string[] = [];
   for (let i = 0; i < c.length; i += CHUNK_CHARS) out.push(c.slice(i, i + CHUNK_CHARS));
   return out;
+}
+function chunk(content: string): string[] {
+  return chunkMemoryContent(content);
 }
 
 // ── Write ────────────────────────────────────────────────────────────────────

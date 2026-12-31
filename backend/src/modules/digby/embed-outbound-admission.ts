@@ -11,10 +11,13 @@
  *     orchestrator 5, code 19 = 84 rows, stored keyword-only) while a
  *     web-research burst was running.
  *   - Each store call splits its rows with splitEmbedBatches (<=3 rows AND
- *     <=6,500 chars): unified-memory rows are ~3,500 chars (CHUNK_CHARS), so
+ *     <=6,500 chars): unified-memory rows were ~3,500 chars (CHUNK_CHARS), so
  *     2 x 3,500 > 6,500 -> ONE row per outbound HTTP request. An 11-row store
  *     call is 11 sequential requests, and 6-8 concurrent store calls flood the
  *     gate's 2 slots past the 4.0 s slot wait.
+ *     (2026-12-31: CHUNK_CHARS lowered to 3,200 in unified-memory.service.ts so
+ *     two chunks fit one 6,500-char outbound batch — halving the serial batch
+ *     count; the admission cap below still bounds concurrency across calls.)
  *
  * FIX: a process-wide FIFO admission cap on outbound embed HTTP requests
  * (default = the gate's 2 embed slots). A burst of concurrent store calls now
