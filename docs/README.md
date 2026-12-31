@@ -54,4 +54,5 @@ Curated operator, architecture, feature, and contributor documentation for Digby
 - [`LDAP.md`](LDAP.md) · [`iam/`](iam/) — LDAP / Active Directory, SAML 2.0, OIDC, and SCIM 2.0
 - [`ENTERPRISE_WHITE_LABEL.md`](ENTERPRISE_WHITE_LABEL.md) · [`ENTERPRISE_LICENSING.md`](ENTERPRISE_LICENSING.md)
 - [`AUTONOMOUS_MAINTAINER.md`](AUTONOMOUS_MAINTAINER.md) · [`FORK_AND_CONTRIBUTE.md`](FORK_AND_CONTRIBUTE.md) · [`BENCHMARKS.md`](BENCHMARKS.md)
+- [`UI_VERIFICATION_DOCTRINE.md`](UI_VERIFICATION_DOCTRINE.md) — The UI closure bar: rendered screenshots, `view_image` audit, zero console/crash errors
 - [`archive/`](archive/) — Historical rollout notes and point-in-time gate reports
