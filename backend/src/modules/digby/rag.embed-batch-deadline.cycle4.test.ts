@@ -18,7 +18,7 @@
  * every batch that already succeeded. The DEFAULT budget now scales with the
  * batch count (6 s/batch, floor 30 s for the ordinary 1-batch path, hard cap
  * 90 s — never unbounded). An EXPLICIT timeoutMs is never rewritten, and the
- * 12 s per-attempt ceiling is untouched.
+ * 14 s per-attempt ceiling is untouched.
  */
 jest.mock('../../utils/logger', () => ({
   __esModule: true,

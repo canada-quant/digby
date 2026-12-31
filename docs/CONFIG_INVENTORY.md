@@ -11,12 +11,12 @@ is undocumented or an allowlist line goes stale. See the script header for what 
 
 | | Count |
 |---|---:|
-| Env vars the backend reads (`backend/src`, 1516 non-test files, 44 env helpers found) | 1159 |
+| Env vars the backend reads (`backend/src`, 1518 non-test files, 44 env helpers found) | 1161 |
 | Dynamic name families (`<*>` = a computed part) | 3 |
 | Switches among them (`*_DISABLED` / `*_ENABLED` / `*_ENFORCE`, or a registry row) | 554 |
-| Plain settings (not switches) | 605 |
-| Documented somewhere | 367 |
-| — in an env example (`selfhost.env.example`, `backend/.env.example`) | 243 |
+| Plain settings (not switches) | 607 |
+| Documented somewhere | 369 |
+| — in an env example (`selfhost.env.example`, `backend/.env.example`) | 245 |
 | — in `docs/*.md` | 261 |
 | — in a root `docker-compose*.yml` | 224 |
 | — in the Helm chart | 45 |
@@ -25,7 +25,7 @@ is undocumented or an allowlist line goes stale. See the script header for what 
 | Switch registry rows (`platform/switch-registry.ts`) / families | 540 / 0 |
 | (a) Registry rows with no env read outside the registry: nothing mentions them / mentioned only | 4 / 0 |
 | (b) Switch-shaped reads with no registry row | 26 |
-| (c) Config keys set in compose / chart / an env example that no first-party code reads | 8 |
+| (c) Config keys set in compose / chart / an env example that no first-party code reads | 4 |
 
 ## Dead and drifting config
 
@@ -33,14 +33,10 @@ is undocumented or an allowlist line goes stale. See the script header for what 
 
 | Name | Set in |
 |---|---|
-| `CHECKER_SAME_MODEL_GUARD_DISABLED` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml` |
-| `DEV_CONTAINER_REAP_DISABLED` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml` |
 | `LANE_CANARY_USER_IDS` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml`, `selfhost.env.example` |
 | `NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED` | `selfhost.env.example` |
 | `NEXT_PUBLIC_GOOGLE_ANALYTICS_DISABLED` | `selfhost.env.example` |
 | `NEXT_PUBLIC_META_PIXEL_DISABLED` | `selfhost.env.example` |
-| `TYPESAFE_BASE_URL` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml` |
-| `TYPESAFE_MODEL` | `docker-compose.airgap.yml`, `docker-compose.selfhost.published.yml`, `docker-compose.selfhost.yml` |
 
 ### Retired by SEC-10
 
@@ -865,6 +861,8 @@ Switch: `S` = switch-shaped or registered (`S*` = switch-shaped with no registry
 | `QUOTE_GUARD_ENFORCE` | S | **no** | `modules/digby/coding/run-evidence-claims-block.ts`, `modules/digby/coding/run-evidence-verdict.ts`, `modules/digby/coding/run-executor.ts` |
 | `RAG_EMBED_ATTEMPT_RETRY_MAX` |  | **no** | `modules/digby/rag.service.ts` |
 | `RAG_EMBED_AUTHORITATIVE_SPEC` |  | **no** | `modules/digby/rag.service.ts` |
+| `RAG_EMBED_OUTBOUND_CONCURRENCY` |  | env example | `modules/digby/embed-outbound-admission.ts` |
+| `RAG_RERANK_OUTBOUND_CONCURRENCY` |  | env example | `modules/digby/rerank-outbound-admission.ts` |
 | `RATE_LIMIT_PATH_NORMALIZE_DISABLED` | S | **no** | `middleware/rate-limit-paths.ts` |
 | `REAPER_CANDIDATE_ROTATION_DISABLED` | S | **no** | `modules/digby/coding/run-reaper.ts` |
 | `REASONING_PASSBACK_THINKING_OFF_DISABLED` | S | docs | `modules/digby/coding/coding-model.ts` |

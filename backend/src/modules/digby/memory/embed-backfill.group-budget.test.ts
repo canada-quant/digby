@@ -111,7 +111,7 @@ describe('runMemoryEmbedBackfillOnce — multi-batch group abort replay (G4 2026
     expect(mockEmbed).toHaveBeenCalledTimes(1);
     expect(mockEmbed.mock.calls[0][1]).toHaveLength(10);
     expect(mockEmbed.mock.calls[0][2]).toMatchObject({ timeoutMs: 30_000, bucket: 'backfill' });
-    // Per-attempt ceiling stays the callee's (EMBED_ATTEMPT_TIMEOUT_MS = 12 s):
+    // Per-attempt ceiling stays the callee's (EMBED_ATTEMPT_TIMEOUT_MS = 14 s):
     // the caller passes no attemptTimeoutMs override.
     expect(mockEmbed.mock.calls[0][2].attemptTimeoutMs).toBeUndefined();
     expect(summary).toContain('scanned 10 embedded 10 failed 0');

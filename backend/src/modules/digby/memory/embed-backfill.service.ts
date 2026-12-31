@@ -98,7 +98,7 @@ export const BACKFILL_EMBED_CALL_BUDGET_CAP_MS = 30_000;
  *  The budget scales with the group size — an upper bound on the outbound batch
  *  count, because splitEmbedBatches never emits more batches than inputs — from
  *  the 8 s single-row floor to the 30 s hard cap. It is the TOTAL call budget
- *  only: the per-ATTEMPT ceiling (EMBED_ATTEMPT_TIMEOUT_MS = 12 s in
+ *  only: the per-ATTEMPT ceiling (EMBED_ATTEMPT_TIMEOUT_MS = 14 s in
  *  rag.service.ts) is untouched, and per-row isolation on a non-429 group
  *  failure is unchanged. */
 export function backfillEmbedGroupBudgetMs(rowCount: number): number {
