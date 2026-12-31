@@ -63,7 +63,10 @@ jest.mock('./platform/secret-scan', () => ({ __esModule: true, redactSecrets: (s
 jest.mock('./fleet/day-filing-budget', () => ({ __esModule: true, reserveDayFilingSlot: jest.fn(async () => true) }));
 
 import axios from 'axios';
+import logger from '../../utils/logger';
 import { recordLoopMetric } from './platform/loop-metrics.service';
+import { getModelRoleOverrides } from './model-endpoints/model-roles.service';
+import { resolveRegistryModel } from './model-endpoints/model-endpoints.service';
 import {
   __resetRerankOutboundAdmissionForTests,
   __rerankOutboundInFlightForTests,
@@ -71,6 +74,9 @@ import {
 
 const mockedAxios = axios as unknown as { post: jest.Mock };
 const mockedMetric = recordLoopMetric as unknown as jest.Mock;
+const mockedOverrides = getModelRoleOverrides as unknown as jest.Mock;
+const mockedResolve = resolveRegistryModel as unknown as jest.Mock;
+const mockedLogger = logger as unknown as { log: jest.Mock };
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let rag: any;
@@ -201,4 +207,73 @@ describe('outbound rerank admission — 429 Retry-After wait releases the slot',
     expect(inFlightDuringSleep).toBe(0);
     expect(__rerankOutboundInFlightForTests()).toBe(0);
   });
+});
+
+describe('outbound rerank admission — an earlier rung error is not hidden by a later admission skip (review minor, 2026-12-31)', () => {
+  it('rung 0 provider error + rung 1 admission-skipped surfaces the rung-0 error (never a silent null)', async () => {
+    // Two-rung ladder: the built-in DashScope rung first, the rerank role second.
+    mockedOverrides.mockImplementation(async () => ({ rerank: 'llm-exampleorg:qwen3-rerank' }));
+    mockedResolve.mockImplementation(async () => ({
+      baseUrl: 'https://rerank.example.test/v1', model: 'qwen3-rerank', apiKey: 'gateway-key', matryoshka: false,
+    }));
+    let holders: Array<() => void> = [];
+    const pending: Array<Promise<any>> = [];
+    try {
+      let calls = 0;
+      mockedAxios.post.mockImplementation(() => {
+        calls += 1;
+        if (calls === 4) {
+          // the TARGET call's rung 0 (DashScope): a real provider error
+          return Promise.reject(Object.assign(new Error('Request failed with status code 500'), {
+            response: { status: 500, headers: {} },
+          }));
+        }
+        // slots are held until released
+        return new Promise((resolve) => { holders.push(() => resolve(OK())); });
+      });
+
+      // Fill both rerank admission slots, then queue W1 → TARGET → W2 FIFO.
+      const h1 = rag.rerankTexts('q-hold-1', ['a', 'b'], 2); // slot 1
+      await sleep(5);
+      const h2 = rag.rerankTexts('q-hold-2', ['a', 'b'], 2); // slot 2
+      await sleep(5);
+      expect(__rerankOutboundInFlightForTests()).toBe(2);
+
+      const w1 = rag.rerankTexts('q-wait-1', ['a', 'b'], 2); // waiter #1
+      await sleep(5);
+      // 4,250 ms → rung budgets [2,550, 1,700]: rung 0's admission wait is
+      // 1,050 ms — plenty to be handed the slot below.
+      const target = rag.rerankTexts('q-target', ['a', 'b'], 2, { timeoutMs: 4_250 }); // waiter #2
+      await sleep(5);
+      const w2 = rag.rerankTexts('q-wait-2', ['a', 'b'], 2); // waiter #3
+      await sleep(5);
+      pending.push(h1, h2, w1, target, w2);
+      expect(__rerankOutboundInFlightForTests()).toBe(2);
+
+      mockedLogger.log.mockClear();
+      holders[0](); // release h1 → w1 is handed slot 1 and HOLDS it (posts call 3)
+      await sleep(15);
+      expect(holders.length).toBe(3); // w1's post is now in flight
+      holders[1](); // release h2 → TARGET rung 0 is handed slot 2 → posts call 4 → 500;
+      // its slot is released and handed to W2 (holds it) ⇒ rung 1's admission
+      // wait (~160 ms) expires with both slots held → caller_budget_skip.
+      const res = await target;
+      expect(res).toBeNull(); // rerankTexts' caller contract: keep your own order
+      expect(calls).toBe(5); // target never posted its rung 1
+
+      // The rung-0 error reached the caller path (logged as external). The old
+      // `if (admissionSkipped) return null` returned BEFORE the throw, so this
+      // log line never fired and the earlier rung's error vanished.
+      const logged = mockedLogger.log.mock.calls.map((c) => String(c[0]?.message ?? ''));
+      expect(logged.some((m) => /rerankTexts failed — caller keeps its own order: .*status code 500/.test(m))).toBe(true);
+    } finally {
+      holders.forEach((release) => release());
+      holders = [];
+      await Promise.allSettled(pending);
+      mockedOverrides.mockImplementation(async () => ({}));
+      mockedResolve.mockImplementation(async () => null);
+    }
+    await sleep(10);
+    expect(__rerankOutboundInFlightForTests()).toBe(0);
+  }, 10_000);
 });

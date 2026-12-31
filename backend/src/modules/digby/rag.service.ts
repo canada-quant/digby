@@ -957,16 +957,38 @@ async function embedTextsCustom(
       const callId = randomUUID();
       const a0 = Date.now();
       if (!(await acquireEmbedOutboundSlot(deadline))) {
-        const e: any = new Error(`embed outbound admission expired before batch ${b + 1}/${batches}`);
+        const waited = Date.now() - a0;
+        const e: any = new Error(`embed outbound admission timeout after ${waited}ms before batch ${b + 1}/${batches}`);
         e.code = 'ECONNABORTED';
-        onAttempt?.({ ok: false, ms: 0, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout' });
+        onAttempt?.({ ok: false, ms: waited, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout' });
+        throw withResume(e, b);
+      }
+      // RECOMPUTE AFTER THE LOCAL WAIT (review finding, 2026-12-31): the wait
+      // consumed part of the call budget, so the HTTP timeout must be what is
+      // LEFT of it — the pre-wait value would let the request outlive the
+      // caller's deadline by the whole wait while holding a gate slot. Same
+      // shape as the rerank lane, which recomputes after its admission wait.
+      const postBudget = Math.max(1, Math.min(attemptBudget, deadline - Date.now()));
+      // Below RAG_MIN_ATTEMPT_MS there is not enough left to be worth sending:
+      // release the slot we just took and abort as a caller timeout. The
+      // Wave-11 P1 rule still holds for a caller that ARRIVED with a tight
+      // budget (e.g. the 1,200 ms query path): the first attempt of batch 0 is
+      // still sent with whatever it has. Here we refuse only when a wait ate
+      // an attempt's worth of budget, or on a retry / later batch.
+      const waitAteTheAttempt = left >= RAG_MIN_ATTEMPT_MS && postBudget < RAG_MIN_ATTEMPT_MS;
+      if (waitAteTheAttempt || ((b > 0 || attempt > 0) && postBudget < RAG_MIN_ATTEMPT_MS)) {
+        releaseEmbedOutboundSlot();
+        const waited = Date.now() - a0;
+        const e: any = new Error(`embed outbound admission timeout after ${waited}ms before batch ${b + 1}/${batches} (only ${postBudget}ms of the call budget left)`);
+        e.code = 'ECONNABORTED';
+        onAttempt?.({ ok: false, ms: waited, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout' });
         throw withResume(e, b);
       }
       attemptsRun += 1;
-      lastAttemptBudgetMs = attemptBudget;
-      maxAttemptBudgetMs = Math.max(maxAttemptBudgetMs, attemptBudget);
+      lastAttemptBudgetMs = postBudget;
+      maxAttemptBudgetMs = Math.max(maxAttemptBudgetMs, postBudget);
       try {
-        response = await post(sendDims, attemptBudget, callId);
+        response = await post(sendDims, postBudget, callId);
         onAttempt?.({ ok: true, ms: Date.now() - a0, batch: b, chars, retried: attempt > 0, ...attemptLeg(response?.headers, callId) });
         attemptErr = null;
         break;
@@ -1117,14 +1139,28 @@ async function embedTextsDashscope(
       // OUTBOUND ADMISSION (G4 2026-12-30 19:00Z): wait for a local slot before
       // spending the gate's 4.0 s slot-wait window (see embed-outbound-admission).
       if (!(await acquireEmbedOutboundSlot(deadline))) {
-        const e: any = new Error(`dashscope embed outbound admission expired before batch ${b + 1}/${batches}`);
+        const waited = Date.now() - a0;
+        const e: any = new Error(`dashscope embed outbound admission timeout after ${waited}ms before batch ${b + 1}/${batches}`);
         e.code = 'ECONNABORTED';
-        onAttempt?.({ ok: false, ms: 0, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout', gwless: EMBED_GWLESS_DIRECT });
+        onAttempt?.({ ok: false, ms: waited, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout', gwless: EMBED_GWLESS_DIRECT });
+        throw markEmbedLane(withResume(e, b), 'dashscope');
+      }
+      // RECOMPUTE AFTER THE LOCAL WAIT (review finding, 2026-12-31): the wait
+      // consumed part of the call budget, so the HTTP timeout must be what is
+      // LEFT of it — same shape as the custom lane above and the rerank lane.
+      const postBudget = Math.max(1, Math.min(attemptBudget, deadline - Date.now()));
+      const waitAteTheAttempt = left >= RAG_MIN_ATTEMPT_MS && postBudget < RAG_MIN_ATTEMPT_MS;
+      if (waitAteTheAttempt || ((b > 0 || attempt > 0) && postBudget < RAG_MIN_ATTEMPT_MS)) {
+        releaseEmbedOutboundSlot();
+        const waited = Date.now() - a0;
+        const e: any = new Error(`dashscope embed outbound admission timeout after ${waited}ms before batch ${b + 1}/${batches} (only ${postBudget}ms of the call budget left)`);
+        e.code = 'ECONNABORTED';
+        onAttempt?.({ ok: false, ms: waited, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout', gwless: EMBED_GWLESS_DIRECT });
         throw markEmbedLane(withResume(e, b), 'dashscope');
       }
       attemptsRun += 1;
-      lastAttemptBudgetMs = attemptBudget;
-      maxAttemptBudgetMs = Math.max(maxAttemptBudgetMs, attemptBudget);
+      lastAttemptBudgetMs = postBudget;
+      maxAttemptBudgetMs = Math.max(maxAttemptBudgetMs, postBudget);
       try {
         assertSovereignUrlAllowed(DASHSCOPE_EMBEDDING_URL, 'rag.embedTextsDashscope');
         const dsKey = activeDashscopeKey();
@@ -1140,7 +1176,7 @@ async function embedTextsDashscope(
               'Content-Type': 'application/json',
               [LITELLM_CALL_ID_HEADER]: callId,
             }),
-            timeout: attemptBudget,
+            timeout: postBudget,
           }
         );
         // THE GATEWAYLESS ASSERTION — this function posts to the literal
@@ -3111,7 +3147,14 @@ async function postRerank(
     // failure — do not start the next rung with an exhausted budget.
     if (admissionSkipped) break;
   }
-  if (admissionSkipped) return null;
+  // An admission-skipped LAST rung must not hide an EARLIER rung's real error:
+  // rung 0 failed with a provider error and rung 1 was skipped => surface rung
+  // 0's error, never a silent null (review finding, 2026-12-31). Null stays
+  // only for a ladder where every attempted rung was admission-skipped.
+  if (admissionSkipped) {
+    if (lastErr) throw lastErr;
+    return null;
+  }
   if (attempted === 0) {
     // Every eligible rung was already claimed by a concurrent half-open probe —
     // answer at 0 ms (the caller keeps its own order) instead of stampeding.
