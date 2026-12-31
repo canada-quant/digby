@@ -69,6 +69,11 @@ A change is ready when all of the following hold:
    configuration variable, or a setup step, update the document that describes it
    in the same commit (`docs/`, `selfhost.env.example`, `README.md`).
 5. **No secrets, ever** — see below.
+6. **UI changes carry rendered evidence.** A Web, mobile, or desktop UI change
+   is not done without fresh screenshots of every affected screen and state, a
+   `view_image` audit of each, and zero console/crash errors — cite the artifact
+   paths in the PR body. Full bar:
+   [`docs/UI_VERIFICATION_DOCTRINE.md`](./docs/UI_VERIFICATION_DOCTRINE.md).
 
 ## Never commit secrets
 
