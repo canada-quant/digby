@@ -33,6 +33,8 @@ const safePgJson = <T>(v: T): T => (typeof pgSafeDeep === 'function' ? pgSafeDee
 import { truncateMatryoshka } from './model-endpoints/matryoshka';
 import { processTag } from './platform/process-tag';
 import { type EmbedBucket, EMBED_GWLESS_DIRECT, legFromAttributionHeaders, markEmbedLane } from './memory/embed-failure';
+import { acquireEmbedOutboundSlot, releaseEmbedOutboundSlot } from './embed-outbound-admission';
+import { acquireRerankOutboundSlot, releaseRerankOutboundSlot } from './rerank-outbound-admission';
 import {
   extractDocumentSections,
   resolveSectionForOffset,
@@ -453,7 +455,7 @@ export async function embedTexts(
    *  the keyword leg still answers (memory/unified-memory.service.ts). */
   opts?: {
     timeoutMs?: number;
-    /** Optional per-attempt HTTP timeout cap (default EMBED_ATTEMPT_TIMEOUT_MS = 12s).
+    /** Optional per-attempt HTTP timeout cap (default EMBED_ATTEMPT_TIMEOUT_MS = 14s).
      *  Query-time callers leave this unset to keep fast failure; background document
      *  ingestion may pass a slightly higher per-attempt ceiling (clamped to 30s) for
      *  slower multi-chunk batches. */
@@ -600,8 +602,9 @@ const EMBED_BATCH_SIZE = 3;
  * (`splitEmbedBatches`). 2026-12-29 unified_memory_embed_failed runaway: the
  * sovereign embed gateway queues for a node slot before embedding upstream, so
  * one outbound batch of 20 × ~1.4 KB (28 KB) measured 16.22 s through the gate
- * vs 10.34 s direct — past the 12 s EMBED_ATTEMPT_TIMEOUT_MS ceiling — and a
- * 429 burst followed each timeout. Bounding EVERY outbound request at <= 3 rows
+ * vs 10.34 s direct — past the EMBED_ATTEMPT_TIMEOUT_MS ceiling (12 s at the
+ * time; 14 s since ticket 6384c6a7) — and a 429 burst followed each timeout.
+ * Bounding EVERY outbound request at <= 3 rows
  * AND <= 6,500 chars turns that 28 KB call into small requests that fit the
  * attempt ceiling AND stay inside the gateway's own MICRO_BATCH_MAX_CHARS =
  * 6,500 pass-through threshold, so the gateway never re-splits a caller
@@ -645,17 +648,34 @@ const EMBED_HTTP_TIMEOUT_MS = 30000;
  * an 8 s one and still leaves the fast path untouched.
  *
  * 2026-12-29 (unified_memory_embed_failed runaway): the sovereign embed
- * gateway queues a request for up to WAIT_SLOT_S = 6.0 s for a node slot and
- * then allows its upstream call UPSTREAM_TIMEOUT_S = 5.5 s, so a request the
- * gateway can still answer legitimately takes up to ~11.5 s. The 8 s cap
- * aborted those attempts first (caller_timeout 79 rows at ms=8002 vs
- * provider_error 35) and the retry re-queued them. 12 s covers the gateway
- * budget while staying well under the 30 s call budget.
+ * gateway queues a request for up to WAIT_SLOT_S = 4.0 s for a node slot and
+ * then allows its upstream call UPSTREAM_TIMEOUT_S = 7.5 s (REQUEST_DEADLINE_S
+ * = 18 s), so a request the gateway can still answer legitimately takes up to
+ * ~11.5 s. The 8 s cap aborted those attempts first (caller_timeout 79 rows
+ * at ms=8002 vs provider_error 35) and the retry re-queued them. 12 s covered
+ * the gateway budget with only a 0.5 s margin: a legitimate slow answer (the
+ * gate's own 503 after its 7.5 s upstream timeout, or a slow 200) landing at
+ * ~11.5–12.2 s was aborted by US as a caller_timeout and logged in the timeout
+ * class instead of the gate's http_ arm — ticket 6384c6a7 reopened
+ * 2026-12-30T23:18:47Z on two such tail-batch rows (03:28:32Z, 23:18:02Z).
+ * 14 s keeps a 2.5 s margin over the gate's documented worst case and still
+ * leaves a full-ceiling retry inside the 30 s call-budget floor
+ * (2 × 14 s = 28 s < 30 s).
  *
  * This is a CEILING, not a reserve: a caller with a smaller remaining budget
  * keeps its own smaller number.
  */
-export const EMBED_ATTEMPT_TIMEOUT_MS = 12_000;
+export const EMBED_ATTEMPT_TIMEOUT_MS = 14_000;
+
+/** An attempt whose budget fell at least this much short of
+ *  EMBED_ATTEMPT_TIMEOUT_MS was cut by the CALL deadline (the multi-batch tail
+ *  case under a saturated gate), not by the provider stalling past the
+ *  ceiling. Ticket 6384c6a7: the timeout throw used to print the configured
+ *  ceiling and `retriesMax + 1` regardless, so one 2.4 s attempt truncated by
+ *  the caller's own budget still read "timeout after 12000ms (… 2 attempt(s))"
+ *  (rag_embed_call ms=2421 abort=caller_timeout at 23:31:03.114Z vs the warn
+ *  row 1 ms later). */
+export const EMBED_ATTEMPT_BUDGET_SLACK_MS = 1_000;
 
 /**
  * BATCH-AWARE DEFAULT CALL BUDGET (2026-12-30, G4 corrective steer).
@@ -677,7 +697,7 @@ export const EMBED_ATTEMPT_TIMEOUT_MS = 12_000;
  *     value=11 rows (both caller_timeout, rows stored keyword-only).
  *
  * So the DEFAULT call budget now scales with the batch count: 6 s per
- * outbound batch (covers WAIT_SLOT_S 4.0 s with margin, stays under the 12 s
+ * outbound batch (covers WAIT_SLOT_S 4.0 s with margin, stays under the 14 s
  * attempt ceiling), floor 30 s for the ordinary 1-batch path, hard cap 90 s
  * (the same ceiling ingestion.service.ts already puts on its own batch-aware
  * group budget) so a call can NEVER become unbounded. An EXPLICIT `timeoutMs`
@@ -924,6 +944,11 @@ async function embedTextsCustom(
     let response: any;
     let attemptErr: any;
     let timedOut = false;
+    // What ACTUALLY happened (ticket 6384c6a7) — the timeout throw reports
+    // these, never the configured ceiling and retry count.
+    let attemptsRun = 0;
+    let lastAttemptBudgetMs = 0;
+    let maxAttemptBudgetMs = 0;
     for (let attempt = 0; attempt <= retriesMax; attempt++) {
       const left = deadline - Date.now();
       if (left <= 0 || ((b > 0 || attempt > 0) && left < RAG_MIN_ATTEMPT_MS)) break;
@@ -931,8 +956,39 @@ async function embedTextsCustom(
       // Per-ATTEMPT call id (ticket b5f4d5e2) — see embedTextsDashscope.
       const callId = randomUUID();
       const a0 = Date.now();
+      if (!(await acquireEmbedOutboundSlot(deadline))) {
+        const waited = Date.now() - a0;
+        const e: any = new Error(`embed outbound admission timeout after ${waited}ms before batch ${b + 1}/${batches}`);
+        e.code = 'ECONNABORTED';
+        onAttempt?.({ ok: false, ms: waited, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout' });
+        throw withResume(e, b);
+      }
+      // RECOMPUTE AFTER THE LOCAL WAIT (review finding, 2026-12-31): the wait
+      // consumed part of the call budget, so the HTTP timeout must be what is
+      // LEFT of it — the pre-wait value would let the request outlive the
+      // caller's deadline by the whole wait while holding a gate slot. Same
+      // shape as the rerank lane, which recomputes after its admission wait.
+      const postBudget = Math.max(1, Math.min(attemptBudget, deadline - Date.now()));
+      // Below RAG_MIN_ATTEMPT_MS there is not enough left to be worth sending:
+      // release the slot we just took and abort as a caller timeout. The
+      // Wave-11 P1 rule still holds for a caller that ARRIVED with a tight
+      // budget (e.g. the 1,200 ms query path): the first attempt of batch 0 is
+      // still sent with whatever it has. Here we refuse only when a wait ate
+      // an attempt's worth of budget, or on a retry / later batch.
+      const waitAteTheAttempt = left >= RAG_MIN_ATTEMPT_MS && postBudget < RAG_MIN_ATTEMPT_MS;
+      if (waitAteTheAttempt || ((b > 0 || attempt > 0) && postBudget < RAG_MIN_ATTEMPT_MS)) {
+        releaseEmbedOutboundSlot();
+        const waited = Date.now() - a0;
+        const e: any = new Error(`embed outbound admission timeout after ${waited}ms before batch ${b + 1}/${batches} (only ${postBudget}ms of the call budget left)`);
+        e.code = 'ECONNABORTED';
+        onAttempt?.({ ok: false, ms: waited, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout' });
+        throw withResume(e, b);
+      }
+      attemptsRun += 1;
+      lastAttemptBudgetMs = postBudget;
+      maxAttemptBudgetMs = Math.max(maxAttemptBudgetMs, postBudget);
       try {
-        response = await post(sendDims, attemptBudget, callId);
+        response = await post(sendDims, postBudget, callId);
         onAttempt?.({ ok: true, ms: Date.now() - a0, batch: b, chars, retried: attempt > 0, ...attemptLeg(response?.headers, callId) });
         attemptErr = null;
         break;
@@ -942,9 +998,6 @@ async function embedTextsCustom(
         attemptErr = err;
         timedOut = kind.errorKind === 'timeout';
         // Some servers reject the OpenAI `dimensions` param — retry without it
-        // and latch off for the remaining batches of this call. This is a
-        // CORRECTION, not a budget-drawing retry: it re-issues immediately and
-        // does not consume one of the bounded timeout retries.
         if (sendDims && err?.response?.status === 400) {
           sendDims = false;
           dimsRejected = true;
@@ -954,6 +1007,8 @@ async function embedTextsCustom(
         // Only a TIMEOUT is worth the bounded retry; a provider rejection or a
         // 5xx fails the same way again and would only burn calls.
         if (!timedOut) break;
+      } finally {
+        releaseEmbedOutboundSlot();
       }
     }
     if (!response) {
@@ -961,7 +1016,28 @@ async function embedTextsCustom(
         // Re-shape so the CALL-level row reads as a timeout, not "network" —
         // and keep the literal word "timeout" in the message, which is what
         // callers, classifyRagError and the log sweep match on.
-        const e: any = new Error(`embed attempt timeout after ${attemptTimeoutMs}ms (batch ${b + 1}/${batches}, ${retriesMax + 1} attempt(s))`);
+        //
+        // TRUTHFUL ATTRIBUTION (ticket 6384c6a7, reopened 2026-12-30T23:18:47Z):
+        // report the attempts that really ran and the budget the LAST one
+        // really got. A deadline-TRUNCATED attempt (budget materially below
+        // the ceiling) is the call's own budget expiring mid-batch — the
+        // multi-batch tail under a saturated gate — NOT the provider stalling
+        // past the ceiling, so it takes the call-budget wording the loop-top
+        // branch already uses ("…exceeded its …ms budget…") and is never
+        // counted as an attempt timeout.
+        const attempts = Math.max(1, attemptsRun);
+        // Call-budget wording ONLY when NO attempt ever got the ceiling: an
+        // earlier full-ceiling stall makes this a provider timeout even if
+        // the retry was later cut short by the deadline.
+        const cutByCallBudget = maxAttemptBudgetMs > 0 && maxAttemptBudgetMs < attemptTimeoutMs - EMBED_ATTEMPT_BUDGET_SLACK_MS;
+        // NOTE: the literal word "timeout" stays in BOTH messages — callers
+        // and classifyRagError match /timeout/i on the thrown error, and the
+        // call-budget wording is deliberately NOT "embed attempt timeout"
+        // (that fragment is the log-signal acceptance class for a full-ceiling
+        // provider stall, not for our own budget expiring).
+        const e: any = cutByCallBudget
+          ? new Error(`embed call budget timeout after ${timeoutMs}ms (batch ${b + 1}/${batches}, attempt ${attempts} cut at ${lastAttemptBudgetMs}ms)`)
+          : new Error(`embed attempt timeout after ${attemptTimeoutMs}ms (batch ${b + 1}/${batches}, ${attempts} attempt(s))`);
         e.code = 'ECONNABORTED';
         throw markEmbedLane(withResume(e, b), 'custom');
       }
@@ -1046,15 +1122,45 @@ async function embedTextsDashscope(
     let response: any;
     let attemptErr: any;
     let timedOut = false;
+    // What ACTUALLY happened (ticket 6384c6a7) — reported by the timeout throw.
+    let attemptsRun = 0;
+    let lastAttemptBudgetMs = 0;
+    let maxAttemptBudgetMs = 0;
     const retriesMax = embedAttemptRetries();
     for (let attempt = 0; attempt <= retriesMax; attempt++) {
       const left = deadline - Date.now();
       if (left <= 0 || ((b > 0 || attempt > 0) && left < RAG_MIN_ATTEMPT_MS)) break;
+      const attemptBudget = Math.max(1, Math.min(attemptTimeoutMs, left));
       // Per-ATTEMPT call id (ticket b5f4d5e2): the gateway echoes this back, so
       // an attempt that WE abort still has a join key into the gateway's own
       // log — the one thing that makes a caller-side timeout attributable.
       const callId = randomUUID();
       const a0 = Date.now();
+      // OUTBOUND ADMISSION (G4 2026-12-30 19:00Z): wait for a local slot before
+      // spending the gate's 4.0 s slot-wait window (see embed-outbound-admission).
+      if (!(await acquireEmbedOutboundSlot(deadline))) {
+        const waited = Date.now() - a0;
+        const e: any = new Error(`dashscope embed outbound admission timeout after ${waited}ms before batch ${b + 1}/${batches}`);
+        e.code = 'ECONNABORTED';
+        onAttempt?.({ ok: false, ms: waited, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout', gwless: EMBED_GWLESS_DIRECT });
+        throw markEmbedLane(withResume(e, b), 'dashscope');
+      }
+      // RECOMPUTE AFTER THE LOCAL WAIT (review finding, 2026-12-31): the wait
+      // consumed part of the call budget, so the HTTP timeout must be what is
+      // LEFT of it — same shape as the custom lane above and the rerank lane.
+      const postBudget = Math.max(1, Math.min(attemptBudget, deadline - Date.now()));
+      const waitAteTheAttempt = left >= RAG_MIN_ATTEMPT_MS && postBudget < RAG_MIN_ATTEMPT_MS;
+      if (waitAteTheAttempt || ((b > 0 || attempt > 0) && postBudget < RAG_MIN_ATTEMPT_MS)) {
+        releaseEmbedOutboundSlot();
+        const waited = Date.now() - a0;
+        const e: any = new Error(`dashscope embed outbound admission timeout after ${waited}ms before batch ${b + 1}/${batches} (only ${postBudget}ms of the call budget left)`);
+        e.code = 'ECONNABORTED';
+        onAttempt?.({ ok: false, ms: waited, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout', gwless: EMBED_GWLESS_DIRECT });
+        throw markEmbedLane(withResume(e, b), 'dashscope');
+      }
+      attemptsRun += 1;
+      lastAttemptBudgetMs = postBudget;
+      maxAttemptBudgetMs = Math.max(maxAttemptBudgetMs, postBudget);
       try {
         assertSovereignUrlAllowed(DASHSCOPE_EMBEDDING_URL, 'rag.embedTextsDashscope');
         const dsKey = activeDashscopeKey();
@@ -1070,7 +1176,7 @@ async function embedTextsDashscope(
               'Content-Type': 'application/json',
               [LITELLM_CALL_ID_HEADER]: callId,
             }),
-            timeout: Math.max(1, Math.min(attemptTimeoutMs, left)),
+            timeout: postBudget,
           }
         );
         // THE GATEWAYLESS ASSERTION — this function posts to the literal
@@ -1089,14 +1195,24 @@ async function embedTextsDashscope(
         attemptErr = err;
         timedOut = kind.errorKind === 'timeout';
         if (!timedOut) break;
+      } finally {
+        releaseEmbedOutboundSlot();
       }
     }
     if (!response) {
       if (timedOut) {
         // Re-shape so the CALL-level row reads as a timeout, not "network" —
         // and keep the literal word "timeout", which classifyRagError, callers
-        // and the log sweep all match on.
-        const e: any = new Error(`dashscope embed attempt timeout after ${attemptTimeoutMs}ms (batch ${b + 1}/${batches}, ${retriesMax + 1} attempt(s))`);
+        // and the log sweep all match on. Truthful numbers, same contract as
+        // the custom lane (ticket 6384c6a7): the attempts that really ran and
+        // the budget the LAST one really got; a deadline-truncated attempt is
+        // the call's own budget expiring mid-batch, not a provider stall.
+        const attempts = Math.max(1, attemptsRun);
+        // Call-budget wording ONLY when NO attempt ever got the ceiling.
+        const cutByCallBudget = maxAttemptBudgetMs > 0 && maxAttemptBudgetMs < attemptTimeoutMs - EMBED_ATTEMPT_BUDGET_SLACK_MS;
+        const e: any = cutByCallBudget
+          ? new Error(`dashscope embed call budget timeout after ${timeoutMs}ms (batch ${b + 1}/${batches}, attempt ${attempts} cut at ${lastAttemptBudgetMs}ms)`)
+          : new Error(`dashscope embed attempt timeout after ${attemptTimeoutMs}ms (batch ${b + 1}/${batches}, ${attempts} attempt(s))`);
         e.code = 'ECONNABORTED';
         // THE GATEWAYLESS ASSERTION (supervisor ruling 2026-11-04): this
         // function posts to the LITERAL DASHSCOPE_EMBEDDING_URL constant, so no
@@ -2441,6 +2557,31 @@ export function rerankAbortIsCallerBudgetSkip(budgetMs: number, err: any): boole
   if (!Number.isFinite(budgetMs) || budgetMs <= 0 || budgetMs > RERANK_CALLER_BUDGET_SKIP_MS) return false;
   return classifyAbortReason(err) === 'caller_timeout';
 }
+
+/** The sovereign gate's slot-wait (WAIT_SLOT_S = 4.0 s). A caller whose
+ *  ENTIRE budget is at or below it can
+ *  never outwait a QUEUED gate — the gate either grants a slot or answers
+ *  429 at WAIT_SLOT_S — so its caller_timeout says nothing about the rung's
+ *  health either. Measured 2026-12-30 23:07Z: caller_timeout rows at
+ *  3,501/3,502 ms = USER_FACTS_RERANK_TIMEOUT_MS (user-facts.service.ts:209)
+ *  — Cycle #5 raised that budget from 2,000 to 3,500 ms, i.e. ABOVE the
+ *  2,500 ms skip threshold, so those aborts were counted as rungHealth
+ *  strikes (noteRungOutcome(false)) again — the latch-a-healthy-rung class
+ *  the Cycle #4 skip rule exists to prevent.
+ *
+ *  This threshold is used ONLY for the strike decision; the pre-flight clean
+ *  skip stays at RERANK_CALLER_BUDGET_SKIP_MS (2,500 ms), because a 3,500 ms
+ *  budget CAN still get an answer from an idle gate (measured success p50
+ *  ~2.0 s; 7 of 38 post-wave ok rows took 3.5–5.1 s). */
+export const RERANK_CALLER_GATE_WAIT_SKIP_MS = 4_000;
+
+/** True when a caller_timeout fired at a budget that cannot outwait the
+ *  gate's WAIT_SLOT_S 4.0 s slot-wait — a skip for rungHealth accounting
+ *  (no noteRungOutcome strike, no latch) without pre-flight skipping the call. */
+export function rerankAbortCannotOutwaitGate(budgetMs: number, err: any): boolean {
+  if (!Number.isFinite(budgetMs) || budgetMs <= 0 || budgetMs > RERANK_CALLER_GATE_WAIT_SKIP_MS) return false;
+  return classifyAbortReason(err) === 'caller_timeout';
+}
 /**
  * Split a caller's budget across the ladder so the rungs SHARE it rather than
  * each consuming the whole thing (two rungs × 15 s would triple a 15 s budget).
@@ -2903,6 +3044,7 @@ async function postRerank(
   const budgets = ladderRungBudgets(budgetMs, ladder.length);
   let lastErr: any;
   let attempted = 0;
+  let admissionSkipped = false;
   for (let i = 0; i < ladder.length; i++) {
     const target = ladder[i];
     // HALF-OPEN single-flight (2026-12-29): a rung whose SHORT transient
@@ -2927,18 +3069,55 @@ async function postRerank(
       const callId = randomUUID();
       const t0 = Date.now();
       const remainingMs = Math.max(1, rungBudget - (t0 - rungStart));
+      // PROCESS-WIDE OUTBOUND RERANK ADMISSION (G4 capacity lever, 2026-12-31):
+      // the gate has 2 rerank slots (one rerank-only node 1 slot + a shared node
+      // rerank cap 1 after embed_reserved=1) and a burst of 4-6 concurrent calls
+      // from this process is what expires its WAIT_SLOT_S 4.0 s slot wait (gate
+      // 429 at p50 4,037 ms). Queue the burst LOCALLY - FIFO, bounded by this
+      // rung's budget - and dispatch as slots free instead of piling tickets
+      // into the gate's 4 s window (and re-entering 2 s later on the 429
+      // retry). A wait that would leave less than RAG_MIN_ATTEMPT_MS for the
+      // request itself never sends: clean 0 ms caller-budget skip, never a rung
+      // strike.
+      const admitDeadline = t0 + Math.max(0, remainingMs - RAG_MIN_ATTEMPT_MS);
+      const admitted = await acquireRerankOutboundSlot(admitDeadline);
+      if (!admitted) {
+        attempts?.push({ spec: target.spec, ok: false, ms: 0, docCount, docChars, errorKind: 'caller_budget_skip' });
+        admissionSkipped = true;
+        break;
+      }
+      let rungCall: { results: any; headers: any } | undefined;
+      let rungErr: any;
       try {
-        const { results, headers } = await postRerankTo(target, preparedQuery, payload, effectiveTopN, remainingMs, callId);
+        // Recompute after the local wait so the HTTP timeout honours the rung
+        // budget (the wait already consumed part of it).
+        const postBudgetMs = Math.max(1, rungBudget - (Date.now() - rungStart));
+        rungCall = await postRerankTo(target, preparedQuery, payload, effectiveTopN, postBudgetMs, callId);
+      } catch (err: any) {
+        rungErr = err;
+      } finally {
+        // Release BEFORE the 429 Retry-After sleep below: a retrying call must
+        // not hold an admission slot while it waits.
+        releaseRerankOutboundSlot();
+      }
+      if (!rungErr && rungCall) {
+        const { results, headers } = rungCall;
         noteRungOutcome(target.spec, true, totalConfigured === 1);
         attempts?.push({ spec: target.spec, ok: true, ms: Date.now() - t0, docCount, docChars, ...attemptLeg(headers, callId) });
         return results;
-      } catch (err: any) {
+      }
+      {
+        const err = rungErr;
         lastErr = err;
         // CALLER-BUDGET SKIP (Cycle #4, 2026-12-29): a caller whose deadline is
         // <= RERANK_CALLER_BUDGET_SKIP_MS aborts before the gate's 4.0 s
         // slot-wait can answer — record the attempt but do NOT strike the rung
-        // (a tight interactive reader must never latch a healthy rung).
-        const callerBudgetSkip = rerankAbortIsCallerBudgetSkip(budgetMs, err);
+        // (a tight interactive reader must never latch a healthy rung). Cycle #6
+        // (2026-12-30): any budget that cannot outwait WAIT_SLOT_S (4.0 s) is
+        // the same class — a caller_timeout there (e.g. the 3,500 ms
+        // USER_FACTS budget) is a skip, never a strike.
+        const callerBudgetSkip = rerankAbortIsCallerBudgetSkip(budgetMs, err)
+          || rerankAbortCannotOutwaitGate(budgetMs, err);
         if (!callerBudgetSkip) noteRungOutcome(target.spec, false, totalConfigured === 1, err);
         const kind = classifyRagError(err);
         // `leg` comes from the error's OWN response headers when the rung answered
@@ -2964,6 +3143,17 @@ async function postRerank(
         break;
       }
     }
+    // A local admission wait that consumed this rung's budget is not a rung
+    // failure — do not start the next rung with an exhausted budget.
+    if (admissionSkipped) break;
+  }
+  // An admission-skipped LAST rung must not hide an EARLIER rung's real error:
+  // rung 0 failed with a provider error and rung 1 was skipped => surface rung
+  // 0's error, never a silent null (review finding, 2026-12-31). Null stays
+  // only for a ladder where every attempted rung was admission-skipped.
+  if (admissionSkipped) {
+    if (lastErr) throw lastErr;
+    return null;
   }
   if (attempted === 0) {
     // Every eligible rung was already claimed by a concurrent half-open probe —

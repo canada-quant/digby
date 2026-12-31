@@ -260,6 +260,12 @@ services:
       - SOVEREIGN_RERANK_MODEL=${SOVEREIGN_RERANK_MODEL:-}
       - SOVEREIGN_RERANK_BASE_URL=${SOVEREIGN_RERANK_BASE_URL:-}
       - SOVEREIGN_RERANK_API_KEY=${SOVEREIGN_RERANK_API_KEY:-}
+      # Outbound embed/rerank admission caps (G4 capacity levers, documented in
+      # selfhost.env.example). This file is an explicit allowlist with no
+      # `env_file:`, so the documented knobs — including 8 = the kill switch —
+      # only reach the container when forwarded here.
+      - RAG_EMBED_OUTBOUND_CONCURRENCY=${RAG_EMBED_OUTBOUND_CONCURRENCY:-}
+      - RAG_RERANK_OUTBOUND_CONCURRENCY=${RAG_RERANK_OUTBOUND_CONCURRENCY:-}
       - SOVEREIGN_ASR_MODEL=${SOVEREIGN_ASR_MODEL:-}
       - SOVEREIGN_ASR_BASE_URL=${SOVEREIGN_ASR_BASE_URL:-}
       - SOVEREIGN_ASR_API_KEY=${SOVEREIGN_ASR_API_KEY:-}
@@ -744,6 +750,12 @@ services:
       - SOVEREIGN_RERANK_MODEL=${SOVEREIGN_RERANK_MODEL:-}
       - SOVEREIGN_RERANK_BASE_URL=${SOVEREIGN_RERANK_BASE_URL:-}
       - SOVEREIGN_RERANK_API_KEY=${SOVEREIGN_RERANK_API_KEY:-}
+      # Outbound embed/rerank admission caps (G4 capacity levers, documented in
+      # selfhost.env.example). This file is an explicit allowlist with no
+      # `env_file:`, so the documented knobs — including 8 = the kill switch —
+      # only reach the container when forwarded here.
+      - RAG_EMBED_OUTBOUND_CONCURRENCY=${RAG_EMBED_OUTBOUND_CONCURRENCY:-}
+      - RAG_RERANK_OUTBOUND_CONCURRENCY=${RAG_RERANK_OUTBOUND_CONCURRENCY:-}
       - SOVEREIGN_ASR_MODEL=${SOVEREIGN_ASR_MODEL:-}
       - SOVEREIGN_ASR_BASE_URL=${SOVEREIGN_ASR_BASE_URL:-}
       - SOVEREIGN_ASR_API_KEY=${SOVEREIGN_ASR_API_KEY:-}
