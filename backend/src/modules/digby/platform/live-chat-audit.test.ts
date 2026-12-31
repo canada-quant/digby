@@ -1377,6 +1377,52 @@ describe('W4-7 — the absolute first-word gate over EVERY human turn', () => {
       expect(regressionFingerprintFor(regs.find((r) => r.signal === 'plain_tool_failure')!, s, new Date('2026-12-26T04:00:00Z'))).toBe('plain_tool_failure:web_pipe:2026-W52');
     });
 
+    // DETECTOR-RECALL REPLAY (ticket 281b771c): the quick_lane_dead_end audit signal must stop
+    // counting escalation-RECOVERED rows (meta.escalated === true — the Quick→Lead hand-off
+    // delivered the final answer) while every PRIOR true positive (an UNRESOLVED dead-end:
+    // escalated:false or a legacy row with no escalated flag) still counts and still fires.
+    it('DETECTOR-RECALL REPLAY (281b771c) — escalation-recovered quick_lane_dead_end rows are not dead-ends, unresolved ones still fire the signal', () => {
+      // The incident shape: 8 rows in the audit window, ALL recovered by escalation -> NO anomaly.
+      const recoveredRows = Array.from({ length: 8 }, (_, i) => ({
+        kind: 'quick_lane_dead_end',
+        sessionId: `chat-rec-${i}`,
+        meta: { model: 'exampleorg-litellm:quick-lane-test-model', reason: 'web_cap_exhausted', escalated: true, webToolCalls: 2, webCapRefused: 1 },
+      }));
+      expect(summarizeHarnessTelemetry(recoveredRows)).toBeNull();
+      // `escalated` in string form is a recovery too; missing/unknown `escalated` still counts
+      // (fail toward the signal — a legacy or unmarked row is treated as an unresolved dead-end).
+      const mixed = summarizeHarnessTelemetry([
+        { kind: 'quick_lane_dead_end', sessionId: 'chat-str', meta: { reason: 'web_cap_exhausted', escalated: 'true' } },
+        { kind: 'quick_lane_dead_end', sessionId: 'chat-legacy', meta: { reason: 'web_cap_exhausted' } },
+      ])!;
+      expect(mixed.quickLaneDeadEnd.count).toBe(1);
+      expect(mixed.quickLaneDeadEnd.byReason).toEqual({ web_cap_exhausted: 1 });
+      expect(mixed.quickLaneDeadEnd.chatIds).toEqual(['chat-legacy']);
+
+      // PRIOR TRUE POSITIVES still fire: 3 UNRESOLVED dead-ends trip the >=3 regression bar and briefing.
+      const unresolved = summarizeHarnessTelemetry([
+        ...recoveredRows,
+        ...Array.from({ length: 3 }, (_, i) => ({
+          kind: 'quick_lane_dead_end',
+          sessionId: `chat-dead-${i}`,
+          meta: { reason: 'unproductive_retrieval_shrug', escalated: false, webToolCalls: 1, webCapRefused: 0 },
+        })),
+      ])!;
+      expect(unresolved.quickLaneDeadEnd.count).toBe(3);
+      expect(unresolved.quickLaneDeadEnd.byReason).toEqual({ unproductive_retrieval_shrug: 3 });
+      expect(unresolved.quickLaneDeadEnd.chatIds).toEqual(['chat-dead-0', 'chat-dead-1', 'chat-dead-2']);
+      expect(detectRegressions(baseSummary({ harnessTelemetry: unresolved }), []).some((r) => r.signal === 'quick_lane_dead_end')).toBe(true);
+      expect(auditBriefingLine(baseSummary({ harnessTelemetry: unresolved }), ['quick_lane_dead_end'])).toContain('quick_lane_dead_end 3');
+      // Recovered + 2 unresolved stays below the >=3 bar: no regression.
+      const belowBar = summarizeHarnessTelemetry([
+        ...recoveredRows,
+        { kind: 'quick_lane_dead_end', sessionId: 'chat-d1', meta: { reason: 'web_cap_exhausted', escalated: false } },
+        { kind: 'quick_lane_dead_end', sessionId: 'chat-d2', meta: { reason: 'web_cap_exhausted' } },
+      ])!;
+      expect(belowBar.quickLaneDeadEnd.count).toBe(2);
+      expect(detectRegressions(baseSummary({ harnessTelemetry: belowBar }), []).some((r) => r.signal === 'quick_lane_dead_end')).toBe(false);
+    });
+
     it('enforces fail-closed Ghost/child privacy (historical metadata.ghost, messageId:null Ghost feedback, userId:null Child feedback), LEFT JOIN guest preservation, and thin-CTE 83/bucket stratified SQL', async () => {
       expect(LIVE_CHAT_AUDIT_BUCKETS).toBe(24);
       expect(LIVE_CHAT_AUDIT_PER_BUCKET).toBe(83);

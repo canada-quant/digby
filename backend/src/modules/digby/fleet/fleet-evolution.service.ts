@@ -300,6 +300,27 @@ export async function stampRunawayCandidates(kindCounts: RunawayKindCount[], sin
   } catch { /* fail-open */ }
 }
 
+/**
+ * Pure (ticket 281b771c): `quick_lane_dead_end` rows whose `meta.escalated === true` are
+ * escalation-RECOVERED turns — chat-agent's Quick→Lead mid-turn hand-off delivered the final
+ * answer. Subtract them from the 24h kind counts so the sparse-harness spike bar (and the
+ * runaway rule) counts only UNRESOLVED dead-ends. The caller's recovered query matches only
+ * explicit `escalated: true` rows; missing/unknown `escalated` is never treated as recovered
+ * (fail toward the signal), mirroring summarizeHarnessTelemetry in platform/live-chat-audit.ts.
+ */
+export function subtractRecoveredQuickLaneDeadEnds(
+  kindCounts: readonly RunawayKindCount[],
+  recoveredQuickRows: readonly any[],
+): RunawayKindCount[] {
+  let recovered = 0;
+  for (const g of recoveredQuickRows ?? []) {
+    if (String((g as any)?.kind ?? '') !== 'quick_lane_dead_end') continue;
+    recovered += Number((g as any)?._count?._all ?? 0);
+  }
+  if (!(recovered > 0)) return [...kindCounts];
+  return kindCounts.map((k) => (k.kind === 'quick_lane_dead_end' ? { ...k, count: Math.max(0, k.count - recovered) } : k));
+}
+
 /** Thresholds for 24h spikes in the 4 sparse harness telemetry kinds. */
 export const SPARSE_HARNESS_TELEMETRY_THRESHOLDS: Readonly<Record<string, { min: number; priority: 1 | 2; label: string; action: string }>> = Object.freeze({
   plain_tool_failure: {
@@ -578,7 +599,7 @@ export async function sweepFleetEvolution(deps: FleetEvolutionDeps = {}): Promis
     const since72h = new Date(now.getTime() - 72 * 3600 * 1000);
     const since24h = new Date(now.getTime() - 24 * 3600 * 1000);
 
-    const [tickets, metricGroups, supStates, awaitingRows, cronHealth, uxSummary, recentAuditRows] = await Promise.all([
+    const [tickets, metricGroups, recoveredQuickRows, supStates, awaitingRows, cronHealth, uxSummary, recentAuditRows] = await Promise.all([
       prisma.userFeatureRequest.findMany({
         where: { createdAt: { gte: since7d } },
         select: { id: true, title: true, status: true, context: true },
@@ -587,6 +608,15 @@ export async function sweepFleetEvolution(deps: FleetEvolutionDeps = {}): Promis
       prisma.loopMetric.groupBy({
         by: ['kind'],
         where: { createdAt: { gte: since24h } },
+        _count: { _all: true },
+      }).catch(() => []),
+      // Ticket 281b771c: Quick-lane escalations that RECOVERED (meta.escalated === true — the Lead
+      // hand-off delivered the final answer) are not dead-ends; exclude them from the 24h counts so
+      // the sparse-harness spike bar sees only unresolved rows (rows missing `escalated` never match
+      // this filter and still count — fail toward the signal).
+      prisma.loopMetric.groupBy({
+        by: ['kind'],
+        where: { kind: 'quick_lane_dead_end', createdAt: { gte: since24h }, meta: { path: ['escalated'], equals: true } },
         _count: { _all: true },
       }).catch(() => []),
       prisma.supervisorState.findMany({
@@ -620,7 +650,10 @@ export async function sweepFleetEvolution(deps: FleetEvolutionDeps = {}): Promis
       findings.push(...uxFrictionToEvolutionFindings(uxSummary));
     }
     findings.push(...clusterRepeatTickets(tickets as any[], REPEAT_CLUSTER_MIN, false));
-    const kindCounts: RunawayKindCount[] = (metricGroups as any[]).map((g) => ({ kind: String(g.kind), count: Number(g._count?._all ?? 0) }));
+    const kindCounts: RunawayKindCount[] = subtractRecoveredQuickLaneDeadEnds(
+      (metricGroups as any[]).map((g) => ({ kind: String(g.kind), count: Number(g._count?._all ?? 0) })),
+      recoveredQuickRows as any[],
+    );
     await stampRunawayCandidates(kindCounts, since24h);
     findings.push(...detectRunawayMetrics(kindCounts));
     findings.push(...detectSparseHarnessTelemetryRegressions(kindCounts));

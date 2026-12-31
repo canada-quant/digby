@@ -38,6 +38,7 @@ import {
   detectOrphanBatchTrains,
   detectRunawayMetrics,
   detectSparseHarnessTelemetryRegressions,
+  subtractRecoveredQuickLaneDeadEnds,
   detectStuckReviewRequired,
   detectSustainedAuditRegressions,
   detectSwitchExpiryCliff,
@@ -84,6 +85,52 @@ describe('fleet-evolution.service', () => {
     expect(sparse).toHaveLength(4);
     expect(sparse[0].priority).toBe(1);
     expect(sparse[0].summary).toContain('schedule_delivery_outcome');
+  });
+
+  // DETECTOR-RECALL REPLAY (ticket 281b771c): escalation-RECOVERED quick_lane_dead_end rows
+  // (meta.escalated === true) are subtracted from the 24h spike count, while PRIOR true
+  // positives (unresolved dead-ends still over the >=5 bar) keep firing.
+  it('subtractRecoveredQuickLaneDeadEnds removes escalation-recovered Quick-lane rows but unresolved spikes still fire', async () => {
+    const base = [
+      { kind: 'plain_tool_failure', count: 4 },
+      { kind: 'quick_lane_dead_end', count: 9 },
+    ];
+    // 6 recovered of 9 -> 3 unresolved -> below the >=5 spike bar; other kinds untouched.
+    const adjusted = subtractRecoveredQuickLaneDeadEnds(base, [{ kind: 'quick_lane_dead_end', _count: { _all: 6 } }]);
+    expect(adjusted.find((k) => k.kind === 'quick_lane_dead_end')?.count).toBe(3);
+    expect(adjusted.find((k) => k.kind === 'plain_tool_failure')?.count).toBe(4);
+    expect(detectSparseHarnessTelemetryRegressions(adjusted)).toEqual([]);
+    // Prior true positive still fires: 8 unresolved of 13 (>=5) still spikes.
+    const stillSpikes = subtractRecoveredQuickLaneDeadEnds(
+      [{ kind: 'quick_lane_dead_end', count: 13 }],
+      [{ kind: 'quick_lane_dead_end', _count: { _all: 5 } }],
+    );
+    expect(detectSparseHarnessTelemetryRegressions(stillSpikes).some((h) => h.summary.includes('quick_lane_dead_end'))).toBe(true);
+    // No recovered rows -> counts untouched; underflow clamps at 0; extra kinds ignored.
+    expect(subtractRecoveredQuickLaneDeadEnds(base, [])).toEqual(base);
+    expect(subtractRecoveredQuickLaneDeadEnds(base, [{ kind: 'other_kind', _count: { _all: 99 } }])).toEqual(base);
+    expect(subtractRecoveredQuickLaneDeadEnds([{ kind: 'quick_lane_dead_end', count: 2 }], [{ kind: 'quick_lane_dead_end', _count: { _all: 5 } }])[0].count).toBe(0);
+    // sweepFleetEvolution requests the recovered rows with the escalated===true filter and subtracts them.
+    mockPrisma.loopMetric.groupBy.mockImplementation(async (args: any) => (
+      args?.where?.kind === 'quick_lane_dead_end'
+        ? [{ kind: 'quick_lane_dead_end', _count: { _all: 6 } }]
+        : [{ kind: 'quick_lane_dead_end', _count: { _all: 9 } }]
+    ));
+    await sweepFleetEvolution({
+      now: new Date('2026-12-31T08:00:00Z'),
+      bypassLock: true,
+      switches: [],
+      getGithubToken: async () => null,
+      scanUxFriction: async () => ({
+        windowHours: 72,
+        activeHumanChats: 0,
+        counts: { raw_html_leak: 0, language_mismatch: 0, thumbs_down: 0, user_repair_friction: 0, empty_spillover_storm: 0, slow_user_coding: 0, slow_user_chat: 0, conversation_thrash: 0, reply_clutter_drift: 0 },
+        findings: [],
+      }),
+      enqueueDirectWake: jest.fn(),
+    });
+    const recoveredCall = mockPrisma.loopMetric.groupBy.mock.calls.find(([args]: any[]) => args?.where?.kind === 'quick_lane_dead_end');
+    expect(recoveredCall?.[0]?.where?.meta).toEqual({ path: ['escalated'], equals: true });
   });
 
   it('detects sustained nightly audit streaks, open directive pressure, orphan trains, and computes autonomy score', () => {

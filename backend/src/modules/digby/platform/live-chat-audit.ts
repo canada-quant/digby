@@ -470,6 +470,12 @@ export function summarizeHarnessTelemetry(rows: readonly HarnessTelemetryRow[]):
       const outcome = typeof meta.outcome === 'string' && meta.outcome.trim() ? meta.outcome.trim().slice(0, 64) : 'unknown';
       out.scheduleDeliveryOutcome.byOutcome[outcome] = (out.scheduleDeliveryOutcome.byOutcome[outcome] ?? 0) + 1;
     } else if (r.kind === 'quick_lane_dead_end') {
+      // Ticket 281b771c: chat-agent records this metric whenever the Quick lane triggers a
+      // mid-turn escalation, with meta.escalated === true once the Lead hand-off DELIVERED the
+      // final answer — a recovered escalation, not a dead-end. Skip recovered rows so the audit
+      // signal counts only UNRESOLVED dead-ends; missing/unknown `escalated` still counts
+      // (fail toward the signal).
+      if (meta.escalated === true || meta.escalated === 'true') continue;
       total += 1;
       out.quickLaneDeadEnd.count += 1;
       pushChat(out.quickLaneDeadEnd.chatIds, r.sessionId);
@@ -1103,7 +1109,7 @@ export function detectRegressions(cur: AuditSummary, baseline: AuditSummary[]): 
         type: 'bug_report',
         priority: 2,
         title: t('Quick-lane turns hitting tool/step dead-ends'),
-        detail: `${ht.quickLaneDeadEnd.count} Quick-lane turns hit a tool/step dead-end in the last ${cur.windowHours} h (quick_lane_dead_end telemetry). Reasons: ${reasons}. Inspect Quick-lane routing, step caps, and escalation seams in chat-agent.service.ts.`,
+        detail: `${ht.quickLaneDeadEnd.count} Quick-lane turns hit an unescalated tool/step dead-end in the last ${cur.windowHours} h (quick_lane_dead_end telemetry; escalation-recovered rows excluded). Reasons: ${reasons}. Inspect Quick-lane routing, step caps, and escalation seams in chat-agent.service.ts.`,
       });
     }
     if (ht.chatIntentMiss.count >= HARNESS_TELEMETRY_BARS.chatIntentMiss) {
