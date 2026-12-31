@@ -3163,7 +3163,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
 
     const finalData = {
       content: finalPersistText,
-      parts: result.parts as unknown as object[],
+      parts: (Array.isArray(result.parts) ? result.parts.filter((p: any) => p?.superseded !== true) : result.parts) as unknown as object[],
       // Provenance stamp (owner ask 2026-09-15 — "sessions are very noisy"):
       // the final row now carries the run's trigger, so the transcript can
       // fold a schedule/hook/agent-triggered note into a one-line accordion

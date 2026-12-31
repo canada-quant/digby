@@ -37,9 +37,9 @@ export function isValidCellTop(index: number, y: number): boolean {
 
 /**
  * Decide whether `scheduleFollowBottom()` should issue `scrollToOffset(targetTop)`.
- * Compares against BOTH `actualScrollTop` (real native `onScroll` offset) and
- * `trackedLastTop` so a dropped/clamped native scroll frame on iOS Fabric always
- * self-heals instead of stalling at `y = 0`.
+ * Compares against `actualScrollTop` (real native `onScroll` offset) so dropped
+ * native scroll frames self-heal while a stale lower `trackedLastTop` can NEVER
+ * yank the viewport backwards up the transcript when `targetTop < actualScrollTop`.
  */
 export function shouldScrollToTarget(params: {
   targetTop: number;
@@ -47,12 +47,12 @@ export function shouldScrollToTarget(params: {
   trackedLastTop: number;
   pendingSend: boolean;
 }): boolean {
-  const { targetTop, actualScrollTop, trackedLastTop, pendingSend } = params;
+  const { targetTop, actualScrollTop, pendingSend } = params;
   if (!Number.isFinite(targetTop) || targetTop < 0) return false;
   if (pendingSend) {
     return Math.abs(targetTop - actualScrollTop) > 2;
   }
-  return targetTop > Math.min(actualScrollTop, trackedLastTop) + 1;
+  return targetTop > actualScrollTop + 1;
 }
 
 export interface TranscriptPinState {

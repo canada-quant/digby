@@ -62,15 +62,20 @@ export interface ThoughtGroupItem {
 
 export type ProseRenderItem = ProseGroupItem | SinglePartItem | ThoughtGroupItem;
 
-// Harness guard markers and struck (rejected) drafts render as their own
-// blocks — they break a prose run instead of folding into it (2026-09-08).
-const isProseKind = (p: MessagePart) => (p.type === 'text' && !p.marker && !p.struck) || p.type === 'reasoning';
+// Harness guard markers, struck (rejected) drafts, and superseded cut partials
+// render as their own blocks (or are hidden) — they never fold into prose runs.
+const isSupersededText = (p: MessagePart) => p.type === 'text' && (p as any).superseded === true;
+const isProseKind = (p: MessagePart) => (p.type === 'text' && !p.marker && !p.struck && !(p as any).superseded) || p.type === 'reasoning';
 const hasText = (p: MessagePart) => ((p.text as string | undefined) || '').trim().length > 0;
 
 export function groupProseParts(parts: MessagePart[]): ProseRenderItem[] {
   const items: ProseRenderItem[] = [];
   let i = 0;
   while (i < parts.length) {
+    if (isSupersededText(parts[i])) {
+      i++;
+      continue;
+    }
     if (!isProseKind(parts[i])) {
       items.push({ kind: 'part', part: parts[i], index: i });
       i++;

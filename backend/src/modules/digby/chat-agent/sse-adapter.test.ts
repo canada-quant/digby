@@ -749,4 +749,32 @@ describe('image passthrough (screenshots in the chat, 2026-09-23)', () => {
     const afterEscalate = events.filter((e) => e.type === 'progress').map((e) => e.data.message);
     expect(afterEscalate.slice(-2)).toEqual(['Looking closer…', STATUS.thinking]);
   });
+
+  it('turn_superseded drops sub-holdback partial silently without wiping a pre-tool opener, and emits interim-supersede when already streaming live', () => {
+    // Sub-holdback: opener stays intact, buffered partial discarded without interim-supersede
+    const sub = collect();
+    sub.adapter.handle('text', { delta: 'Quick check on your tasks.' });
+    sub.adapter.handle('tool_call', { name: 'search_engine', args: { query: 'tasks' } });
+    sub.adapter.handle('tool_result', { name: 'search_engine', result: 'ok' });
+    sub.adapter.handle('text', { delta: 'Short partial cut before holdback.' });
+    sub.adapter.handle('turn_superseded', { reason: 'model_beat_cut' });
+    expect(sub.events.some((e) => e.type === 'interim-supersede')).toBe(false);
+    sub.adapter.handle('text', { delta: 'Clean final answer.' });
+    sub.adapter.finish();
+    // OSS joins the pre-tool opener and the post-cut answer with no separator
+    expect(sub.adapter.answerText).toBe('Quick check on your tasks.Clean final answer.');
+    expect(sub.adapter.answerText).not.toContain('Short partial cut');
+
+    // Already streaming live: emits interim-supersede and clears partial before final turn streams
+    const live = collect();
+    live.adapter.handle('text', { delta: LONG });
+    expect(live.adapter.answerText.length).toBeGreaterThan(0);
+    live.adapter.handle('turn_superseded', { reason: 'model_beat_cut' });
+    expect(live.events.some((e) => e.type === 'interim-supersede' && e.data.reason === 'model_beat_cut')).toBe(true);
+    expect(live.events.some((e) => e.type === 'progress' && e.data.message === 'Wrapping up answer…')).toBe(true);
+    expect(live.adapter.answerText).toBe('');
+    live.adapter.handle('text', { delta: 'Single clean final answer.' });
+    live.adapter.finish();
+    expect(live.adapter.answerText).toBe('Single clean final answer.');
+  });
 });

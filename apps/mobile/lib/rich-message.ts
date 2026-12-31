@@ -469,13 +469,29 @@ export function parseTaskEvent(raw: unknown): TaskEventPayload | null {
     '';
   if (!taskId && !title) return null;
   const status = typeof inner.status === 'string' ? inner.status : 'running';
+  const note = typeof inner.note === 'string' && inner.note.trim() ? inner.note.trim() : undefined;
+  const summary =
+    typeof inner.summary === 'string' && inner.summary.trim()
+      ? inner.summary.trim()
+      : note;
   const updates: TaskUpdateEntry[] = Array.isArray(inner.updates)
     ? inner.updates
         .filter((u): u is Record<string, unknown> => !!u && typeof u === 'object')
-        .map((u) => ({
-          at: typeof u.at === 'string' ? u.at : '',
-          text: typeof u.text === 'string' ? u.text : typeof u.message === 'string' ? u.message : '',
-        }))
+        .map((u) => {
+          const text =
+            typeof u.text === 'string' && u.text.trim()
+              ? u.text.trim()
+              : typeof u.message === 'string' && u.message.trim()
+                ? u.message.trim()
+                : typeof u.summary === 'string' && u.summary.trim()
+                  ? u.summary.trim()
+                  : '';
+          return {
+            at: typeof u.at === 'string' ? u.at : '',
+            text,
+            ...(typeof u.summary === 'string' && u.summary.trim() ? { summary: u.summary.trim() } : {}),
+          };
+        })
         .filter((u) => !!u.text)
     : [];
   const artifacts: TaskArtifact[] = Array.isArray(inner.artifacts)
@@ -495,12 +511,17 @@ export function parseTaskEvent(raw: unknown): TaskEventPayload | null {
     kind: typeof inner.kind === 'string' ? inner.kind : undefined,
     title: title || 'Background task',
     status,
-    summary: typeof inner.summary === 'string' ? inner.summary : undefined,
+    summary,
+    note,
     stage: typeof inner.stage === 'string' ? inner.stage : undefined,
     etaText: typeof inner.etaText === 'string' ? inner.etaText : undefined,
     startedAt: typeof inner.startedAt === 'string' ? inner.startedAt : undefined,
     completedAt: typeof inner.completedAt === 'string' ? inner.completedAt : undefined,
     chatId: typeof inner.chatId === 'string' ? inner.chatId : undefined,
+    childChatId:
+      typeof inner.childChatId === 'string' && inner.childChatId.trim()
+        ? inner.childChatId.trim()
+        : undefined,
     sessionId: typeof inner.sessionId === 'string' ? inner.sessionId : undefined,
     resultMessageId: typeof inner.resultMessageId === 'string' ? inner.resultMessageId : undefined,
     updates: updates.length ? updates : undefined,

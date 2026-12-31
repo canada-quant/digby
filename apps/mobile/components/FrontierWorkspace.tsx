@@ -156,6 +156,8 @@ import {
   reconcileTranscriptRows,
   shouldEnableMaintainVisibleContentPosition,
   shouldFollowContentGrowth,
+  upsertTaskInRows,
+  withoutInFlightAssistantRow,
 } from '../lib/transcript-stability';
 import {
   acquireOutboxWorkerToken,
@@ -786,6 +788,8 @@ export function FrontierWorkspace({
   const [liveProgress, setLiveProgress] = useState<string | undefined>();
   const [liveSteps, setLiveSteps] = useState<string[]>([]);
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+  const runStartedAtRef = useRef<number | null>(null);
+  runStartedAtRef.current = runStartedAt;
   const [backgroundTask, setBackgroundTask] = useState<ActiveBackgroundTask | null>(null);
   const [awaitingAnswer, setAwaitingAnswer] = useState(false);
 
@@ -1520,7 +1524,18 @@ export function FrontierWorkspace({
       const reqSeq = opts?.reqSeq ?? ++chatState.syncSeq;
       const { authoritative: pendingAuthoritative, items: chatPending } =
         extractServerPendingMessages(chat);
-      const nextRows = rowsFromChat(chat);
+      const rawNextRows = rowsFromChat(chat);
+      const nextRows =
+        chat.mode === 'code' &&
+        chat.running === true &&
+        !opts?.initialOpen &&
+        liveKeyRef.current &&
+        runStartedAtRef.current !== null
+          ? withoutInFlightAssistantRow(rawNextRows, {
+              liveRunning: true,
+              runStartedAt: runStartedAtRef.current,
+            })
+          : rawNextRows;
       const prevPersisted = opts?.initialOpen ? [] : persistedRowsRef.current;
       const preserveEmpty =
         !opts?.initialOpen &&
@@ -1571,6 +1586,12 @@ export function FrontierWorkspace({
       setBackgroundTask((prev) => (sameBackgroundTask(prev, nextTask) ? prev : nextTask));
 
       persistedRowsRef.current = reconciled.rows;
+      if (cellLayoutsRef.current.size > 0) {
+        const activeKeys = new Set(reconciled.rows.map((r) => r.key));
+        for (const k of cellLayoutsRef.current.keys()) {
+          if (!activeKeys.has(k)) cellLayoutsRef.current.delete(k);
+        }
+      }
       setRows(reconciled.rows);
       updateChatOutbox(chatKey, reconciled.nextOutbox);
       updateChatUnmatchedPending(chatKey, reconciled.unmatchedServerPending);
@@ -1694,19 +1715,51 @@ export function FrontierWorkspace({
 
   // ── Live turn helpers (batched delta commits + generation-guarded attach) ──
   const appendLivePart = useCallback((part: Record<string, unknown>) => {
-    const nextParts = [...livePartsRef.current, part];
-    livePartsRef.current = nextParts;
+    // Synchronously flush any buffered text deltas before inserting a non-text
+    // part so livePartsRef captures earlier streamed prose in chronological
+    // order (never erasing pre-tool/pre-task prose mid-stream).
+    if (deltaFlushTimerRef.current) {
+      clearTimeout(deltaFlushTimerRef.current);
+      deltaFlushTimerRef.current = null;
+    }
+    const buffered = pendingDeltaRef.current;
+    pendingDeltaRef.current = '';
+
     const liveKey = liveKeyRef.current;
-    if (!liveKey) return;
+    if (!liveKey) {
+      livePartsRef.current = [...livePartsRef.current, part];
+      return;
+    }
     setRows((prev) => {
       const idx = prev.findIndex((r) => r.key === liveKey);
       if (idx !== -1) {
-        return [...prev.slice(0, idx), { ...prev[idx], parts: nextParts, streaming: true }, ...prev.slice(idx + 1)];
+        const row = prev[idx];
+        const nextText = buffered ? row.text + buffered : row.text;
+        let baseParts = livePartsRef.current.slice();
+        if (baseParts.length === 0 && nextText.trim()) {
+          baseParts = [{ type: 'text', text: nextText }];
+        } else if (buffered) {
+          const last = baseParts[baseParts.length - 1];
+          if (last && last.type === 'text') {
+            baseParts[baseParts.length - 1] = { ...last, text: `${String(last.text ?? '')}${buffered}` };
+          } else {
+            baseParts.push({ type: 'text', text: buffered });
+          }
+        }
+        const nextParts = [...baseParts, part];
+        livePartsRef.current = nextParts;
+        return [
+          ...prev.slice(0, idx),
+          { ...row, text: nextText, parts: nextParts, provisionalInterim: undefined, streaming: true },
+          ...prev.slice(idx + 1),
+        ];
       }
+      const initialParts = buffered ? [{ type: 'text', text: buffered }, part] : [...livePartsRef.current, part];
+      livePartsRef.current = initialParts;
       const stepsSnapshot = liveStepsRef.current.length ? [...liveStepsRef.current] : undefined;
       return [
         ...prev,
-        { key: liveKey, role: 'assistant', text: '', parts: nextParts, activitySteps: stepsSnapshot, streaming: true },
+        { key: liveKey, role: 'assistant', text: buffered, parts: initialParts, activitySteps: stepsSnapshot, streaming: true },
       ];
     });
   }, []);
@@ -1839,17 +1892,22 @@ export function FrontierWorkspace({
         }
         const row = prev[idx];
         const combined = row.text + buffered;
-        const nextText = combined.trim()
-          ? combined
-          : typeof opts?.finalText === 'string' && opts.finalText.trim()
-            ? opts.finalText
-            : combined;
+        const authoritativeFinal =
+          typeof opts?.finalText === 'string' && opts.finalText.trim() ? opts.finalText : undefined;
+        const nextText = authoritativeFinal ?? combined;
+        let nextParts = partsSnapshot ?? row.parts;
+        if (authoritativeFinal && nextParts?.length && authoritativeFinal !== combined) {
+          // Keep structured parts consistent when `complete.finalText` supersedes
+          // streamed prose (e.g. restatement/scaffolding cleanup or continuation swap).
+          const nonText = nextParts.filter((p) => p.type !== 'text' || p.marker === 'guard' || p.struck === true);
+          nextParts = [{ type: 'text', text: authoritativeFinal }, ...nonText];
+        }
         return [
           ...prev.slice(0, idx),
           {
             ...row,
             text: nextText,
-            parts: partsSnapshot ?? row.parts,
+            parts: nextParts,
             metadata: opts?.metadata ? { ...(row.metadata ?? {}), ...opts.metadata } : row.metadata,
             provisionalInterim: undefined,
             // Preserve the live row's React key across streaming -> settled so
@@ -2447,7 +2505,25 @@ export function FrontierWorkspace({
     (ev: SseEvent, gen?: number) => {
       if (gen !== undefined && gen !== runGenRef.current) return;
 
-      if (ev.type === 'chunk') {
+      if (ev.type === 'started') {
+        const startedAt = (ev as { data?: { startedAt?: unknown } }).data?.startedAt;
+        if (typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0) {
+          runStartedAtRef.current = startedAt;
+          setRunStartedAt(startedAt);
+          // Prune any persisted partial assistant row already hydrated from GET
+          // before the attached stream's `started` frame delivered `startedAt`.
+          const pruned = withoutInFlightAssistantRow(persistedRowsRef.current, {
+            liveRunning: true,
+            runStartedAt: startedAt,
+          });
+          if (pruned !== persistedRowsRef.current) {
+            persistedRowsRef.current = pruned;
+            setRows((prev) =>
+              withoutInFlightAssistantRow(prev, { liveRunning: true, runStartedAt: startedAt })
+            );
+          }
+        }
+      } else if (ev.type === 'chunk') {
         const delta = (ev as { type: 'chunk'; data?: { content?: string } }).data?.content ?? '';
         appendLiveDelta(delta);
       } else if (ev.type === 'text') {
@@ -2660,27 +2736,42 @@ export function FrontierWorkspace({
           (typeof data?.summary === 'string' && data.summary.trim()) ||
           t('workingInBackground');
         if (data) {
-          // Upsert or append live task part so NativeTaskCard displays cleanly in-transcript
-          const taskId = typeof data.taskId === 'string' ? data.taskId : undefined;
-          const existingIdx = taskId
-            ? livePartsRef.current.findIndex(
-                (p) => p.type === 'task' && (p.taskId === taskId || (p.task as { taskId?: string } | undefined)?.taskId === taskId)
-              )
-            : -1;
-          if (existingIdx !== -1) {
-            const nextParts = livePartsRef.current.slice();
-            nextParts[existingIdx] = { type: 'task', task: { ...(nextParts[existingIdx].task as Record<string, unknown> | undefined), ...data } };
-            livePartsRef.current = nextParts;
-            const liveKey = liveKeyRef.current;
-            if (liveKey) {
-              setRows((prev) => {
-                const idx = prev.findIndex((r) => r.key === liveKey);
-                if (idx === -1) return prev;
-                return [...prev.slice(0, idx), { ...prev[idx], parts: nextParts }, ...prev.slice(idx + 1)];
-              });
-            }
+          // Web parity (CodeSessionView messagesHaveTask): if an earlier
+          // persisted row already owns this taskId (e.g. 15 s background digest
+          // ticks for a prior turn's continuation), update THAT row in place
+          // instead of appending duplicate task cards onto the current live turn.
+          const existingOwned = upsertTaskInRows(persistedRowsRef.current, data, {
+            skipKey: liveKeyRef.current,
+          });
+          if (existingOwned.updated) {
+            persistedRowsRef.current = existingOwned.rows;
+            setRows((prev) => {
+              const res = upsertTaskInRows(prev, data, { skipKey: liveKeyRef.current });
+              return res.updated ? res.rows : prev;
+            });
           } else {
-            appendLivePart({ type: 'task', task: data });
+            // Upsert or append live task part on the active live turn
+            const taskId = typeof data.taskId === 'string' ? data.taskId : undefined;
+            const existingIdx = taskId
+              ? livePartsRef.current.findIndex(
+                  (p) => p.type === 'task' && (p.taskId === taskId || (p.task as { taskId?: string } | undefined)?.taskId === taskId)
+                )
+              : -1;
+            if (existingIdx !== -1) {
+              const nextParts = livePartsRef.current.slice();
+              nextParts[existingIdx] = { type: 'task', task: { ...(nextParts[existingIdx].task as Record<string, unknown> | undefined), ...data } };
+              livePartsRef.current = nextParts;
+              const liveKey = liveKeyRef.current;
+              if (liveKey) {
+                setRows((prev) => {
+                  const idx = prev.findIndex((r) => r.key === liveKey);
+                  if (idx === -1) return prev;
+                  return [...prev.slice(0, idx), { ...prev[idx], parts: nextParts }, ...prev.slice(idx + 1)];
+                });
+              }
+            } else {
+              appendLivePart({ type: 'task', task: data });
+            }
           }
         }
         if (status === 'running' || status === 'pending' || status === 'queued' || status === 'in_progress' || status === 'working') {

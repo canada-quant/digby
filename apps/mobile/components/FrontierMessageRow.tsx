@@ -53,7 +53,7 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react-native';
-import { parseSelfImprovementReviews, type CanvasDocumentSummary, type DepthChip, type FeedbackReason } from '@digby/api';
+import { parseSelfImprovementReviews, type CanvasDocumentSummary, type DepthChip, type FeedbackReason, type TaskEventPayload } from '@digby/api';
 import { useAuth } from '../lib/auth-context';
 import { openExternalLink } from '../lib/external-links';
 import { downloadAndPreviewFile } from '../lib/file-download';
@@ -78,6 +78,7 @@ import {
 import {
   parseOwnerInboxNote,
   parseProjectStatus,
+  parseTaskEvent,
   sanitizeFollowUps,
   splitHarnessChrome,
 } from '../lib/rich-message';
@@ -95,6 +96,7 @@ import { GmailDraftCard, InlineEmailDraftCard } from './chat/EmailDraftCards';
 import { CanvasInlineCard } from './chat/CanvasCards';
 import {
   NativeAssistantParts,
+  NativeTaskCard,
   OwnerInboxNoteCard,
   ProjectStatusCardView,
   RichMarkdownView,
@@ -159,17 +161,47 @@ export interface FrontierMessageRowProps {
   isAdmin?: boolean;
 }
 
-function hasRichNonTextParts(parts: ReadonlyArray<Record<string, unknown>> | undefined): boolean {
+function hasInterleavedRichParts(parts: ReadonlyArray<Record<string, unknown>> | undefined): boolean {
   if (!Array.isArray(parts) || parts.length === 0) return false;
   return parts.some((p) => {
     if (!p || typeof p !== 'object') return false;
     const t = typeof p.type === 'string' ? p.type : '';
-    if (t === 'image' || t === 'video' || t === 'audio' || t === 'task' || t === 'subagent') return true;
+    if (t === 'image' || t === 'video' || t === 'audio' || t === 'subagent') return true;
     if (t === 'text' && (p.marker === 'guard' || p.struck === true)) return true;
     if (t === 'tool_call' && (p.name === 'run_python' || p.name === 'update_plan')) return true;
     if (t === 'tool_result' && p.name === 'edit_note') return true;
     return false;
   });
+}
+
+function extractTaskPayloads(
+  parts: ReadonlyArray<Record<string, unknown>> | undefined,
+  metadata: Record<string, unknown> | undefined
+): TaskEventPayload[] {
+  const tasks: TaskEventPayload[] = [];
+  const seenIds = new Set<string>();
+  if (Array.isArray(parts)) {
+    for (const p of parts) {
+      if (p && typeof p === 'object' && p.type === 'task') {
+        const parsed = parseTaskEvent(p);
+        if (parsed && !seenIds.has(parsed.taskId)) {
+          seenIds.add(parsed.taskId);
+          tasks.push(parsed);
+        }
+      }
+    }
+  }
+  if (tasks.length === 0 && metadata && typeof metadata === 'object') {
+    const metaTask = metadata.task;
+    if (metaTask && typeof metaTask === 'object') {
+      const parsed = parseTaskEvent(metaTask);
+      if (parsed && !seenIds.has(parsed.taskId)) {
+        seenIds.add(parsed.taskId);
+        tasks.push(parsed);
+      }
+    }
+  }
+  return tasks;
 }
 
 function FrontierMessageRowInner({
@@ -233,17 +265,19 @@ function FrontierMessageRowInner({
     const ownerInbox = parseOwnerInboxNote(safeText, item.metadata);
     const projectStatus = parseProjectStatus(item.metadata);
     const gmailDraft = extractGmailDraftFromParts(item.parts);
-    const useParts = hasRichNonTextParts(item.parts);
+    const useParts = hasInterleavedRichParts(item.parts);
 
     if (useParts && item.parts) {
       const { parts: emailCleanParts, emailDraft } = extractEmailFromParts(item.parts, safeText);
-      const cleanedParts = emailCleanParts.map((p) => {
-        if (p && p.type === 'text' && typeof p.text === 'string') {
-          const stripped = stripProtocolTags(p.text, { streaming: !!item.streaming });
-          return stripped === p.text ? p : { ...p, text: stripped };
-        }
-        return p;
-      });
+      const cleanedParts = emailCleanParts
+        .filter((p) => !(p && p.type === 'text' && p.superseded === true))
+        .map((p) => {
+          if (p && p.type === 'text' && typeof p.text === 'string') {
+            const stripped = stripProtocolTags(p.text, { streaming: !!item.streaming });
+            return stripped === p.text ? p : { ...p, text: stripped };
+          }
+          return p;
+        });
       let verification: string | null = null;
       if (!item.streaming) {
         for (let i = cleanedParts.length - 1; i >= 0; i--) {
@@ -281,11 +315,13 @@ function FrontierMessageRowInner({
         emailDraft,
         useParts: true,
         parts: cleanedParts,
+        trailingTasks: [] as TaskEventPayload[],
         bodyMarkdown: fallbackBody,
         verification,
       };
     }
 
+    const trailingTasks = extractTaskPayloads(item.parts, item.metadata);
     const strippedProto = stripProtocolTags(safeText, { streaming: !!item.streaming });
     const { cleanText, emailDraft } = item.streaming
       ? { cleanText: strippedProto, emailDraft: null }
@@ -301,6 +337,7 @@ function FrontierMessageRowInner({
       emailDraft,
       useParts: false,
       parts: undefined,
+      trailingTasks,
       bodyMarkdown: body,
       verification,
     };
@@ -754,6 +791,7 @@ function FrontierMessageRowInner({
           <NativeAssistantParts
             parts={assistantDerived.parts}
             rowKey={item.key}
+            currentChatId={chatId}
             streaming={!!item.streaming}
             disabledActions={disabledActions}
             onOpenLightbox={onOpenLightbox}
@@ -775,18 +813,33 @@ function FrontierMessageRowInner({
             />
           ) : null}
         </>
-      ) : assistantDerived?.bodyMarkdown ? (
-        <RichMarkdownView
-          markdown={assistantDerived.bodyMarkdown}
-          resetKey={item.key}
-          streaming={!!item.streaming}
-          disabledActions={disabledActions}
-          onOpenLightbox={onOpenLightbox}
-          onOpenChat={onOpenChat}
-          onOpenNote={onOpenNote}
-          onStatCardAction={onStatCardAction}
-        />
-      ) : null}
+      ) : (
+        <>
+          {assistantDerived?.bodyMarkdown ? (
+            <RichMarkdownView
+              markdown={assistantDerived.bodyMarkdown}
+              resetKey={item.key}
+              streaming={!!item.streaming}
+              disabledActions={disabledActions}
+              onOpenLightbox={onOpenLightbox}
+              onOpenChat={onOpenChat}
+              onOpenNote={onOpenNote}
+              onStatCardAction={onStatCardAction}
+            />
+          ) : null}
+          {assistantDerived?.trailingTasks?.length ? (
+            assistantDerived.trailingTasks.map((task) => (
+              <NativeTaskCard
+                key={`task-${task.taskId}`}
+                task={task}
+                currentChatId={chatId}
+                onOpenChat={onOpenChat}
+                onOpenCanvasById={onOpenCanvasById}
+              />
+            ))
+          ) : null}
+        </>
+      )}
 
       {/* Real Gmail Draft Card (ticket b6952bd4) */}
       {showGmailDraftCard && assistantDerived?.gmailDraft ? (

@@ -246,4 +246,25 @@ describe('transcript-helpers', () => {
     assert.equal(stripped.isMachine, true);
     assert.equal(stripped.summary, 'Infrastructure notice');
   });
+
+  it('skips superseded text parts and reads singular metadata.task in findActiveBackgroundTask', () => {
+    const extracted = extractTextAndStepsFromParts([
+      { type: 'text', text: 'Cut partial draft', superseded: true },
+      { type: 'text', text: 'Clean final answer.' },
+    ]);
+    assert.equal(extracted.text, 'Clean final answer.');
+
+    assert.deepEqual(
+      findActiveBackgroundTask([
+        { role: 'assistant', content: 'Working on it.', metadata: { task: { taskId: 't-single', title: 'Finishing your task', status: 'running' } } },
+      ]),
+      { taskId: 't-single', title: 'Finishing your task', status: 'running' }
+    );
+    assert.equal(
+      findActiveBackgroundTask([
+        { role: 'assistant', content: 'Working on it.', metadata: { task: { taskId: 't-single', title: 'Finishing your task', status: 'done' } } },
+      ]),
+      null
+    );
+  });
 });

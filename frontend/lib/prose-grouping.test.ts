@@ -162,4 +162,14 @@ describe('groupProseParts', () => {
     expect(items).toHaveLength(1);
     if (items[0].kind === 'thoughts') expect(items[0].thoughts.map(x => x.text)).toEqual(['real', 'also real']);
   });
+
+  it('skips superseded cut-turn partial text parts cleanly', () => {
+    const items = groupProseParts([
+      { type: 'text', text: 'Cut partial draft', superseded: true } as MessagePart,
+      t('Clean final answer.'),
+    ]);
+    expect(items).toHaveLength(1);
+    expect(items[0].kind).toBe('part');
+    if (items[0].kind === 'part') expect(items[0].part.text).toBe('Clean final answer.');
+  });
 });

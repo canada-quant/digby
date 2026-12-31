@@ -288,6 +288,17 @@ test('REGRESSION (1.0.4 scroll-to-sent): rejects pre-layout y=0 on index>0 and r
     }),
     false
   );
+  // Regression: when a stale trackedLastTop < targetTop < actualScrollTop (e.g. capped
+  // turn anchor above current viewport), shouldScrollToTarget must NEVER yank backwards.
+  assert.equal(
+    shouldScrollToTarget({
+      targetTop: 1500,
+      actualScrollTop: 1920,
+      trackedLastTop: 1200,
+      pendingSend: false,
+    }),
+    false
+  );
 });
 
 test('REGRESSION (1.0.4 iOS typography): Georgia serif wordmarks use fontWeight 400 (never 500/700 which snaps to Georgia-Bold on iOS CoreText)', () => {

@@ -287,9 +287,10 @@ export function reconcileTranscriptRows<T extends ReconcilableTranscriptRow>(
           n.role === 'assistant' &&
           !isActiveLiveWhileRunning &&
           (candTrimmed.length === 0 ||
-            nextTrimmed.startsWith(candTrimmed.slice(0, Math.min(32, candTrimmed.length))) ||
-            candTrimmed.startsWith(nextTrimmed.slice(0, Math.min(32, nextTrimmed.length))) ||
-            i === next.length - 1);
+            (nextTrimmed.length > 0 &&
+              (nextTrimmed.startsWith(candTrimmed.slice(0, Math.min(32, candTrimmed.length))) ||
+                candTrimmed.startsWith(nextTrimmed.slice(0, Math.min(32, nextTrimmed.length))))) ||
+            (i === next.length - 1 && cand.streaming === true));
         if (exactText || assistantPrefixMatch) {
           localMatch = cand;
           break;
@@ -349,6 +350,105 @@ export function reconcileTranscriptRows<T extends ReconcilableTranscriptRow>(
   }
 
   return allSameRef && result.length === prev.length ? (prev as T[]) : result;
+}
+
+const IN_FLIGHT_RUN_START_SKEW_MS = 5_000;
+
+/**
+ * Mobile twin of web's `withoutInFlightAssistantRow` (ticket 85be8ea3):
+ * while attached to a live streaming coding run, drop any persisted partial
+ * assistant row whose `timestamp` is at or after the active run's start so the
+ * live replay bubble does not paint the same in-flight turn twice back-to-back.
+ * Pure; identity-preserving when nothing is dropped.
+ */
+export function withoutInFlightAssistantRow<T extends ReconcilableTranscriptRow>(
+  rows: readonly T[],
+  opts: { liveRunning: boolean; runStartedAt: number | null }
+): T[] {
+  if (!opts.liveRunning || opts.runStartedAt == null) return rows as T[];
+  const cutoff = opts.runStartedAt - IN_FLIGHT_RUN_START_SKEW_MS;
+  let changed = false;
+  const out: T[] = [];
+  for (const r of rows) {
+    if (r.role === 'assistant' && !r.streaming && typeof r.timestamp === 'string') {
+      const created = Date.parse(r.timestamp);
+      if (Number.isFinite(created) && created >= cutoff) {
+        changed = true;
+        continue;
+      }
+    }
+    out.push(r);
+  }
+  return changed ? out : (rows as T[]);
+}
+
+function taskIdOfPart(p: Record<string, unknown> | undefined): string | undefined {
+  if (!p || typeof p !== 'object' || p.type !== 'task') return undefined;
+  if (typeof p.taskId === 'string' && p.taskId) return p.taskId;
+  const inner = p.task;
+  if (inner && typeof inner === 'object' && typeof (inner as { taskId?: unknown }).taskId === 'string') {
+    return (inner as { taskId: string }).taskId;
+  }
+  return undefined;
+}
+
+/**
+ * Mobile twin of web's `messagesHaveTask` (CodeSessionView.tsx): when an SSE
+ * `task` / `task_card` update arrives for a `taskId` that already lives on an
+ * earlier persisted row (e.g. a 15 s background continuation digest while the
+ * user has moved on to a later turn), update that owning row in place instead
+ * of appending a duplicate task trace onto the current live turn.
+ */
+export function upsertTaskInRows<T extends ReconcilableTranscriptRow>(
+  rows: readonly T[],
+  taskData: Record<string, unknown>,
+  opts?: { skipKey?: string | null }
+): { rows: T[]; updated: boolean } {
+  const taskId =
+    typeof taskData.taskId === 'string' && taskData.taskId
+      ? taskData.taskId
+      : typeof taskData.id === 'string' && taskData.id
+        ? taskData.id
+        : '';
+  if (!taskId) return { rows: rows as T[], updated: false };
+
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (!row || (opts?.skipKey && row.key === opts.skipKey)) continue;
+    const parts = Array.isArray(row.parts) ? row.parts : null;
+    if (parts) {
+      const partIdx = parts.findIndex((p) => taskIdOfPart(p) === taskId);
+      if (partIdx !== -1) {
+        const existingPart = parts[partIdx];
+        const prevTask =
+          existingPart.task && typeof existingPart.task === 'object'
+            ? (existingPart.task as Record<string, unknown>)
+            : existingPart;
+        const mergedTask = { ...prevTask, ...taskData };
+        const nextParts = parts.slice();
+        nextParts[partIdx] = { ...existingPart, type: 'task', taskId, task: mergedTask };
+        const nextRows = rows.slice();
+        nextRows[i] = { ...row, parts: nextParts } as T;
+        return { rows: nextRows, updated: true };
+      }
+    }
+    const meta = row.metadata;
+    if (meta && typeof meta === 'object') {
+      const metaTask = meta.task;
+      if (
+        metaTask &&
+        typeof metaTask === 'object' &&
+        ((metaTask as { taskId?: unknown }).taskId === taskId ||
+          (metaTask as { id?: unknown }).id === taskId)
+      ) {
+        const mergedTask = { ...(metaTask as Record<string, unknown>), ...taskData };
+        const nextRows = rows.slice();
+        nextRows[i] = { ...row, metadata: { ...meta, task: mergedTask } } as T;
+        return { rows: nextRows, updated: true };
+      }
+    }
+  }
+  return { rows: rows as T[], updated: false };
 }
 
 /**

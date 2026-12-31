@@ -166,4 +166,22 @@ describe('iOS TestFlight polish & regression pins', () => {
     assert.ok(tasks.includes('confirmWithDevice('), 'Native Task board gates 1-tap confirmations with biometric/passcode auth');
     assert.ok(tasks.includes('homeTaskBoardVisible'), 'Native Task board exposes Show on Home toggle matching web');
   });
+
+  it('keeps task/python/plan/subagent traces borderless, avoids self-loop Open session links, and prevents markdown unmount jumps', () => {
+    const parts = readMobile('components/chat/StructuredPartsView.tsx');
+    assert.ok(parts.includes('styles.inlineTrace'), 'StructuredPartsView must render quiet borderless inlineTrace');
+    assert.ok(!parts.includes('resetKey={`${dark ? \'d\' : \'l\'}:${resetKey}:${prepared.length}`}'), 'RichMarkdownBoundary resetKey must stay stable across streaming deltas');
+    assert.ok(!parts.includes('const targetChatId = task.chatId || task.sessionId'), 'NativeTaskCard must never self-link Open session to task.chatId');
+    assert.ok(parts.includes('task.childChatId !== currentChatId'), 'NativeTaskCard must gate Open session on distinct childChatId');
+    assert.ok(parts.includes('if (p.superseded === true) continue;'), 'NativeAssistantParts must hide superseded cut partials');
+
+    const row = readMobile('components/FrontierMessageRow.tsx');
+    assert.ok(row.includes('hasInterleavedRichParts'), 'FrontierMessageRow must not unmount RichMarkdownView when trailing task parts arrive');
+    assert.ok(row.includes('trailingTasks'), 'FrontierMessageRow renders trailing tasks below stable RichMarkdownView');
+
+    const ws = readMobile('components/FrontierWorkspace.tsx');
+    assert.ok(ws.includes('upsertTaskInRows'), 'FrontierWorkspace deduplicates background task updates against owning persisted rows');
+    assert.ok(ws.includes('withoutInFlightAssistantRow'), 'FrontierWorkspace drops duplicate persisted partial rows during live coding attach');
+    assert.ok(ws.includes('const authoritativeFinal ='), 'freezeLiveRow must prefer authoritative complete.finalText over stale streamed buffer');
+  });
 });
