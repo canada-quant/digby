@@ -7579,6 +7579,8 @@ async function agentLoopBody(
           ? '[HARNESS NOTICE] The following text described tool calls that were emitted as plain text and NEVER executed — treat any completion claims in it as UNVERIFIED.\n\n'
           : '') + (stitchedText || finalText);
         if (stitchedText.trim()) finalTextReceiptMark = receiptCollector.length;
+        // Record the assistant's answer so auto-verify feedback continues coherently.
+        if (assistantStore) messages.push({ role: 'assistant', content: assistantStore, ...(reasoningStore ? { reasoning_content: reasoningStore } : {}) });
         // ── ZERO-TOOL SCHEDULE-FIRING GUARD (2027-01-01) ─────────────────────────
         // A schedule-triggered run whose answer makes probe/state/completion
         // claims while it has executed ZERO evidence-bearing tool calls is the
@@ -7643,8 +7645,6 @@ async function agentLoopBody(
             }
           } catch { /* the guard must never break the finish path */ }
         }
-        // Record the assistant's answer so auto-verify feedback continues coherently.
-        if (assistantStore) messages.push({ role: 'assistant', content: assistantStore, ...(reasoningStore ? { reasoning_content: reasoningStore } : {}) });
         // ── EVIDENCE-GUARD REJECT-BACK (ticket dc04deea — f8d68167 option (b)) ──
         // A top-level MACHINE run's clean-finish candidate is guarded BEFORE the
         // loop accepts it: a convicted answer (zero-evidence completion claims,
