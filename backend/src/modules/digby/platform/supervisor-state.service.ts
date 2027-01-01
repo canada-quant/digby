@@ -2397,7 +2397,7 @@ export async function buildFleetLivenessBlock(userId: string, now: Date = new Da
       if (!cause) continue;
       const pid = projectOfChat.get((r as any).sessionId) ?? null;
       const frag = cause === 'run_cap'
-        ? `${(r as any).id.slice(0, 8)} ${(r as any).runsCount}/${(r as any).maxRuns}`
+        ? `${(r as any).id.slice(0, 8)} ${(r as any).runsCount}/${(r as any).maxRuns ?? '∞'}`
         : `${(r as any).id.slice(0, 8)} expiry ${(r as any).expiresAt ? new Date((r as any).expiresAt).toISOString().slice(0, 10) : 'soon'}`;
       const list = nearCapByProject.get(pid) ?? [];
       list.push(frag);

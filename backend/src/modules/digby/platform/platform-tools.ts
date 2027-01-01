@@ -73,6 +73,7 @@ import os from 'os';
 import { createHash } from 'crypto';
 import type { ToolContext } from '../coding/tools';
 import { scheduleArmOwnerAuthored } from '../coding/schedule-provenance';
+import { scheduleRunCountText } from '../coding/schedule-perpetual';
 import { ledgerToolMachineTriggered } from './goal-outcome';
 import * as platform from './platform.service';
 import { clipAtBoundary, reportClipV2Disabled } from '../coding/report-clip';
@@ -934,7 +935,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
     function: {
       name: 'schedule_message',
       // build 2026-10-08 A2-3: trimmed — the guards' history lives in the provenance tickets on this line.
-      description: "Schedule a prompt to run later on ANY of the user's chats (coding chat → a full coding run; plain chat → a chat-agent turn whose answer appears there). OMIT chatId for THIS chat (\"remind me in an hour\"); pass it only for a DIFFERENT chat. kind 'once' = one run after intervalMinutes; 'recurring' = every intervalMinutes. Min 15 min; expires after 30 days; chat owner only. A recurring prompt matching a digest preference the owner already stored arms with no card. On arm: a cadence over the chat's daily firing cap (default 48/day, shared with one-shots and hook wakes) is REFUSED; ≥75% of it warns ⚠️ CAP HEADROOM; a ≥12h cadence that is not whole days warns ⚠️ CLOCK DRIFT (use 1440m for a fixed time of day); a machine recurring arm supersedes other machine recurring rows on that chat at the SAME interval (named in the response, already cancelled). Returns the schedule id.", // provenance: ticket eb4337fe, ticket 2694a581, ticket 903249e5, ticket ae20da66
+      description: "Schedule a prompt to run later on ANY of the user's chats (coding chat → a full coding run; plain chat → a chat-agent turn whose answer appears there). OMIT chatId for THIS chat; pass it only for a DIFFERENT chat. kind 'once' = one run after intervalMinutes; 'recurring' = every intervalMinutes (ongoing: omit maxRuns unless a deliberate finite cap is passed). Min 15 min; expires after 30 days; chat owner only. A recurring prompt matching a stored digest preference arms with no card. On arm: a cadence over the chat's daily firing cap (default 48/day, shared with one-shots and hook wakes) is REFUSED; ≥75% of it warns ⚠️ CAP HEADROOM; a ≥12h cadence not whole days warns ⚠️ CLOCK DRIFT (use 1440m for a fixed time of day); a machine recurring arm supersedes other machine recurring rows on that chat at the SAME interval (named in the response). Returns the schedule id.", // provenance: ticket eb4337fe, ticket 2694a581, ticket 903249e5, ticket ae20da66
       parameters: {
         type: 'object',
         properties: {
@@ -942,7 +943,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
           prompt: { type: 'string', description: 'The instruction each firing runs (write it standalone).' },
           kind: { type: 'string', enum: ['once', 'recurring'] },
           intervalMinutes: { type: 'number', description: 'Delay (once) or cadence (recurring), minimum 15. A machine recurring cadence shorter than the lane\'s median run length is auto-STRETCHED (the first firing keeps the delay; the response names the cadence).' },
-          maxRuns: { type: 'number', description: 'Optional cap on total firings (recurring only).' },
+          maxRuns: { type: 'number', description: 'Optional cap on total firings (recurring only). OMIT for an ongoing schedule: a recurring schedule with no maxRuns runs until it expires or is cancelled. Set maxRuns only for a deliberate finite number of runs (e.g. 50, 84, 180).' },
           ownerSubscribed: {
             type: 'boolean',
             description: "true renders each firing as a visible chat reply (the owner asked for this digest). Settable only from a real user turn; machine rewrites keep it.",
@@ -5543,7 +5544,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       // used in the live 24h window vs the chat's cap; absent when the counter
       // was unreadable (fail-open) — older rows/tests may lack the fields too.
       return rows.map((r) =>
-        `- ${r.id} [${r.enabled ? 'active' : 'stopped'}] ${r.kind}${r.intervalSec ? ` every ${Math.round(r.intervalSec / 60)}m` : ''} · chat ${r.sessionId} · next ${r.nextRunAt} · runs ${r.runsCount}${r.maxRuns ? '/' + r.maxRuns : ''}${r.lastStatus ? ` · last ${r.lastStatus}` : ''}${!r.enabled && r.cancelledBy ? ` · cancelled by ${r.cancelledBy}${r.disabledAt ? ` at ${r.disabledAt}` : ''}` : ''}${r.dailyFiresUsed != null ? ` · today ${r.dailyFiresUsed}/${r.dailyCapLimit}` : ''}${r.capWindowResetsAt ? ` · cap resets ${r.capWindowResetsAt}` : ''}${r.projectedDailyFirings != null ? ` · proj ${r.projectedDailyFirings}/day${r.projectedDailyFirings >= r.dailyCapLimit ? ' ⚠≥cap' : ''}` : ''}${r.clockDriftMinutes ? ` · ⚠ drift ${(r.clockDriftMinutes > 0 ? '+' : '') + r.clockDriftMinutes}m/firing${(r.projectedNextFirings?.length) ? ` (next: ${r.projectedNextFirings.slice(0, 2).join(', ')})` : ''}` : ''}${r.deltaGate ? ' · delta-gated' : ''}${r.prompt != null ? ` · prompt ${r.prompt.length}c sha256:${createHash('sha256').update(r.prompt, 'utf8').digest('hex').slice(0, 12)}` : ''}`,
+        `- ${r.id} [${r.enabled ? 'active' : 'stopped'}] ${r.kind}${r.intervalSec ? ` every ${Math.round(r.intervalSec / 60)}m` : ''} · chat ${r.sessionId} · next ${r.nextRunAt} · runs ${scheduleRunCountText(r as any)}${r.lastStatus ? ` · last ${r.lastStatus}` : ''}${!r.enabled && r.cancelledBy ? ` · cancelled by ${r.cancelledBy}${r.disabledAt ? ` at ${r.disabledAt}` : ''}` : ''}${r.dailyFiresUsed != null ? ` · today ${r.dailyFiresUsed}/${r.dailyCapLimit}` : ''}${r.capWindowResetsAt ? ` · cap resets ${r.capWindowResetsAt}` : ''}${r.projectedDailyFirings != null ? ` · proj ${r.projectedDailyFirings}/day${r.projectedDailyFirings >= r.dailyCapLimit ? ' ⚠≥cap' : ''}` : ''}${r.clockDriftMinutes ? ` · ⚠ drift ${(r.clockDriftMinutes > 0 ? '+' : '') + r.clockDriftMinutes}m/firing${(r.projectedNextFirings?.length) ? ` (next: ${r.projectedNextFirings.slice(0, 2).join(', ')})` : ''}` : ''}${r.deltaGate ? ' · delta-gated' : ''}${r.prompt != null ? ` · prompt ${r.prompt.length}c sha256:${createHash('sha256').update(r.prompt, 'utf8').digest('hex').slice(0, 12)}` : ''}`,
       ).join('\n');
     }
 
@@ -5609,7 +5610,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
           ]
         : [];
       return [
-        `Schedule ${r.id} [${r.enabled ? 'active' : 'stopped'}] ${r.kind}${r.intervalSec ? ` every ${Math.round(r.intervalSec / 60)}m` : ''} · chat ${r.sessionId} · next ${r.nextRunAt} · runs ${r.runsCount}${r.maxRuns ? '/' + r.maxRuns : ''}${r.lastStatus ? ` · last ${r.lastStatus}` : ''}${!r.enabled && r.cancelledBy ? ` · cancelled by ${r.cancelledBy}${r.disabledAt ? ` at ${r.disabledAt}` : ''}` : ''}`,
+        `Schedule ${r.id} [${r.enabled ? 'active' : 'stopped'}] ${r.kind}${r.intervalSec ? ` every ${Math.round(r.intervalSec / 60)}m` : ''} · chat ${r.sessionId} · next ${r.nextRunAt} · runs ${scheduleRunCountText(r as any)}${r.lastStatus ? ` · last ${r.lastStatus}` : ''}${!r.enabled && r.cancelledBy ? ` · cancelled by ${r.cancelledBy}${r.disabledAt ? ` at ${r.disabledAt}` : ''}` : ''}`,
         `promptLength: ${prompt.length} · promptSha256: ${sha}`,
         // Fixer 2026-09-27 (AUDIT CHURN finding 1): who armed the row — the
         // discriminator the supervisors' cadence clause reads (owner-armed =

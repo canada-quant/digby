@@ -301,6 +301,64 @@ test("a 'once' schedule is capped to a single run", async () => {
   expect(arg.kind).toBe('once');
 });
 
+// ── True perpetual schedules (owner directive 2026-12-31, P0) ─────────────────
+// A recurring schedule with NO deliberate finite run count stores maxRuns NULL;
+// explicit caps stay exact (50 / 84 / 90 / 180 / 500); one-shots stay 1.
+describe('true perpetual schedules — nullable recurring maxRuns default', () => {
+  test('recurring with maxRuns OMITTED stores NULL', async () => {
+    const r = await createSchedule({ ...base, kind: 'recurring', intervalSec: MIN_INTERVAL_SEC });
+    expect(r.ok).toBe(true);
+    expect(mockCreate.mock.calls[0][0].data.maxRuns).toBeNull();
+    expect(r.schedule?.maxRuns).toBeNull();
+  });
+
+  test('recurring with maxRuns explicitly null stores NULL', async () => {
+    const r = await createSchedule({ ...base, kind: 'recurring', intervalSec: MIN_INTERVAL_SEC, maxRuns: null });
+    expect(r.ok).toBe(true);
+    expect(mockCreate.mock.calls[0][0].data.maxRuns).toBeNull();
+  });
+
+  test.each([50, 84, 90, 180, 500])('recurring explicit maxRuns %i is stored EXACTLY', async (cap) => {
+    const r = await createSchedule({ ...base, kind: 'recurring', intervalSec: MIN_INTERVAL_SEC, maxRuns: cap });
+    expect(r.ok).toBe(true);
+    expect(mockCreate.mock.calls[0][0].data.maxRuns).toBe(cap);
+    expect(r.schedule?.maxRuns).toBe(cap);
+  });
+
+  test('explicit maxRuns above the runaway bound still clamps to 500', async () => {
+    const r = await createSchedule({ ...base, kind: 'recurring', intervalSec: MIN_INTERVAL_SEC, maxRuns: 999 });
+    expect(r.ok).toBe(true);
+    expect(mockCreate.mock.calls[0][0].data.maxRuns).toBe(500);
+  });
+
+  test('explicit maxRuns below 1 clamps to 1', async () => {
+    const r = await createSchedule({ ...base, kind: 'recurring', intervalSec: MIN_INTERVAL_SEC, maxRuns: 0 });
+    expect(r.ok).toBe(true);
+    expect(mockCreate.mock.calls[0][0].data.maxRuns).toBe(1);
+  });
+
+  test("a 'once' schedule ignores maxRuns and still stores 1", async () => {
+    const r = await createSchedule({ ...base, kind: 'once', intervalSec: MIN_INTERVAL_SEC, maxRuns: 50 });
+    expect(r.ok).toBe(true);
+    expect(mockCreate.mock.calls[0][0].data.maxRuns).toBe(1);
+  });
+
+  test('a stock project sweep view carries a one-line human title (no raw prompt rewrite)', async () => {
+    const prompt = 'Project Supervisor sweep for "CQL.ca" (projectId p1) — a GOAL LEDGER diff check ' + 'x'.repeat(200);
+    const r = await createSchedule({ ...base, kind: 'recurring', intervalSec: MIN_INTERVAL_SEC, prompt });
+    expect(r.ok).toBe(true);
+    expect(r.schedule?.sweepTitle).toBe('Project Supervisor sweep — CQL.ca');
+    expect(r.schedule?.maxRuns).toBeNull();
+    expect(r.schedule?.renewOnExhaustion ?? null).toBeNull();
+  });
+
+  test('a non-sweep prompt has sweepTitle null', async () => {
+    const r = await createSchedule({ ...base, kind: 'recurring', intervalSec: MIN_INTERVAL_SEC, prompt: 'check the fleet daily' });
+    expect(r.ok).toBe(true);
+    expect(r.schedule?.sweepTitle).toBeNull();
+  });
+});
+
 test('rejects an empty prompt', async () => {
   const r = await createSchedule({ ...base, prompt: '   ', kind: 'recurring', intervalSec: MIN_INTERVAL_SEC });
   expect(r.ok).toBe(false);

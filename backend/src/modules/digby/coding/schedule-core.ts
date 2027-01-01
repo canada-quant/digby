@@ -10,6 +10,7 @@ import logger from '../../../utils/logger';
 import { hookAlarmCauseAwareDisabled } from '../platform/alarm-cause';
 import { parseStoredDeltaGate } from './delta-gate.service';
 import { countCronFiringsIn24h, humanizeCron, projectCronOccurrences } from './cron-next';
+import { humanSweepTitle } from '../platform/sweep-doctrine-rebuild';
 
 export const MIN_INTERVAL_SEC = 15 * 60;         // 15 minutes
 export const MAX_PROMPT_CHARS = 8000;            // reject over-length prompts (documented in schedule_self tool)
@@ -185,6 +186,10 @@ export interface ScheduleView {
   enabled: boolean;
   runsCount: number;
   maxRuns: number | null;
+  /** Auto-renew at run-cap config: explicit true/false, or null = derived (TRUE for machine/system rows). */
+  renewOnExhaustion?: boolean | null;
+  /** One-line human title for STOCK supervisor sweeps (classifySweepPrompt); null for every other prompt. */
+  sweepTitle?: string | null;
   expiresAt: string | null;
   lastFiredAt: string | null;
   lastStatus: string | null;
@@ -279,6 +284,8 @@ export function toView(s: any): ScheduleView {
     id: s.id, kind: s.kind, prompt: s.prompt, intervalSec: s.intervalSec ?? null,
     nextRunAt: s.nextRunAt instanceof Date ? s.nextRunAt.toISOString() : s.nextRunAt,
     enabled: s.enabled, runsCount: s.runsCount, maxRuns: s.maxRuns ?? null,
+    renewOnExhaustion: s.renewOnExhaustion ?? null,
+    sweepTitle: humanSweepTitle(s.prompt),
     expiresAt: s.expiresAt ? (s.expiresAt instanceof Date ? s.expiresAt.toISOString() : s.expiresAt) : null,
     lastFiredAt: s.lastFiredAt ? (s.lastFiredAt instanceof Date ? s.lastFiredAt.toISOString() : s.lastFiredAt) : null,
     lastStatus: s.lastStatus ?? null,

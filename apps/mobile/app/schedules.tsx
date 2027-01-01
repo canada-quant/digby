@@ -29,6 +29,7 @@ import { useAuth } from '../lib/auth-context';
 import { useTheme } from '../lib/theme';
 import { useLocale, useT } from '../lib/i18n';
 import { relativeTime } from '../lib/format';
+import { scheduleRunCountLabel } from '../lib/schedule-run-count';
 import { computePageSheetKeyboardOffset } from '../lib/keyboard-avoidance';
 import { Button } from '../components/ui';
 import { DigbySpinner } from '../components/DigbySpinner';
@@ -237,7 +238,7 @@ export default function SchedulesScreen() {
                       item.nextRunAt
                         ? `${t('nextRun')} ${relativeTime(item.nextRunAt, new Date(), locale, tc('justNow'))}`
                         : null,
-                      item.runsCount > 0 ? `${item.runsCount}×` : null,
+                      item.runsCount > 0 || item.maxRuns != null ? scheduleRunCountLabel(item) : null,
                     ]
                       .filter(Boolean)
                       .join(' · ')}
@@ -251,8 +252,11 @@ export default function SchedulesScreen() {
                 />
               </View>
 
-              <Text style={[styles.promptText, { color: colors.textMuted }]} numberOfLines={3}>
-                {item.prompt}
+              <Text
+                style={[styles.promptText, { color: colors.textMuted }]}
+                numberOfLines={item.sweepTitle ? 1 : 3}
+              >
+                {item.sweepTitle ?? item.prompt}
               </Text>
 
               <View style={[styles.actionsRow, { borderTopColor: colors.border }]}>

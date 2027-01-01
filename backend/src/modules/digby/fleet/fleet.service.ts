@@ -38,6 +38,7 @@ import type { AgentAttachment } from '../chat-agent/chat-gate';
 import type { Attachment } from '../upload.controller';
 import { resolveStagedUploads, attachmentDropAnnotation } from '../attachment-resolution';
 import { projectedDailyFiringsFor, clockDriftMinutesFor, projectNextFirings } from '../coding/schedule.service';
+import { humanSweepTitle } from '../platform/sweep-doctrine-rebuild';
 // Owner briefings (owner 2026-09-04): the plain-English layer over machine
 // wake notes — the kind constant drives the noise-classifier exemption, and
 // the generator backs the dashboard bootstrap (module keeps utility-llm
@@ -619,6 +620,13 @@ export async function getFleetSchedules(userId: string) {
       lastStatus: s.lastStatus,
       runsCount: s.runsCount,
       maxRuns: s.maxRuns,
+      // Renewal + authorship provenance (owner directive 2026-12-31 P0): the
+      // Schedules tab renders no "/500" cap suffix on a legacy default-500 row
+      // that auto-renews — the same predicate the post-deploy backfill uses.
+      renewOnExhaustion: (s as any).renewOnExhaustion ?? null,
+      promptSetBy: s.promptSetBy ?? null,
+      // One-line human title for STOCK supervisor sweeps; null otherwise.
+      sweepTitle: humanSweepTitle(s.prompt),
       expiresAt: s.expiresAt,
       enabled: s.enabled,
       promptSnippet: s.prompt.slice(0, 140),

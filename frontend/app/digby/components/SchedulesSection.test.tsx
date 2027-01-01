@@ -362,3 +362,45 @@ describe('review D1: a fired once-row inside its Undo window never folds', () =>
     expect(live).not.toContain('Completed (1)');
   });
 });
+
+// ── Perpetual schedules + clean Schedules UI (owner directive 2026-12-31, P0) ──
+describe('clean run counts and compact sweep titles (P0)', () => {
+  it('hides the inherited "/500" on a legacy default-500 renewing row, shows X/Y only for deliberate caps', () => {
+    const legacy = render({ rows: [row({ id: 'legacy', runsCount: 12, maxRuns: 500, renewOnExhaustion: null, promptSetBy: 'machine' })] });
+    expect(legacy).toContain('12 runs');
+    expect(legacy).not.toContain('12/500');
+
+    const renewal = render({ rows: [row({ id: 'renew', runsCount: 12, maxRuns: 500, renewOnExhaustion: true, promptSetBy: 'user' })] });
+    expect(renewal).toContain('12 runs');
+    expect(renewal).not.toContain('12/500');
+
+    const perpetual = render({ rows: [row({ id: 'perp', runsCount: 12, maxRuns: null })] });
+    expect(perpetual).toContain('12 runs');
+    expect(perpetual).not.toContain('12/500');
+
+    const deliberate = render({ rows: [row({ id: 'cap', runsCount: 12, maxRuns: 500, renewOnExhaustion: false, promptSetBy: 'user' })] });
+    expect(deliberate).toContain('12/500 runs');
+
+    const finite = render({ rows: [row({ id: 'f84', runsCount: 12, maxRuns: 84, promptSetBy: 'machine' })] });
+    expect(finite).toContain('12/84 runs');
+  });
+
+  it('renders a stock project sweep as a one-line human title with the internal prompt behind the expander', () => {
+    const sweepPrompt = 'Project Supervisor sweep for "CQL.ca" (projectId p1) — INTERNAL GOAL LEDGER diff ' + 'x'.repeat(300);
+    const sweep = row({
+      id: 'sw',
+      prompt: sweepPrompt,
+      sweepTitle: 'Project Supervisor sweep — CQL.ca',
+      runsCount: 12,
+      maxRuns: null,
+    });
+    const collapsed = render({ rows: [sweep] });
+    expect(collapsed).toContain('Project Supervisor sweep — CQL.ca');
+    expect(collapsed).not.toContain('INTERNAL GOAL LEDGER diff');
+    expect(collapsed).toContain('Show internal sweep prompt');
+
+    const expanded = render({ rows: [sweep], expandedIds: new Set(['sw']) });
+    expect(expanded).toContain('INTERNAL GOAL LEDGER diff');
+    expect(expanded).toContain('Collapse prompt');
+  });
+});
