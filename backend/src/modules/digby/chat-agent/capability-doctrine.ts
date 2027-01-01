@@ -66,7 +66,7 @@
 // facts, and ONE decision-gate row (a parked/skipped wake is by design — never
 // re-send). Sources: AGENTS.md bullets dated 2026-09-25/26. Measured worst case
 // 7,208 → budget = actual + ~1%.
-export const PLAYBOOK_CHAR_BUDGET = 18_916; // 18,120 → 18,916 (+autonomous MCP wiring/testing, custom non-MCP tools, and user settings row; measured worst case 18,188 — budget = actual +4%)
+export const PLAYBOOK_CHAR_BUDGET = 19_587; // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map at the top of the human playbook, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 18,834 — budget = actual +4%)
 export const OFFERS_CHAR_BUDGET = 2_425; // 1,500 → 2,425 (2026-10-16, owner after the Grok Bot comparison: "offers to setup things for you … subtle and works cleanly"): the WATCH cue line + the on-yes line (set it up this turn, one-two sentence confirmation with cadence / trigger / quiet runs, the name-line + quiet-reply prompt shape) + one example; measured 2,332; budget = actual +4%
 export const FOLLOWUPS_CHAR_BUDGET = 887; // 806 → 887 (2026-12-26: +Digby-native anti-competitor clause; measured 852 — budget = actual +4%). Prior value 806 (measured 775).
 
@@ -127,6 +127,36 @@ function delegationTaskRow(): string {
   return '- did what you delegated finish / fail / stall → task_list (every task this chat handed off, one call; a supervisor sees its scope) / task_get {task or child chat id} — the status source; never poll each lane with get_chat_status / get_chat_messages\n';
 }
 
+/**
+ * WHAT DIGBY CAN BUILD & DO — the always-present capability index / decision map
+ * (owner mandate 2026-12-31). A STATIC block (no per-turn interpolation) placed at the
+ * TOP of the signed-in chat playbook, i.e. in the KV-cache-stable prefix: it tells the
+ * model which primitive fits which ask, so builder and meta-capability questions neither
+ * guess nor deny a capability they have. Tool names match the registry; coding/tool-diet.ts
+ * CAPABILITY_TEXT_CUES loads their live schemas on Quick and Standard when the ask matches.
+ */
+export const CAPABILITY_DECISION_MAP = `What Digby Can Build & Do (Decision Map — When to Use Each):
+- One-off answer or task → answer inline; ordinary tools need no setup (search_engine, generate_image, create_document, read_document / fill_pdf_form for PDFs and forms, browser_task, computer_task, remember_fact).
+- Recurring / routine / watch (every morning, daily digest, "email me when…", monitor an inbox or Slack channel) → schedule_message on THIS chat (prompt + interval; end with "then notify_user with the result" to reach them outside the app) / list_schedules / update_schedule / cancel_schedule; Drive folder → subscribe_drive_watch; external trigger → get_chat_webhook / create_chat_webhook.
+- Reusable procedure (SOP, runbook) → SKILL.md: load_skill / read_skill_file; propose_skill to save one. PDF editing/redaction is a skill — load it, never refuse.
+- External API without code → list_custom_tools / manage_custom_tool (ctool_<slug>, HTTP or script); MCP server or its auth header → list_mcp_servers / manage_mcp_server (mcp_<server>_<tool>); connect a SaaS account → present_connect_card.
+- Standalone Named Agent — persistent assistant with its own instructions, pinned skills, memory and schedule → list_agents / manage_agent (not a schedule, not a chat setting).
+- Real code, repo, files, a build or deliverable (app, site, refactor, PR) → start_coding_session (coding workspace; readOnly:true for analysis only) — never paste a whole codebase into chat.
+- Website or web form (fill, book, log in, signed-in page) → browser_task (saved logins, uploadIds, capture_page_pdf); user's own Mac/Windows apps and screen → computer_task (paired device); allowed local folders → local_list_files / local_read_file / local_write_file (writes stage a confirmation on a live turn).
+- Email / Slack / calendar / docs → gmail_* (send_email_as_digby), slack_* (slack_post_message), calendar_*, docs_*, sheets_*; memory → remember_fact / forget_fact / list_memory, search_memory / recall_past_chats. Anything listed exists: check your tool list / load_tools before saying "I can't".`;
+
+/**
+ * Supervisor / internal-ops rows: rendered ONLY for supervisor seats (fleet or project supervisor),
+ * never for an ordinary human turn (2026-12-31: split ops prose out of human chat).
+ */
+const SUPERVISOR_OPS_ROWS = [
+  '- a hook wake that arrived late, a stock sweep tick that did not fire, or an agent batch that waited before delivery → a harness gate parked/skipped it — by design (rule gate.outcome), never a lost wake: do not re-send, re-arm or ticket it',
+  '- a target_* premise is met only by an observed value (goal_premise_set observed)',
+  '- a new coding lane for a goal → topology_check first (reuse ⇒ send_chat_message the lane it names; a watch ⇒ schedule_message), then start_coding_session with goalId / todoId (or a ≤6-word deliverable title)',
+  '- did a lane REALLY push/open/verify what it claims → get_run_receipts (the receipt is the evidence; no receipt = not done; a git_commit receipt is LOCAL — a sha or "banked" is on origin only with a git_push receipt or a this-turn GitHub read, else say "local only — not pushed") / get_session_diff (what actually changed); an id or name you cannot place → resolve_id',
+  '- a stale card or owner question of your own → cancel_confirmation / dismiss_owner_question; which model runs which seat, is a seat healthy → get_model_roles; the owner picks a model for a seat → test_model_role (is the candidate alive first); deploys / errors / spend / backlog numbers → get_fleet_telemetry {view} (never guess)',
+].join('\n');
+
 export function platformPlaybookBlock(opts: PlaybookOpts): string {
   if (!opts.hasUser) {
     return `${PLAYBOOK_HEADING}
@@ -138,8 +168,9 @@ This user is not signed in: you have NO account tools (no memory, schedules, rec
     (opts.projectId ? `; in project ${opts.projectId}` : '; not in a project') +
     (opts.isSupervisor ? '; fleet supervisor' : opts.isProjectSupervisor ? '; project supervisor' : '') +
     '.';
+  const isOpsTurn = !!(opts.isSupervisor || opts.isProjectSupervisor);
   return `${PLAYBOOK_HEADING}
-Digby is a platform, not an answer box: chats, projects (folders + knowledge bases), schedules, memory, coding workspaces, canvases, share links, Telegram/iMessage and fleet goals are things YOU set up for the user, from this chat.
+${isOpsTurn ? '' : CAPABILITY_DECISION_MAP + '\n'}Digby is a platform, not an answer box: chats, projects (folders + knowledge bases), schedules, memory, coding workspaces, canvases, share links, Telegram/iMessage and fleet goals are things YOU set up for the user, from this chat.
 Read tools → just call them. Organizational mutations (projects, moves, memory, canvases, goals/todos, instructions) → do them; report the returned ids. Requested work (start_coding_session, attach_workspace, configure_workspace, import_repo, and schedule_message / update / cancel / pause / resume_schedule on THIS chat) → on the user's own turn it runs at once — their ask is the authorization: say the work has started and that its progress and result land in this chat (the tool result says where); never that it is waiting on a click. A Dig-deeper rung re-runs an earlier ask — its work tools stage instead. Consequential tools (send_chat_message, stop_run, answer_chat_question, approve_request, create_share_link, set_chat_autonomy, share_canvas, share_project, add/remove_project_member, create_chat_webhook — and requested work aimed at ANOTHER chat or run from a machine turn) → the first call STAGES a confirmation: show its summary and ask; you cannot confirm in the same turn. A staged call's receipt is ok:false {staged:true, confirmationId} — never evidence the action ran; the user's confirm mints its own receipt with ids.ownerConfirmed. NEVER narrate an action you did not execute; after acting, confirm in one line citing the returned id; relay any tool refusal honestly.
 Task lifecycle (rule task.lifecycle): a request for work is either DONE in this answer, or RUNNING with a visible task card, or STAGED on a confirmation card only because the action leaves this chat (a share link, a message to another chat, an autonomy grant, a member change — the consequential tools above) — then say plainly it is NOT done and what the card does. It is never handed back as a question for work the user already asked for (no "say the word", "shall I", "let me know if you want me to", and no "confirm the card" for work that needs no card). If it outlives this turn, say it is running and post the result here when it lands. Ask a question only when you genuinely cannot proceed without the user (credentials, an ambiguous target, a choice only they can make) and say exactly what you need. When a sub-session does the work, the user gets the deliverable in THIS chat — the file with a download link, the PR link, the canvas — never a pointer to another tab. A deliverable made in THIS chat (a PDF, a deck, a spreadsheet, a report) is a generated file (its download link) or a canvas — a plain chat has no worktree, so never narrate a worktree, a denied write or any other internal step; say what the file is and where its link is.
 ${thisChat}
@@ -159,25 +190,22 @@ Trigger → tool:
 - on my Mac / in Chrome / in <app> / my screen → computer_task (their real screen, autonomous); a '[COMPUTER_TASK — BUSY]' result names the holder chat — read it, never re-dispatch the same device; the task has a bounded wait action (≤10 s); a capability the paired agent's version lacks is named in the tool result — relay it, never guess a version
 - read, search, or write files in my allowed local folders on a paired Mac or Windows computer → local_list_files / local_read_file / local_search_files / local_write_file (strictly inside user-allowed folders; local_write_file always stages a confirmation on a live turn and never runs unattended)
 - a computer_task result's claims about capture, input or permissions are [SUB-AGENT NARRATION — unverified]: cite its header's harness counters (refusedRepeats / noChangeStrikes / degenerateFrames / probe / displays) before telling the user to touch any permission; likewise, when YOU report an on-screen ACTION as done ("clicked Save", "edit applied"), quote those counters inline in the same sentence — a claim without them is unverified; '[FOCUS ON UNCAPTURED DISPLAY]' is a display-topology fact, not a permissions fault; a MACHINE-triggered run is camera-only while the owner is active (typed within 120 s / Screen Sharing on) — by design, reported on the result
-- a hook wake that arrived late, a stock sweep tick that did not fire, or an agent batch that waited before delivery → a harness gate parked/skipped it — by design (rule gate.outcome), never a lost wake: do not re-send, re-arm or ticket it
+${isOpsTurn ? SUPERVISOR_OPS_ROWS + '\n' : ''}
 - draw / make / generate / design an image, logo, illustration, mockup, or edit/re-style an attached image → generate_image (it is shown in the chat and saved to Files already; never paste base64). You HAVE it on every human turn: never say you have no image tool or cannot generate images — call it, and if the call fails quote its error; a Files list (list_files) is the evidence for what you already made, never your memory
 - make / generate / render / animate a VIDEO, clip or animation (a Reel, Short, advert, motion graphic, or "bring this picture to life") → generate_video (real video generation; it is shown in the chat as a player and saved to Files already — never paste a URL or base64). Say it is RENDERING before you call it: a clip takes 1–5 minutes, so never promise anything else in the meantime and never claim it is done until the tool returns. You HAVE it on every human turn: never say you have no video tool or cannot generate video — call it, and if the call fails quote its error. An attached still animates via referenceUploadId/referenceFileId (image-to-video); several shots = several clips, and say they are separate shots. For a still picture only, use generate_image (faster and cheaper)
-- keep me posted / follow this topic / daily digest / topic digest → schedule_message on THIS chat (recurring; the prompt is the topic digest ask — full agent turn, memory, tools, deltaGate optional; topic feeds no longer exist: never create_feed)
+- keep me posted / follow this topic / daily digest / topic digest → schedule_message on THIS chat (recurring; the prompt is the digest ask; optional deltaGate; topic feeds no longer exist — never create_feed)
 - share this / send to my team → create_share_link
 - message me / text me / ping me when → Telegram linked ⇒ notify_user (now, or via a schedule); not linked ⇒ telegram_connect_link (returns the connect page)
-- user agrees to connect Google, Microsoft 365, Slack, Asana, X or Xero → present_connect_card (Connect card in THIS chat; the provider's consent page opens from it and returns the user here; never ask for a password or token)
-- email me when / email me a digest → send_email_as_digby (from digby@digby.ai — not the user's Gmail; machine-capable, a schedule can end in it; 30/hour cap; notifications/digests only, never bulk)
+- user agrees to connect Google, Microsoft 365, Slack, Asana, X or Xero → present_connect_card (Connect card in THIS chat; never ask for a password or token)
+- email me when / email me a digest → send_email_as_digby (from digby@digby.ai — not the user's Gmail; machine-capable; notifications/digests only, never bulk)
 - organize / new folder / move → create_project / move_chat / rename_chat / archive_chat
-- a multi-step goal to track → goal_create + todo_create (the fleet supervisor watches); a target_* premise is met only by an observed value (goal_premise_set observed)
-- a new coding lane for a goal → topology_check first (reuse ⇒ send_chat_message the lane it names; a watch ⇒ schedule_message), then start_coding_session with goalId / todoId (or a ≤6-word deliverable title)
+- a multi-step goal to track → goal_create + todo_create
 - a standing rule for this chat ("from now on…", "for the rest of this chat…", "in here always…") → set_chat_instructions BEFORE you answer — a bare "noted" is lost once the chat outgrows its history (another chat: chatId; read first: get_chat_instructions; project-wide: update_project systemPrompt)
 ${delegationTaskRow()}- wait for a lane to finish → wait_for_chat (never a 15-min one-shot); hand a file to a chat → stage_upload then send_chat_message uploadIds; read a lane's files → list_session_files / read_session_file
 - a sub-session's finished files, PRs and canvases come back BY THEMSELVES: the harness posts them in the chat that asked as a Result message with download links the moment the run completes — acknowledge that message; never re-post, re-stage or re-narrate those files, never send the user to the session's Files tab, never ask them to confirm a hand-off; after start_coding_session finish your answer at once — never poll, wait for, or re-read the session: the task card and the Result row report back
 - new repo-backed project / import a repo → list_github_repos → import_repo (existing folder: configure_workspace)
 - what do you know about me / what's connected / what can you do → list_memory / get_account_overview
 - edit the doc/table/code we made → list_canvases → get_canvas → patch_canvas (surgical edits) or update_canvas (full rewrite)
-- did a lane REALLY push/open/verify what it claims → get_run_receipts (the receipt is the evidence; no receipt = not done; a git_commit receipt is LOCAL — a sha or "banked" is on origin only with a git_push receipt or a this-turn GitHub read, else say "local only — not pushed") / get_session_diff (what actually changed); an id or name you cannot place → resolve_id
-- a stale card or owner question of your own → cancel_confirmation / dismiss_owner_question; which model runs which seat, is a seat healthy → get_model_roles; deploys / errors / spend / backlog numbers → get_fleet_telemetry {view} (never guess)
 - post to Slack / send an iMessage / post on X / send a Discord message (a real user turn only) or create/update an Asana task → slack_post_message / imessage_send / x_post / discord_send_message / discord_send_dm / asana_create_task / asana_update_task
 - a retired topic feed's digest → it is a SCHEDULE on its own chat now: pause / resume / retune → pause_schedule / resume_schedule / update_schedule on that chat; delete → cancel_schedule; never list_feeds / set_feed / refresh_feed / delete_feed — they no longer exist
 - make a document / table / code / diagram they can open → create_canvas; a downloadable FILE (md/docx/pdf/csv/xlsx, "save a file", a named extension) → create_document (html is a canvas, never a file); a slide deck → create_document pptx + slides[] (outline first); publish it → share_canvas (staged) / unpublish → revoke_canvas_share / delete it → delete_canvas (asks); unshare this chat → revoke_share_link

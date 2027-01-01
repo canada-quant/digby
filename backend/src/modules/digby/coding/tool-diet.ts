@@ -55,7 +55,7 @@
  * Pure except for the lazy context-store read (no prisma import at module load).
  */
 
-import { ToolGroupSession, initialToolGroups, groupForTool, hintGroupsForText, TOOL_GROUP_META_TOOLS, type ToolGroupId } from './tool-groups';
+import { ToolGroupSession, initialToolGroups, groupForTool, hintGroupsForText, TOOL_GROUP_META_TOOLS, AGENT_ASK_RE, CUSTOM_TOOL_ASK_RE, WATCH_ASK_RE, CAPABILITY_ASK_RE, type ToolGroupId } from './tool-groups';
 import { parseCanaryUserIds, warnCanaryEmptyOnce } from '../platform/canary-user-ids';
 
 const onFlag = (v: unknown): boolean => {
@@ -447,6 +447,31 @@ export const QUICK_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]
   [/\b(?:skills?|skill\.md|runbooks?|playbooks?|procedures?|sop)\b/i, ['load_skill', 'read_skill_file', 'propose_skill']],
 ];
 
+/**
+ * Self-capability awareness cues (2026-12-31): the high-recall TEXT cues for
+ * builder / meta-capability asks — reusable agents (incl. hermes / autonomous / permanent
+ * delegation), custom API tools, MCP, webhooks, email/Slack watches, and "what can you do /
+ * can you build / do you support" questions. They run on Quick AND Standard (like
+ * QUICK_TEXT_CUES), so the live schemas of the right primitives are in the starting view and
+ * the model answers from the tools it actually has instead of guessing or denying. A cue tool
+ * absent from this run's roster is ignored (never invented); every held-back tool also stays
+ * callable by name through ToolGroupSession.ensureLoadedFor.
+ */
+export const CAPABILITY_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+  [AGENT_ASK_RE, ['list_agents', 'manage_agent', 'schedule_message', 'list_schedules', 'update_schedule', 'cancel_schedule']],
+  [CUSTOM_TOOL_ASK_RE, ['list_custom_tools', 'manage_custom_tool', 'list_mcp_servers', 'manage_mcp_server', 'create_chat_webhook', 'get_chat_webhook', 'revoke_chat_webhook', 'present_connect_card']],
+  [WATCH_ASK_RE, ['schedule_message', 'list_schedules', 'update_schedule', 'cancel_schedule', 'send_email_as_digby', 'subscribe_drive_watch', 'list_drive_watches']],
+  [/\b(?:redact(?:ion|ed)?|edit (?:a |this |the )?pdf|pdf edit|scrub (?:a |the )?pdf|fill (?:in )?(?:a |the )?(?:pdf )?form)\b/i, ['load_skill', 'read_skill_file', 'run_python', 'read_document', 'create_document', 'fill_pdf_form', 'capture_page_pdf']],
+  [CAPABILITY_ASK_RE, [
+    'list_agents', 'manage_agent', 'list_custom_tools', 'manage_custom_tool', 'list_mcp_servers', 'manage_mcp_server',
+    'create_chat_webhook', 'get_chat_webhook', 'subscribe_drive_watch', 'list_drive_watches', 'present_connect_card',
+    'schedule_message', 'list_schedules', 'update_schedule', 'cancel_schedule', 'get_chat_capabilities',
+    'load_skill', 'read_skill_file', 'propose_skill', 'start_coding_session', 'browser_task', 'computer_task',
+    'fill_pdf_form', 'create_document', 'run_python', 'send_email_as_digby', 'remember_fact', 'forget_fact', 'list_memory', 'get_account_overview',
+    'local_list_files', 'local_read_file', 'local_write_file',
+  ]],
+];
+
 /** A text that asks for the web keeps the web tools whatever needs_live_web says. */
 const WEB_TEXT_CUE = /\b(?:search|look(?:ing)? ?up|google|online|internet|web|website|browse|browser|log ?in|sign ?in|click|url|link|news|latest|today|tonight|current(?:ly)?|price|weather|score|stocks?)\b|https?:\/\/|www\./i;
 const VERBATIM_TOOL_NAME = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/g;
@@ -482,6 +507,7 @@ export function laneToolView(names: readonly string[], opts: {
     const baseTools = opts.hint.lane === 'quick' ? QUICK_LANE_TOOL_NAMES : STANDARD_LANE_TOOL_NAMES;
     for (const n of baseTools) if (known.has(n)) view.add(n);
     for (const [re, tools] of QUICK_TEXT_CUES) if (re.test(text)) for (const n of tools) if (known.has(n)) view.add(n);
+    for (const [re, tools] of CAPABILITY_TEXT_CUES) if (re.test(text)) for (const n of tools) if (known.has(n)) view.add(n);
     if (opts.hint.lane === 'standard') {
       for (const [re, tools] of STANDARD_TEXT_CUES) if (re.test(text)) for (const n of tools) if (known.has(n)) view.add(n);
     }

@@ -283,8 +283,21 @@ export function isToolGroupId(x: unknown): x is ToolGroupId {
 
 /** Deterministic keyword → group hints read off the task text at run start
  *  (a PRELOAD heuristic — the group stays loadable regardless; never a gate). */
+/**
+ * Self-capability awareness cues (2026-12-31): high-recall patterns for builder and
+ * meta-capability asks — reusable/named agents, custom API tools, MCP, webhooks, watches and
+ * "what can you do / can you build / do you support" questions. Shared with coding/tool-diet.ts
+ * (CAPABILITY_TEXT_CUES) so a lane's starting tool view carries the right live schemas instead of
+ * the model guessing or denying a capability it has. Deliberately specific: a bare "what is…", a
+ * filename like agent.ts, or a lone connector name never triggers them.
+ */
+export const AGENT_ASK_RE = /\b(?:hermes|reusable\s+agents?|named\s+agents?|dedicated\s+agents?|autonomous\s+(?:agents?|assistants?|bots?)|standalone\s+(?:agents?|assistants?)|persistent\s+(?:agents?|assistants?)|permanent\s+(?:agents?|assistants?)|reusable\s+assistants?|personal\s+assistants?|digital\s+assistants?)\b|\b(?:build|create|make|set\s?up|configure|schedule|hand\s?off|delegate|start|pause|resume|stop|list|manage)\b[^\n]{0,45}\b(?:agents?|assistants?|bots?)\b|\b(?:agents?|assistants?|bots?)\b[^\n]{0,35}\b(?:that|to|which|who|with its own|for me|on its own)\b|\b(?:permanent(?:ly)?|forever|ongoing)\b[^\n]{0,30}\b(?:delegat\w*|agents?|assistants?|bots?)\b|\bdelegate\b[^\n]{0,30}\b(?:permanent(?:ly)?|forever|autonomous(?:ly)?|ongoing|reusabl[ey]|persistent)\b/i;
+export const CUSTOM_TOOL_ASK_RE = /\b(?:custom\s+tools?|ctool_[a-z0-9_]+|mcp(?:\s+servers?)?|model\s+context\s+protocol|integrations?|webhooks?|auth\s+header|x-api-key|api\s+key)\b|\b(?:build|create|make|add|set\s?up|wire\s?up|connect|configure|fix|repair|test)\b[^\n]{0,45}\b(?:custom\s+tool|api\s+tool|http\s+tool|integration|api|webhook|mcp(?:\s+server)?|endpoint)\b|\b(?:connect|talk|call)\b[^\n]{0,25}\b(?:to\s+)?(?:my|an?|the|our)\s+(?:external\s+)?(?:api|endpoint|service|webhook)\b|\bconnect\b[^\n]{0,25}\b(?:my|our)\s+(?:google|outlook|slack|microsoft|asana|xero|github|gmail|calendar|drive)\b/i;
+export const WATCH_ASK_RE = /\b(?:watch(?:es|ing)?|monitor(?:ing)?|keep (?:an )?eye on|notify me|alert me|email me|message me|ping me|text me|keep me posted)\b[^\n]{0,50}\b(?:when|if|every|new|arrives?|changes?|updates?|posted|mentions?|digest)\b|\b(?:daily|weekly|hourly|morning|evening|nightly)\s+(?:digest|brief|briefing|summary|roundup|update|recap|email)\b|\binbox watch\b|\bwatch(?:es)\b|\bwatch\s+(?:my|our)\s+(?:slack|channel|inbox|email|calendar|drive|site|page|folder|repo|mentions?|brand|topic|price|tender|market|news|account|competitor|subscription)\b/i;
+export const CAPABILITY_ASK_RE = /\b(?:what\s+(?:can|do)\s+you\s+(?:do|support|build|make|offer)|what\s+are\s+you\s+(?:able|capable)\s+(?:of|to\s+do)|what\s+(?:tools|integrations|features|capabilities)\s+do\s+you\s+(?:have|support|offer)|do\s+you\s+support|are\s+you\s+able\s+to|can\s+you\s+(?:build|create|make|set\s?up|schedule|watch|monitor|connect|remember|redact|fill|send|post|control|automate|browse|generate|integrate|delegate|(?:run|execute)\s+(?:code|python|script))\b|how\s+(?:do|can|would|could)\s+(?:you|i)\s+(?:set\s?up|create|build|connect|make|schedule|watch|automate|integrate|delegate|handle|deal\s+with|manage|work\s+with|remember|send|redact|fill)\b|\bdo\s+you\s+have\s+(?:a|an|any)?\s*(?:memory|tools?|integrations?|schedules?|watchers?|agents?|assistants?|way\s+to\s+\w+)|is\s+it\s+possible\s+to\b|\bcapabilit(?:y|ies)\b|\bwhat else can you do\b)/i;
+
 const HINT_RULES: ReadonlyArray<[ToolGroupId, RegExp]> = [
-  ['connector_google', /\bg-?mail\b|\bgoogle (?:drive|docs?|sheets?|slides?|calendar|workspace)\b|\bgdrive\b|\bspreadsheet\b|\bcalendar\b/i],
+  ['connector_google', /\bg-?mail\b|\be-?mails?\b|\binbox\b|\bdrafts?\b|\bgoogle (?:drive|docs?|sheets?|slides?|calendar|workspace)\b|\bgdrive\b|\bspreadsheet\b|\bcalendar\b/i],
   ['connector_github', /\bgithub\b|\bpull requests?\b|\bPRs?\s?#\d/i],
   ['connector_slack', /\bslack\b/i],
   ['connector_asana', /\basana\b/i],
@@ -295,12 +308,14 @@ const HINT_RULES: ReadonlyArray<[ToolGroupId, RegExp]> = [
   ['connector_discord', /\bdiscord\b|\bguilds?\b|\bDMs?\b/i],
   ['connector_microsoft', /\boutlook\b|\bmicrosoft 365\b|\boffice 365\b|\bm365\b|\b(?:ms|microsoft) teams\b|\bteams (?:chats?|channels?|messages?)\b|\bonedrive\b|\bsharepoint\b/i],
   ['connector_mcp', /\bmcp\b|\bmcp servers?\b/i],
-  ['custom_tools', /\bcustom tools?\b|\bctool_[a-z0-9_]+\b/i],
+  ['custom_tools', CUSTOM_TOOL_ASK_RE],
   ['account', /\bremember\b|\bmemor(?:y|ies)\b|\bfeeds?\b|\bcanvas\b|\bknowledge base\b|\btelegram\b|\bnotify me\b|\bshare link\b|\bemail me\b|\bmcp\b|\bx-api-key\b|\bapi key\b|\bauth header\b|\bcustom tools?\b|\bmy settings\b|\baccount settings\b|\bmy skills?\b|\bsaved prompts?\b|\bapproval rules?\b|\bintegrations?\b|\b(?:build|create|make|set ?up|new|my|dedicated|standalone|autonomous|named|pause|resume|stop|list|hand ?off) (?:me )?(?:an? |the |my )?agents?\b|\bdedicated (?:session|assistant|bot)\b/i],
+  ['account', AGENT_ASK_RE],
+  ['account', CUSTOM_TOOL_ASK_RE],
   ['triage', /\[TICKET (?:BATCH )?DISPATCH|\bfeedback tickets?\b|\btriage_ticket\b|\blist_feedback\b|\bupdate_feedback\b/i],
   ['supervisor', /\bsupervisor\b|\binfra.?blocker/i],
   ['platform_actions', /\bautonomy\b|\bwebhooks?\b|\bpreferences\b|\barchive\b|\brename\b|\bimport (?:a |the |this )?repo\b|\bworkspace\b|\binfra_action\b/i],
-  ['platform_reads', /\btelemetry\b|\bmodel roles?\b|\bseats?\b|\bpending confirmations?\b|\buploads?\b|\bsession files?\b/i],
+  ['platform_reads', /\btelemetry\b|\bmodel roles?\b|\bseats?\b|\bpending confirmations?\b|\buploads?\b|\bsession files?\b|\bwebhooks?\b/i],
   ['memory', /\bwaiting on (?:me|you)\b|\bopen commitments?\b|\b(?:past|previous) chats?\b|\b(?:procedural )?learnings?\b|\bknowledge graph\b|\bdocument outline\b/i],
   ['lsp', /\blanguage server\b|\blsp\b|\bfind (?:all )?(?:references|usages|callers)\b|\bgo[- ]to[- ]definition\b|\brename (?:the |this |a )?(?:symbol|function|method|class|variable|identifier)\b/i],
   ['local_files', /\blocal (?:files?|folders?|directory|directories)\b|\ballowed (?:local )?folders?\b|\bmy (?:desktop|documents|downloads) folder\b/i],
