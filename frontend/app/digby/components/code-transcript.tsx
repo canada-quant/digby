@@ -1009,6 +1009,14 @@ export const AssistantParts = memo(function AssistantParts({ parts: rawParts, si
   // When a continuation TaskCard is already present on this message, drop any bare
   // harness handoff/time-limit stub text so the native TaskCard renders cleanly in place.
   const parts = filterRedundantHandoffParts(rawParts);
+  // Ticket 062491bb: one card per taskId per parts list — when the same task
+  // part appears more than once (a replayed/duplicated payload), render only
+  // the LAST (its newest state) so one task never draws two stacked cards.
+  const lastTaskIdx = new Map<string, number>();
+  for (let i = 0; i < parts.length; i++) {
+    const t = taskOfPart(parts[i]);
+    if (t) lastTaskIdx.set(t.taskId, i);
+  }
   // Minimal view (2026-10-16, lib/view-mode.ts): answers, images, task cards and one-line activity rows only.
   const minimal = useMinimalView();
   // Thinking stays hidden by default (owner 2026-10-04, lib/reasoning-visibility.ts) — reasoning parts already in a
@@ -1177,6 +1185,7 @@ export const AssistantParts = memo(function AssistantParts({ parts: rawParts, si
     if (p.type === 'task') {
       const task = taskOfPart(p);
       if (!task || effectiveOmitTaskIds?.has(task.taskId)) return { node: null, consumed: 0 };
+      if (lastTaskIdx.get(task.taskId) !== i) return { node: null, consumed: 0 }; // duplicate taskId → only the newest renders
       return { node: <TaskCard key={key} task={task} />, consumed: 0 };
     }
     return { node: null, consumed: 0 };

@@ -11,7 +11,7 @@ import { describe, it, expect } from 'vitest';
 import {
   applyTaskToMessages, findSessionResult, formatBytes, formatDurationShort, formatSpend, hoistedActiveTasksOf,
   isHoistedTaskOnlyParts, isTaskPart, mergeChildSessionIntoTask, messagesHaveTask, parseTaskEvent, pendingTasksOf,
-  reduceTaskState, taskOfPart, tasksOfMessage, type TaskEventPayload,
+  reduceTaskState, stripLiveTasksInHistory, taskOfPart, tasksOfMessage, type TaskEventPayload,
 } from './task-card';
 import { upsertTaskPartParts } from './transcript-parts';
 import { makeLegacyNormalizer, mapPlainMessages } from '@/app/digby/plain-session';
@@ -198,7 +198,7 @@ describe('copy helpers', () => {
 });
 
 describe('background task placement — hoisted to bottom while active, after prose on swapped complete', () => {
-  it('hoistedActiveTasksOf collects running/waiting tasks chronologically, skips settled tasks and live-stream duplicates', () => {
+  it('hoistedActiveTasksOf collects running/waiting tasks chronologically, skips settled tasks, and keeps a live-stream taskId in the omit set', () => {
     const tDone = payload({ taskId: 'done-1', status: 'done' });
     const tOld = payload({ taskId: 'run-1', status: 'running', kind: 'continuation', title: 'Researching in depth' });
     const tWait = payload({ taskId: 'wait-1', status: 'waiting_user', title: 'Need input' });
@@ -210,7 +210,49 @@ describe('background task placement — hoisted to bottom while active, after pr
     ];
     const { tasks, taskIds } = hoistedActiveTasksOf(history, [taskPart(tLive)]);
     expect(tasks.map(t => t.taskId)).toEqual(['run-1', 'wait-1']);
-    expect([...taskIds]).toEqual(['run-1', 'wait-1']);
+    // live-1 is rendered by the live bubble, so it is NOT hoisted — but its id
+    // MUST stay in the omit set so the history row's inline copy never draws a
+    // second identical card beside it (ticket 062491bb).
+    expect([...taskIds]).toEqual(['run-1', 'wait-1', 'live-1']);
+  });
+
+  it('the newest copy of a taskId carried by several history rows wins (a settled later copy is not hoisted)', () => {
+    const running = payload({ taskId: 'dup-1', status: 'running', kind: 'continuation' });
+    const done = payload({ taskId: 'dup-1', status: 'done', kind: 'continuation' });
+    const { tasks, taskIds } = hoistedActiveTasksOf([
+      { parts: [taskPart(running)] },
+      { parts: [taskPart(done)] },
+    ]);
+    expect(tasks).toEqual([]);
+    expect(taskIds.size).toBe(0);
+  });
+
+  it('stripLiveTasksInHistory drops a live task part whose taskId a history row carries — the ticket 062491bb duplicate — and keeps live-only tasks', () => {
+    const cont = payload({
+      taskId: '62238e75-7a77-4e5e-9500-9af179bdfeaa', kind: 'continuation', status: 'running',
+      title: 'Finishing your task', startedAt: '2026-12-31T21:27:10.676Z',
+    });
+    const liveOnly = payload({ taskId: 'live-only-1', kind: 'continuation', status: 'running', title: 'Another task' });
+    // The persisted handoff row AND the live stream both carry the same task.
+    const history = [{ parts: [text('TeamViewer launch is still in progress.'), taskPart(cont)] }];
+    const live: MessagePart[] = [text('still working…'), taskPart(cont), taskPart(liveOnly)];
+
+    const stripped = stripLiveTasksInHistory(live, history);
+    expect(stripped.map(p => p.type)).toEqual(['text', 'task']);
+    expect(taskOfPart(stripped[1])?.taskId).toBe('live-only-1');
+
+    // After stripping, the history task hoists to the bottom as the ONE card
+    // (the live bubble no longer draws a duplicate of it).
+    const { tasks, taskIds } = hoistedActiveTasksOf(history, stripped);
+    expect(tasks.map(t => t.taskId)).toEqual(['62238e75-7a77-4e5e-9500-9af179bdfeaa']);
+    expect(taskIds.has('62238e75-7a77-4e5e-9500-9af179bdfeaa')).toBe(true);
+
+    // Nothing duplicated → the SAME array is returned (no churn); history
+    // without any task part returns the live parts unchanged too.
+    const liveOnlyArr = [taskPart(liveOnly)];
+    expect(stripLiveTasksInHistory(liveOnlyArr, history)).toBe(liveOnlyArr);
+    const noHistoryTask = [taskPart(liveOnly)];
+    expect(stripLiveTasksInHistory(noHistoryTask, [{ parts: [text('hi')] }])).toBe(noHistoryTask);
   });
 
   it('isHoistedTaskOnlyParts is true only for bare handoff-stub + hoisted-task rows, false when real prose or tool calls exist', () => {

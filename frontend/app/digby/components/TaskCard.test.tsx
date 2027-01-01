@@ -196,6 +196,21 @@ describe('Subtle containerless TaskCard & bottom-hoisted active background tasks
     expect(stubOnly).toBe('');
   });
 
+  it('AssistantParts renders ONE card per taskId when the same task part repeats — newest state wins (ticket 062491bb)', () => {
+    const running = payload({ taskId: 'dup-1', kind: 'continuation', status: 'running', title: 'Finishing your task' });
+    const done = payload({ taskId: 'dup-1', kind: 'continuation', status: 'done', title: 'Finishing your task' });
+    const html = renderToStaticMarkup(createElement(AssistantParts, {
+      parts: [
+        { type: 'text', text: 'Still working on this in the background.' },
+        { type: 'task', task: running },
+        { type: 'task', task: done },
+      ],
+    }));
+    expect(html.match(/data-task-id="dup-1"/g)?.length ?? 0).toBe(1);
+    expect(html).toContain('data-task-status="done"');
+    expect(html).not.toContain('data-task-status="running"');
+  });
+
   it('CodeSessionView hoists active background tasks to the bottom of the transcript', () => {
     const view = readFileSync(fileURLToPath(new URL('./CodeSessionView.tsx', import.meta.url)), 'utf8');
     expect(view).toContain('hoistedActiveTasksOf(');
