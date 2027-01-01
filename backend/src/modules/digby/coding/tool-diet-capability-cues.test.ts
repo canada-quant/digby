@@ -6,6 +6,9 @@
  *   - AGENT_ASK_RE catches agent / assistant / bot / hermes / autonomous / permanent delegation;
  *   - CUSTOM_TOOL_ASK_RE catches custom tool / integration / MCP / connect API / webhook asks;
  *   - CAPABILITY_ASK_RE catches what / can / how / do-you-support capability questions;
+ *   - negatives: generic phrasing (shorter, sourdough, paper folding, an M4 chip's capabilities,
+ *     a poem/press-release/toast "draft", a bare webhook question, agent.ts / user agent / travel
+ *     agent) never matches these rules or routes to the capability hint groups;
  *   - WATCH_ASK_RE catches the plural "watches" form (capability asks like "do you support email
  *     and Slack watches" must still load the schedule/notify schemas);
  *   - the PDF redaction/edit cue loads the skill + Python + PDF tools;
@@ -33,6 +36,14 @@ describe('high-recall capability triggers (tool-groups)', () => {
   });
 
   it.each([
+    'rename agent.ts to agent-loop.ts',
+    'set the user agent to Chrome',
+    'the travel agent that booked my flight',
+  ])('AGENT_ASK_RE ignores non-agent phrasing: %s', (text) => {
+    expect(AGENT_ASK_RE.test(text)).toBe(false);
+  });
+
+  it.each([
     'make a custom tool for invoice status',
     'build a tool that calls our API',
     'connect to my API endpoint',
@@ -48,6 +59,13 @@ describe('high-recall capability triggers (tool-groups)', () => {
   });
 
   it.each([
+    'What is a webhook?',
+    'how do I test an API with curl?',
+  ])('CUSTOM_TOOL_ASK_RE ignores generic questions: %s', (text) => {
+    expect(CUSTOM_TOOL_ASK_RE.test(text)).toBe(false);
+  });
+
+  it.each([
     'what can you do?',
     'what are you able to do',
     'can you build me an agent?',
@@ -57,6 +75,15 @@ describe('high-recall capability triggers (tool-groups)', () => {
     'do you have a memory?',
   ])('CAPABILITY_ASK_RE matches: %s', (text) => {
     expect(CAPABILITY_ASK_RE.test(text)).toBe(true);
+  });
+
+  it.each([
+    'Can you make this shorter?',
+    'How do I make sourdough?',
+    'Is it possible to fold paper 8 times?',
+    'What are the capabilities of the new M4 chip?',
+  ])('CAPABILITY_ASK_RE ignores generic non-capability phrasing: %s', (text) => {
+    expect(CAPABILITY_ASK_RE.test(text)).toBe(false);
   });
 
   it('WATCH_ASK_RE matches the plural "watches" form used in capability questions', () => {
@@ -72,5 +99,23 @@ describe('high-recall capability triggers (tool-groups)', () => {
     expect(hintGroupsForText('email me when a new invoice arrives')).toEqual(
       expect.arrayContaining(['account', 'connector_google']),
     );
+  });
+
+  it('the Google connector hint treats "draft" as an email/reply draft, never generic writing', () => {
+    expect(hintGroupsForText('draft an email to my landlord')).toContain('connector_google');
+    expect(hintGroupsForText('draft a reply to that thread')).toContain('connector_google');
+    expect(hintGroupsForText('email drafts for the team')).toContain('connector_google');
+    for (const text of ["Draft a poem for my sister's wedding", 'Can you draft a press release?', 'draft a wedding toast']) {
+      expect({ text, google: hintGroupsForText(text).includes('connector_google') }).toEqual({ text, google: false });
+    }
+  });
+
+  it('generic phrasing does not route to the capability hint groups', () => {
+    for (const text of ['What is a webhook?', 'how do I test an API with curl?']) {
+      expect({ text, custom: hintGroupsForText(text).includes('custom_tools') }).toEqual({ text, custom: false });
+    }
+    for (const text of ['rename agent.ts to agent-loop.ts', 'set the user agent to Chrome', 'the travel agent that booked my flight']) {
+      expect({ text, account: hintGroupsForText(text).includes('account') }).toEqual({ text, account: false });
+    }
   });
 });

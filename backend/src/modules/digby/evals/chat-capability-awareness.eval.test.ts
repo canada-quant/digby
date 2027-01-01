@@ -310,6 +310,29 @@ describe('self-capability awareness — behavioral evals (Quick + Auto/Lead)', (
     }
   });
 
+  it('minimality: tightened cues ignore generic phrasing (shorter, sourdough, paper folding, chip capabilities, poem/press-release/toast drafts, bare webhook question, agent.ts / user agent / travel agent)', () => {
+    const generic: ReadonlyArray<readonly ['quick' | 'standard', string]> = [
+      ['quick', 'Can you make this shorter?'],
+      ['quick', 'How do I make sourdough?'],
+      ['standard', 'Is it possible to fold paper 8 times?'],
+      ['standard', 'What are the capabilities of the new M4 chip?'],
+      ['quick', "Draft a poem for my sister's wedding"],
+      ['quick', 'Can you draft a press release?'],
+      ['quick', 'draft a wedding toast'],
+      ['quick', 'What is a webhook?'],
+      ['quick', 'how do I test an API with curl?'],
+      ['quick', 'rename agent.ts to agent-loop.ts'],
+      ['quick', 'set the user agent to Chrome'],
+      ['quick', 'the travel agent that booked my flight'],
+    ];
+    for (const [lane, text] of generic) {
+      const v = view(lane, text);
+      for (const t of ['manage_agent', 'manage_custom_tool', 'manage_mcp_server', 'send_email_as_digby']) {
+        expect({ lane, text, tool: t, inView: v.has(t) }).toEqual({ lane, text, tool: t, inView: false });
+      }
+    }
+  });
+
   it('safety pins preserved: paired-device control, local-write approval, external-send staging, credential & confirmation handling', () => {
     expect(playbook).toContain('computer_task (paired device)');
     expect(playbook).toContain('local_write_file always stages a confirmation on a live turn');

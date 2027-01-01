@@ -432,9 +432,13 @@ describe('followUpsInstruction', () => {
 
 describe('budgets (per-turn prompt cost)', () => {
   it('playbook ≤ PLAYBOOK_CHAR_BUDGET chars at worst-case inputs (uuid ids, long title, supervisor)', () => {
-    expect(PLAYBOOK_CHAR_BUDGET).toBe(19_587); // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 18,834 — budget = actual +4%)
+    expect(PLAYBOOK_CHAR_BUDGET).toBe(19_587); // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 19,013 — signed-in human variant, 2027-01-01 wording review — budget = actual +3%)
     const worst = platformPlaybookBlock({ chatId: CHAT_ID, chatTitle: LONG_TITLE, projectId: PROJECT_ID, isSupervisor: true, hasUser: true });
     expect(worst.length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
+    // Signed-in ordinary human turn (non-supervisor) is the LONGEST variant since the Decision Map
+    // moved to the top of the human playbook — pin it too (maintainer review 2027-01-01).
+    const humanWorst = platformPlaybookBlock({ chatId: CHAT_ID, chatTitle: LONG_TITLE, projectId: PROJECT_ID, isSupervisor: false, hasUser: true });
+    expect(humanWorst.length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
     expect(platformPlaybookBlock({ chatId: 'anon-x', chatTitle: null, projectId: null, isSupervisor: false, hasUser: false }).length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
   });
 

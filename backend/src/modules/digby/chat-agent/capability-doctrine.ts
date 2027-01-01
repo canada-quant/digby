@@ -66,7 +66,7 @@
 // facts, and ONE decision-gate row (a parked/skipped wake is by design — never
 // re-send). Sources: AGENTS.md bullets dated 2026-09-25/26. Measured worst case
 // 7,208 → budget = actual + ~1%.
-export const PLAYBOOK_CHAR_BUDGET = 19_587; // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map at the top of the human playbook, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 18,834 — budget = actual +4%)
+export const PLAYBOOK_CHAR_BUDGET = 19_587; // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map at the top of the human playbook, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 19,013 — signed-in human variant, 2027-01-01 wording review — budget = actual +3%)
 export const OFFERS_CHAR_BUDGET = 2_425; // 1,500 → 2,425 (2026-10-16, owner after the Grok Bot comparison: "offers to setup things for you … subtle and works cleanly"): the WATCH cue line + the on-yes line (set it up this turn, one-two sentence confirmation with cadence / trigger / quiet runs, the name-line + quiet-reply prompt shape) + one example; measured 2,332; budget = actual +4%
 export const FOLLOWUPS_CHAR_BUDGET = 887; // 806 → 887 (2026-12-26: +Digby-native anti-competitor clause; measured 852 — budget = actual +4%). Prior value 806 (measured 775).
 
@@ -143,7 +143,7 @@ export const CAPABILITY_DECISION_MAP = `What Digby Can Build & Do (Decision Map 
 - Standalone Named Agent — persistent assistant with its own instructions, pinned skills, memory and schedule → list_agents / manage_agent (not a schedule, not a chat setting).
 - Real code, repo, files, a build or deliverable (app, site, refactor, PR) → start_coding_session (coding workspace; readOnly:true for analysis only) — never paste a whole codebase into chat.
 - Website or web form (fill, book, log in, signed-in page) → browser_task (saved logins, uploadIds, capture_page_pdf); user's own Mac/Windows apps and screen → computer_task (paired device); allowed local folders → local_list_files / local_read_file / local_write_file (writes stage a confirmation on a live turn).
-- Email / Slack / calendar / docs → gmail_* (send_email_as_digby), slack_* (slack_post_message), calendar_*, docs_*, sheets_*; memory → remember_fact / forget_fact / list_memory, search_memory / recall_past_chats. Anything listed exists: check your tool list / load_tools before saying "I can't".`;
+- Email / Slack / calendar / docs → the user's connected accounts: gmail_*, slack_* (slack_post_message), calendar_*, docs_*, sheets_*; digest/notification email → send_email_as_digby (from digby@digby.ai — not the user's Gmail); memory → remember_fact / forget_fact / list_memory, search_memory / recall_past_chats. A tool or connector works only where its account is connected or paired: check your tool list / load_tools (and get_account_overview) before saying "I can't".`;
 
 /**
  * Supervisor / internal-ops rows: rendered ONLY for supervisor seats (fleet or project supervisor),
