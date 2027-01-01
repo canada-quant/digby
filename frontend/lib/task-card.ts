@@ -187,13 +187,45 @@ export function pendingTasksOf(messages: ReadonlyArray<{ parts?: MessagePart[] }
 }
 
 /**
+ * Drop `task` parts from the LIVE stream parts whose taskId a rendered history
+ * row already carries. The history row's card is the authoritative copy (task
+ * frames update that row in place via `applyTaskToMessages`, and the poll
+ * keeps it honest), so a duplicate copy riding the live bubble would render
+ * the SAME task twice (ticket 062491bb). Pure; returns `liveParts` unchanged
+ * when nothing is duplicated.
+ */
+export function stripLiveTasksInHistory<T extends MessagePart>(
+  liveParts: ReadonlyArray<T>,
+  history: ReadonlyArray<{ parts?: MessagePart[] }>,
+): T[] {
+  if (!Array.isArray(liveParts) || !liveParts.length) return (liveParts ?? []) as T[];
+  const inHistory = new Set<string>();
+  for (const row of history) {
+    for (const t of tasksOfMessage(row.parts)) inHistory.add(t.taskId);
+  }
+  if (!inHistory.size) return liveParts as T[];
+  let changed = false;
+  const out: T[] = [];
+  for (const p of liveParts) {
+    const t = taskOfPart(p);
+    if (t && inHistory.has(t.taskId)) { changed = true; continue; }
+    out.push(p);
+  }
+  return changed ? out : (liveParts as T[]);
+}
+
+/**
  * Active tasks (`running` | `waiting_user`) carried by rendered history rows
  * that hoist to the most recent bottom of the transcript so the user never has
  * to scroll up past earlier replies to follow live background work. Any taskId
- * already rendered inside the live run stream (`liveParts`) is excluded so
- * every task renders ONCE. Returned in chronological (oldest → newest) order
- * so the most recently started background task sits closest to the composer.
- * Pure.
+ * already rendered inside the live run stream (`liveParts`) is excluded from
+ * `tasks` (its ONE render is the live card) but stays in `taskIds`, the omit
+ * set for the history rows' inline copies — every task renders ONCE
+ * (ticket 062491bb: dropping the id from `taskIds` too left the inline history
+ * card AND the live card on screen as two identical stacked cards). A taskId
+ * carried by several history rows takes its newest (last) state. Returned in
+ * chronological (oldest → newest) order so the most recently started
+ * background task sits closest to the composer. Pure.
  */
 export function hoistedActiveTasksOf(
   history: ReadonlyArray<{ parts?: MessagePart[] }>,
@@ -205,12 +237,16 @@ export function hoistedActiveTasksOf(
   }
   const byId = new Map<string, TaskEventPayload>();
   for (const row of history) {
-    for (const t of tasksOfMessage(row.parts)) {
-      if (!taskPending(t) || inLive.has(t.taskId)) continue;
-      byId.set(t.taskId, t);
-    }
+    for (const t of tasksOfMessage(row.parts)) byId.set(t.taskId, t);
   }
-  return { tasks: Array.from(byId.values()), taskIds: new Set(byId.keys()) };
+  const tasks: TaskEventPayload[] = [];
+  const taskIds = new Set<string>();
+  for (const [id, t] of byId) {
+    if (!taskPending(t)) continue;
+    taskIds.add(id); // rendered somewhere (live or hoisted) — omit the inline copy
+    if (!inLive.has(id)) tasks.push(t);
+  }
+  return { tasks, taskIds };
 }
 
 /**

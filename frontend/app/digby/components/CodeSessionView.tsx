@@ -67,7 +67,7 @@ import { ESCALATION_REFUSAL_CODES, escalationRefusalFor } from '@/lib/depth-ux';
 import { mergeDeltaIntoParts } from '@/lib/reasoning-merge';
 import { trimTrailingTextParts, appendGuardMarkerParts, upsertTaskPartParts } from '@/lib/transcript-parts';
 import { TaskCard, TaskCardActionsContext, TaskResultSection, type TaskCardActions } from './TaskCard';
-import { TASK_EVENT_TYPE, applyTaskToMessages, findSessionResult, hoistedActiveTasksOf, isHoistedTaskOnlyParts, messagesHaveTask, mergeChildSessionIntoTask, parseTaskEvent, pendingTasksOf, tasksOfMessage } from '@/lib/task-card';
+import { TASK_EVENT_TYPE, applyTaskToMessages, findSessionResult, hoistedActiveTasksOf, isHoistedTaskOnlyParts, messagesHaveTask, mergeChildSessionIntoTask, parseTaskEvent, pendingTasksOf, stripLiveTasksInHistory, tasksOfMessage } from '@/lib/task-card';
 import { imagePartFromFrame, videoPartFromFrame } from '@/lib/image-frame-part';
 // SEC-10 (2026-11-20): the module-level types, the transcript snapshot / stream-seq caches and the Overview
 // panel were split into sibling modules (pure moves): code-session-types.ts, code-session-snapshots.ts (module
@@ -4736,11 +4736,16 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // Live-bubble strip (review H3): the raw accumulation stays authoritative,
   // but rendered text must never flash [CANVAS]/[FOLLOWUPS]/[SEND_EMAIL]
   // markup mid-stream — same render-time strip the legacy view applies.
-  const liveRenderParts = plain
+  const visibleHistory = history.slice(Math.max(0, history.length - visibleCount));
+  const rawLiveRenderParts = plain
     ? live.parts.map(p => (p.type === 'text' ? { ...p, text: stripLiveTags(p.text || '') } : p))
     : live.parts;
+  // Ticket 062491bb: a task card a rendered history row already carries is
+  // authoritative (task frames / polling update that row in place) — drop any
+  // duplicate copy from the live stream parts so ONE taskId never renders as
+  // two identical stacked cards (history inline + live bubble).
+  const liveRenderParts = stripLiveTasksInHistory(rawLiveRenderParts, visibleHistory);
   const liveCanvasStatus = plain && live.running ? describeLiveCanvasStream(live.parts) : null;
-  const visibleHistory = history.slice(Math.max(0, history.length - visibleCount));
   // Active background tasks (`running` | `waiting_user`) carried by history
   // rows hoist to the most recent bottom of the transcript so the user never
   // has to scroll up past earlier replies to see what is running; once settled
