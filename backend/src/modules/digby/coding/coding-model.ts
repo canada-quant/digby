@@ -2268,7 +2268,7 @@ export function stabilizeGeminiPrefixMessages(
  * endpoints) the reasoning-effort hygiene. Shared with the admin role tester so
  * the Test button exercises the REAL shape (tools + effort), not a bare ping.
  */
-export function buildTurnPayload(provider: ProviderConfig, sanitized: any[], tools: any[] | undefined): Record<string, any> {
+export function buildTurnPayload(provider: ProviderConfig, sanitized: any[], tools: any[] | undefined, toolChoiceRequired = false): Record<string, any> {
   const providerMessages = stabilizeGeminiPrefixMessages(
     provider,
     normalizeToolCallExtraContentForProvider(provider, sanitized),
@@ -2315,7 +2315,9 @@ export function buildTurnPayload(provider: ProviderConfig, sanitized: any[], too
       }
     }
     payload.tools = capped;
-    payload.tool_choice = 'auto';
+    // The zero-tool schedule-firing guard's one bounded retry forces a real tool
+    // call on THIS turn (tool_choice 'required'); every other turn keeps 'auto'.
+    payload.tool_choice = toolChoiceRequired ? 'required' : 'auto';
   }
   // Port of public 8622cee: GLM Preserved Thinking (clear_thinking:false) rides
   // the request whenever the reasoning replay is live for this provider — BEFORE
@@ -2411,6 +2413,13 @@ export interface ModelTurnOptions {
   firstByteMs?: number;
   /** Roadmap SEC-6 (public b32a666): the seat / role making the call, for telemetry export only (gen_ai span + Langfuse generation). */
   seat?: string;
+  /**
+   * Force a real tool call on THIS turn — sets the payload's `tool_choice:
+   * 'required'` (ignored when the turn carries no tools). Used ONLY by the
+   * zero-tool schedule-firing guard's one bounded retry, which must execute an
+   * evidence-bearing tool call before the run may finalize.
+   */
+  toolChoiceRequired?: boolean;
   /**
    * Ticket a63a0c1f (defect 2): when set, this predicate reports whether the
    * ONLY live cancel signal is a caller-side SOFT budget cut (a chat
@@ -2647,7 +2656,7 @@ async function runModelTurnUntraced(
         .catch(() => { /* telemetry never breaks a turn */ });
     }
   }
-  let payload: any = buildTurnPayload(provider, wire, tools);
+  let payload: any = buildTurnPayload(provider, wire, tools, opts?.toolChoiceRequired === true);
 
   // ── Universal prompt caching (prompt-cache.ts: Moonshot prompt_cache_key,
   // Anthropic / Bedrock / OpenRouter Claude cache_control breakpoints, OpenAI
@@ -2958,7 +2967,7 @@ async function runModelTurnUntraced(
           if (hoisted.changed) {
             latchSystemFirst(provider);
             wire = hoisted.messages;
-            payload = buildTurnPayload(provider, wire, tools);
+            payload = buildTurnPayload(provider, wire, tools, opts?.toolChoiceRequired === true);
             cacheApp = applyPromptCache(provider, payload, wire);
             systemFirstApplied = true;
             // Taxo­nomy (ticket 5809b75f, 2026-10-29): the merge below REPAIRED
