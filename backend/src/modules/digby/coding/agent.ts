@@ -4827,6 +4827,13 @@ async function agentLoopBody(
   let repetitionRetries = 0;       // bounded nudge-and-retry when the model loops on itself
   const MAX_REPETITION_RETRIES = 2;
   let guardRejectBacks = 0;      // evidence-guard reject-back rounds used (ticket dc04deea) — per-attempt budget, no checkpoint persistence (a resumed run gets one fresh round; attempts themselves are capped)
+  // Zero-tool schedule-firing guard state (2027-01-01): the ONE bounded retry
+  // per attempt, the exhausted marker (skip the evidence reject-back on our
+  // deterministic note), and the one-turn tool_choice 'required' flag consumed
+  // by the retry turn's model call.
+  let zeroToolGuardRetried = false;
+  let zeroToolGuardExhausted = false;
+  let zeroToolForceToolChoice = false;
   let intermediateOffloads = 0;  // P4 CanLaw L4: receipt-citing mid-run deliverables offloaded to session memory (≤5/run)
   let reasoningReplayNoted = false; // build 2026-10-08 Q-2: one reasoning_replay row per run (gateway Kimi family)
   // ── ZERO-TOOL PRE-FINAL GATE state (kernel-opt lane b95e9df6, incident #13:
@@ -5927,6 +5934,8 @@ async function agentLoopBody(
         }
       }
       if ((opts.usageRole ?? opts.role ?? 'lead') === 'lead') input.onLeadRequestIssued?.();
+      const ztForceToolChoiceNow = zeroToolForceToolChoice;
+      zeroToolForceToolChoice = false; // one turn only — consumed by this model call
       const turn = await runModelTurn(
         provider,
         sendMessages,
@@ -5979,7 +5988,7 @@ async function agentLoopBody(
         // byte-idle socket kill — a silent stream is cut with ESTALL and retried by the transient lane below (never the
         // lead-seat-unreachable lane: ESTALL is not a connection failure).
         // SEC-6: `seat` names the call's seat on its exported telemetry only (the usage meter's own role key).
-        { ...(profile.streamStallMs ? { stallMs: profile.streamStallMs } : {}), seat: opts.usageRole ?? opts.role ?? 'lead' },
+        { ...(ztForceToolChoiceNow ? { toolChoiceRequired: true } : {}), ...(profile.streamStallMs ? { stallMs: profile.streamStallMs } : {}), seat: opts.usageRole ?? opts.role ?? 'lead' },
       ).catch(async (err: any) => {
         const status = err?.response?.status;
         // Streaming requests carry the error body as a STREAM — consume it
@@ -7572,6 +7581,70 @@ async function agentLoopBody(
         if (stitchedText.trim()) finalTextReceiptMark = receiptCollector.length;
         // Record the assistant's answer so auto-verify feedback continues coherently.
         if (assistantStore) messages.push({ role: 'assistant', content: assistantStore, ...(reasoningStore ? { reasoning_content: reasoningStore } : {}) });
+        // ── ZERO-TOOL SCHEDULE-FIRING GUARD (2027-01-01) ─────────────────────────
+        // A schedule-triggered run whose answer makes probe/state/completion
+        // claims while it has executed ZERO evidence-bearing tool calls is the
+        // "currentStep 0 / stale SHA" hallucination loop: the reply is fabricated
+        // from stale context and, once persisted, becomes the few-shot pattern for
+        // every later firing. Deterministic and bounded:
+        //   • claim-bearing + zero evidence tools → strike the draft (never
+        //     committed), ONE retry that requires a real evidence-bearing tool
+        //     call (probe-required notice + tool_choice 'required' on the retry
+        //     turn);
+        //   • retry still zero-tool + claim-bearing → strike that draft too and
+        //     end on a deterministic harness note (no fabricated final);
+        //   • a genuine claim-free quiet answer ("Nothing new.") is never
+        //     retried; a clean firing resets the schedule's strike streak.
+        // Strike counting/alerting: ./zero-tool-schedule-guard.
+        // Kill switch: ZERO_TOOL_SCHEDULE_GUARD_DISABLED=1.
+        const ztScheduleId = input.firedByScheduleId;
+        if (
+          topLevel && ztScheduleId && input.machineTriggered === true && !leakedUnexecuted && !input.isCancelled?.()
+          && process.env.ZERO_TOOL_SCHEDULE_GUARD_DISABLED !== '1'
+        ) {
+          try {
+            const zt = await import('./zero-tool-schedule-guard');
+            const ztDet = zt.detectZeroToolClaimReply(cleanText || finalText);
+            if (evidenceToolCalls === 0 && ztDet.claimBearing) {
+              const cand = parts[parts.length - 1];
+              const struckPrev = !!cleanText.trim() && cand?.type === 'text' && cand.text === cleanText;
+              if (struckPrev) cand.struck = true;
+              finalText = '';
+              if (!zeroToolGuardRetried) {
+                zeroToolGuardRetried = true;
+                zeroToolForceToolChoice = true;
+                parts.push(stampPart({ type: 'text', text: zt.ZERO_TOOL_GUARD_RETRY_MARKER, marker: 'guard' }));
+                emit('guard_marker', { text: zt.ZERO_TOOL_GUARD_RETRY_MARKER, struckPrev });
+                grantToolRound(lastStep);
+                messages.push({ role: 'user', content: zt.zeroToolScheduleRetryNotice({ signals: ztDet.signals, scheduleId: ztScheduleId }) });
+                emit('progress', { message: 'Zero-tool schedule guard: answer struck (zero evidence-bearing tool calls) — one bounded retry requiring a real tool call', stage: 'zero-tool-guard' });
+                recordLoopMetric({
+                  kind: LOOP_METRIC_KINDS.GUARD_STRIKE,
+                  sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+                  meta: { seam: 'zero_tool_schedule_guard', outcome: 'retry', scheduleId: ztScheduleId, signals: ztDet.signals },
+                });
+                void zt.recordZeroToolScheduleStrike({ scheduleId: ztScheduleId, sessionId: input.sessionId, runId: input.runId, signals: ztDet.signals }).catch(() => null);
+                continue;
+              }
+              // Retry spent: still zero evidence-bearing tool calls → never deliver
+              // (or persist) the fabricated reply; end on a deterministic note.
+              zeroToolGuardExhausted = true;
+              finalText = zt.ZERO_TOOL_GUARD_EXHAUSTED_NOTE;
+              parts.push(stampPart({ type: 'text', text: zt.ZERO_TOOL_GUARD_EXHAUSTED_NOTE, marker: 'guard' }));
+              emit('guard_marker', { text: zt.ZERO_TOOL_GUARD_EXHAUSTED_NOTE, struckPrev });
+              emit('progress', { message: 'Zero-tool schedule guard: retry made no evidence-bearing tool call either — run ends on a harness note (fabricated reply discarded)', stage: 'zero-tool-guard' });
+              recordLoopMetric({
+                kind: LOOP_METRIC_KINDS.GUARD_STRIKE,
+                sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+                meta: { seam: 'zero_tool_schedule_guard', outcome: 'exhausted', scheduleId: ztScheduleId, signals: ztDet.signals },
+              });
+            } else if (!zeroToolGuardRetried) {
+              // This firing was clean (an evidence-bearing tool call executed, or a
+              // genuinely claim-free quiet answer) — clear the schedule's strike streak.
+              void zt.resetZeroToolScheduleStrikes(ztScheduleId).catch(() => null);
+            }
+          } catch { /* the guard must never break the finish path */ }
+        }
         // ── EVIDENCE-GUARD REJECT-BACK (ticket dc04deea — f8d68167 option (b)) ──
         // A top-level MACHINE run's clean-finish candidate is guarded BEFORE the
         // loop accepts it: a convicted answer (zero-evidence completion claims,
@@ -7586,7 +7659,7 @@ async function agentLoopBody(
         // check at the for-loop top still bounds the correction turn, so this
         // cannot overrun the run's wall-clock budget.
         const rejectBack = input.evidenceGuardRejectBack;
-        if (rejectBack && topLevel && !leakedUnexecuted && guardRejectBacks < rejectBack.maxRejections && !input.isCancelled?.()) {
+        if (rejectBack && topLevel && !leakedUnexecuted && !zeroToolGuardExhausted && guardRejectBacks < rejectBack.maxRejections && !input.isCancelled?.()) {
           // try/catch spans the dynamic import as well (adversarial review N1) —
           // the gate NEVER breaks the finish path; any failure falls through to
           // the break and the executor's post-run guard still applies.
