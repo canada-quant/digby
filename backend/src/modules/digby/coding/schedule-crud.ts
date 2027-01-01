@@ -10,6 +10,7 @@ import { Prisma } from '@prisma/client';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { classifySweepPrompt } from '../platform/sweep-doctrine-rebuild';
+import { remainingRunBudget } from './schedule-perpetual';
 // wake-cadence (2026-09-27 tt-rd audit): steer dedupe + delta header, adaptive
 // cadence stretch, stock-sweep floor + backoff, [SCHEDULE STATE] renewal
 // clause, prompt lint, busy re-arm backoff — pure leaf, every piece kill-switched.
@@ -57,7 +58,8 @@ export interface CreateScheduleInput {
   cronExpr?: string | null;
   /** Optional IANA timezone for cronExpr (defaults to 'UTC'). */
   timezone?: string | null;
-  maxRuns?: number;
+  /** Deliberate finite run cap. OMITTED/null on a recurring schedule = perpetual (maxRuns NULL). */
+  maxRuns?: number | null;
   /** Who wrote the prompt ('user' | 'machine' | 'system') — drift surfacing, see schema. */
   promptSetBy?: string;
   /**
@@ -311,7 +313,17 @@ export async function createSchedule(input: CreateScheduleInput): Promise<Create
     return { ok: false, error: `interval must be ≥ ${MIN_INTERVAL_SEC}s (15 min) — the minimum between self-runs` };
   }
 
-  const maxRuns = input.kind === 'once' ? 1 : Math.min(MAX_RUNS, Math.max(1, input.maxRuns ?? MAX_RUNS));
+  // True perpetual schedules (owner directive 2026-12-31, P0): a recurring
+  // schedule with NO deliberate finite run count stores maxRuns NULL — it runs
+  // until its rolling expiresAt (30 days) or it is cancelled. Every rail stays:
+  // the 48/day firing cap, dormant parking, duration-fit stretch, cap-cadence
+  // guard, near-cap alerting and renewOnExhaustion all key off an explicit cap
+  // where relevant and treat NULL as unbounded. An explicit finite maxRuns
+  // (e.g. 50 / 84 / 90 / 180 / 500) is stored EXACTLY (clamped to MAX_RUNS as
+  // before); one-shots stay maxRuns 1.
+  const maxRuns = input.kind === 'once'
+    ? 1
+    : (input.maxRuns == null ? null : Math.min(MAX_RUNS, Math.max(1, input.maxRuns)));
 
   // Arm-time duration fit (finding B3, 2026-09-27): a MACHINE recurring cadence
   // shorter than 2× this lane's p50 run length is STRETCHED to fit (the row
@@ -358,7 +370,9 @@ export async function createSchedule(input: CreateScheduleInput): Promise<Create
   // refusal, not a silent dedup.
   let cadenceWarning: string | undefined;
   if (input.kind === 'recurring') {
-    const verdict = await capCadenceGuard(input.sessionId, interval, maxRuns, input.promptSetBy === 'machine');
+    // A perpetual row (maxRuns NULL) has the runaway bound MAX_RUNS remaining —
+    // the cap-cadence math still sees a finite runway (same as before).
+    const verdict = await capCadenceGuard(input.sessionId, interval, maxRuns ?? MAX_RUNS, input.promptSetBy === 'machine');
     if (verdict?.refuse) {
       logger.info(`coding schedule: recurring arm refused for session ${input.sessionId.slice(0, 8)} — ${interval}s projects ${verdict.effectiveDaily}/day vs cap ${verdict.cap} (ticket 2694a581)`);
       return { ok: false, error: verdict.refuse };
@@ -1389,7 +1403,10 @@ export async function updateScheduleForUser(
         data.intervalSec = fit.intervalSec;
       }
     }
-    const remaining = Math.max(0, (row.maxRuns ?? MAX_RUNS) - (row.runsCount ?? 0));
+    // Perpetual rows (maxRuns NULL) are unbounded — a 500-run runway would hit
+    // 0 remaining after 500 runs and silently bypass the cap guard (review
+    // finding, 2026-12-31).
+    const remaining = remainingRunBudget(row);
     const verdict = await capCadenceGuard(row.sessionId, data.intervalSec, remaining, updates.promptSetBy === 'machine');
     if (verdict?.refuse) {
       logger.info(`schedule: interval update refused for ${row.id} — ${data.intervalSec}s projects ${verdict.effectiveDaily}/day vs cap ${verdict.cap} (ticket 2694a581)`);

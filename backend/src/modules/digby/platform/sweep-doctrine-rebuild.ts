@@ -69,6 +69,22 @@ export function classifySweepPrompt(prompt: string): SweepClass | null {
   return null;
 }
 
+/** One-line human title for a STOCK supervisor sweep (classifySweepPrompt) —
+ *  what the Schedules UI shows instead of the long internal sweep body
+ *  (owner directive 2026-12-31, P0 clean Schedules UI). Project sweeps embed
+ *  the project name right after the opener: `Project Supervisor sweep for
+ *  "<name>" (projectId …)`. null for anything that is NOT a stock sweep — a
+ *  user-customized prompt is never renamed. */
+export function humanSweepTitle(prompt: string): string | null {
+  const cls = classifySweepPrompt(prompt);
+  if (cls === 'fleet') return 'Fleet Supervisor sweep';
+  if (cls === 'project') {
+    const m = /^Project Supervisor sweep for "([^"]+)"/.exec(prompt);
+    return m ? `Project Supervisor sweep — ${m[1]}` : 'Project Supervisor sweep';
+  }
+  return null;
+}
+
 /** The exact doctrine text for a sweep class — the same blocks (and the same
  *  joins) the pre-dedup stored bodies carried (fleet joined header + precedence
  *  with a single \n; project separated its three blocks with \n\n). PLACEMENT

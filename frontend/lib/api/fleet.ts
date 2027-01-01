@@ -229,6 +229,12 @@ export interface FleetScheduleRow {
   lastStatus: string | null;
   runsCount: number;
   maxRuns: number | null;
+  /** Auto-renew at run-cap: explicit true/false, or null = derived (TRUE for machine/system rows). */
+  renewOnExhaustion?: boolean | null;
+  /** Prompt authorship ('user' | 'machine' | 'system') — provenance for the run-cap display rule. */
+  promptSetBy?: string | null;
+  /** One-line human title for a STOCK supervisor sweep (classifySweepPrompt); null otherwise. */
+  sweepTitle?: string | null;
   expiresAt: string | null;
   enabled: boolean;
   /** First 140 chars of the fired prompt. */

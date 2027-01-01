@@ -41,6 +41,7 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { digbyApi, type ChatScheduleRow } from '@/lib/api/digby';
 import { relativeTime } from '@/lib/relative-time';
+import { scheduleRunCountLabel } from '@/lib/schedule-run-count';
 import { formatInterval } from '../management/utils';
 import { openWorkspaceSection } from './WorkspacePanel';
 
@@ -143,6 +144,10 @@ export interface ScheduleRowProps {
  */
 export function ScheduleRow({ s, busy, undoable, expanded, onCancel, onToggleEnabled, onUndo, onToggleExpand }: ScheduleRowProps) {
   const completed = isCompleted(s);
+  // Stock supervisor sweeps carry a one-line human title; their long internal
+  // prompt stays collapsed behind the expand button (owner directive
+  // 2026-12-31, P0 clean Schedules UI).
+  const sweepTitle = s.sweepTitle ?? null;
   // Long prompts get the expand affordance; the 160-char floor keeps
   // short prompts (which never clamp) from growing a dead chevron.
   const expandable = (s.prompt?.length ?? 0) > 160;
@@ -174,23 +179,26 @@ export function ScheduleRow({ s, busy, undoable, expanded, onCancel, onToggleEna
         )}
         {scheduleStatusBadge(s.lastStatus)}
         <span className="ml-auto text-[10px] text-muted-foreground font-mono">
-          {s.runsCount}{s.maxRuns != null ? `/${s.maxRuns}` : ''} run{(s.maxRuns ?? s.runsCount) === 1 ? '' : 's'}
+          {scheduleRunCountLabel(s)}
         </span>
       </div>
 
       <div className="flex items-start gap-1">
         <p
-          className={cn('flex-1 text-[11px] text-muted-foreground leading-snug', expanded ? 'whitespace-pre-wrap break-words' : 'line-clamp-2')}
-          title={expanded ? undefined : s.prompt}
+          className={cn(
+            'flex-1 text-[11px] text-muted-foreground leading-snug',
+            expanded ? 'whitespace-pre-wrap break-words' : sweepTitle ? 'truncate' : 'line-clamp-2',
+          )}
+          title={expanded ? undefined : (sweepTitle ?? s.prompt)}
         >
-          {s.prompt}
+          {!expanded && sweepTitle ? sweepTitle : s.prompt}
         </p>
         {expandable && (
           <button
             type="button"
             onClick={() => onToggleExpand(s.id)}
-            title={expanded ? 'Collapse prompt' : 'Show full prompt'}
-            aria-label={expanded ? 'Collapse prompt' : 'Show full prompt'}
+            title={expanded ? 'Collapse prompt' : sweepTitle ? 'Show internal sweep prompt' : 'Show full prompt'}
+            aria-label={expanded ? 'Collapse prompt' : sweepTitle ? 'Show internal sweep prompt' : 'Show full prompt'}
             className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground hover:bg-muted"
           >
             {expanded ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}

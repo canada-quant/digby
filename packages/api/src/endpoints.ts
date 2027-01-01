@@ -596,6 +596,10 @@ export interface ScheduledJobItem {
   enabled: boolean;
   runsCount: number;
   maxRuns: number | null;
+  renewOnExhaustion?: boolean | null;
+  promptSetBy?: string | null;
+  /** One-line human title for a STOCK supervisor sweep; null otherwise. */
+  sweepTitle?: string | null;
   nextRunAt: string | null;
   lastRunAt: string | null;
   lastStatus: string | null;

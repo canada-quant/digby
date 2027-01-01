@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { fleetApi, type FleetScheduleRow } from '@/lib/api/fleet';
 import { usePolling, isAbortError } from '@/lib/use-polling';
 import { relativeTime } from '@/lib/relative-time';
+import { scheduleRunCountLabel } from '@/lib/schedule-run-count';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/components/ui/empty';
 import { formatInterval } from './utils';
 
@@ -152,14 +153,14 @@ export function SchedulesTab() {
                   {!s.enabled && <Badge variant="secondary" className="text-[10px]">disabled</Badge>}
                   {statusBadge(s.lastStatus)}
                 </div>
-                <p className="text-[11px] text-muted-foreground truncate mt-0.5" title={s.promptSnippet}>
-                  {s.promptSnippet}
+                <p className="text-[11px] text-muted-foreground truncate mt-0.5" title={s.sweepTitle ?? s.promptSnippet}>
+                  {s.sweepTitle ?? s.promptSnippet}
                 </p>
               </div>
               <div className="text-[11px] text-muted-foreground text-right shrink-0">
                 {s.enabled && <div>next {s.nextRunAt ? relativeTime(s.nextRunAt) : '—'}</div>}
                 <div className="text-[10px]">
-                  {s.runsCount}{s.maxRuns != null ? `/${s.maxRuns}` : ''} run{(s.maxRuns ?? s.runsCount) === 1 ? '' : 's'}
+                  {scheduleRunCountLabel(s)}
                   {s.lastFiredAt ? ` · last ${relativeTime(s.lastFiredAt)}` : ''}
                 </div>
               </div>

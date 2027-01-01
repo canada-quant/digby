@@ -1067,10 +1067,11 @@ async function sweepUser(userId: string, supervisorChatId: string, now: Date): P
       //       cancel_schedule from a run, the duplicate-sweep fold, the
       //       same-cadence supersede, or the required-probes gate pause; every
       //       stamping site also emits its own schedule_disabled hook, so the
-      //       supervisor already sees each one). maxRuns is ALWAYS
-      //       set on recurring rows (createSchedule), so a NULL maxRuns row is
-      //       NOT provably-at-cap and keeps the card (fail-open, the b101ad89
-      //       three-valued-logic trap). Lifetime expiry is a DIFFERENT stop:
+      //       supervisor already sees each one). A recurring row created since
+      //       2026-12-31 with NO maxRuns stores NULL (true perpetual — owner
+      //       directive P0), and older uncapped rows may be NULL too, so a NULL
+      //       maxRuns row is NOT provably-at-cap and keeps the card (fail-open,
+      //       the b101ad89 three-valued-logic trap). Lifetime expiry is a DIFFERENT stop:
       //       only an abandoned never-renewing lane reaches it (renewal is
       //       refused or the row is user-created) — it stays cardable.
       //   (c) REPLACED CADENCE — a newer ENABLED row on the same chat is the
