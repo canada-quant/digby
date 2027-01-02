@@ -33,7 +33,19 @@ vi.mock('@/lib/api/chat-capabilities', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/chat-capabilities')>();
   return { ...actual, chatCapabilitiesApi: api };
 });
-const agentsApi = vi.hoisted(() => ({ openThread: vi.fn() }));
+const agentsApi = vi.hoisted(() => ({
+  openThread: vi.fn(),
+  templates: vi.fn(async () => ({ templates: [], categories: [] })),
+  useTemplate: vi.fn(),
+  importPack: vi.fn(),
+  clone: vi.fn(),
+  downloadPack: vi.fn(),
+  list: vi.fn(async () => ({ agents: [], limit: 10 })),
+  skills: vi.fn(async () => ({ skills: [], limit: 20 })),
+  pinSkill: vi.fn(),
+  updateSkill: vi.fn(),
+  unpinSkill: vi.fn(),
+}));
 vi.mock('@/lib/api/named-agents', () => ({ namedAgentsApi: agentsApi }));
 const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
 const routeParams = vi.hoisted(() => ({ value: { id: 'agent-1' } as Record<string, string> }));

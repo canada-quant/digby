@@ -2076,10 +2076,36 @@ model NamedAgent {
   team      NamedAgentTeam?
   members   NamedAgentMember[]
   learnings NamedAgentLearning[]
+  /// Hermes-Plus (P1): SKILL.md definitions pinned to THIS agent (scoped skills).
+  skills    NamedAgentSkill[]
 
   @@index([ownerId, archivedAt])
   @@index([organizationId, archivedAt])
   @@map("named_agents")
+}
+
+/// Hermes-Plus (P1) — a SKILL.md definition PINNED to one Named Agent
+/// (agent-pack/agent-skills.service.ts). Pinned skills ride the run's skill
+/// index only in that agent's chats (scope 'agent', precedence between repo
+/// and user skills), are exported/imported inside an Agent Pack, and are the
+/// target of agent-scoped propose_skill patches. The row snapshots the
+/// definition (name + one-line description + Markdown body) so a later library
+/// change never silently rewrites an agent's behaviour.
+model NamedAgentSkill {
+  id          String   @id @default(uuid())
+  agentId     String
+  ownerId     String
+  name        String
+  description String   @default("")
+  body        String   @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  agent NamedAgent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, name])
+  @@index([ownerId])
+  @@map("named_agent_skills")
 }
 
 /// SUP-6 — a named agent's TEAM settings: one row per agent that was ever

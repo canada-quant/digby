@@ -2822,6 +2822,8 @@ async function agentLoopBody(
       ? import('../skills/run-skills')
         .then(({ loadRunSkills }) => loadRunSkills({
           userId: input.userId,
+          // Hermes-Plus (P1): a chat of a Named Agent lists that agent's pinned skills (scope 'agent').
+          agentChatId: input.sessionId,
           worktree: profile.workspaceTools && !input.clientWorkspace ? input.worktree : null,
           clientWorkspace: profile.workspaceTools && input.clientWorkspace?.binding.localHints?.skillRoots?.length
             ? input.clientWorkspace
@@ -4738,6 +4740,8 @@ async function agentLoopBody(
       const nextSkills = await import('../skills/run-skills')
         .then(({ loadRunSkills }) => loadRunSkills({
           userId: input.userId,
+          // Hermes-Plus (P1): a chat of a Named Agent lists that agent's pinned skills (scope 'agent').
+          agentChatId: input.sessionId,
           worktree: profile.workspaceTools ? input.worktree : null,
           proposal: !opts.peerResearch && input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
             ? {

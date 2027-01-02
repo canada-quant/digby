@@ -17,6 +17,7 @@ import { useOnline } from '../lib/network';
 import { useOnForeground } from '../lib/app-sync';
 import { readPinnedAgents, refreshWidgets } from '../lib/widget-sync';
 import { CenteredState, Chip, OfflineBanner } from '../components/ui';
+import AgentTemplatesSection from '../components/AgentTemplatesSection';
 
 export default function Agents() {
   const { api, user } = useAuth();
@@ -70,7 +71,8 @@ export default function Agents() {
         data={sorted}
         keyExtractor={(a) => a.id}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />}
-        contentContainerStyle={sorted.length ? { padding: 14, gap: 10 } : styles.grow}
+        contentContainerStyle={[styles.list, !sorted.length && styles.grow]}
+        ListHeaderComponent={<AgentTemplatesSection onOpenAgent={(agentId) => router.push(`/agent/${agentId}`)} />}
         ListEmptyComponent={
           error && agents === null ? (
             <CenteredState title={tc('errorTitle')} body={error} actionLabel={tc('retry')} onAction={() => void load()} />
@@ -137,6 +139,7 @@ export default function Agents() {
 
 const styles = StyleSheet.create({
   grow: { flexGrow: 1 },
+  list: { padding: 14, gap: 10 },
   card: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 8 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   iconBadge: { width: 32, height: 32, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },

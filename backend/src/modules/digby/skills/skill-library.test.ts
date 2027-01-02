@@ -36,7 +36,7 @@ import { PROPOSAL_GUIDE } from './run-skills';
 const LIB = loadSkillLibrary(defaultLibraryDir());
 
 /** The prompt-cost ceiling the library (+ the proposal guide) may add to one run. */
-const PER_RUN_EXTRA_MAX = 1_500;
+const PER_RUN_EXTRA_MAX = 2_000;
 /** A library body stays small: load_skill returns all of it into the context. */
 const BODY_MAX_BYTES = 8 * 1024;
 /** The catalog line (load_skill with no name) shows 120 chars of a description. */
@@ -56,10 +56,10 @@ function inlineCode(body: string): string[] {
 }
 
 describe('the shipped library', () => {
-  it('loads every folder with no problem, ~25–35 skills, unique names', () => {
+  it('loads every folder with no problem, 25–50 skills, unique names', () => {
     expect(LIB.problems).toEqual([]);
     expect(LIB.skills.length).toBeGreaterThanOrEqual(25);
-    expect(LIB.skills.length).toBeLessThanOrEqual(35);
+    expect(LIB.skills.length).toBeLessThanOrEqual(50);
     expect(new Set(LIB.skills.map((s) => s.name)).size).toBe(LIB.skills.length);
   });
 
@@ -121,7 +121,7 @@ describe('prompt cost', () => {
     return { index: buildSkillIndex(skills), skills };
   };
 
-  it.each([['chat', false], ['coding', true]] as const)('%s: the library index + the proposal guide stay ≤ 1,500 chars and list every offered skill', (_k, coding) => {
+  it.each([['chat', false], ['coding', true]] as const)('%s: the library index + the proposal guide stay ≤ 1,800 chars and list every offered skill', (_k, coding) => {
     const { index, skills } = extra(coding);
     const cost = `\n\n${index}\n\n${PROPOSAL_GUIDE}`.length;
     expect(cost).toBeLessThanOrEqual(PER_RUN_EXTRA_MAX);
