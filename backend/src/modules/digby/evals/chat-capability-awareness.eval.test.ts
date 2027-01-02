@@ -324,6 +324,18 @@ describe('self-capability awareness — behavioral evals (Quick + Auto/Lead)', (
       ['quick', 'rename agent.ts to agent-loop.ts'],
       ['quick', 'set the user agent to Chrome'],
       ['quick', 'the travel agent that booked my flight'],
+      ['quick', 'How do I create a sourdough starter?'],
+      ['quick', 'How do I manage stress?'],
+      ['quick', 'How do I set up a new iPhone?'],
+      ['quick', 'How do I send a large file?'],
+      ['quick', "What do you do when you can't sleep?"],
+      ['quick', 'What do you do with pumpkin seeds?'],
+      ['quick', 'Can you generate a list of team names?'],
+      ['quick', 'Can you fill me in on what happened?'],
+      ['standard', 'Is it possible to build a house for under 200k?'],
+      ['quick', 'message me if you find a good recipe'],
+      ['quick', 'configure the user agent in curl'],
+      ['quick', 'how do I call an API from React'],
     ];
     for (const [lane, text] of generic) {
       const v = view(lane, text);

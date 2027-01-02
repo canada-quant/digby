@@ -31,6 +31,10 @@ describe('high-recall capability triggers (tool-groups)', () => {
     'delegate this forever',
     'set up a persistent assistant',
     'reusable agent pack',
+    'build an AI agent for me',
+    'create my own agent',
+    'hand off this task to my agent',
+    'delegate this to my assistant',
   ])('AGENT_ASK_RE matches: %s', (text) => {
     expect(AGENT_ASK_RE.test(text)).toBe(true);
   });
@@ -39,6 +43,9 @@ describe('high-recall capability triggers (tool-groups)', () => {
     'rename agent.ts to agent-loop.ts',
     'set the user agent to Chrome',
     'the travel agent that booked my flight',
+    'configure the user agent in curl',
+    'schedule a meeting with my insurance agent',
+    'how do I stop bots from following me',
   ])('AGENT_ASK_RE ignores non-agent phrasing: %s', (text) => {
     expect(AGENT_ASK_RE.test(text)).toBe(false);
   });
@@ -54,6 +61,8 @@ describe('high-recall capability triggers (tool-groups)', () => {
     'wire up an integration to my CRM',
     'configure the api integration',
     'custom tool that checks the weather',
+    'connect to my REST API',
+    'I have an API key for my service',
   ])('CUSTOM_TOOL_ASK_RE matches: %s', (text) => {
     expect(CUSTOM_TOOL_ASK_RE.test(text)).toBe(true);
   });
@@ -61,6 +70,9 @@ describe('high-recall capability triggers (tool-groups)', () => {
   it.each([
     'What is a webhook?',
     'how do I test an API with curl?',
+    'how do I create a REST API',
+    'how do I call an API from React',
+    'how do I get an OpenAI API key',
   ])('CUSTOM_TOOL_ASK_RE ignores generic questions: %s', (text) => {
     expect(CUSTOM_TOOL_ASK_RE.test(text)).toBe(false);
   });
@@ -73,6 +85,9 @@ describe('high-recall capability triggers (tool-groups)', () => {
     'do you support email watches?',
     'is it possible to redact a pdf',
     'do you have a memory?',
+    'what do you do?',
+    'can you generate an image?',
+    'can you fill a PDF form?',
   ])('CAPABILITY_ASK_RE matches: %s', (text) => {
     expect(CAPABILITY_ASK_RE.test(text)).toBe(true);
   });
@@ -82,6 +97,16 @@ describe('high-recall capability triggers (tool-groups)', () => {
     'How do I make sourdough?',
     'Is it possible to fold paper 8 times?',
     'What are the capabilities of the new M4 chip?',
+    'How do I create a sourdough starter?',
+    'How do I manage stress?',
+    'How do I deal with a difficult coworker?',
+    'How do I set up a new iPhone?',
+    'How do I send a large file?',
+    "What do you do when you can't sleep?",
+    'What do you do with pumpkin seeds?',
+    'Can you generate a list of team names?',
+    'Can you fill me in on what happened?',
+    'Is it possible to build a house for under 200k?',
   ])('CAPABILITY_ASK_RE ignores generic non-capability phrasing: %s', (text) => {
     expect(CAPABILITY_ASK_RE.test(text)).toBe(false);
   });
@@ -90,6 +115,12 @@ describe('high-recall capability triggers (tool-groups)', () => {
     expect(WATCH_ASK_RE.test('do you support email and Slack watches?')).toBe(true);
     expect(WATCH_ASK_RE.test('set up watches on my inbox')).toBe(true);
     expect(WATCH_ASK_RE.test('watch my Slack channel for escalations')).toBe(true);
+  });
+
+  it('WATCH_ASK_RE ignores advice phrasing with a pronoun subject after if/when', () => {
+    expect(WATCH_ASK_RE.test('message me if you find a good recipe')).toBe(false);
+    expect(WATCH_ASK_RE.test('message me when you find a good recipe')).toBe(false);
+    expect(WATCH_ASK_RE.test('notify me if the price drops')).toBe(true);
   });
 
   it('hintGroupsForText routes agent and custom-tool / MCP asks to the account and custom groups', () => {
