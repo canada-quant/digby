@@ -201,6 +201,7 @@ const chatCapabilities: NamespaceTranslation<typeof en> = {
   curatedTitle: 'Modèles prêts à l’emploi',
   curatedHint: 'Des points de départ en un clic. Chacun crée une discussion avec ses propres compétences épinglées — sa planification et sa veille commencent en pause.',
   curatedLoadFailed: 'Impossible de charger les modèles prêts à l’emploi.',
+  noMatchingTemplates: 'Aucun modèle ne correspond à « {q} ».',
   curatedBadgeWeekly: 'hebdomadaire',
   curatedBadgeWatch: 'veille',
   useTemplate: 'Utiliser le modèle',

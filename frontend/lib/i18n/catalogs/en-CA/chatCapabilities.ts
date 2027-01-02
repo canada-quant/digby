@@ -208,6 +208,7 @@ const chatCapabilities = {
   curatedTitle: 'Ready-made templates',
   curatedHint: 'One-click starting points. Each one creates a chat with its own pinned skills — its schedule and watch start paused.',
   curatedLoadFailed: 'Couldn’t load the ready-made templates.',
+  noMatchingTemplates: 'No templates match “{q}”.',
   curatedBadgeWeekly: 'weekly',
   curatedBadgeWatch: 'watch',
   useTemplate: 'Use template',
