@@ -72,6 +72,9 @@ export const CONVERTED_FILES = [
   // F1 chat capabilities (owner 2026-11-22, "everything is a chat")
   'app/digby/components/ChatCapabilitiesSection.tsx',
   'app/digby/components/TemplatePickerDialog.tsx',
+  // Hermes-Plus P1: ready-made templates + pack import (template picker) and pinned skills + pack controls (chat Settings).
+  'app/digby/components/AgentPackGallery.tsx',
+  'app/digby/components/AgentPackSection.tsx',
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',

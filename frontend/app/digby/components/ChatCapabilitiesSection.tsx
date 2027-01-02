@@ -22,6 +22,7 @@ import Link from 'next/link';
 import { Bookmark, CalendarClock, Inbox, Loader2, Pause, Play, Plus, Share2, Users, X } from 'lucide-react';
 import { toast } from 'sonner';
 import LocalMeetingCaptureControl from './LocalMeetingCaptureControl';
+import AgentPackSection from './AgentPackSection';
 import { cn } from '@/lib/utils';
 import { useT, type ClientTranslator } from '@/lib/i18n/client';
 import { Switch } from '@/components/ui/switch';
@@ -462,6 +463,7 @@ export default function ChatCapabilitiesSection({ chatId }: { chatId: string }) 
           default: return null;
         }
       })}
+      {caps.identity && <AgentPackSection chatId={chatId} />}
       <LocalMeetingCaptureControl chatId={chatId} />
       {caps.debug && (
         <p className="px-5 py-2 font-mono text-[10.5px] text-muted-foreground/70" data-testid="capabilities-debug">

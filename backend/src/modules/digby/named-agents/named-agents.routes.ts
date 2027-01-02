@@ -32,6 +32,9 @@ import {
   removeMemory, removeSchedule, resume, runProactive, shareMemory, stop, update, updateChannel, updateFinding, updateMemory, updateProactive, updateSchedule,
   widgetSummary,
 } from './named-agents.controller';
+import {
+  clone as clonePack, exportPack, importPack, listSkills, pinSkill, templates, unpinSkill, updateSkill, useTemplate,
+} from './agent-pack/agent-pack.controller';
 
 // A NUL character cannot be stored in a Postgres TEXT column (it would surface
 // as a 500); refuse it as a validation error instead.
@@ -101,6 +104,44 @@ const agentBody = {
 };
 
 const idParams = z.object({ id: uuidString('Invalid agent ID') });
+
+// Hermes-Plus (P1): pinned skill names are SKILL.md slugs (lowercase a-z0-9-).
+const skillNameRe = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const skillNameParam = z.object({
+  id: uuidString('Invalid agent ID'),
+  name: z.string().trim().regex(skillNameRe, 'Invalid skill name'),
+});
+
+/** POST /named-agents/import — { pack: <Agent Pack v1 object or JSON string> }. */
+export const importAgentPackSchema = z.object({
+  body: z.object({ pack: z.union([z.record(z.string(), z.unknown()), z.string().min(2).max(400_000)]) }),
+});
+
+export const useAgentTemplateSchema = z.object({
+  params: z.object({ templateId: z.string().trim().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'Invalid template id') }),
+});
+
+/** POST /named-agents/:id/skills — pin a SKILL.md definition or a built-in library skill. */
+export const pinAgentSkillSchema = z.object({
+  params: idParams,
+  body: z.object({
+    skillMd: z.string().min(10).max(70_000).optional(),
+    librarySkill: z.string().trim().regex(skillNameRe, 'Invalid skill name').optional(),
+    name: z.string().trim().regex(skillNameRe, 'Invalid skill name').optional(),
+    description: z.string().trim().max(1024).optional(),
+    body: z.string().max(70_000).optional(),
+  }).refine((b) => b.skillMd !== undefined || b.librarySkill !== undefined || (b.name && b.description && b.body), 'Provide skillMd, librarySkill, or name + description + body'),
+});
+
+export const updateAgentSkillSchema = z.object({
+  params: skillNameParam,
+  body: z.object({
+    description: z.string().trim().max(1024).optional(),
+    body: z.string().max(70_000).optional(),
+  }).refine((b) => b.description !== undefined || b.body !== undefined, 'Nothing to update'),
+});
+
+export const agentSkillNameSchema = z.object({ params: skillNameParam });
 
 export const createNamedAgentSchema = z.object({ body: z.object(agentBody) });
 
@@ -322,11 +363,38 @@ router.get('/named-agents/activity', rejectChild, validate(activitySchema), acti
 // GET /named-agents/widget-summary — Counts only, for the mobile home-screen widgets: each agent's status, open findings, pending approvals and last activity (private; ETag-revalidated, so an unchanged summary is a 304)
 router.get('/named-agents/widget-summary', rejectChild, widgetSummary);
 
+// GET /named-agents/templates — Curated reusable-agent template gallery (Hermes-Plus; metadata only, no writes)
+router.get('/named-agents/templates', rejectChild, templates);
+
+// POST /named-agents/templates/:templateId/use — Create an agent from a curated template (pins its built-in skills; schedules/watches start paused)
+router.post('/named-agents/templates/:templateId/use', rejectChild, validate(useAgentTemplateSchema), useTemplate);
+
+// POST /named-agents/import — Import an Agent Pack v1 as a new agent (fail-closed scan; schedules/watches start paused)
+router.post('/named-agents/import', rejectChild, validate(importAgentPackSchema), importPack);
+
 // POST /named-agents — Create an agent and its home conversation (400 at the 10-agent cap; model is admin-only)
 router.post('/named-agents', rejectChild, validate(createNamedAgentSchema), create);
 
 // GET /named-agents/:id — Get one of my agents (responsibilities, rules, schedules)
 router.get('/named-agents/:id', rejectChild, validate(namedAgentIdSchema), get);
+
+// GET /named-agents/:id/pack — Export the agent as a versioned, secret-free Agent Pack (JSON download; Hermes-Plus)
+router.get('/named-agents/:id/pack', rejectChild, validate(namedAgentIdSchema), exportPack);
+
+// POST /named-agents/:id/clone — One-click clone of an owned agent (pinned skills + tool templates; schedules/watches start paused)
+router.post('/named-agents/:id/clone', rejectChild, validate(namedAgentIdSchema), clonePack);
+
+// GET /named-agents/:id/skills — The agent's pinned SKILL.md definitions (Hermes-Plus)
+router.get('/named-agents/:id/skills', rejectChild, validate(namedAgentIdSchema), listSkills);
+
+// POST /named-agents/:id/skills — Pin a SKILL.md definition (or a built-in library skill) to this agent
+router.post('/named-agents/:id/skills', rejectChild, validate(pinAgentSkillSchema), pinSkill);
+
+// PATCH /named-agents/:id/skills/:name — Edit a pinned skill's description or body (re-scanned)
+router.patch('/named-agents/:id/skills/:name', rejectChild, validate(updateAgentSkillSchema), updateSkill);
+
+// DELETE /named-agents/:id/skills/:name — Unpin a skill from this agent
+router.delete('/named-agents/:id/skills/:name', rejectChild, validate(agentSkillNameSchema), unpinSkill);
 
 // PATCH /named-agents/:id — Edit an agent (model is admin-only; rules may only tighten)
 router.patch('/named-agents/:id', rejectChild, validate(updateNamedAgentSchema), update);

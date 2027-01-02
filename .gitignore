@@ -116,3 +116,6 @@ deploy-state/
 
 # Instance config for the self-host maintenance loop — never commit (r1-major-3)
 scripts/selfhost/digby-maintenance.env
+
+# test-output artifact
+.jest-out.txt

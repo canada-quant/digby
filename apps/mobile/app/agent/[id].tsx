@@ -6,8 +6,8 @@
  * Shortcut.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, RefreshControl, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, RefreshControl, Share, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { ApiError, type AgentActivityItem, type AgentFinding, type NamedAgentDetail } from '@digby/api';
@@ -21,7 +21,10 @@ import { useOnForeground, useOnTaskBoardChanged, emitTaskBoardChanged } from '..
 import { isAccountWatchSentinel } from '../../lib/action-feed-helpers';
 import { togglePinned } from '../../lib/pinned-agents';
 import { readPinnedAgents, refreshWidgets, savePinnedAgents } from '../../lib/widget-sync';
+import { agentPackErrorMessage, agentPacksApi } from '../../lib/agent-packs';
 import { Button, CenteredState, Chip, OfflineBanner } from '../../components/ui';
+import AgentPinnedSkillsSection from '../../components/AgentPinnedSkillsSection';
+import { packSummaryText } from '../../components/agent-pack-summary';
 
 type Tab = 'activity' | 'findings';
 
@@ -54,6 +57,8 @@ export default function AgentDetail() {
   const [notice, setNotice] = useState<string | undefined>();
   const [statusBusy, setStatusBusy] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [packBusy, setPackBusy] = useState<string | null>(null);
+  const packs = useMemo(() => agentPacksApi(api), [api]);
 
   useEffect(() => {
     if (tabParam === 'findings' || tabParam === 'activity') setTab(tabParam);
@@ -158,6 +163,36 @@ export default function AgentDetail() {
     await savePinnedAgents(ids, summary?.agents ?? [{ id: agent.id, name: agent.name, emoji: agent.emoji }]);
   };
 
+  const sharePack = async () => {
+    if (!agent || packBusy) return;
+    setPackBusy('share');
+    try {
+      const exported = await packs.exportPack(agent.id, agent.name);
+      await Share.share({ message: exported.text, title: exported.filename });
+    } catch (err) {
+      Alert.alert(tc('errorTitle'), agentPackErrorMessage(err, t('sharePackFailed')));
+    } finally {
+      setPackBusy(null);
+    }
+  };
+
+  const cloneAgent = async () => {
+    if (!agent || packBusy) return;
+    setPackBusy('clone');
+    try {
+      const res = await packs.clone(agent.id);
+      void refreshWidgets(api);
+      Alert.alert(t('cloneCreated', { name: res.agent.name }), packSummaryText(t, res.imported, res.warnings) || undefined, [
+        { text: t('close'), style: 'cancel' },
+        { text: t('openAgent'), onPress: () => router.push(`/agent/${res.agent.id}`) },
+      ]);
+    } catch (err) {
+      Alert.alert(tc('errorTitle'), agentPackErrorMessage(err, t('cloneFailed')));
+    } finally {
+      setPackBusy(null);
+    }
+  };
+
   const actOnFinding = async (f: AgentFinding, status: 'done' | 'dismissed' | 'snoozed') => {
     try {
       await agents.updateFinding(id, f.id, status === 'snoozed' ? { status, snoozeHours: 24 } : { status });
@@ -239,6 +274,30 @@ export default function AgentDetail() {
         ) : null}
         <Button label={handingOff ? t('handoffSending') : t('handoffSend')} onPress={handOff} busy={handingOff} disabled={!active || !online} />
       </View>
+
+      <View style={[styles.panel, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+        <Text style={[styles.h2, { color: colors.text }]} accessibilityRole="header">
+          {t('packTitle')}
+        </Text>
+        <View style={styles.actions}>
+          <Button
+            label={packBusy === 'share' ? t('sharingPack') : t('sharePack')}
+            variant="secondary"
+            onPress={() => void sharePack()}
+            busy={packBusy === 'share'}
+            disabled={Boolean(packBusy) || !online}
+          />
+          <Button
+            label={packBusy === 'clone' ? t('cloning') : t('cloneAgent')}
+            variant="secondary"
+            onPress={() => void cloneAgent()}
+            busy={packBusy === 'clone'}
+            disabled={Boolean(packBusy) || !online}
+          />
+        </View>
+      </View>
+
+      <AgentPinnedSkillsSection agentId={id} />
 
       <View style={[styles.segment, { backgroundColor: colors.surfaceAlt }]} accessibilityRole="tablist">
         {(['activity', 'findings'] as const).map((k) => (

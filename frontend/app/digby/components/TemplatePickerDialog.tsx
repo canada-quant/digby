@@ -17,6 +17,7 @@ import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useT } from '@/lib/i18n/client';
 import { capabilityErrorMessage, chatCapabilitiesApi, type StartedFromTemplate, type TemplateItem, type TemplateLists } from '@/lib/api/chat-capabilities';
+import { CuratedTemplatesGallery, ImportAgentPackPanel } from './AgentPackGallery';
 
 export interface TemplatePickerDialogProps {
   open: boolean;
@@ -71,6 +72,7 @@ export default function TemplatePickerDialog({ open, onOpenChange, onStarted }: 
       <DialogContent className="max-w-lg" data-testid="template-picker">
         <DialogTitle>{t('pickerTitle')}</DialogTitle>
         <DialogDescription>{t('pickerIntro')}</DialogDescription>
+        <CuratedTemplatesGallery onStarted={onStarted} onClose={() => onOpenChange(false)} />
         <div className="max-h-[60vh] overflow-y-auto -mx-1 px-1 space-y-4">
           {state === 'loading' && (
             <p className="flex items-center gap-2 text-sm text-ink-3"><Loader2 className="size-4 animate-spin" />{t('loadingTemplates')}</p>
@@ -110,6 +112,7 @@ export default function TemplatePickerDialog({ open, onOpenChange, onStarted }: 
             </section>
           ))}
         </div>
+        <ImportAgentPackPanel onStarted={onStarted} onClose={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
   );

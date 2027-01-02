@@ -41,6 +41,16 @@
  *   PATCH  /digby/named-agents/:id/learnings/:learningId    → TeamLearning ({ action, key?, value? })
  *   DELETE /digby/named-agents/:id/learnings/:learningId    → { deleted: true }
  *   GET    /digby/named-agents/:id/analytics?days=7|30      → AgentAnalytics
+ *   Hermes-Plus (P1) — curated templates, Agent Packs and pinned skills:
+ *   GET    /digby/named-agents/templates                    → { templates, categories }
+ *   POST   /digby/named-agents/templates/:templateId/use    → { agent, template, imported } (201)
+ *   POST   /digby/named-agents/import                       → { agent, imported, warnings } (201; { pack })
+ *   GET    /digby/named-agents/:id/pack                     → raw Agent Pack v1 JSON download
+ *   POST   /digby/named-agents/:id/clone                    → { agent, imported, warnings } (201)
+ *   GET    /digby/named-agents/:id/skills                   → { skills, limit }
+ *   POST   /digby/named-agents/:id/skills                   → { skill, scan } (201)
+ *   PATCH  /digby/named-agents/:id/skills/:name             → { skill, scan } ({ description?, body? })
+ *   DELETE /digby/named-agents/:id/skills/:name             → { removed: true, name }
  *
  * Every route is owner-only server-side unless the agent is a SUP-6 team
  * agent: then its managers and collaborators reach it per their role (the
@@ -50,6 +60,7 @@
  */
 
 import apiClient from '../api-client';
+import { filenameFromDisposition } from './chat-transfer';
 
 export type NamedAgentStatus = 'active' | 'paused' | 'stopped';
 export type NamedAgentColor = 'blue' | 'green' | 'coral' | 'violet' | 'amber' | 'teal' | 'pink' | 'olive';
@@ -451,6 +462,126 @@ export interface HandoffResult {
   position?: number;
 }
 
+// ── Hermes-Plus (P1): curated templates, Agent Packs, pinned skills ──
+
+export interface AgentTemplateSummary {
+  id: string;
+  name: string;
+  emoji: string;
+  color: NamedAgentColor | string;
+  category: string;
+  description: string;
+  instructions: string;
+  pinnedLibrarySkills: string[];
+  schedule: { name: string; prompt: string; intervalMinutes: number } | null;
+  proactive: Record<string, unknown> | null;
+}
+
+export interface AgentTemplateGallery {
+  templates: AgentTemplateSummary[];
+  categories: string[];
+}
+
+export interface AgentPackCredentialPlaceholder {
+  target: string;
+  envKey: string;
+  label?: string;
+}
+
+export interface AgentPackImportSummary {
+  skills: string[];
+  skillsSkipped: Array<{ name: string; reason: string }>;
+  customTools: string[];
+  customToolsPendingCredentials: Array<{ name: string; placeholders: AgentPackCredentialPlaceholder[] }>;
+  customToolsSkipped: Array<{ name: string; reason: string }>;
+  schedules: Array<{ id: string; name: string | null; enabled: boolean; warning?: string }>;
+  proactive: { applied: boolean; enabled: boolean; note?: string } | null;
+}
+
+export interface AgentPackImportResult {
+  agent: NamedAgent;
+  imported: AgentPackImportSummary;
+  warnings: string[];
+}
+
+export interface AgentTemplateUseResult {
+  agent: NamedAgent;
+  template: AgentTemplateSummary;
+  imported: AgentPackImportSummary;
+}
+
+export interface AgentPackDownload {
+  /** The raw Agent Pack v1 JSON text, exactly as the server sent it. */
+  text: string;
+  /** The Content-Disposition filename, else `<name>.agent-pack.json`. */
+  filename: string;
+  /** The X-Digby-Agent-Pack header (e.g. `v1`), when present. */
+  version: string | null;
+}
+
+export interface AgentSkillDto {
+  id: string;
+  agentId: string;
+  name: string;
+  description: string;
+  body: string;
+  /** The complete SKILL.md definition (front-matter + body). */
+  skillMd: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentSkillScan {
+  verdict: string;
+  warnings: number;
+  blocks: number;
+  summary: string;
+}
+
+export interface AgentSkillResult {
+  skill: AgentSkillDto;
+  scan: AgentSkillScan;
+}
+
+export type AgentSkillPinInput =
+  | { librarySkill: string }
+  | { skillMd: string }
+  | { name: string; description: string; body: string };
+
+/** `<slug>.agent-pack.json` for an agent name (the server's download name). */
+export function agentPackFilename(name?: string | null): string {
+  const slug = String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'agent';
+  return `${slug}.agent-pack.json`;
+}
+
+/** Read one response header case-insensitively (axios AxiosHeaders or a plain object). */
+function headerOf(headers: unknown, name: string): string | null {
+  const h = headers as Record<string, unknown> | undefined;
+  if (!h) return null;
+  const direct = h[name] ?? h[name.toLowerCase()];
+  if (typeof direct === 'string') return direct;
+  const get = (h as { get?: (n: string) => unknown }).get;
+  if (typeof get === 'function') {
+    const value = get.call(h, name);
+    return typeof value === 'string' ? value : null;
+  }
+  return null;
+}
+
+/** A text-mode axios error carries its JSON body as a string — parse it back so callers read `.error`. */
+function parseTextError(err: unknown): never {
+  const response = (err as { response?: { data?: unknown } } | null)?.response;
+  if (response && typeof response.data === 'string') {
+    try {
+      const parsed = JSON.parse(response.data);
+      if (parsed && typeof parsed === 'object') response.data = parsed;
+    } catch {
+      /* not JSON — keep the raw text */
+    }
+  }
+  throw err;
+}
+
 const enc = encodeURIComponent;
 const base = '/digby/named-agents';
 
@@ -569,6 +700,37 @@ export const namedAgentsApi = {
   removeLearning: async (id: string, learningId: string): Promise<void> => { await apiClient.delete(`${base}/${enc(id)}/learnings/${enc(learningId)}`); },
 
   analytics: async (id: string, days: 7 | 30): Promise<AgentAnalytics> => (await apiClient.get(`${base}/${enc(id)}/analytics?days=${days}`)).data.data,
+
+  // Hermes-Plus (P1): curated templates, Agent Packs and pinned skills
+  templates: async (): Promise<AgentTemplateGallery> => (await apiClient.get(`${base}/templates`)).data.data,
+
+  useTemplate: async (templateId: string): Promise<AgentTemplateUseResult> =>
+    (await apiClient.post(`${base}/templates/${enc(templateId)}/use`)).data.data,
+
+  importPack: async (pack: string | Record<string, unknown>): Promise<AgentPackImportResult> =>
+    (await apiClient.post(`${base}/import`, { pack })).data.data,
+
+  clone: async (id: string): Promise<AgentPackImportResult> => (await apiClient.post(`${base}/${enc(id)}/clone`)).data.data,
+
+  /** GET /pack — the raw Agent Pack JSON text plus its download filename (never parsed through the envelope). */
+  downloadPack: async (id: string, fallbackName?: string | null): Promise<AgentPackDownload> => {
+    const res = await apiClient.get(`${base}/${enc(id)}/pack`, { responseType: 'text' }).catch(parseTextError);
+    const text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+    const filename = filenameFromDisposition(headerOf(res.headers, 'content-disposition')) ?? agentPackFilename(fallbackName);
+    return { text, filename, version: headerOf(res.headers, 'x-digby-agent-pack') };
+  },
+
+  skills: async (id: string): Promise<{ skills: AgentSkillDto[]; limit: number }> =>
+    (await apiClient.get(`${base}/${enc(id)}/skills`)).data.data,
+
+  pinSkill: async (id: string, input: AgentSkillPinInput): Promise<AgentSkillResult> =>
+    (await apiClient.post(`${base}/${enc(id)}/skills`, input)).data.data,
+
+  updateSkill: async (id: string, name: string, patch: { description?: string; body?: string }): Promise<AgentSkillResult> =>
+    (await apiClient.patch(`${base}/${enc(id)}/skills/${enc(name)}`, patch)).data.data,
+
+  unpinSkill: async (id: string, name: string): Promise<{ removed: true; name: string }> =>
+    (await apiClient.delete(`${base}/${enc(id)}/skills/${enc(name)}`)).data.data,
 };
 
 /** SUP-6: what the viewer may do with an agent — everything when they own it (no team block, or role owner). */

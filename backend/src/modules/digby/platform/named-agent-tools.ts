@@ -47,7 +47,7 @@ export const NAMED_AGENT_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'manage_agent',
-      description: 'Create, configure, schedule, hand off tasks to, or manage a dedicated Named Agent with its own home session, standing responsibilities, tool scope, private memory, schedules, and optional proactive inbox/calendar/documents watch. Live user turn only. Use action "create" when the user asks to build a dedicated or autonomous agent (attaching optional schedule, proactive watch, and initialTask directly to the new agent\'s session). Actions "stop" and "archive" stage a confirmation card.',
+      description: 'Create, configure, schedule, hand off tasks to, or manage a dedicated Named Agent with its own home session, standing responsibilities, tool scope, private memory, schedules, and optional proactive inbox/calendar/documents watch. Live user turn only. Use action "create" when the user asks to build a dedicated or autonomous agent (attaching optional schedule, proactive watch, and initialTask directly to the new agent\'s session). Pin per-agent skills with "pin_skill" / "unpin_skill", and move an agent between accounts with "export_pack" / "import_pack" / "clone" (versioned secret-free Agent Packs; imported schedules and watches start paused). Actions "stop" and "archive" stage a confirmation card.',
       parameters: {
         type: 'object',
         properties: {
@@ -66,6 +66,11 @@ export const NAMED_AGENT_TOOL_SCHEMA = [
               'resume',
               'stop',
               'archive',
+              'pin_skill',
+              'unpin_skill',
+              'export_pack',
+              'import_pack',
+              'clone',
             ],
             description: 'Operation to perform on a dedicated Named Agent.',
           },
@@ -118,6 +123,19 @@ export const NAMED_AGENT_TOOL_SCHEMA = [
           },
           initialTask: { type: 'string', description: 'Optional first task handed off immediately to the new agent\'s dedicated session right after create.' },
           task: { type: 'string', description: 'Task prompt to deliver into the agent\'s dedicated session (required for handoff).' },
+          skill: {
+            type: 'object',
+            description: 'For pin_skill: the SKILL.md definition to pin to THIS agent. Pass librarySkill (a built-in skill name from the skill library) OR skillMd (a complete SKILL.md text) OR name + description + body. Pinned skills appear as scope "agent" only in this agent\'s chats.',
+            properties: {
+              librarySkill: { type: 'string', description: 'Built-in library skill name to pin (snapshot of its SKILL.md definition).' },
+              skillMd: { type: 'string', description: 'A complete SKILL.md definition (front-matter name + description, then the body).' },
+              name: { type: 'string', description: 'Skill name (lowercase letters, digits, hyphens).' },
+              description: { type: 'string', description: 'One-line description the agent reads to decide when to use it.' },
+              body: { type: 'string', description: 'The skill instructions.' },
+            },
+          },
+          skillName: { type: 'string', description: 'For unpin_skill: the pinned skill name to remove from the agent.' },
+          pack: { type: 'string', description: 'For import_pack: the Agent Pack v1 document as a JSON string (the exact contents of an exported .agent-pack.json file).' },
           confirmationId: CONFIRMATION_ID_PARAM,
         },
         required: ['action'],
@@ -161,6 +179,9 @@ export function namedAgentArgsForLog(args: any): string {
     hasInitialTask: typeof args?.initialTask === 'string' && args.initialTask.trim().length > 0,
     hasTask: typeof args?.task === 'string' && args.task.trim().length > 0,
     scheduleId: args?.scheduleId,
+    skillName: typeof args?.skillName === 'string' ? args.skillName.slice(0, 64) : undefined,
+    hasSkill: Boolean(args?.skill && typeof args.skill === 'object'),
+    hasPack: args?.pack !== undefined,
   });
 }
 
@@ -592,11 +613,123 @@ export async function executeNamedAgentTool(ctx: ToolContext, name: string, args
         return j({ ok: true, tool: name, action: 'archive', agentId: found.id, archived: true, message: `Archived agent "${found.name}".` });
       }
 
+      case 'pin_skill': {
+        const ref = String(args?.agent ?? '').trim();
+        if (!ref) return refuse(name, 'invalid', 'pin_skill requires "agent" and "skill".');
+        const found = await resolveAgentRef(viewer, ref);
+        if (!found) return refuse(name, 'not_found', `No agent matching "${ref}" was found.`);
+        const skillArgs = args?.skill && typeof args.skill === 'object' ? args.skill : {};
+        if (!skillArgs.librarySkill && !skillArgs.skillMd && !(skillArgs.name && skillArgs.description && skillArgs.body)) {
+          return refuse(name, 'invalid', 'pin_skill requires skill.librarySkill, skill.skillMd, or skill.name + skill.description + skill.body.');
+        }
+        const { pinAgentSkill } = await import('../named-agents/agent-skills/agent-skills.service');
+        const res: any = await pinAgentSkill(viewer, found.id, skillArgs);
+        await audit(ctx.userId, 'platform.manage_agent.pin_skill', { agentId: found.id, skill: res.skill?.name });
+        return j({
+          ok: true,
+          tool: name,
+          action: 'pin_skill',
+          agentId: found.id,
+          agentName: found.name,
+          skill: { name: res.skill?.name, description: res.skill?.description },
+          scan: res.scan,
+          message: `Pinned skill "${res.skill?.name}" to agent "${found.name}". It is now available only in that agent\'s chats.`,
+        });
+      }
+
+      case 'unpin_skill': {
+        const ref = String(args?.agent ?? '').trim();
+        const sk = String(args?.skillName ?? args?.skill?.name ?? '').trim();
+        if (!ref || !sk) return refuse(name, 'invalid', 'unpin_skill requires "agent" and "skillName".');
+        const found = await resolveAgentRef(viewer, ref);
+        if (!found) return refuse(name, 'not_found', `No agent matching "${ref}" was found.`);
+        const { unpinAgentSkill } = await import('../named-agents/agent-skills/agent-skills.service');
+        const res = await unpinAgentSkill(viewer, found.id, sk);
+        await audit(ctx.userId, 'platform.manage_agent.unpin_skill', { agentId: found.id, skill: sk });
+        return j({ ok: true, tool: name, action: 'unpin_skill', agentId: found.id, agentName: found.name, ...res, message: `Unpinned skill "${sk}" from agent "${found.name}".` });
+      }
+
+      case 'export_pack': {
+        const ref = String(args?.agent ?? '').trim();
+        if (!ref) return refuse(name, 'invalid', 'export_pack requires "agent".');
+        const found = await resolveAgentRef(viewer, ref);
+        if (!found) return refuse(name, 'not_found', `No agent matching "${ref}" was found.`);
+        const { exportAgentPack } = await import('../named-agents/agent-pack/agent-pack.service');
+        const result = await exportAgentPack(viewer, found.id);
+        await audit(ctx.userId, 'platform.manage_agent.export_pack', { agentId: found.id, bytes: result.json.length });
+        const downloadPath = `/api/digby/named-agents/${found.id}/pack`;
+        if (result.json.length > 20_000) {
+          return j({
+            ok: true,
+            tool: name,
+            action: 'export_pack',
+            agentId: found.id,
+            agentName: found.name,
+            packTooLarge: true,
+            bytes: result.json.length,
+            filename: result.filename,
+            downloadPath,
+            warnings: result.warnings,
+            notes: result.notes,
+            message: `The pack for "${found.name}" is ${result.json.length} bytes — too large to return inline. Download it at ${downloadPath} (Agent Packs are versioned, secret-free JSON).`,
+          });
+        }
+        return j({
+          ok: true,
+          tool: name,
+          action: 'export_pack',
+          agentId: found.id,
+          agentName: found.name,
+          filename: result.filename,
+          downloadPath,
+          pack: result.pack,
+          warnings: result.warnings,
+          notes: result.notes,
+          message: `Exported "${found.name}" as an Agent Pack v1 (${result.json.length} bytes, secret-free). The pack is in "pack"; the owner can also download it at ${downloadPath}.`,
+        });
+      }
+
+      case 'import_pack': {
+        if (args?.pack === undefined || args?.pack === null) {
+          return refuse(name, 'invalid', 'import_pack requires "pack" (an Agent Pack v1 object or its JSON text).');
+        }
+        const { importAgentPack } = await import('../named-agents/agent-pack/agent-pack.service');
+        const result = await importAgentPack(viewer, args.pack);
+        await audit(ctx.userId, 'platform.manage_agent.import_pack', { agentId: result.agent.id });
+        return j({
+          ok: true,
+          tool: name,
+          action: 'import_pack',
+          agent: summarizeAgent(result.agent),
+          imported: result.imported,
+          message: `Imported agent "${result.agent.name}" from the Agent Pack. ${result.imported.skills.length} pinned skill(s), ${result.imported.customTools.length} custom tool(s), ${result.imported.schedules.length} schedule template(s) — schedules and watches start paused; enable them from the agent when ready.`,
+        });
+      }
+
+      case 'clone': {
+        const ref = String(args?.agent ?? '').trim();
+        if (!ref) return refuse(name, 'invalid', 'clone requires "agent".');
+        const found = await resolveAgentRef(viewer, ref);
+        if (!found) return refuse(name, 'not_found', `No agent matching "${ref}" was found.`);
+        const { cloneNamedAgent } = await import('../named-agents/agent-pack/agent-pack.service');
+        const result = await cloneNamedAgent(viewer, found.id);
+        await audit(ctx.userId, 'platform.manage_agent.clone', { sourceAgentId: found.id, agentId: result.agent.id });
+        return j({
+          ok: true,
+          tool: name,
+          action: 'clone',
+          sourceAgentId: found.id,
+          agent: summarizeAgent(result.agent),
+          imported: result.imported,
+          message: `Cloned "${found.name}" to "${result.agent.name}" with ${result.imported.skills.length} pinned skill(s). Schedule templates start paused.`,
+        });
+      }
+
       default:
         return refuse(
           name,
           'invalid_action',
-          `Unknown action "${action}". Use one of: create, update, add_schedule, toggle_schedule, remove_schedule, configure_proactive, run_proactive, handoff, pause, resume, stop, archive.`,
+          `Unknown action "${action}". Use one of: create, update, add_schedule, toggle_schedule, remove_schedule, configure_proactive, run_proactive, handoff, pause, resume, stop, archive, pin_skill, unpin_skill, export_pack, import_pack, clone.`,
         );
     }
   } catch (err: any) {
