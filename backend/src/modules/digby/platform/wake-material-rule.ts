@@ -261,6 +261,22 @@ export interface LedgerZeroDeliveryLane {
   title?: string;
   completedRuns: number;
 }
+/**
+ * INIT-5-1A: an ACTIVE goal in scope holding ≥1 dependency-free UNASSIGNED pending
+ * todo — actionable work nobody owns. The sweep gate never skips it.
+ */
+export interface LedgerUnassignedGoal {
+  goalId: string;
+  title?: string;
+  projectId?: string;
+  /** Unassigned, dependency-free pending todos in this goal (a floor when the read hit its bound). */
+  pendingTodos: number;
+  /** The longest-waiting unassigned pending todo (oldest last change). */
+  todoId: string;
+  todoTitle?: string;
+  /** Minutes since that todo last changed. */
+  ageMin?: number;
+}
 export interface LedgerGateSkip { sourceChatId: string; title?: string; n: number }
 /**
  * FLEET-PS-FIRST (2026-10-20): the PROGRESS the fleet diff left out because its
@@ -315,6 +331,8 @@ export interface WakeLedgerDiff {
   stalledLanes: LedgerStalledLane[];
   /** Lanes completing >= ZERO_DELIVERY_CHURN_MIN_RUNS runs in the window with 0 artifacts and 0 done transitions (including PS-covered projects on Fleet). */
   zeroDeliveryLanes?: LedgerZeroDeliveryLane[];
+  /** INIT-5-1A: ACTIVE goals in scope holding ≥1 dependency-free UNASSIGNED pending todo (sweep decision signal). */
+  unassignedPendingGoals?: LedgerUnassignedGoal[];
   /** Hook groups the material gate skipped since (per source). */
   gateSkips: LedgerGateSkip[];
   /** Sections whose read hit a bound (rendered as "+ more"). */
@@ -500,6 +518,7 @@ export const REASON_TIER: Readonly<Record<string, 'decision' | 'progress'>> = {
   lane_ask: 'decision',
   lane_idle: 'decision',
   zero_delivery_churn: 'decision',
+  unassigned_pending_todo: 'decision',
   'event:ci_failed': 'decision',
   new_report: 'progress',
   lane_report: 'progress',
@@ -648,6 +667,9 @@ export function decideMaterialChange(input: MaterialInput): MaterialVerdict {
   if (d.runsFailed.some((r) => r.resumeQueued !== true)) add('lane_failed');
   if (d.artifacts.some((a) => a.tool === 'open_pull_request' || a.tool === 'merge_pull_request')) add('artifact');
   if (input.origin === 'sweep' && d.stalledLanes.length) add('stall');
+  // INIT-5-1A: an ACTIVE goal holding an UNASSIGNED dependency-free pending todo is actionable work nobody owns —
+  // a sweep never skips it (CQL sweep a4058ae3 skipped live goal 3ed1a40b / pending todo 56cf138a: 20+ backstops).
+  if (input.origin === 'sweep' && (d.unassignedPendingGoals ?? []).length) add('unassigned_pending_todo');
   if (detectZeroDeliveryLanes(d).length > 0) add('zero_delivery_churn');
 
   if (input.origin === 'hook') {
@@ -808,6 +830,10 @@ export function renderWakeLedgerDiff(d: WakeLedgerDiff, opts: { floorHours?: num
     lines.push(laneIdleWakeOff()
       ? `Idle lanes holding in-progress work (no live run, no armed schedule): ${more(d.stalledLanes, (s) => `${lane(s.chatId, s.title)} — todo ${short(s.todoId)}${s.todoTitle ? ` "${clip(s.todoTitle, 40)}"` : ''}, idle ${s.idleMin} min`, 4)}`
       : `Idle lanes holding open work (no live run, no schedule due within 2 h or its own cadence): ${more(d.stalledLanes, (s) => `${lane(s.chatId, s.title)} — todo ${short(s.todoId)}${s.todoTitle ? ` "${clip(s.todoTitle, 40)}"` : ''}${s.todoStatus === 'pending' ? ' (pending)' : ''}, ${s.neverStarted ? `never started, assigned ${s.idleMin} min ago` : `idle ${s.idleMin} min`}`, 4)}`);
+  }
+  const unassignedGoals = d.unassignedPendingGoals ?? [];
+  if (unassignedGoals.length) {
+    lines.push(`Active goals with unassigned pending todos (actionable — nobody owns the work): ${more(unassignedGoals, (g) => `goal ${short(g.goalId)}${g.title ? ` "${clip(g.title, 50)}"` : ''} — ${g.pendingTodos} unassigned pending${g.todoId ? ` (oldest todo ${short(g.todoId)}${g.todoTitle ? ` "${clip(g.todoTitle, 40)}"` : ''}${typeof g.ageMin === 'number' ? `, ${g.ageMin} min` : ''})` : ''}`, 4)}`);
   }
   const churnLanes = detectZeroDeliveryLanes(d);
   if (churnLanes.length) {

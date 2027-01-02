@@ -505,7 +505,9 @@ export const LOOP_METRIC_KINDS = {
    *  (a session container CREATED: { layout, mount: scoped|user_subtree|whole_volume, hardened }) —
    *  the "scoped provision ≥ 99 %" bar | 'dev_uncovered' (the user's subtree-mounted dev container cannot
    *  see this session → per-session fallback) | 'dev_mount' (dev container create/converge: { plan,
-   *  perUser, legacy, extraMirrors, outcome }) | 'migration' (one migrated / reverted item or the run
+   *  perUser, legacy, extraMirrors, outcome }) | 'dev_image' (dev container IMAGE converge, todo
+   *  205e2e5a: { container, oldImage, targetImage, idle, outcome } — outcome: deferred_in_flight |
+   *  pull_failed | recreated | recreate_failed) | 'migration' (one migrated / reverted item or the run
    *  summary from scripts/framework-audit/migrate-workspace-per-user.js). Read by the integrator's canary
    *  query (AGENTS.md ISO bullet). Switch CODING_WORKSPACE_PER_USER_SUBTREE. */
   WORKSPACE_ISOLATION: 'workspace_isolation',

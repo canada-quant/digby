@@ -579,3 +579,35 @@ describe('zero-delivery churn — DECISION-tier wake signal for repeated complet
     expect(v.decisionReasons).toEqual(['zero_delivery_churn']);
   });
 });
+
+describe('INIT-5-1A — an ACTIVE goal holding an UNASSIGNED pending todo is DECISION-tier material on a sweep', () => {
+  // The CQL skip shape (sweep a4058ae3): goal 3ed1a40b was active with pending todo 56cf138a unassigned; the old
+  // rule saw nothing (stalledLanes only counts ASSIGNED work, statusChanges only diff actions) and skipped with
+  // skipped:no_material_change — the fleet paid 20+ one-shot backstops. This pins the new signal.
+  const goal = {
+    goalId: '3ed1a40b-0000-4000-8000-000000000000', title: 'Cycle 49', projectId: 'p1',
+    pendingTodos: 1, todoId: '56cf138a-0000-4000-8000-000000000000', todoTitle: 'Dispatch cycle 49', ageMin: 95,
+  };
+
+  it('sweep: unassignedPendingGoals ⇒ material, reasons/tier/decisionReasons carry unassigned_pending_todo; an empty list stays skipped; the hook origin never takes the sweep-only reason', () => {
+    const d = diff({ unassignedPendingGoals: [goal] });
+    const v = decideMaterialChange({ origin: 'sweep', diff: d, hwmAt: HWM_1H, now: NOW, isFleet: false });
+    expect(v.material).toBe(true);
+    expect(v.reasons).toContain('unassigned_pending_todo');
+    expect(v.tier).toBe('decision');
+    expect(v.decisionReasons).toContain('unassigned_pending_todo');
+    expect(reasonTier('unassigned_pending_todo', d)).toBe('decision');
+    // The quiet board keeps the skip shape (empty list ⇒ no reason); absent is treated the same as empty.
+    expect(decideMaterialChange({ origin: 'sweep', diff: diff({ unassignedPendingGoals: [] }), hwmAt: HWM_1H, now: NOW, isFleet: false }).material).toBe(false);
+    expect(decideMaterialChange({ origin: 'sweep', diff: diff(), hwmAt: HWM_1H, now: NOW, isFleet: false }).material).toBe(false);
+    // Sweep-only: a hook verdict carrying the same diff does not add the reason.
+    expect(decideMaterialChange({ origin: 'hook', diff: d, hwmAt: HWM_1H, now: NOW, isFleet: false, rows: [] }).reasons).not.toContain('unassigned_pending_todo');
+  });
+
+  it('renders the actionable line with 8-char prefixes, the goal, the oldest todo and the age', () => {
+    const text = renderWakeLedgerDiff(diff({ unassignedPendingGoals: [goal] }), { floorHours: 4 });
+    expect(text).toContain('Active goals with unassigned pending todos (actionable — nobody owns the work)');
+    expect(text).toContain('goal 3ed1a40b "Cycle 49" — 1 unassigned pending (oldest todo 56cf138a "Dispatch cycle 49", 95 min)');
+    expect(text).not.toMatch(/…[0-9a-f]{8}/); // never a suffix-only id
+  });
+});

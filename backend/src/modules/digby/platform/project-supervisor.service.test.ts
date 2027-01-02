@@ -290,6 +290,23 @@ describe('buildProjectSupervisorPrompt', () => {
     expect(without).toContain("resolve its chat id with list_chats (title 'Fleet Supervisor')");
   });
 
+  it('carries the Carried Anomaly → Writable Fix Lane doctrine in the role layer (Initiative 5 · 1B, rule anomaly.carried-to-writable)', () => {
+    const p = buildProjectSupervisorPrompt({ projectName: 'Apollo', projectId: PID, fleetSupervisorChatId: FLEET.id });
+    // Routine scheduled health passes stay read-only — observe and report, never edit.
+    expect(p).toContain('routine scheduled health passes stay readOnly: true');
+    // The promotion triggers: a recurring anomaly, an observability blind spot, or an error on the instance's own API seat.
+    expect(p).toMatch(/recurring anomaly \(2\+ cycles\)/);
+    expect(p).toMatch(/SLO or observability blind spot/);
+    expect(p).toMatch(/error degrading the instance's own API seat/);
+    // Promoted into a WRITABLE P2 fix goal + coding lane, not another read-only pass.
+    expect(p).toContain('WRITABLE P2 fix goal + coding lane');
+    expect(p).toContain('goal_create + todo_create + start_coding_session with write authority');
+    expect(p).toContain('instead of re-reporting it in another read-only pass');
+    // Owner approval is reserved to the human-only classes.
+    expect(p).toContain('Owner approval stays only for external communications or forms, credentials or network posture, and paid VM or billing changes');
+    expect(p).toContain('(rule anomaly.carried-to-writable)');
+  });
+
   it('carries the full-autonomy doctrine, the fan-out duty with THIS projectId, and the spawn-guard doctrine', () => {
     const p = buildProjectSupervisorPrompt({ projectName: 'Apollo', projectId: PID, fleetSupervisorChatId: FLEET.id });
     expect(p).toContain('ALREADY GRANTED');
