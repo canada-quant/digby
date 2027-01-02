@@ -4,10 +4,12 @@
  * whose running image lags the pinned runner image.
  *
  * Pins the safety contract: never touch a container with an active or queued
- * run; same image is a silent no-op; stale + idle pulls the target FIRST and
- * only then recreates; pull failure leaves the running container untouched
- * (fail-open); recreate failure is recorded and never throws; the ops kill
- * switch disables the sweep. Docker + prisma mocked.
+ * run — checked at entry AND re-checked immediately before rm -f (M1: a run
+ * that starts during the pull defers the recreate); same image is a silent
+ * no-op; stale + idle pulls the target FIRST and only then recreates; pull
+ * failure leaves the running container untouched (fail-open); recreate
+ * failure is recorded and never throws; the ops kill switch disables the
+ * sweep. Docker + prisma mocked.
  */
 const path = require('path');
 const os = require('os');
@@ -127,6 +129,23 @@ describe('convergeDevContainerImage — idle vs active/queued', () => {
     await convergeDevContainerImage();
     await flush();
     expect(pulled()).toBe(false);
+    expect(removed()).toBe(false);
+    expect(ran()).toBe(false);
+    expect(images[NAME]).toBe(OLD);
+    const rows = devImageRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].meta).toMatchObject({ phase: 'dev_image', container: NAME, oldImage: OLD, targetImage: TARGET, idle: false, outcome: 'deferred_in_flight' });
+  });
+
+  it('run starts DURING the pull (idle at entry, busy at the pre-rm re-check) → no rm, no run, container untouched; deferred_in_flight (M1)', async () => {
+    // First userHasInFlightRun read: 0 (idle) → the sweep starts the pull.
+    // The re-check immediately before rm -f: 1 (a run was queued/started while
+    // the pull ran) → the recreate is deferred and the container is untouched.
+    mockPrisma.agentRun.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    await convergeDevContainerImage();
+    await flush();
+    expect(pulled()).toBe(true);
+    expect(calls.find((a) => a[0] === 'pull')![1]).toBe(TARGET);
     expect(removed()).toBe(false);
     expect(ran()).toBe(false);
     expect(images[NAME]).toBe(OLD);

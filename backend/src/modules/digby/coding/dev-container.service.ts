@@ -1349,7 +1349,10 @@ export function devContainerImageConvergeDisabled(): boolean {
  *      busy) — an active or queued lane is NEVER interrupted;
  *   2. pull the pinned target FIRST — a failed pull leaves the running
  *      container exactly as it is (fail-open, evidence row);
- *   3. rm -f + ensureUserDevContainer (creates from DEV_IMAGE());
+ *   3. RE-CHECK userHasInFlightRun immediately before rm -f (M1 — the pull can
+ *      take minutes, so a run that appeared during it defers the recreate with
+ *      `deferred_in_flight` instead of destroying a live container), then
+ *      rm -f + ensureUserDevContainer (creates from DEV_IMAGE());
  *   4. verify the new container's image — anything else is `recreate_failed`.
  * One `workspace_isolation` row per stale container per pass with
  * meta.phase='dev_image' { container, oldImage, targetImage, idle, outcome }.
@@ -1380,6 +1383,15 @@ export async function convergeDevContainerImage(): Promise<void> {
         } catch (pullErr: any) {
           recordIsolationMetric('dev_image', { ...meta, idle: true, outcome: 'pull_failed' });
           logger.warn(`dev-container: image convergence pull failed for ${name} (${String(pullErr?.stderr || pullErr?.message).slice(0, 120)}) — keeping the running container`);
+          continue;
+        }
+        // M1 TOCTOU guard (PR #379 re-review): the pull can take minutes, so
+        // the idle read taken BEFORE it does not cover the moment we act on.
+        // Re-check IMMEDIATELY before rm -f — a run that was queued or started
+        // during the pull defers the recreate to the next pass (unknown ⇒ busy).
+        if (await userHasInFlightRun(userId)) {
+          recordIsolationMetric('dev_image', { ...meta, idle: false, outcome: 'deferred_in_flight' });
+          logger.info(`dev-container: ${name} has a run in flight after the ${targetImage} pull — deferring the recreate to the next pass`);
           continue;
         }
         logger.info(`dev-container: ${name} is idle on ${oldImage} — recreating onto ${targetImage}`);
