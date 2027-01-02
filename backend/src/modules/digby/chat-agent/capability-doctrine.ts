@@ -66,7 +66,7 @@
 // facts, and ONE decision-gate row (a parked/skipped wake is by design — never
 // re-send). Sources: AGENTS.md bullets dated 2026-09-25/26. Measured worst case
 // 7,208 → budget = actual + ~1%.
-export const PLAYBOOK_CHAR_BUDGET = 19_587; // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map at the top of the human playbook, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 19,013 — signed-in human variant, 2027-01-01 wording review — budget = actual +3%)
+export const PLAYBOOK_CHAR_BUDGET = 19_587; // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map at the top of the human playbook, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 19,111 — signed-in human variant, 2027-01-02 PDF-row wording fix — budget = actual +2%)
 export const OFFERS_CHAR_BUDGET = 2_425; // 1,500 → 2,425 (2026-10-16, owner after the Grok Bot comparison: "offers to setup things for you … subtle and works cleanly"): the WATCH cue line + the on-yes line (set it up this turn, one-two sentence confirmation with cadence / trigger / quiet runs, the name-line + quiet-reply prompt shape) + one example; measured 2,332; budget = actual +4%
 export const FOLLOWUPS_CHAR_BUDGET = 887; // 806 → 887 (2026-12-26: +Digby-native anti-competitor clause; measured 852 — budget = actual +4%). Prior value 806 (measured 775).
 
@@ -138,7 +138,7 @@ function delegationTaskRow(): string {
 export const CAPABILITY_DECISION_MAP = `What Digby Can Build & Do (Decision Map — When to Use Each):
 - One-off answer or task → answer inline; ordinary tools need no setup (search_engine, generate_image, create_document, read_document / fill_pdf_form for PDFs and forms, browser_task, computer_task, remember_fact).
 - Recurring / routine / watch (every morning, daily digest, "email me when…", monitor an inbox or Slack channel) → schedule_message on THIS chat (prompt + interval; end with "then notify_user with the result" to reach them outside the app) / list_schedules / update_schedule / cancel_schedule; Drive folder → subscribe_drive_watch; external trigger → get_chat_webhook / create_chat_webhook.
-- Reusable procedure (SOP, runbook) → SKILL.md: load_skill / read_skill_file; propose_skill to save one. PDF editing/redaction is a skill — load it, never refuse.
+- Reusable procedure (SOP, runbook) → SKILL.md: load_skill / read_skill_file; propose_skill to save one (skill libraries vary by instance — load_skill lists what ships). PDF editing/redaction → run_python + read_document / fill_pdf_form — never refuse.
 - External API without code → list_custom_tools / manage_custom_tool (ctool_<slug>, HTTP or script); MCP server or its auth header → list_mcp_servers / manage_mcp_server (mcp_<server>_<tool>); connect a SaaS account → present_connect_card.
 - Standalone Named Agent — persistent assistant with its own instructions, pinned skills, memory and schedule → list_agents / manage_agent (not a schedule, not a chat setting).
 - Real code, repo, files, a build or deliverable (app, site, refactor, PR) → start_coding_session (coding workspace; permissionMode:'plan' for analysis only) — never paste a whole codebase into chat.

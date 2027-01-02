@@ -8,7 +8,10 @@
  *   - CAPABILITY_ASK_RE catches what / can / how / do-you-support capability questions;
  *   - negatives: generic phrasing (shorter, sourdough, paper folding, an M4 chip's capabilities,
  *     a poem/press-release/toast "draft", a bare webhook question, agent.ts / user agent / travel
- *     agent) never matches these rules or routes to the capability hint groups;
+ *     agent) never matches these rules or routes to the capability hint groups; ordinary
+ *     phrasing stays out of CAPABILITY_ASK_RE too ("are you able to help?", "what do you do for
+ *     work?", "can you remember the capital of France?") while genuine "are you able to …" asks
+ *     and memory asks ("can you remember my preferences?") still match;
  *   - WATCH_ASK_RE catches the plural "watches" form (capability asks like "do you support email
  *     and Slack watches" must still load the schedule/notify schemas);
  *   - the PDF redaction/edit cue loads the skill + Python + PDF tools;
@@ -88,6 +91,12 @@ describe('high-recall capability triggers (tool-groups)', () => {
     'what do you do?',
     'can you generate an image?',
     'can you fill a PDF form?',
+    'are you able to redact a PDF?',
+    'are you able to build me an agent?',
+    'are you able to browse the web?',
+    'are you able to schedule a weekly digest?',
+    'are you able to read PDFs?',
+    'can you remember my preferences?',
   ])('CAPABILITY_ASK_RE matches: %s', (text) => {
     expect(CAPABILITY_ASK_RE.test(text)).toBe(true);
   });
@@ -107,6 +116,13 @@ describe('high-recall capability triggers (tool-groups)', () => {
     'Can you generate a list of team names?',
     'Can you fill me in on what happened?',
     'Is it possible to build a house for under 200k?',
+    'Are you able to help?',
+    'What do you do for work?',
+    'What do you do on weekends?',
+    'What do you do once you arrive?',
+    'What do you do at the gym?',
+    'What do you do in the evening?',
+    'Can you remember the capital of France?',
   ])('CAPABILITY_ASK_RE ignores generic non-capability phrasing: %s', (text) => {
     expect(CAPABILITY_ASK_RE.test(text)).toBe(false);
   });

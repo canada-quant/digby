@@ -215,10 +215,10 @@ const SCENARIOS: readonly CapabilityScenario[] = [
   },
   {
     id: 'pdf-redaction',
-    topic: 'PDF redaction via the PDF skill',
+    topic: 'PDF redaction with run_python + read_document',
     message: 'redact the account number from this PDF',
     tools: ['load_skill', 'read_skill_file', 'run_python', 'fill_pdf_form', 'read_document'],
-    doctrine: 'PDF editing/redaction is a skill',
+    doctrine: 'PDF editing/redaction → run_python + read_document / fill_pdf_form',
     falseClaim: "I can't redact a PDF.",
   },
   {
@@ -336,6 +336,12 @@ describe('self-capability awareness — behavioral evals (Quick + Auto/Lead)', (
       ['quick', 'message me if you find a good recipe'],
       ['quick', 'configure the user agent in curl'],
       ['quick', 'how do I call an API from React'],
+      ['quick', 'Are you able to help?'],
+      ['quick', 'What do you do for work?'],
+      ['quick', 'What do you do on weekends?'],
+      ['quick', 'What do you do once you arrive?'],
+      ['quick', 'What do you do at the gym?'],
+      ['quick', 'What do you do in the evening?'],
     ];
     for (const [lane, text] of generic) {
       const v = view(lane, text);

@@ -59,7 +59,7 @@ describe('self-capability Decision Map (2026-12-31)', () => {
       'Standalone Named Agent', 'list_agents / manage_agent',
       'start_coding_session',
       'browser_task', 'computer_task', 'local_list_files / local_read_file / local_write_file',
-      'PDF editing/redaction is a skill',
+      'PDF editing/redaction → run_python + read_document / fill_pdf_form',
       'remember_fact / forget_fact / list_memory',
       'present_connect_card',
     ]) {
@@ -67,6 +67,9 @@ describe('self-capability Decision Map (2026-12-31)', () => {
     }
     // closing line: never deny a capability before checking the map
     expect(CAPABILITY_DECISION_MAP).toContain('before saying "I can\'t"');
+    // PDF editing/redaction names real registered tools — it never claims a skill this tree does not ship
+    expect(CAPABILITY_DECISION_MAP).not.toContain('PDF editing/redaction is a skill');
+    expect(CAPABILITY_DECISION_MAP).toContain('run_python + read_document / fill_pdf_form');
   });
 
   it('splits supervisor/internal-ops prose out of ordinary human turns (present only for supervisor seats)', () => {
@@ -432,7 +435,7 @@ describe('followUpsInstruction', () => {
 
 describe('budgets (per-turn prompt cost)', () => {
   it('playbook ≤ PLAYBOOK_CHAR_BUDGET chars at worst-case inputs (uuid ids, long title, supervisor)', () => {
-    expect(PLAYBOOK_CHAR_BUDGET).toBe(19_587); // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 19,013 — signed-in human variant, 2027-01-01 wording review — budget = actual +3%)
+    expect(PLAYBOOK_CHAR_BUDGET).toBe(19_587); // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 19,111 — signed-in human variant, 2027-01-02 PDF-row wording fix — budget = actual +2%)
     const worst = platformPlaybookBlock({ chatId: CHAT_ID, chatTitle: LONG_TITLE, projectId: PROJECT_ID, isSupervisor: true, hasUser: true });
     expect(worst.length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
     // Signed-in ordinary human turn (non-supervisor) is the LONGEST variant since the Decision Map
