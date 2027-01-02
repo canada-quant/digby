@@ -23,7 +23,7 @@ import {
   platformPlaybookBlock, proactiveOffersBlock, followUpsInstruction, GUEST_SIGNUP_LINK,
   isActionChip, countActionChips,
   PLAYBOOK_HEADING, OFFERS_HEADING, PROACTIVE_OFFERS_OPTOUT_KEY, QUIET_RUN_REPLY,
-  PLAYBOOK_CHAR_BUDGET, OFFERS_CHAR_BUDGET, FOLLOWUPS_CHAR_BUDGET,
+  PLAYBOOK_CHAR_BUDGET, OFFERS_CHAR_BUDGET, FOLLOWUPS_CHAR_BUDGET, CAPABILITY_DECISION_MAP,
 } from './capability-doctrine';
 import { parseFollowUps } from '../langgraph/pipeline-utils';
 // memory-relevance.ts is an import-free leaf too — safe to pull in here.
@@ -35,6 +35,57 @@ const LONG_TITLE = 'Comparing NVMe drives for the NAS build this weekend and bey
 
 const signedIn = (over: Partial<Parameters<typeof platformPlaybookBlock>[0]> = {}) =>
   platformPlaybookBlock({ chatId: CHAT_ID, chatTitle: null, projectId: null, isSupervisor: false, hasUser: true, ...over });
+
+describe('self-capability Decision Map (2026-12-31)', () => {
+  it('sits at the TOP of the human playbook (right after the heading) and is a static, KV-cache-stable block', () => {
+    const b = signedIn();
+    expect(b.indexOf(CAPABILITY_DECISION_MAP)).toBeGreaterThan(PLAYBOOK_HEADING.length);
+    expect(b.indexOf(CAPABILITY_DECISION_MAP)).toBeLessThan(b.indexOf('Digby is a platform, not an answer box'));
+    expect(CAPABILITY_DECISION_MAP.startsWith('What Digby Can Build & Do (Decision Map — When to Use Each):')).toBe(true);
+    // static: no per-turn interpolation (same bytes for two different chats)
+    const other = signedIn({ chatId: '11111111-2222-3333-4444-555555555555', chatTitle: 'x'.repeat(48), projectId: PROJECT_ID });
+    expect(other).toContain(CAPABILITY_DECISION_MAP);
+    expect(CAPABILITY_DECISION_MAP).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}/);
+  });
+
+  it('names every primitive choice a builder/capability ask must pick between', () => {
+    for (const row of [
+      'One-off answer or task',
+      'Recurring / routine / watch',
+      'schedule_message on THIS chat',
+      'SKILL.md: load_skill / read_skill_file',
+      'manage_custom_tool', 'ctool_<slug>',
+      'manage_mcp_server', 'mcp_<server>_<tool>',
+      'Standalone Named Agent', 'list_agents / manage_agent',
+      'start_coding_session',
+      'browser_task', 'computer_task', 'local_list_files / local_read_file / local_write_file',
+      'PDF editing/redaction → run_python + read_document / fill_pdf_form',
+      'remember_fact / forget_fact / list_memory',
+      'present_connect_card',
+    ]) {
+      expect(CAPABILITY_DECISION_MAP).toContain(row);
+    }
+    // closing line: never deny a capability before checking the map
+    expect(CAPABILITY_DECISION_MAP).toContain('before saying "I can\'t"');
+    // PDF editing/redaction names real registered tools — it never claims a skill this tree does not ship
+    expect(CAPABILITY_DECISION_MAP).not.toContain('PDF editing/redaction is a skill');
+    expect(CAPABILITY_DECISION_MAP).toContain('run_python + read_document / fill_pdf_form');
+  });
+
+  it('splits supervisor/internal-ops prose out of ordinary human turns (present only for supervisor seats)', () => {
+    const human = signedIn();
+    const sup = signedIn({ isSupervisor: true });
+    for (const ops of ['gate.outcome', 'topology_check', 'get_run_receipts', 'get_session_diff', 'resolve_id', 'dismiss_owner_question', 'get_model_roles', 'test_model_role', 'get_fleet_telemetry', 'goal_premise_set']) {
+      expect(human).not.toContain(ops);
+      expect(sup).toContain(ops);
+    }
+    // ordinary human turn keeps the capability map; the supervisor variant stays lean
+    expect(human).toContain(CAPABILITY_DECISION_MAP);
+    expect(sup).not.toContain(CAPABILITY_DECISION_MAP);
+    // guest stays signed-out
+    expect(signedIn({ hasUser: false })).not.toContain(CAPABILITY_DECISION_MAP);
+  });
+});
 
 describe('platformPlaybookBlock — signed-in', () => {
   it('carries the heading, the WHY, and the HOW rules', () => {
@@ -384,9 +435,13 @@ describe('followUpsInstruction', () => {
 
 describe('budgets (per-turn prompt cost)', () => {
   it('playbook ≤ PLAYBOOK_CHAR_BUDGET chars at worst-case inputs (uuid ids, long title, supervisor)', () => {
-    expect(PLAYBOOK_CHAR_BUDGET).toBe(18_916); // +present_connect_card + skills + autonomous MCP/custom-tools/settings row (measured 18,188 — budget = actual +4%)
+    expect(PLAYBOOK_CHAR_BUDGET).toBe(19_587); // 18,916 → 19,587 (2026-12-31: +the self-capability Decision Map, −supervisor/internal-ops rows moved to the supervisor variant, −trimmed rows the map now covers; measured worst case 19,111 — signed-in human variant, 2027-01-02 PDF-row wording fix — budget = actual +2%)
     const worst = platformPlaybookBlock({ chatId: CHAT_ID, chatTitle: LONG_TITLE, projectId: PROJECT_ID, isSupervisor: true, hasUser: true });
     expect(worst.length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
+    // Signed-in ordinary human turn (non-supervisor) is the LONGEST variant since the Decision Map
+    // moved to the top of the human playbook — pin it too (maintainer review 2027-01-01).
+    const humanWorst = platformPlaybookBlock({ chatId: CHAT_ID, chatTitle: LONG_TITLE, projectId: PROJECT_ID, isSupervisor: false, hasUser: true });
+    expect(humanWorst.length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
     expect(platformPlaybookBlock({ chatId: 'anon-x', chatTitle: null, projectId: null, isSupervisor: false, hasUser: false }).length).toBeLessThanOrEqual(PLAYBOOK_CHAR_BUDGET);
   });
 
