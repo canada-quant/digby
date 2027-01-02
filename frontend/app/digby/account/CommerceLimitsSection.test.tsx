@@ -256,6 +256,47 @@ describe('CommerceLimitsSection', () => {
     expect(mockToast.message).toHaveBeenCalledWith('Checkout request denied.');
   });
 
+  it('ignores a load settle that lands after unmount — no post-unmount setState (unmount-ref guard)', async () => {
+    // ApprovalsTab.test flake: CommerceLimitsSection's initial load settles after the
+    // component unmounted, and a stale setLoadError(true) still reached React's
+    // scheduler, which read `window` after jsdom teardown → "ReferenceError: window
+    // is not defined". Pin: a settle that lands after unmount is a no-op.
+    let rejectPolicy!: (err: unknown) => void;
+    let rejectRequests!: (err: unknown) => void;
+    mockCommerceApi.getPolicy.mockReturnValue(new Promise((_, reject) => { rejectPolicy = reject; }));
+    mockCommerceApi.listRequests.mockReturnValue(new Promise((_, reject) => { rejectRequests = reject; }));
+
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => { root.render(createElement(CommerceLimitsSection)); });
+
+    // Unmount while the load is still in flight, then drop the test DOM.
+    await act(async () => { root.unmount(); });
+    root = undefined as unknown as Root;
+    host.remove();
+
+    // Simulate environment teardown: React reads `window` when an update is
+    // scheduled, so any post-unmount setState would throw here.
+    const savedWindow = globalThis.window;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    // deliberate: simulate jsdom teardown removing `window`
+    delete (globalThis as { window?: unknown }).window;
+    try {
+      rejectPolicy(new Error('network down'));
+      rejectRequests(new Error('network down'));
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      Object.defineProperty(globalThis, 'window', { value: savedWindow, configurable: true, writable: true });
+      process.off('unhandledRejection', onUnhandled);
+    }
+    expect(unhandled).toEqual([]);
+    expect(mockToast.error).not.toHaveBeenCalled();
+  });
+
   it('pure helpers convert dollars and policies accurately', () => {
     expect(dollarsToCents('49.99')).toBe(4_999);
     expect(dollarsToCents('')).toBe(0);

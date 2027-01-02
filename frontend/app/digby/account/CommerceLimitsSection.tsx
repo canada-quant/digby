@@ -14,7 +14,7 @@
  *  - Uses Phase-3 semantic Tailwind tokens only.
  */
 
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AlertTriangle, Check, ChevronDown, ChevronRight, CreditCard, Loader2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -417,6 +417,10 @@ export function CommerceLimitsSection() {
   const [formError, setFormError] = useState<string | null>(null);
   const [busyRequestId, setBusyRequestId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<'approve' | 'deny' | null>(null);
+  // Unmount guard: an async settle after unmount must never touch state — a
+  // post-teardown setState still reaches React's scheduler, which read `window`
+  // and threw "ReferenceError: window is not defined" (ApprovalsTab.test flake).
+  const mountedRef = useRef(true);
 
   const load = useCallback(async () => {
     setLoadError(false);
@@ -425,16 +429,19 @@ export function CommerceLimitsSection() {
         commerceApi.getPolicy(),
         commerceApi.listRequests(),
       ]);
+      if (!mountedRef.current) return;
       setView(policyView);
       setDraft(policyToDraft(policyView.policy));
       setRequests(reqRes.requests);
     } catch {
-      setLoadError(true);
+      if (mountedRef.current) setLoadError(true);
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
+    return () => { mountedRef.current = false; };
   }, [load]);
 
   const savePolicy = async () => {
@@ -484,15 +491,17 @@ export function CommerceLimitsSection() {
         currency: draft.currency,
         allowedMerchants,
       });
+      if (!mountedRef.current) return;
       setView(updated);
       setDraft(policyToDraft(updated.policy));
       toast.success(t('commerceSavedToast'));
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = commerceErrorMessage(err, t('commerceSaveFailed'));
       setFormError(msg);
       toast.error(msg);
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -501,19 +510,24 @@ export function CommerceLimitsSection() {
     setBusyAction('approve');
     try {
       const updated = await commerceApi.approveRequest(id);
+      if (!mountedRef.current) return;
       setRequests((cur) => cur.map((r) => (r.id === id ? updated : r)));
       const policyView = await commerceApi.getPolicy().catch(() => null);
+      if (!mountedRef.current) return;
       if (policyView) setView(policyView);
       toast.success(t('commerceApprovedToast'));
     } catch (err) {
+      if (!mountedRef.current) return;
       const code = commerceErrorCode(err);
       const msg = code === 'PAYMENT_RAIL_NOT_CONFIGURED'
         ? t('commerceRailError')
         : commerceErrorMessage(err, t('commerceActionFailed'));
       toast.error(msg);
     } finally {
-      setBusyRequestId(null);
-      setBusyAction(null);
+      if (mountedRef.current) {
+        setBusyRequestId(null);
+        setBusyAction(null);
+      }
     }
   };
 
@@ -522,13 +536,17 @@ export function CommerceLimitsSection() {
     setBusyAction('deny');
     try {
       const updated = await commerceApi.denyRequest(id);
+      if (!mountedRef.current) return;
       setRequests((cur) => cur.map((r) => (r.id === id ? updated : r)));
       toast.message(t('commerceDeniedToast'));
     } catch (err) {
+      if (!mountedRef.current) return;
       toast.error(commerceErrorMessage(err, t('commerceActionFailed')));
     } finally {
-      setBusyRequestId(null);
-      setBusyAction(null);
+      if (mountedRef.current) {
+        setBusyRequestId(null);
+        setBusyAction(null);
+      }
     }
   };
 

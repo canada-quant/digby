@@ -1320,6 +1320,97 @@ export async function convergeDevContainerMounts(): Promise<void> {
   }
 }
 
+/** A running container's image reference (`Config.Image` — the ref it was created from). null = unknown. */
+async function containerImageRef(name: string): Promise<string | null> {
+  try {
+    const r = await docker(['inspect', '--format', '{{.Config.Image}}', name], 15_000);
+    return r.stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Ops kill switch for the dev-container IMAGE convergence sweep (INIT-5 1C structural, todo 205e2e5a). */
+export function devContainerImageConvergeDisabled(): boolean {
+  return process.env.DEV_CONTAINER_IMAGE_CONVERGE_DISABLED === '1';
+}
+
+/**
+ * Quiet-window sweep (worker cron, next to the mount convergence): auto-recreate
+ * an IDLE shared dev container whose running image lags the pinned runner image
+ * (DEV_IMAGE() — CODING_DEV_IMAGE, else CODING_RUNNER_IMAGE, else the legacy
+ * node:24). The 2027-01-01 incident class: the runner tag moved to r6
+ * (Playwright + Chromium shared libraries) but the long-lived dev container
+ * kept running r2 indefinitely, because nothing ever converged its IMAGE the
+ * way convergeDevContainerMounts converges its mounts.
+ *
+ * Order of operations is the safety contract:
+ *   1. ZERO queued/running runs for the owner (userHasInFlightRun; unknown ⇒
+ *      busy) — an active or queued lane is NEVER interrupted;
+ *   2. pull the pinned target FIRST — a failed pull leaves the running
+ *      container exactly as it is (fail-open, evidence row);
+ *   3. RE-CHECK userHasInFlightRun immediately before rm -f (M1 — the pull can
+ *      take minutes, so a run that appeared during it defers the recreate with
+ *      `deferred_in_flight` instead of destroying a live container), then
+ *      rm -f + ensureUserDevContainer (creates from DEV_IMAGE());
+ *   4. verify the new container's image — anything else is `recreate_failed`.
+ * One `workspace_isolation` row per stale container per pass with
+ * meta.phase='dev_image' { container, oldImage, targetImage, idle, outcome }.
+ * An already-matching image is a silent no-op (no row). Never throws.
+ */
+export async function convergeDevContainerImage(): Promise<void> {
+  try {
+    if (devContainerImageConvergeDisabled()) return;
+    if (!(await isDockerAvailable())) return;
+    const targetImage = DEV_IMAGE();
+    const ls = await docker(['ps', '--filter', `label=${DEV_LABEL}`, '--format', `{{.Names}}\t{{.Label "${DEV_LABEL}"}}`]).catch(() => null);
+    if (!ls?.stdout.trim()) return;
+    for (const line of ls.stdout.trim().split('\n')) {
+      const [name, userId] = line.split('\t');
+      if (!name || !userId) continue;
+      try {
+        if ((await devContainerEnabledTriState(userId)) !== true) continue;
+        const oldImage = await containerImageRef(name);
+        if (!oldImage) continue; // unknown image → never churn
+        if (oldImage === targetImage) continue; // already on the pinned image → quiet no-op
+        const meta = { container: name, oldImage, targetImage };
+        if (await userHasInFlightRun(userId)) {
+          recordIsolationMetric('dev_image', { ...meta, idle: false, outcome: 'deferred_in_flight' });
+          continue;
+        }
+        try {
+          await docker(['pull', targetImage], 600_000);
+        } catch (pullErr: any) {
+          recordIsolationMetric('dev_image', { ...meta, idle: true, outcome: 'pull_failed' });
+          logger.warn(`dev-container: image convergence pull failed for ${name} (${String(pullErr?.stderr || pullErr?.message).slice(0, 120)}) — keeping the running container`);
+          continue;
+        }
+        // M1 TOCTOU guard (PR #379 re-review): the pull can take minutes, so
+        // the idle read taken BEFORE it does not cover the moment we act on.
+        // Re-check IMMEDIATELY before rm -f — a run that was queued or started
+        // during the pull defers the recreate to the next pass (unknown ⇒ busy).
+        if (await userHasInFlightRun(userId)) {
+          recordIsolationMetric('dev_image', { ...meta, idle: false, outcome: 'deferred_in_flight' });
+          logger.info(`dev-container: ${name} has a run in flight after the ${targetImage} pull — deferring the recreate to the next pass`);
+          continue;
+        }
+        logger.info(`dev-container: ${name} is idle on ${oldImage} — recreating onto ${targetImage}`);
+        healthyMemo.delete(userId);
+        await docker(['rm', '-f', name]).catch(() => {});
+        const recreated = await ensureUserDevContainer(userId);
+        const nowImage = recreated ? await containerImageRef(name) : null;
+        const outcome = recreated && nowImage === targetImage ? 'recreated' : 'recreate_failed';
+        recordIsolationMetric('dev_image', { ...meta, idle: true, outcome });
+        if (outcome !== 'recreated') logger.warn(`dev-container: image convergence recreate failed for ${name} (now=${nowImage ?? 'none'}) — retrying next pass`);
+      } catch (err: any) {
+        logger.warn(`dev-container: image convergence skipped ${name} (${String(err?.message).slice(0, 100)})`);
+      }
+    }
+  } catch (err: any) {
+    logger.warn(`dev-container: image convergence sweep failed (non-fatal): ${String(err?.message).slice(0, 120)}`);
+  }
+}
+
 /**
  * Ensure the user's shared dev container is up AND tailnet-joined.
  * Returns the container name on success, null on ANY failure (caller falls

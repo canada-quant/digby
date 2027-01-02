@@ -476,12 +476,15 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       // Then (4ed6eb2e): in the same quiet sweep, upgrade legacy (pre-scoping)
       // dev containers to per-session egress scoping and repair dead shims —
       // both are no-ops unless CODING_EGRESS_SECRET is set.
-      const { reapDisabledDevContainers, upgradeLegacyEgressContainers, convergeDevContainerCeilings, convergeDevContainerMounts } = await import('./modules/digby/coding/dev-container.service');
+      const { reapDisabledDevContainers, upgradeLegacyEgressContainers, convergeDevContainerCeilings, convergeDevContainerMounts, convergeDevContainerImage } = await import('./modules/digby/coding/dev-container.service');
       await reapDisabledDevContainers();
       await upgradeLegacyEgressContainers();
       // build 2026-10-08 ISO: per-user subtree mounts — recreate (idle only) a dev container whose
       // workspace mounts drifted from its plan; a no-op unless CODING_WORKSPACE_PER_USER_SUBTREE is on.
       await convergeDevContainerMounts();
+      // INIT-5 1C structural (todo 205e2e5a): recreate (IDLE only) a shared dev container whose
+      // running image lags the pinned runner image; pull first, fail open, one dev_image metric row.
+      await convergeDevContainerImage();
       // Ticket c12239c1 ASK #3: converge every RUNNING dev container to the
       // host-derived memory ceiling (floor 12g, cap host−4 GiB) — a config/host
       // change must not be a no-op for containers created earlier.

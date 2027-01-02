@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { createClient } from 'redis';
 import type { RedisClientType } from 'redis';
 import { env } from './env';
@@ -5,6 +6,10 @@ import logger from '../utils/logger';
 import { EpisodeLogGate } from '../utils/episode-log-gate';
 import { registerSpawnClaimStore, type SpawnClaimStore } from '../modules/digby/platform/spawn-claim-store';
 import { registerEmbedCacheStore, type EmbedCacheStore } from '../modules/digby/memory/embed-cache-store';
+import {
+  registerEmbedOutboundFleetSlotStore,
+  type EmbedOutboundFleetSlotStore,
+} from '../modules/digby/embed-outbound-admission';
 import {
   MEMORY_CACHE_INVALIDATE_CHANNEL,
   handleRemoteMemoryCacheInvalidation,
@@ -217,6 +222,63 @@ if (redisMode.kind !== 'memory') {
     },
   };
   registerEmbedCacheStore(redisEmbedCacheStore);
+
+  /**
+   * FLEET-WIDE outbound embed slot store (todo acf6d3a8 — see
+   * modules/digby/embed-outbound-admission.ts): the gate's embed pool is SHARED
+   * (2 slots, WAIT_SLOT_S 4.0 s) but the admission cap there is per-process.
+   * One Redis key per gate embed slot: `SET NX PX` is the atomic cross-process
+   * claim, and a compare-and-del Lua releases ONLY the caller's own token (a
+   * lease that expired and was re-claimed by another process must never be
+   * released by its stale owner). `isRedisUsable()` short-circuits so a
+   * disconnected client never queues commands — the admission layer then fails
+   * open to its per-process cap. Every op is bounded to
+   * EMBED_FLEET_SLOT_OP_TIMEOUT_MS so a slow Redis can never stall an embed
+   * attempt past its budget.
+   */
+  const EMBED_FLEET_SLOT_KEY_PREFIX = 'digby:embed:outbound:fleet-slot:';
+  const EMBED_FLEET_SLOT_OP_TIMEOUT_MS = 120;
+  const EMBED_FLEET_SLOT_RELEASE_LUA =
+    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+  function embedFleetSlotOp<T>(op: Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('embed fleet slot redis op timed out')),
+        EMBED_FLEET_SLOT_OP_TIMEOUT_MS,
+      );
+      op.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+  }
+
+  const redisEmbedOutboundFleetSlotStore: EmbedOutboundFleetSlotStore = {
+    async tryClaim(index, leaseMs) {
+      if (!isRedisUsable()) throw new Error('redis not ready');
+      const token = randomUUID();
+      const key = `${EMBED_FLEET_SLOT_KEY_PREFIX}${index}`;
+      const res = await embedFleetSlotOp(
+        redisClient.set(key, token, { NX: true, PX: Math.max(1000, Math.floor(leaseMs)) }),
+      );
+      return res === 'OK' ? token : null;
+    },
+    async release(index, token) {
+      if (!isRedisUsable()) return;
+      const key = `${EMBED_FLEET_SLOT_KEY_PREFIX}${index}`;
+      await embedFleetSlotOp(
+        redisClient.eval(EMBED_FLEET_SLOT_RELEASE_LUA, { keys: [key], arguments: [token] }) as Promise<unknown>,
+      );
+    },
+  };
+  registerEmbedOutboundFleetSlotStore(redisEmbedOutboundFleetSlotStore);
 }
 
 // Graceful shutdown
