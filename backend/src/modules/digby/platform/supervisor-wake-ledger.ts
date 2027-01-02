@@ -47,7 +47,7 @@ import {
   materialTiersDisabled, progressHeartbeatHours, progressSkipDecision, progressSourceLaneIds,
   renderWakeLedgerDiff, statusChangeTier, wakeLedgerDiffActive, wakeLedgerUnderTest, MATERIAL_GATE_SKIP_STATUSES, STALL_IDLE_MIN,
   ZERO_DELIVERY_CHURN_MIN_RUNS,
-  type LedgerArtifact, type LedgerPsCovered, type LedgerStatusChange, type LedgerZeroDeliveryLane, type MaterialDrainMessage, type MaterialGateMode, type MaterialInput, type MaterialSkipReason,
+  type LedgerArtifact, type LedgerPsCovered, type LedgerStatusChange, type LedgerUnassignedGoal, type LedgerZeroDeliveryLane, type MaterialDrainMessage, type MaterialGateMode, type MaterialInput, type MaterialSkipReason,
   type MaterialTriggerRow, type MaterialVerdict, type ProgressSkipWhy, type WakeGateOrigin, type WakeLedgerDiff,
 } from './wake-material-rule';
 import { failureResumeQueued, hookAlarmCauseAwareDisabled, quietAlarmCause } from './alarm-cause';
@@ -672,6 +672,63 @@ export async function computeWakeLedgerDiff(chatId: string, since: Date, now: Da
     }
   } catch { /* stall signal is best-effort */ }
 
+  // INIT-5-1A: an ACTIVE goal in scope holding ≥1 dependency-free UNASSIGNED pending todo is actionable work nobody
+  // owns — the sweep gate must SEE it (CQL sweep a4058ae3 skipped live goal 3ed1a40b whose pending todo 56cf138a had
+  // no assignee; the fleet paid 20+ manual one-shot backstops). Bounded: a hit cap names the read bound and the
+  // counts are a floor. A pending todo waiting on an OPEN dependency is not actionable yet (same rule as stalls).
+  try {
+    type FreeTodo = { id: string; title: string | null; goalId: string; updatedAt?: Date | null; assigneeChatId?: string | null; status?: string | null };
+    type GoalRow = { id: string; title: string | null; projectId?: string | null; status?: string | null };
+    const pending = await prisma.projectTodo.findMany({
+      where: { userId: chat.userId, status: 'pending', assigneeChatId: null, ...(projectId ? { projectId } : {}) },
+      select: { id: true, title: true, goalId: true, updatedAt: true },
+      orderBy: { updatedAt: 'asc' },
+      take: MAX_TODOS,
+    }).catch(empty) as FreeTodo[];
+    if (Array.isArray(pending) && pending.length >= MAX_TODOS) truncated.push('unassigned pending todos');
+    // Shape-check every row: the query is the authority in prod; a permissive double must not smuggle an assigned todo in.
+    let actionable = (Array.isArray(pending) ? pending : []).filter((x) => x && x.goalId && !x.assigneeChatId && (x.status == null || x.status === 'pending'));
+    if (actionable.length) {
+      // A failed dependency read keeps the todo (fail toward detection — a missed actionable goal is the costly error).
+      const deps = await prisma.todoDependency.findMany({ where: { todoId: { in: actionable.map((x) => x.id) } }, select: { todoId: true, dependsOnTodoId: true } }).catch(empty) as Array<{ todoId: string; dependsOnTodoId: string }>;
+      if (deps.length) {
+        const targets = await prisma.projectTodo.findMany({ where: { id: { in: [...new Set(deps.map((x) => x.dependsOnTodoId))] } }, select: { id: true, status: true } }).catch(empty) as Array<{ id: string; status: string }>;
+        const open = new Set((Array.isArray(targets) ? targets : []).filter((x) => x.status !== 'done' && x.status !== 'dropped').map((x) => x.id));
+        const waiting = new Set(deps.filter((x) => open.has(x.dependsOnTodoId)).map((x) => x.todoId));
+        actionable = actionable.filter((x) => !waiting.has(x.id));
+      }
+    }
+    if (actionable.length) {
+      const goals = await prisma.projectGoal.findMany({
+        where: { id: { in: [...new Set(actionable.map((x) => x.goalId))] }, status: 'active', userId: chat.userId, ...(projectId ? { projectId } : {}) },
+        select: { id: true, title: true, projectId: true, status: true },
+      }).catch(empty) as GoalRow[];
+      const gmap = new Map<string, GoalRow>();
+      for (const g of Array.isArray(goals) ? goals : []) if (g && g.status === 'active') gmap.set(g.id, g);
+      const byGoal = new Map<string, LedgerUnassignedGoal>();
+      for (const x of actionable) {
+        const g = gmap.get(x.goalId);
+        if (!g) continue;
+        const ageMin = x.updatedAt ? Math.max(0, Math.round((now.getTime() - new Date(x.updatedAt).getTime()) / 60_000)) : undefined;
+        const cur = byGoal.get(x.goalId);
+        if (!cur) {
+          byGoal.set(x.goalId, {
+            goalId: x.goalId, ...(g.title ? { title: String(g.title) } : {}), ...(g.projectId ? { projectId: String(g.projectId) } : {}),
+            pendingTodos: 1, todoId: x.id, ...(x.title ? { todoTitle: String(x.title) } : {}), ...(ageMin != null ? { ageMin } : {}),
+          });
+        } else {
+          cur.pendingTodos += 1;
+          if (ageMin != null && (cur.ageMin == null || ageMin > cur.ageMin)) {
+            cur.todoId = x.id; cur.ageMin = ageMin;
+            if (x.title) cur.todoTitle = String(x.title); else delete cur.todoTitle;
+          }
+        }
+      }
+      const list = [...byGoal.values()].sort((a, b) => b.pendingTodos - a.pendingTodos || (b.ageMin ?? 0) - (a.ageMin ?? 0));
+      if (list.length) d.unassignedPendingGoals = list.slice(0, 25);
+    }
+  } catch { /* the unassigned-todo signal is best-effort */ }
+
   // The gate's own skips since the mark (transparency: nothing it skipped is invisible).
   try {
     const hookIds = (hooks as Array<{ id: string }>).map((h) => h.id);
@@ -743,7 +800,7 @@ export function diffCounts(d: WakeLedgerDiff): Record<string, number> {
     ownerMessages: d.ownerMessages.length, ownerAnswers: d.ownerAnswers.length, statusChanges: d.statusChanges.length,
     otherLedger: d.otherLedgerChanges, runsFinished: d.runsFinished.length, runsFailed: d.runsFailed.length,
     artifacts: d.artifacts.length, schedulesStopped: d.schedulesStopped.length, agentMessages: d.agentMessages.length,
-    tickets: d.tickets.length, stalled: d.stalledLanes.length, gateSkips: d.gateSkips.reduce((n, g) => n + g.n, 0),
+    tickets: d.tickets.length, stalled: d.stalledLanes.length, unassignedPendingGoals: (d.unassignedPendingGoals ?? []).length, gateSkips: d.gateSkips.reduce((n, g) => n + g.n, 0),
   };
 }
 

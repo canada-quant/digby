@@ -53,6 +53,10 @@ const mockPrisma: any = {
   projectTodo: {
     findMany: jest.fn(async ({ where }: any) => {
       if (where?.goalId?.in) return rows.goalOpen; // tiers: open todos left in a done todo's goal
+      // INIT-5-1A: the unassigned pending read (assigneeChatId null) — scoped to the owner's board / project.
+      if (where?.userId && where?.assigneeChatId === null) {
+        return (rows.unassignedPending ?? []).filter((t: any) => t && t.assigneeChatId == null && (where.status == null || t.status === where.status) && (!where.projectId || t.projectId === where.projectId));
+      }
       // LANE-IDLE-WAKE stalled-lanes reads (one per status, scoped to the scope chats); an unstamped row is in_progress.
       if (where?.userId && where?.assigneeChatId?.in) {
         return rows.inProgress.filter((t: any) => (t.status ?? 'in_progress') === where.status && where.assigneeChatId.in.includes(t.assigneeChatId));
@@ -105,7 +109,7 @@ function quiet(): void {
     ],
     runs: [], receipts: [], activities: [], asks: [], tickets: [], stopped: [], fired: [], armed: [], hooks: [{ id: 'h1' }], skipped: [],
     inProgress: [], todoEntities: [], goalEntities: [],
-    liveRuns: [], laneTodos: [], deps: [], depTargets: [], goalOpen: [],
+    liveRuns: [], laneTodos: [], deps: [], depTargets: [], goalOpen: [], unassignedPending: [],
   };
   rawRows = { messages: [], prevSummaries: [], prevBodies: [], laneRuns: [], transcript: [] };
 }
@@ -407,7 +411,7 @@ describe('SUP-WAKE-TIERS — the progress hold (evaluate)', () => {
     expect(Object.keys(r.verdict!).sort()).toEqual(['floorHours', 'heartbeat', 'material', 'reasons', 'sinceMin']);
     expect(Object.keys(gateRow()!.meta).sort()).toEqual([
       'agentMessages', 'artifacts', 'floorHours', 'gateSkips', 'hwmSource', 'material', 'mode', 'origin', 'otherLedger', 'ownerAnswers', 'ownerMessages',
-      'reasons', 'runsFailed', 'runsFinished', 'schedulesStopped', 'sinceMin', 'skipped', 'stalled', 'statusChanges', 'tickets',
+      'reasons', 'runsFailed', 'runsFinished', 'schedulesStopped', 'sinceMin', 'skipped', 'stalled', 'statusChanges', 'tickets', 'unassignedPendingGoals',
     ]);
     expect(mockPrisma.agentRun.findMany.mock.calls.some((c: any[]) => !c[0]?.where?.OR)).toBe(false); // no lane read at all
   });
@@ -658,6 +662,61 @@ describe('computeWakeLedgerDiff — LANE-IDLE-WAKE widened stalledLanes', () => 
     const armedQuery = mockPrisma.chatSchedule.findMany.mock.calls.map((c: any[]) => c[0]).find((a: any) => a?.where?.enabled);
     expect(armedQuery.where.nextRunAt).toBeUndefined();
     expect(armedQuery.select).toEqual({ sessionId: true });
+  });
+});
+
+// ── INIT-5-1A: an ACTIVE goal holding an UNASSIGNED pending todo is actionable ───
+describe('computeWakeLedgerDiff — INIT-5-1A unassigned pending todos on an ACTIVE goal', () => {
+  const since = new Date('2026-10-08T15:15:00Z');
+  const now = new Date(NOW_ISO);
+  const min = (m: number) => new Date(now.getTime() - m * 60_000);
+  afterEach(() => { clearWakeLedgerCache(); });
+
+  // The CQL skip shape (sweep a4058ae3): goal 3ed1a40b active, pending todo 56cf138a with NO assignee ⇒ actionable.
+  const arrange = () => {
+    rows.unassignedPending = [
+      { id: 't-free', title: 'Dispatch cycle 49', goalId: 'g-live', projectId: 'p1', status: 'pending', assigneeChatId: null, updatedAt: min(95) },
+      { id: 't-wait', title: 'Waits on schema', goalId: 'g-live', projectId: 'p1', status: 'pending', assigneeChatId: null, updatedAt: min(40) },
+      { id: 't-blocked-goal', title: 'In a blocked goal', goalId: 'g-blocked', projectId: 'p1', status: 'pending', assigneeChatId: null, updatedAt: min(30) },
+      { id: 't-other-project', title: 'Elsewhere', goalId: 'g-other', projectId: 'p2', status: 'pending', assigneeChatId: null, updatedAt: min(20) },
+    ];
+    rows.deps = [{ todoId: 't-wait', dependsOnTodoId: 'dep-open' }];
+    rows.depTargets = [{ id: 'dep-open', status: 'in_progress' }];
+    rows.goalEntities = [
+      { id: 'g-live', title: 'Cycle 49', projectId: 'p1', status: 'active' },
+      { id: 'g-blocked', title: 'Blocked goal', projectId: 'p1', status: 'blocked' },
+      { id: 'g-other', title: 'Other project goal', projectId: 'p2', status: 'active' },
+    ];
+  };
+
+  it('an ACTIVE in-scope goal with a dependency-free unassigned pending todo lands on unassignedPendingGoals (oldest todo kept; waiting-on-dep / blocked-goal / other-project excluded)', async () => {
+    arrange();
+    const d = (await computeWakeLedgerDiff(SUP, since, now))!;
+    expect(d.unassignedPendingGoals).toEqual([
+      { goalId: 'g-live', title: 'Cycle 49', projectId: 'p1', pendingTodos: 1, todoId: 't-free', todoTitle: 'Dispatch cycle 49', ageMin: 95 },
+    ]);
+    // The read is scoped to the owner's board (+ the supervisor's project when project-scoped), pending + unassigned only.
+    const q = mockPrisma.projectTodo.findMany.mock.calls.map((c: any[]) => c[0]).find((a: any) => a?.where?.assigneeChatId === null);
+    expect(q.where).toEqual({ userId: 'u1', status: 'pending', assigneeChatId: null, projectId: 'p1' });
+    expect(q.take).toBe(100);
+    expect(q.orderBy).toEqual({ updatedAt: 'asc' });
+  });
+
+  it('materialGateForSweep: the CQL a4058ae3 shape is no longer skipped:no_material_change — decision-tier unassigned_pending_todo; a quiet board still skips', async () => {
+    arrange();
+    const gate = await materialGateForSweep({ chatId: SUP });
+    expect(gate.skip).toBe(false);
+    expect(gate.verdict?.material).toBe(true);
+    expect(gate.verdict?.reasons).toContain('unassigned_pending_todo');
+    expect(gate.verdict?.tier).toBe('decision');
+    expect(gateRow().meta).toMatchObject({ origin: 'sweep', material: true, skipped: false, unassignedPendingGoals: 1 });
+    // …and the rendered block names the goal so the wake can assign it.
+    expect(renderWakeLedgerDiff((await computeWakeLedgerDiff(SUP, since, now))!, { floorHours: 4 })).toContain('goal g-live "Cycle 49" — 1 unassigned pending (oldest todo t-free "Dispatch cycle 49", 95 min)');
+    // Nothing unassigned on the board ⇒ the pre-existing skip shape holds (this is the rule the CQL skip hit, now only for a truly quiet board).
+    clearWakeLedgerCache();
+    rows.unassignedPending = [];
+    const quietGate = await materialGateForSweep({ chatId: SUP });
+    expect(quietGate).toMatchObject({ skip: true, skipReason: 'no_material_change', verdict: { material: false } });
   });
 });
 
